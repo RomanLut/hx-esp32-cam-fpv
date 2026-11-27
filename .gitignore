@@ -19,6 +19,7 @@
 # Exception: prebuilt Android libraries
 !android_gs/app/src/main/cpp/third_party/prebuilt/**/*.so
 !oculus_quest_gs/app/src/main/cpp/third_party/prebuilt/**/*.so
+!oculus_go_gs/app/src/main/cpp/third_party/vrapi/lib/**/*.so
 
 # Fortran module files
 *.mod
