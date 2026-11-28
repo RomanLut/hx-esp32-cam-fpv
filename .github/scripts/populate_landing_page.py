@@ -123,8 +123,17 @@ android_apk = next(
     ),
     None,
 )
+# The Quest APK is hx-esp32-cam-fpv-oculus-<version>.apk; the Oculus Go APK
+# (hx-esp32-cam-fpv-oculus-go-<version>.apk) shares that prefix and must not be
+# picked for the Quest card. The Go card links to oculus-go.html instead.
 oculus_apk = next(
-    (name for name in asset_names if name.startswith("hx-esp32-cam-fpv-oculus-") and name.endswith(".apk")),
+    (
+        name
+        for name in asset_names
+        if name.startswith("hx-esp32-cam-fpv-oculus-")
+        and not name.startswith("hx-esp32-cam-fpv-oculus-go-")
+        and name.endswith(".apk")
+    ),
     None,
 )
 

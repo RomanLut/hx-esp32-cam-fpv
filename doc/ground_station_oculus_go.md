@@ -1,0 +1,95 @@
+# Oculus Go Ground Station
+
+[Native VrApi Oculus Go GS application](https://romanlut.github.io/hx-esp32-cam-fpv/oculus-go.html) supports **RAW Broadcast mode** with an **RTL8812AU/RTL8821AU/RTL8822BU/RTL8812EU** USB adapter, and **APFPV mode** using the built-in **Oculus Go** Wi-Fi.
+
+A used **Oculus Go** currently sells for about $30–40, and Meta has published official instructions for unlocking and rooting it. A cheap, self-contained headset with good lenses, a sharp 2560×1440 screen and full control over its software makes the Go ideal for building dedicated FPV goggles.
+
+The headset can be configured to wake straight into the video: put it on, press the power button, fly. Unlike the **Oculus Quest**, it needs no Meta account and no internet connection once it is set up.
+
+The GS menu is controlled with the **Oculus Go controller** (see [Controls](#controls)).
+
+> [!NOTE]
+> **Raw Broadcast** mode works only with an **RTL8812AU/RTL8821AU/RTL8822BU/RTL8812EU** USB adapter. The Go's built-in Wi-Fi (Qualcomm QCA6174) cannot receive raw Wi-Fi packets: its monitor mode cannot be tuned to a channel and has no packet injection.
+
+> [!WARNING]
+> Connect the Wi-Fi adapter through a **powered USB OTG hub**. The Go's built-in USB power chip cannot supply enough current for an RTL8812AU-class adapter: it overheats, and the Oculus Go then refuses to turn on for a while.
+
+# Oculus Go services situation
+
+Meta discontinued the **Oculus Go** in 2020: sales ended and the store stopped accepting new apps and updates on 4 December 2020. Meta has since said that support for the headset has ended, and the online services the stock software depends on no longer work.
+
+In practice, a stock Oculus Go that is factory-reset, or has to log in again, is stuck: the shell waits for a Meta login and a first-time setup that can never complete, so the headset shows an endless loading spinner (three dots). The Meta Horizon / Oculus phone app can no longer pair it either, so developer mode cannot be turned on the usual way.
+
+The way out is Meta's own official unlock plus the community project [OpenPacific](https://github.com/Poket-Jony/open-pacific), which patches the stock Home so it boots and runs completely offline and lists the apps installed on the headset.
+
+> [!TIP]
+> If your Go still boots into Home and you can already install apps with `adb`, you do not need to unlock it. Skip to [Install the GS application](#install-the-gs-application). Do not factory-reset it: after a reset it will be stuck on the login.
+
+# Unlocking the headset
+
+Meta published an official unlocked OS build for the Oculus Go in October 2021. It unlocks the bootloader and gives full root access. Follow [Meta's unlock guide](https://developers.meta.com/horizon/blog/unlocking-oculus-go/); the short version is below.
+
+> [!WARNING]
+> Meta states that unlocking is not reversible and the headset will no longer receive OTA updates. `fastboot oem unlock` factory-resets the headset and erases all data on it. Never pair an unlocked Go with the Meta Horizon phone app: it can factory-reset the headset.
+
+You need Android [platform-tools](https://developer.android.com/tools/releases/platform-tools) (`adb` and `fastboot`) and a USB data cable.
+
+1. Download [Oculus Go SW Unlock](https://developers.meta.com/horizon/downloads/package/oculus-go-sw-unlock) from Meta's developer site. It contains `unlocked_build.zip`. It only works on the Oculus Go.
+2. Boot into the bootloader menu. With developer mode enabled you can run `adb reboot bootloader`. Without it (the usual case today, since the phone app no longer pairs), power the headset off and hold a volume button while pressing power. Meta's guide says Volume Up; on our test headset it was **Volume Down + Power**. Use the volume buttons to select **Sideload** and confirm with the power button.
+3. Connect the Go to the computer and sideload the unlocked build, then wait for the sideload to finish and the headset to reboot:
+   ```
+   adb sideload unlocked_build.zip
+   ```
+   Windows: if `adb devices` shows the headset as offline during sideload, run `set ADB_LIBUSB=1` first. If `fastboot devices` does not see the bootloader, install the Oculus ADB driver.
+4. Boot into the bootloader again (step 2) and unlock it. This erases all data on the headset:
+   ```
+   fastboot oem unlock
+   ```
+   After unlocking, the headset shows a warning at boot that it may be running modified software. This is expected.
+5. Install [OpenPacific](https://github.com/Poket-Jony/open-pacific). The unlocked stock software still waits for the dead Meta login after the reset. OpenPacific builds a patched system from Meta's unlock ZIP, so Home boots offline, the library lists your installed apps, and root (Magisk) works. It keeps unmodified stock firmware on slot `_a` as a fallback and installs OpenPacific on slot `_b`. Follow its README; the install is one command:
+   ```
+   scripts/deploy.sh path/to/unlocked_build.zip
+   ```
+   OpenPacific redistributes no Meta binaries; everything is built from your copy of the unlock ZIP. Read its notes on weakened signature checks before installing other software.
+
+Sources:
+- [Meta for Developers — Unlocking Oculus Go (21 Oct 2021)](https://developers.meta.com/horizon/blog/unlocking-oculus-go/)
+- [Meta for Developers — Oculus Go SW Unlock package](https://developers.meta.com/horizon/downloads/package/oculus-go-sw-unlock)
+- [OpenPacific — offline stock Home for the unlocked Oculus Go](https://github.com/Poket-Jony/open-pacific)
+- [Wikipedia — Oculus Go (discontinuation and store closure)](https://en.wikipedia.org/wiki/Oculus_Go)
+- [PhoneArena — Meta confirms Oculus Go support has ended](https://www.phonearena.com/news/oculus-go-apps-stop-working-meta-explains_id158592)
+
+# Install the GS application
+
+1. Download `hx-esp32-cam-fpv-oculus-go-<version>.apk` from the [releases](https://github.com/RomanLut/hx-esp32-cam-fpv/releases).
+2. Connect the headset to the computer and install the APK:
+   ```
+   adb install -r hx-esp32-cam-fpv-oculus-go-<version>.apk
+   ```
+3. Connect the Wi-Fi adapter to the Go's USB port through a powered USB OTG hub (never directly, see the warning above) and start the app from the headset library. The first time, Android asks which app should handle the adapter: choose the ground station and tick **Use by default**. After that it no longer asks for USB access when the adapter is plugged in.
+
+# Setup
+
+By default, the Go shows a "press the Home button" wake-up screen over the running app every time it wakes up. For dedicated FPV goggles, change two settings in the headset's **Settings**:
+
+1. **Disable Auto Wake.** With Auto Wake on, the headset wakes by itself when you put it on, and the system covers the ground station with the wake-up screen until you press Home. With Auto Wake off, the wake-up screen is not shown: put the headset on and press the **power button**, and the ground station is back immediately, exactly where you left it.
+2. **Set Auto Sleep to 5 minutes or more**, so the goggles do not go to sleep while you prepare the aircraft or rest them between flights.
+
+Leave the ground station running: the power button returns to the app that was open when the headset went to sleep. If you exit to Home, start the ground station from the library again.
+
+# Controls
+
+| Oculus Go controller | GS action |
+|---|---|
+| Trigger | Open menu / select (Enter) |
+| Touchpad click, top / bottom / left / right part | Up / Down / Left / Right (auto-repeat while held) |
+| Back button | Menu back |
+| Home, volume | System buttons, not used by the GS |
+
+The touchpad is split along its diagonals into four click zones. Swipes are not used.
+
+# VR Settings
+
+**Ground Station... → Display Settings... → VR Settings...** sets the virtual screen distance (1.0–3.0 m) and tilt. The Go shows a flat screen; the curved screen and passthrough options of the Quest app are not available. The gray **Resolution** line shows how many headset display pixels the virtual screen covers at the current distance. On the Go, a 1.2 m distance shows the 800x456 video mode (displayed as 800x450, see below) almost pixel-for-pixel, and 2.0 m gives 480x270.
+
+The 800x456 video mode is drawn as 800x450 (3 rows trimmed at the top and at the bottom) so that it fills the 16:9 screen exactly; the camera rounds the 16:9 height up to the JPEG 8-row grid.

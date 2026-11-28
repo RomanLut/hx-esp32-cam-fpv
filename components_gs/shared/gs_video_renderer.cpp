@@ -62,13 +62,15 @@ void logGlError(const char* stage)
     }
 }
 
-// Weak hooks defined by the Quest build's OpenXR bridge; absent on android_gs
-// and Linux. Their presence also acts as the "Quest immersive build" sentinel.
+// Weak hooks defined by headset builds in
+// components_gs/android_shared/cpp/headset_compositor_bridge.cpp (the Quest OpenXR and
+// Oculus Go VrApi builds); absent on android_gs and Linux. Their presence also acts as
+// the "headset compositor build" sentinel.
 //
 // gsTryConsumeXrImGuiKey: returns the next pending ImGui key produced by the
-// OpenXR controller-input thread (or 0 when the queue is empty).
+// headset controller-input thread (or 0 when the queue is empty).
 // gsPublishRendererTexture: receives the renderer's offscreen color texture id
-// so the OpenXR thread can sample it directly into the head-locked swapchain.
+// so the headset compositor thread can sample it directly into its head-locked layer.
 extern "C" int gsTryConsumeXrImGuiKey() __attribute__((weak));
 extern "C" void gsPublishRendererTexture(unsigned int gl_texture, int width, int height) __attribute__((weak));
 
@@ -242,8 +244,8 @@ void GsVideoRenderer::setScreenMode(int screen_mode)
 
 //===================================================================================
 //===================================================================================
-// Enables or disables vertical sync for rendering. On Quest (OpenXR bridge
-// present) the SurfaceView is never visible, so we always force vsync off —
+// Enables or disables vertical sync for rendering. In headset builds (compositor
+// bridge present) the SurfaceView is never visible, so we always force vsync off —
 // otherwise eglSwapBuffers blocks on SurfaceFlinger throttling and pins the
 // renderer thread to a few FPS.
 void GsVideoRenderer::setVsync(bool enabled)
@@ -265,7 +267,7 @@ void GsVideoRenderer::setVrMode(bool enabled)
     std::lock_guard<std::mutex> lock(m_mutex);
     if (gsPublishRendererTexture != nullptr)
     {
-        // OpenXR layer is already presented to both eyes; force single-eye render.
+        // The headset layer is already presented to both eyes; force single-eye render.
         enabled = false;
     }
     m_vr_mode = enabled;
@@ -337,10 +339,10 @@ void GsVideoRenderer::setFrameUiState(const RuntimeFrameUiState& frame_ui_state)
     std::lock_guard<std::mutex> lock(m_mutex);
     m_frame_ui_state = frame_ui_state;
     m_screen_mode = std::clamp(static_cast<int>(frame_ui_state.screen_mode), 0, 2);
-    // On Quest (OpenXR bridge present) the SurfaceView is hidden behind the
-    // head-locked layer; vsync on its EGL surface only blocks the renderer.
+    // In headset builds (compositor bridge present) the SurfaceView is hidden behind
+    // the head-locked layer; vsync on its EGL surface only blocks the renderer.
     m_vsync = (gsPublishRendererTexture != nullptr) ? false : frame_ui_state.vsync;
-    // OpenXR composition presents the same quad to both eyes natively, so the
+    // The headset compositor presents the same quad to both eyes natively, so the
     // renderer should output a single-eye view (otherwise the framebuffer is
     // 2x wider, doubling glReadPixels cost and stretching content on the quad).
     m_vr_mode = (gsPublishRendererTexture != nullptr) ? false : frame_ui_state.vr_mode;
@@ -723,8 +725,8 @@ void GsVideoRenderer::applyPendingSurfaceLocked()
 
         m_surface_width = m_surface_backend.surfaceWidth();
         m_surface_height = m_surface_backend.surfaceHeight();
-        // On Quest the SurfaceView's pixel size is irrelevant — we render into
-        // an offscreen FBO sampled into the OpenXR head-locked quad, which is
+        // In headset builds the SurfaceView's pixel size is irrelevant — we render
+        // into an offscreen FBO sampled into the compositor's head-locked quad, which is
         // a fixed 1280x720 swapchain. Forcing the renderer's working size to
         // match avoids any scaling and keeps text/overlays pixel-perfect.
         if (gsPublishRendererTexture != nullptr)
@@ -898,9 +900,9 @@ void GsVideoRenderer::uploadFrameLocked()
 //===================================================================================
 //===================================================================================
 // Ensures that a suitable OpenGL texture is available for frame rendering.
-// Allocates (or re-allocates on size change) the offscreen FBO+texture used on
-// Quest. The texture id is published to the bridge so the OpenXR thread can
-// sample it directly into the head-locked quad swapchain.
+// Allocates (or re-allocates on size change) the offscreen FBO+texture used by
+// headset builds. The texture id is published to the bridge so the compositor
+// thread can sample it directly into its head-locked layer.
 void GsVideoRenderer::ensureOffscreenTargetLocked()
 {
     if (m_surface_width <= 0 || m_surface_height <= 0)
@@ -1418,8 +1420,8 @@ void GsVideoRenderer::drawFrameLocked()
         return;
     }
 
-    // On Quest the SurfaceView is hidden behind the OpenXR composition layer;
-    // render into an offscreen FBO whose texture is shared with the OpenXR
+    // In headset builds the SurfaceView is hidden behind the compositor layer;
+    // render into an offscreen FBO whose texture is shared with the compositor
     // thread instead of into the SurfaceView's default framebuffer.
     const bool offscreen = (gsPublishRendererTexture != nullptr);
     if (offscreen)
@@ -1454,15 +1456,15 @@ void GsVideoRenderer::drawFrameLocked()
     if (offscreen)
     {
         // Restore default framebuffer binding and let GL flush the queue so the
-        // OpenXR thread can sample the fresh contents on its next iteration.
+        // compositor thread can sample the fresh contents on its next iteration.
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 
     const auto swap_begin = Clock::now();
     if (offscreen)
     {
-        // Quest immersive: nothing to swap (we rendered into the shared texture
-        // directly). Just drain the GL queue so the OpenXR thread sees the
+        // Headset immersive: nothing to swap (we rendered into the shared texture
+        // directly). Just drain the GL queue so the compositor thread sees the
         // updated pixels on its next sample.
         glFlush();
     }

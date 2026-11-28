@@ -2398,7 +2398,7 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
         return;
     }
 
-#ifndef OCULUS_QUEST_GS
+#ifndef GS_HEADSET
     int next_screen_item_index = 3;
     {
         char buf[256];
@@ -2445,7 +2445,7 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
         this->drawMenuItem( buf, zoom_item_index);
     }
 
-#ifndef OCULUS_QUEST_GS
+#ifndef GS_HEADSET
     {
         char buf[256];
         sprintf(buf, "Vertical Flip: %s##4", gs_config.screenFlipV ? "ON" : "OFF");
@@ -2502,7 +2502,7 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
         return static_cast<uint8_t>((level + 1) % 4);
     };
 
-#ifndef OCULUS_QUEST_GS
+#ifndef GS_HEADSET
     if (s_RuntimePlatformServices != nullptr &&
         s_RuntimePlatformServices->supportsPipelineModeSelection())
     {
@@ -2602,9 +2602,62 @@ void OSDMenuController::drawGSVRModeMenu(Ground2Air_Config_Packet& config)
     }
 }
 
+#if defined(GS_HEADSET)
 //===================================================================================
 //===================================================================================
-// Draws the VR settings submenu (Oculus): adjusts virtual screen distance.
+// Estimates how many per-eye display pixels the headset virtual screen covers, from the
+// display density published by the headset runtime and the current VR settings.
+// Display pixels are assumed evenly spread in view-tangent space over the eye's field of
+// view (lens distortion is ignored), so the result is an estimate, not an exact count.
+// Flat: a kHeadsetScreenWidthM x kHeadsetScreenHeightM quad at `distance`.
+// Curved: a cylinder of radius `distance` whose arc spans the curvature angle; its height
+// keeps the quad aspect ratio. Tilt foreshortens the vertical span. Spans larger than the
+// field of view are clipped to it. Returns false until the runtime has published.
+static bool estimateHeadsetScreenPixels(const TGroundstationConfig& gs_config, bool curved, int& out_width, int& out_height)
+{
+    const float pixels_per_tan = s_headsetDisplayInfo.pixelsPerTan.load(std::memory_order_relaxed);
+    const float fov_tan_x = s_headsetDisplayInfo.fovTanX.load(std::memory_order_relaxed);
+    const float fov_tan_y = s_headsetDisplayInfo.fovTanY.load(std::memory_order_relaxed);
+    if (pixels_per_tan <= 0.0f || fov_tan_x <= 0.0f || fov_tan_y <= 0.0f)
+    {
+        return false;
+    }
+
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    const float distance = std::clamp(gs_config.screenVrDistance, kScreenVrDistanceMin, kScreenVrDistanceMax);
+    const float tilt_rad = std::clamp(gs_config.screenVrTiltDeg, kScreenVrTiltMinDeg, kScreenVrTiltMaxDeg) * kDegToRad;
+
+    float tan_width = 0.0f;
+    float half_height_m = 0.0f;
+    if (curved)
+    {
+        const float arc_rad = std::clamp(gs_config.screenVrCurvatureAngleDeg, kScreenVrCurvatureMinDeg, kScreenVrCurvatureMaxDeg) * kDegToRad;
+        tan_width = 2.0f * std::tan(0.5f * arc_rad);
+        half_height_m = 0.5f * distance * arc_rad * (kHeadsetScreenHeightM / kHeadsetScreenWidthM);
+    }
+    else
+    {
+        tan_width = kHeadsetScreenWidthM / distance;
+        half_height_m = 0.5f * kHeadsetScreenHeightM;
+    }
+
+    // Tilted about its horizontal centre line, the top/bottom edges sit at height
+    // h*cos(t) and depth distance -/+ h*sin(t).
+    const float edge_y = half_height_m * std::cos(tilt_rad);
+    const float edge_z = half_height_m * std::sin(tilt_rad);
+    const float tan_height = edge_y / (distance - edge_z) + edge_y / (distance + edge_z);
+
+    out_width = static_cast<int>(std::lround(std::min(tan_width, fov_tan_x) * pixels_per_tan));
+    out_height = static_cast<int>(std::lround(std::min(tan_height, fov_tan_y) * pixels_per_tan));
+    return true;
+}
+#endif
+
+//===================================================================================
+//===================================================================================
+// Draws the headset VR settings submenu: screen shape/curvature (curved-capable
+// runtimes), distance, tilt, passthrough (passthrough-capable runtimes) and a gray
+// estimate of the display pixels the screen covers.
 void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
 {
     (void)config;
@@ -2613,20 +2666,31 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
     drawSpacing();
 
     bool adjust_handled = false;
+    // Items are numbered as they are drawn because some are compiled out per headset.
+    int next_item = 0;
 
+#if defined(GS_HEADSET_CURVED_SCREEN)
+    // Only runtimes with a curved (cylinder) layer define GS_HEADSET_CURVED_SCREEN
+    // (Quest via XR_KHR_composition_layer_cylinder). The Oculus Go runtime draws a flat
+    // screen only, so the shape item is hidden there and a saved "Curved" is ignored.
+    const bool curved = gs_config.screenVrCurved;
     {
         char buf[256];
         sprintf(buf, "Screen shape: %s##vr_shape", gs_config.screenVrCurved ? "Curved" : "Flat");
-        if ( this->drawMenuItem( buf, 0) )
+        if ( this->drawMenuItem( buf, next_item++) )
         {
             gs_config.screenVrCurved = !gs_config.screenVrCurved;
             s_settingsStorage.saveGroundStationConfig();
         }
     }
+#else
+    const bool curved = false;
+#endif
 
-    if (gs_config.screenVrCurved)
+    if (curved)
     {
-        const bool focused = (this->selectedItem == 1);
+        const int item = next_item++;
+        const bool focused = (this->selectedItem == item);
         if (m_draw_mode == DrawMode::Interactive && focused && !this->keyHandled)
         {
             if (isMenuAdjustIncreasePressed())
@@ -2646,11 +2710,12 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
         }
         char buf[256];
         sprintf(buf, "<>Curvature: %d deg##vr_curvature", static_cast<int>(std::roundf(gs_config.screenVrCurvatureAngleDeg)));
-        this->drawMenuItem( buf, 1);
+        this->drawMenuItem( buf, item);
     }
     else
     {
-        const bool focused = (this->selectedItem == 1);
+        const int item = next_item++;
+        const bool focused = (this->selectedItem == item);
         if (m_draw_mode == DrawMode::Interactive && focused && !this->keyHandled)
         {
             if (isMenuAdjustIncreasePressed())
@@ -2670,11 +2735,12 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
         }
         char buf[256];
         sprintf(buf, "<>Screen distance: %.1f m##vr_distance", gs_config.screenVrDistance);
-        this->drawMenuItem( buf, 1);
+        this->drawMenuItem( buf, item);
     }
 
     {
-        const bool focused = (this->selectedItem == 2);
+        const int item = next_item++;
+        const bool focused = (this->selectedItem == item);
         if (m_draw_mode == DrawMode::Interactive && focused && !this->keyHandled)
         {
             if (isMenuAdjustIncreasePressed())
@@ -2694,20 +2760,42 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
         }
         char buf[256];
         sprintf(buf, "<>Tilt: %+d deg##vr_tilt", static_cast<int>(std::roundf(gs_config.screenVrTiltDeg)));
-        this->drawMenuItem( buf, 2);
+        this->drawMenuItem( buf, item);
     }
 
+#if defined(GS_HEADSET_PASSTHROUGH)
+    // Only headsets with camera passthrough define GS_HEADSET_PASSTHROUGH (Quest via
+    // XR_FB_passthrough); the Oculus Go has no cameras, so the item is hidden there.
     {
         const char* passthrough_labels[] = { "Off", "2%", "5%", "10%", "20%", "50%", "75%", "100%" };
         const uint8_t level = std::min<uint8_t>(gs_config.screenVrPassthroughLevel, 7);
         char buf[256];
         sprintf(buf, "Passthrough: %s##vr_passthrough", passthrough_labels[level]);
-        if ( this->drawMenuItem( buf, 3) )
+        if ( this->drawMenuItem( buf, next_item++) )
         {
             gs_config.screenVrPassthroughLevel = static_cast<uint8_t>((level + 1) % 8);
             s_settingsStorage.saveGroundStationConfig();
         }
     }
+#endif
+
+#if defined(GS_HEADSET)
+    {
+        int width = 0;
+        int height = 0;
+        char buf[128];
+        if (estimateHeadsetScreenPixels(gs_config, curved, width, height))
+        {
+            snprintf(buf, sizeof(buf), "Resolution: %dx%d##vr_resolution", width, height);
+        }
+        else
+        {
+            snprintf(buf, sizeof(buf), "Resolution: unknown##vr_resolution");
+        }
+        drawSpacing();
+        this->drawStatus(buf);
+    }
+#endif
 
     if (!adjust_handled && this->exitKeyPressed())
     {

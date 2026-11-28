@@ -29,7 +29,7 @@ Two GL contexts in the same EGL share group, each on its own thread:
 
 2. **Renderer thread** (shared `GsVideoRenderer` from `components_gs/shared/`)
    - Owns a tiny pbuffer EGL surface in the OpenXR thread's share group
-     (created in [android_surface_backend_openxr.cpp](../components_gs/android_shared/cpp/android_surface_backend_openxr.cpp)).
+     (created in [android_surface_backend_offscreen.cpp](../components_gs/android_shared/cpp/android_surface_backend_offscreen.cpp)).
      The pbuffer is just a placeholder for `eglMakeCurrent`; nothing is ever
      drawn to it.
    - Renders FPV video + ImGui overlays into a 1280×720 offscreen FBO whose
@@ -40,13 +40,17 @@ Two GL contexts in the same EGL share group, each on its own thread:
    - Caps idle wait at 50 ms (`m_cv.wait_for(50ms)`) so the menu animates and
      queued key presses surface within ~50 ms even with no incoming video.
 
-3. **Bridge** ([openxr_video_bridge.cpp](app/src/main/cpp/openxr_video_bridge.cpp))
+3. **Bridge** ([headset_compositor_bridge.cpp](../components_gs/android_shared/cpp/headset_compositor_bridge.cpp))
    - Thread-safe glue: shared `EGLContext`, renderer's color texture id +
-     dims, controller-key queue.
+     dims, cross-context GL fence, controller-key queue. Contains no OpenXR
+     calls; it is shared code for any headset compositor (namespace `gs::headset`).
    - Exposes weak C-linkage hooks (`gsGetSharedEglContext`,
      `gsPublishRendererTexture`, `gsTryConsumeXrImGuiKey`) so the shared
-     renderer can detect "we're on Quest" and route through the bridge
-     without depending on Quest-specific headers.
+     renderer can detect "we're in a headset build" and route through the bridge
+     without depending on headset-specific headers.
+   - Compile-time headset paths in shared code (no touch nav pad, no phone VR
+     split / vertical flip, offscreen render-surface sentinel, VR Settings menu)
+     are gated on `GS_HEADSET`, which this app's CMakeLists defines.
 
 There is no Android `SurfaceView`, no `SurfaceFlinger` interaction, no CPU
 buffer round-trip. The user only ever sees the OpenXR composition layer.
@@ -77,6 +81,21 @@ and any other paths the shared renderer supports.
   USB-connected Quest into ADB TCP mode and connects to it over Wi-Fi.
 - `deploy_wifi.bat <QUEST_IP[:PORT]>` — same as `deploy.bat` against a
   specific Quest Wi-Fi ADB target.
+- `deploy.bat` and `deploy_wifi.bat` are thin wrappers over the shared
+  [`scripts/android_app_deploy.bat`](../scripts/android_app_deploy.bat).
+
+## Shared build configuration
+
+- Native: [`gs_android_native.cmake`](../components_gs/android_shared/cmake/gs_android_native.cmake)
+  holds the common source list, include dirs, defines and libraries;
+  [`app/src/main/cpp/CMakeLists.txt`](app/src/main/cpp/CMakeLists.txt) adds only the
+  Quest-specific parts.
+- Gradle: [`gs_android_app.gradle`](../components_gs/android_shared/gradle/gs_android_app.gradle)
+  holds the common Android/Kotlin settings and dependencies;
+  [`app/build.gradle.kts`](app/build.gradle.kts) keeps namespace, minSdk and the
+  OpenXR loader dependency.
+- Kotlin: `MainActivity` extends the shared
+  [`GsActivityBase`](../components_gs/android_shared/java/com/esp32camfpv/gscommon/GsActivityBase.kt).
 
 ## Third-party
 

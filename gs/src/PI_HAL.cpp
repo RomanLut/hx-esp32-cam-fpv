@@ -283,8 +283,11 @@ void drawVideoInViewport(int quad_x,
     quad.y = static_cast<float>(zoomed.y1);
     quad.width = static_cast<float>(zoomed.x2 - zoomed.x1);
     quad.height = static_cast<float>(zoomed.y2 - zoomed.y1);
-    quad.v0 = 0.0f;
-    quad.v1 = 1.0f;
+    // 16:9 modes whose height was rounded up to the JPEG grid (800x456) are trimmed
+    // to exact 16:9 rows instead of being squashed into the 16:9 rect.
+    const gs::render::DisplayFrameWindow window = gs::render::getDisplayFrameWindow(frame_width, frame_height);
+    quad.v0 = window.v_top;
+    quad.v1 = window.v_bottom;
 
     const gs::render::LensCorrectionParams lens_params =
         gs::render::buildLensCorrectionParams(s_lensCorrectionState);

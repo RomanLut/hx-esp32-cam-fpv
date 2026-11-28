@@ -14,7 +14,7 @@
 
 #include "Log.h"
 #include "android_jni_shared.h"
-#include "openxr_video_bridge.h"
+#include "headset_compositor_bridge.h"
 #include "imgui.h"
 #include "gs_shared_state.h"
 #include "../../../../../components_gs/mcp/gs_mcp_server.h"
@@ -29,9 +29,47 @@ namespace
 
 static constexpr int k_quad_width  = 1280;
 static constexpr int k_quad_height = 720;
-// Physical size of the head-locked quad (meters, 16:9 at 1.5m wide)
-static constexpr float k_quad_size_x = 1.5f;
-static constexpr float k_quad_size_y = 0.84375f;
+// Physical size of the head-locked quad (meters, 16:9 at 1.5m wide), shared with the Go
+// runtime and the VR Settings resolution estimate.
+static constexpr float k_quad_size_x = kHeadsetScreenWidthM;
+static constexpr float k_quad_size_y = kHeadsetScreenHeightM;
+
+//===================================================================================
+//===================================================================================
+// Returns the per-eye display panel resolution for an OpenXR system name. OpenXR has no
+// API for the physical display size, so it comes from the published specs of each Quest
+// model. Order matters: "Quest 3S" must be tested before "Quest 3", and the plain
+// "Quest" (Quest 1) entry is the last fallback. Returns false for unknown systems.
+static bool questEyeDisplayPixels(const char* system_name, int& width, int& height)
+{
+    struct Entry
+    {
+        const char* token;
+        int width;
+        int height;
+    };
+    static constexpr Entry k_entries[] = {
+        {"Quest 3S", 1832, 1920},
+        {"Quest3S", 1832, 1920},
+        {"Quest 3", 2064, 2208},
+        {"Quest3", 2064, 2208},
+        {"Quest Pro", 1800, 1920},
+        {"QuestPro", 1800, 1920},
+        {"Quest 2", 1832, 1920},
+        {"Quest2", 1832, 1920},
+        {"Quest", 1440, 1600},
+    };
+    for (const Entry& entry : k_entries)
+    {
+        if (std::strstr(system_name, entry.token) != nullptr)
+        {
+            width = entry.width;
+            height = entry.height;
+            return true;
+        }
+    }
+    return false;
+}
 // Distance in front of the user (VIEW space: -Z is forward)
 static constexpr float k_quad_z = -1.5f;
 
@@ -638,6 +676,12 @@ private:
              sys_props.trackingProperties.orientationTracking == XR_TRUE ? 1 : 0,
              sys_props.trackingProperties.positionTracking == XR_TRUE ? 1 : 0);
 
+        if (!questEyeDisplayPixels(sys_props.systemName, m_eye_display_width, m_eye_display_height))
+        {
+            LOGW("OpenXR: unknown display for system '{}'; VR Settings resolution estimate disabled",
+                 sys_props.systemName);
+        }
+
         if (sys_props.graphicsProperties.maxSwapchainImageWidth < static_cast<uint32_t>(k_quad_width) ||
             sys_props.graphicsProperties.maxSwapchainImageHeight < static_cast<uint32_t>(k_quad_height))
         {
@@ -664,6 +708,58 @@ private:
                 m_passthrough_supported = false;
             }
         }
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Publishes the per-eye display density for the VR Settings resolution estimate, once.
+    // The eye FOV is only available from xrLocateViews, which needs a frame display time,
+    // so this runs from the frame loop. The panel width is assumed to cover the eye FOV;
+    // both eyes' tangent spans are averaged (each eye's FOV is asymmetric, the sum is not).
+    void publishDisplayInfoOnce(XrTime display_time)
+    {
+        if (m_display_info_published || m_xrLocateViews == nullptr ||
+            m_eye_display_width <= 0 || m_eye_display_height <= 0)
+        {
+            return;
+        }
+        m_display_info_published = true;
+
+        XrViewLocateInfo locate_info{XR_TYPE_VIEW_LOCATE_INFO};
+        locate_info.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        locate_info.displayTime = display_time;
+        locate_info.space = m_view_space;
+        XrViewState view_state{XR_TYPE_VIEW_STATE};
+        XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+        uint32_t view_count = 0;
+        const XrResult result = m_xrLocateViews(m_session, &locate_info, &view_state, 2, &view_count, views);
+        if (result != XR_SUCCESS || view_count == 0)
+        {
+            LOGW("OpenXR: xrLocateViews failed ({}); VR Settings resolution estimate disabled", xrStr(result));
+            return;
+        }
+
+        float fov_tan_x = 0.0f;
+        float fov_tan_y = 0.0f;
+        for (uint32_t i = 0; i < view_count; ++i)
+        {
+            const XrFovf& fov = views[i].fov;
+            fov_tan_x += std::tan(fov.angleRight) - std::tan(fov.angleLeft);
+            fov_tan_y += std::tan(fov.angleUp) - std::tan(fov.angleDown);
+        }
+        fov_tan_x /= static_cast<float>(view_count);
+        fov_tan_y /= static_cast<float>(view_count);
+        if (fov_tan_x <= 0.0f || fov_tan_y <= 0.0f)
+        {
+            LOGW("OpenXR: invalid eye FOV; VR Settings resolution estimate disabled");
+            return;
+        }
+        s_headsetDisplayInfo.fovTanX.store(fov_tan_x, std::memory_order_relaxed);
+        s_headsetDisplayInfo.fovTanY.store(fov_tan_y, std::memory_order_relaxed);
+        // Horizontal span only; see HeadsetDisplayInfo for why one density serves both axes.
+        s_headsetDisplayInfo.pixelsPerTan.store(static_cast<float>(m_eye_display_width) / fov_tan_x, std::memory_order_relaxed);
+        LOGI("OpenXR: eye display {}x{} px over fov tan {:.3f}x{:.3f}",
+             m_eye_display_width, m_eye_display_height, fov_tan_x, fov_tan_y);
     }
 
     //===================================================================================
@@ -783,6 +879,8 @@ private:
         if (!load("xrGetActionStateBoolean", &fn)) return false; m_xrGetActionStateBoolean = reinterpret_cast<PFN_xrGetActionStateBoolean>(fn);
         if (!load("xrGetActionStateFloat", &fn)) return false; m_xrGetActionStateFloat = reinterpret_cast<PFN_xrGetActionStateFloat>(fn);
         if (!load("xrGetActionStateVector2f", &fn)) return false; m_xrGetActionStateVector2f = reinterpret_cast<PFN_xrGetActionStateVector2f>(fn);
+        // Optional: only used for the VR Settings resolution estimate.
+        if (load("xrLocateViews", &fn)) m_xrLocateViews = reinterpret_cast<PFN_xrLocateViews>(fn);
 
         if (m_passthrough_supported)
         {
@@ -1018,7 +1116,7 @@ private:
         // texture will then be sampleable directly from this thread. Published only after the
         // context is fully current and validated, so the renderer never shares a half-built
         // context.
-        gs::openxr::setSharedEglContext(m_egl_context);
+        gs::headset::setSharedEglContext(m_egl_context);
         LOGI("OpenXR: shared EGL context published for renderer share group");
         return true;
     }
@@ -1271,6 +1369,7 @@ private:
 
             if (frame_state.shouldRender == XR_TRUE && renderQuadFrame())
             {
+                publishDisplayInfoOnce(frame_state.predictedDisplayTime);
                 const float distance = std::clamp(s_groundstation_config.screenVrDistance, 1.0f, 3.0f);
                 const bool use_cylinder = m_cylinder_supported && s_groundstation_config.screenVrCurved;
                 constexpr float kPi = 3.14159265358979323846f;
@@ -1416,11 +1515,11 @@ private:
         unsigned int renderer_tex = 0;
         int renderer_w = 0;
         int renderer_h = 0;
-        bool have_renderer_tex = gs::openxr::getRendererTexture(renderer_tex, renderer_w, renderer_h);
+        bool have_renderer_tex = gs::headset::getRendererTexture(renderer_tex, renderer_w, renderer_h);
 
         // A texture id from outside this share group names a different object here. Sampling
         // it would show garbage or fault the GPU, so fall back to a black panel instead.
-        if (have_renderer_tex && !gs::openxr::isRendererContextShared())
+        if (have_renderer_tex && !gs::headset::isRendererContextShared())
         {
             uint64_t skipped = 0;
             if (shouldLog(m_log_unshared, skipped))
@@ -1434,7 +1533,7 @@ private:
         // Wait for the renderer thread's writes to that texture to be visible to this
         // context. The two threads use separate contexts in one share group, so a producer
         // side glFlush alone does not order the consumer's sampling against them.
-        gs::openxr::waitForRendererFence();
+        gs::headset::waitForRendererFence();
 
         const GLuint tex = m_quad_swapchain.images[image_index].image;
         if (m_blit_fbo == 0)
@@ -1808,7 +1907,7 @@ void main() { frag = texture(u_tex, v_uv); }
         {
             if (current && !r.prev)
             {
-                gs::openxr::publishImGuiKey(static_cast<int>(key));
+                gs::headset::publishImGuiKey(static_cast<int>(key));
                 r.press_time = now;
                 r.last_repeat = now;
             }
@@ -1817,7 +1916,7 @@ void main() { frag = texture(u_tex, v_uv); }
                 if (now - r.press_time >= k_repeat_delay &&
                     now - r.last_repeat >= k_repeat_period)
                 {
-                    gs::openxr::publishImGuiKey(static_cast<int>(key));
+                    gs::headset::publishImGuiKey(static_cast<int>(key));
                     r.last_repeat = now;
                 }
             }
@@ -1953,7 +2052,7 @@ void main() { frag = texture(u_tex, v_uv); }
 
         // The renderer must stop treating our context as its share parent before we destroy
         // it, otherwise it would keep publishing texture ids into a dead share group.
-        gs::openxr::setSharedEglContext(nullptr);
+        gs::headset::setSharedEglContext(nullptr);
 
         if (m_egl_display != EGL_NO_DISPLAY)
         {
@@ -2002,6 +2101,10 @@ void main() { frag = texture(u_tex, v_uv); }
     XrSystemId m_system_id = XR_NULL_SYSTEM_ID;
     XrSession m_session = XR_NULL_HANDLE;
     XrSpace m_view_space = XR_NULL_HANDLE;
+    // Per-eye display panel resolution (questEyeDisplayPixels), 0 when unknown.
+    int m_eye_display_width = 0;
+    int m_eye_display_height = 0;
+    bool m_display_info_published = false;
 
     struct SwapchainState
     {
@@ -2099,6 +2202,7 @@ void main() { frag = texture(u_tex, v_uv); }
     PFN_xrBeginFrame m_xrBeginFrame = nullptr;
     PFN_xrEndFrame m_xrEndFrame = nullptr;
     PFN_xrCreateReferenceSpace m_xrCreateReferenceSpace = nullptr;
+    PFN_xrLocateViews m_xrLocateViews = nullptr;
     PFN_xrDestroySpace m_xrDestroySpace = nullptr;
     PFN_xrEnumerateSwapchainFormats m_xrEnumerateSwapchainFormats = nullptr;
     PFN_xrCreateSwapchain m_xrCreateSwapchain = nullptr;

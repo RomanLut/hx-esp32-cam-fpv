@@ -1,0 +1,158 @@
+// Shared Android application configuration for every Android-family ground station
+// app (android_gs, oculus_quest_gs, and future headset shells).
+//
+// Apply from an app module's build.gradle.kts AFTER its plugins {} block:
+//
+//   plugins {
+//       id("com.android.application")
+//       id("org.jetbrains.kotlin.android")
+//       id("org.jetbrains.kotlin.plugin.compose")   // optional, see below
+//   }
+//   apply(from = "../../components_gs/android_shared/gradle/gs_android_app.gradle")
+//   android { namespace = ...; defaultConfig { applicationId = ...; minSdk = ... } }
+//
+// The app module keeps only what differs per app: namespace, applicationId, minSdk and
+// app-only dependencies. Everything else (SDK levels, Java/Kotlin 17, ABI filter, CMake
+// version and path, shared source sets, version name, common dependencies) is set here.
+//
+// Compose is opt-in by plugin: when the app applies org.jetbrains.kotlin.plugin.compose,
+// this script enables buildFeatures.compose and adds the Compose dependencies. A shell
+// that does not use Compose simply leaves that plugin out.
+//
+// Repository paths are resolved from the Gradle root project, which must be a direct
+// child of the repository root (android_gs/, oculus_quest_gs/, ...).
+//
+// Why Groovy and not .gradle.kts: a Kotlin script applied with apply(from = ...) is
+// compiled without the AGP / Kotlin Gradle plugin classes (they are only visible to
+// build scripts through the plugins {} block), so ApplicationExtension, JvmTarget etc.
+// are unresolved there. Groovy resolves the android {} / kotlin {} extensions at runtime.
+
+def gsRepoRoot = rootProject.projectDir.parentFile
+
+// Reads a `#define NAME value` from a C header; the app version is derived from the
+// firmware and packet protocol versions so GS and air unit builds are comparable.
+String gsReadDefine(File file, String name)
+{
+    def pattern = java.util.regex.Pattern.compile('#define\s+' + name + '\s+"?([^\s"]+)"?')
+    String value = null
+    file.eachLine { line ->
+        if (value == null)
+        {
+            def matcher = pattern.matcher(line)
+            if (matcher.find())
+            {
+                value = matcher.group(1)
+            }
+        }
+    }
+    if (value == null)
+    {
+        throw new GradleException("#define ${name} not found in ${file}")
+    }
+    return value
+}
+
+def fwVersion = gsReadDefine(new File(gsRepoRoot, 'components/common/packets.h'), 'FW_VERSION')
+def packetVersion = gsReadDefine(new File(gsRepoRoot, 'components/common/fec.h'), 'PACKET_VERSION')
+def appVersion = "${fwVersion}.${packetVersion}".toString()
+
+def usesCompose = pluginManager.hasPlugin('org.jetbrains.kotlin.plugin.compose')
+
+android {
+    compileSdk = 34
+
+    defaultConfig {
+        targetSdk = 34
+        versionCode = 1
+        versionName = appVersion
+
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+
+        externalNativeBuild {
+            cmake {
+                cppFlags.add('-std=c++20')
+            }
+        }
+
+        ndk {
+            abiFilters.add('arm64-v8a')
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile('proguard-android-optimize.txt'),
+                'proguard-rules.pro'
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    if (usesCompose)
+    {
+        buildFeatures {
+            compose = true
+        }
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs(
+                file('src/main/assets'),
+                new File(gsRepoRoot, 'assets_gs')
+            )
+            java.srcDirs(
+                file('src/main/java'),
+                new File(gsRepoRoot, 'components_gs/android_shared/java')
+            )
+            res.srcDirs(
+                file('src/main/res'),
+                new File(gsRepoRoot, 'components_gs/android_shared/res')
+            )
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file('src/main/cpp/CMakeLists.txt')
+            version = '3.22.1'
+        }
+    }
+}
+
+// JvmTarget lives in the Kotlin Gradle plugin, which this script's own classpath cannot
+// see (see the note at the top), so the enum is loaded through the extension's classloader.
+def gsKotlinExtension = extensions.getByName('kotlin')
+def gsJvmTargetClass = gsKotlinExtension.getClass().classLoader.loadClass('org.jetbrains.kotlin.gradle.dsl.JvmTarget')
+gsKotlinExtension.compilerOptions.jvmTarget.set(Enum.valueOf(gsJvmTargetClass, 'JVM_17'))
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.core:core-splashscreen:1.0.1'
+    // ComponentActivity for the shared Kotlin (GsActivityBase, USB/Wi-Fi controllers).
+    // Same version activity-compose pulls in, so Compose apps resolve identically.
+    implementation 'androidx.activity:activity-ktx:1.9.2'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.6'
+    implementation 'com.github.mik3y:usb-serial-for-android:3.7.0'
+
+    if (usesCompose)
+    {
+        def composeBom = platform('androidx.compose:compose-bom:2024.09.03')
+
+        implementation 'androidx.activity:activity-compose:1.9.2'
+        implementation composeBom
+        implementation 'androidx.compose.ui:ui'
+        implementation 'androidx.compose.ui:ui-tooling-preview'
+        implementation 'androidx.compose.material3:material3'
+
+        debugImplementation composeBom
+        debugImplementation 'androidx.compose.ui:ui-tooling'
+        debugImplementation 'androidx.compose.ui:ui-test-manifest'
+    }
+}

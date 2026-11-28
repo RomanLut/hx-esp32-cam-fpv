@@ -6,6 +6,7 @@
 #include "lodepng.h"
 #include "gs_runtime_osd_font_storage.h"
 #include "gs_shared_runtime.h"
+#include "gs_video_layout_shared.h"
 
 namespace
 {
@@ -40,7 +41,9 @@ void computeVideoBounds(int surface_width,
         return;
     }
 
-    const float video_aspect = static_cast<float>(frame_width) / static_cast<float>(frame_height);
+    // Use the shown rows so the OSD stays aligned with the trimmed 800x456 -> 800x450 video.
+    const gs::render::DisplayFrameWindow window = gs::render::getDisplayFrameWindow(frame_width, frame_height);
+    const float video_aspect = static_cast<float>(frame_width) / static_cast<float>(window.visible_height);
     const float screen_aspect = static_cast<float>(surface_width) / static_cast<float>(surface_height);
 
     if (video_aspect > screen_aspect)

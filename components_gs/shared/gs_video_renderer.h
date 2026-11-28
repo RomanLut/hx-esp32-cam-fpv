@@ -224,8 +224,8 @@ private:
     bool m_redraw_after_current_frame = false;
 
     unsigned int m_texture = 0;
-    // Offscreen FBO+texture used on Quest to render directly into a GL texture
-    // shared with the OpenXR thread (avoids glReadPixels CPU round-trip).
+    // Offscreen FBO+texture used by headset builds to render directly into a GL
+    // texture shared with the compositor thread (avoids glReadPixels CPU round-trip).
     unsigned int m_offscreen_fbo = 0;
     unsigned int m_offscreen_tex = 0;
     int m_offscreen_w = 0;

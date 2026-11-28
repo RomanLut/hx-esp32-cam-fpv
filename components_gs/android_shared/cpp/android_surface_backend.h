@@ -8,11 +8,14 @@
 //   android_surface_backend_window.cpp  phone/tablet: ES2 context on an
 //                                       ANativeWindow surface, presents with
 //                                       eglSwapBuffers.
-//   android_surface_backend_openxr.cpp  Quest: ES3 context created in the OpenXR
+//   android_surface_backend_offscreen.cpp
+//                                       headsets (GS_HEADSET, e.g. Quest): ES3
+//                                       context created in the headset compositor
 //                                       thread's share group on a small pbuffer.
 //                                       Nothing is presented here; the renderer
 //                                       draws into an FBO whose color texture the
-//                                       OpenXR thread samples.
+//                                       compositor thread samples (see
+//                                       headset_compositor_bridge.h).
 //
 // The two are not variants of one algorithm — every non-trivial method body
 // differs — so they are deliberately separate translation units rather than one
@@ -25,7 +28,7 @@ public:
     ~GsGlSurfaceBackend();
 
     // The window implementation takes ownership of an ANativeWindow reference.
-    // The OpenXR implementation ignores the pointer value entirely: any non-null
+    // The offscreen implementation ignores the pointer value entirely: any non-null
     // handle means "(re-)initialize EGL on the next applyPendingSurface()" and
     // null means "tear down".
     void setSurface(void* surface_handle);
@@ -40,7 +43,7 @@ private:
     bool initEgl(bool vsync_enabled);
     void destroyEgl();
 
-    // Currently applied ANativeWindow. Unused by the OpenXR implementation,
+    // Currently applied ANativeWindow. Unused by the offscreen implementation,
     // which never creates a window surface.
     void* m_window = nullptr;
     void* m_pending_window = nullptr;

@@ -22,6 +22,7 @@ windows adb path:
 deployment scripts:
 - `oculus_quest_gs\install.bat` installs `app-debug.apk`
 - `oculus_quest_gs\deploy.bat` runs the full force-stop, rebuild, install, launch, verify sequence
+- `deploy.bat` and `deploy_wifi.bat` are thin wrappers over the shared `scripts\android_app_deploy.bat` (also used by `android_gs`); change the sequence there, not in the wrappers
 - `oculus_quest_gs\enable_wifi_debugging.bat <QUEST_IP> [PORT]` switches a USB-connected Quest to ADB TCP and connects via Wi-Fi
 - `oculus_quest_gs\deploy_wifi.bat <QUEST_IP[:PORT]>` runs the deploy sequence against a Wi-Fi ADB target
 
@@ -36,15 +37,33 @@ architecture notes:
   even without video — controller key edges surface within ~50 ms
 - the OpenXR thread's `EGLContext` must exist before the renderer creates its
   context (share group setup);
-  `components_gs/android_shared/cpp/android_surface_backend_openxr.cpp::initEgl`
-  polls the bridge for up to 2 s to handle the cold-start race
+  `components_gs/android_shared/cpp/android_surface_backend_offscreen.cpp::initEgl`
+  polls the bridge for up to ~5 s to handle the cold-start race
+- the renderer/compositor glue (shared `EGLContext`, published texture, GL fence,
+  controller key queue) is headset-generic and lives in
+  `components_gs/android_shared/cpp/headset_compositor_bridge.{h,cpp}`
+  (namespace `gs::headset`); only `openxr_quest_runtime.cpp` uses the OpenXR API
 - the `android_gs/` build uses the original `SurfaceView` / `eglSwapBuffers`
   path, implemented in the sibling
   `components_gs/android_shared/cpp/android_surface_backend_window.cpp`; both
   implement the one interface in `android_surface_backend.h` and each app
   compiles exactly one of them; nothing in `components_gs/shared/` is unconditionally
-  Quest-only — Quest behavior is gated on
-  `gsPublishRendererTexture != nullptr`
+  Quest-only — headset behavior is gated at runtime on
+  `gsPublishRendererTexture != nullptr` and at compile time on `GS_HEADSET`
+  (defined by this app's CMakeLists; it means "running inside a headset
+  compositor", not "Quest")
+
+build layout:
+- the native source list, include dirs, common defines and libraries live in
+  `components_gs/android_shared/cmake/gs_android_native.cmake`; this app's
+  `app/src/main/cpp/CMakeLists.txt` only adds the offscreen backend, the OpenXR
+  runtime + compositor bridge, the OpenXR include dir, `GS_HEADSET=1`, GLESv3 and dl
+- common Gradle app settings live in
+  `components_gs/android_shared/gradle/gs_android_app.gradle` (Groovy script plugin);
+  `app/build.gradle.kts` keeps only namespace/applicationId, minSdk and the OpenXR loader
+- `MainActivity` extends the shared `com.esp32camfpv.gscommon.GsActivityBase`; keep
+  its lifecycle call order (OpenXR loader before the first `NativeCore` use,
+  `startOpenXr` before the controllers and the renderer context)
 
 controller input:
 - Quest controllers do NOT reach `dispatchKeyEvent` while OpenXR has focus
@@ -53,7 +72,8 @@ controller input:
 - controller input lives in `syncControllerInputs()` in
   `openxr_quest_runtime.cpp` and goes through the OpenXR action system
 - ImGui keys queued from the OpenXR thread reach the renderer via the weak
-  extern `gsTryConsumeXrImGuiKey()` drained inside `drawOverlayLocked()`
+  extern `gsTryConsumeXrImGuiKey()` (defined in `headset_compositor_bridge.cpp`)
+  drained inside `drawOverlayLocked()`
 
 debugging:
 - `OpenXR: blit pipeline ready` — XR shader/VBO created

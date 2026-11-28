@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Oculus Go Ground Station — hx-esp32-cam-fpv</title>
+<meta name="description" content="Turn an Oculus Go into dedicated FPV goggles for hx-esp32-cam-fpv: unlock the headset, install the ground station app and configure it to wake straight into the video." />
+<link rel="stylesheet" href="aker.css" />
+<style>
+  .page-head { padding-top: 120px; }
+  .cmd {
+    display: block; margin-top: 12px; padding: 12px 16px; border-radius: 6px;
+    background: var(--char); color: var(--paper);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px;
+    overflow-x: auto; white-space: pre;
+  }
+  code.inl { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.92em; background: #f1efee; padding: 1px 6px; border-radius: 4px; overflow-wrap: anywhere; }
+  /* Long file names in inline code must not widen the numbered rows on phones. */
+  .numlist .row > * { min-width: 0; }
+  @media (max-width: 560px) { .numlist .row { grid-template-columns: 36px 1fr; } .note { padding: 16px 18px; } .qcard { padding: 24px; } }
+  .it-desc a, .lead-block p a, .note a, .qcard a { color: var(--ember); text-decoration: underline; text-underline-offset: 2px; }
+  .note {
+    margin-top: 32px; padding: 20px 24px; border-radius: 8px;
+    background: #faf3ee; border-left: 3px solid var(--ember); color: var(--ink);
+    max-width: 72ch; font-size: 15px;
+  }
+  .note b { font-weight: 600; }
+  .qcard.light ul li, .qcard.dark ul li { display: block; }
+  .srclist { margin-top: 20px; display: grid; gap: 8px; font-size: 14px; }
+  .srclist a { color: var(--ember); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+  .setting {
+    display: inline-block; margin-top: 10px; padding: 6px 12px; border-radius: 999px;
+    border: 1px solid var(--ink); font-size: 13px; font-weight: 500;
+  }
+</style>
+</head>
+<body>
+
+<!-- ===================== NAV PILL ===================== -->
+<a class="nav-pill" href="index.html" aria-label="Back to the project home page">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+  <span class="mark">hx-esp32-cam-fpv</span>
+</a>
+
+<!-- ===================== PAGE HEAD ===================== -->
+<header class="page-head">
+  <div class="wrap">
+    <span class="label">Ground station · Oculus Go</span>
+    <h1 class="h-lg">Oculus Go as dedicated FPV goggles</h1>
+    <p>A used Oculus Go currently sells for about $30–40, and Meta has published official instructions for unlocking and rooting it. A cheap, self-contained headset with good lenses, a sharp 2560×1440 screen and full control over its software makes the Go ideal for building dedicated FPV goggles.</p>
+    <p>The hx-esp32-cam-fpv Oculus Go ground station is a native VrApi app. It receives the video link through a USB Wi-Fi adapter and shows video, telemetry and OSD on a virtual screen. Configured as described below, the headset wakes straight into the video: put it on, press the power button, fly.</p>
+  </div>
+</header>
+
+<!-- ===================== GO SERVICES SITUATION ===================== -->
+<section class="section" style="padding-bottom: 0">
+  <div class="wrap">
+    <div class="lead-block">
+      <span class="label">Before you start</span>
+      <h2 class="h">The Oculus Go services are gone</h2>
+      <p>Meta discontinued the Oculus Go in 2020: sales ended and the store stopped accepting new apps and updates on 4 December 2020. Meta has since said that support for the headset has ended, and the online services the stock software depends on no longer work.</p>
+      <p>In practice, a stock Oculus Go that is factory-reset, or has to log in again, is stuck: the shell waits for a Meta login and a first-time setup that can never complete, so the headset shows an endless loading spinner (three dots). The Meta Horizon / Oculus phone app can no longer pair it either, so developer mode cannot be turned on the usual way.</p>
+      <p>The way out is Meta's own official unlock, plus the community project <a href="https://github.com/Poket-Jony/open-pacific" target="_blank" rel="noopener">OpenPacific</a>, which patches the stock Home so it boots and runs completely offline and lists the apps installed on the headset.</p>
+    </div>
+    <div class="note">
+      <b>If your Go still boots into Home and you can already install apps with <code class="inl">adb</code></b>, you do not need to unlock it. Skip to <a href="#install">Install the app</a>. Do not factory-reset it: after a reset it will be stuck on the login.
+    </div>
+  </div>
+</section>
+
+<!-- ===================== WHAT YOU NEED ===================== -->
+<section class="section">
+  <div class="wrap">
+    <div class="lead-block">
+      <span class="label">What you need</span>
+      <h2 class="h">Hardware and tools</h2>
+    </div>
+    <div class="cardgrid">
+      <div class="acard">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 9a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3h-3l-2-2h-2l-2 2H6a3 3 0 0 1-3-3z"/></svg></div>
+        <h3>Oculus Go</h3>
+        <p>Any Oculus Go (32 GB or 64 GB). A headset that is stuck on the loading spinner can be recovered with the unlock procedure below.</p>
+        <div class="meta">Android 7.1 · 60 Hz · 2560×1440 panel</div>
+      </div>
+      <div class="acard">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/></svg></div>
+        <h3>USB Wi-Fi adapter</h3>
+        <p>An RTL8812AU, RTL8821AU, RTL8822BU or RTL8812EU adapter for Raw Broadcast mode, connected through a <b>powered USB OTG hub</b>. The Go's built-in Wi-Fi (Qualcomm QCA6174) cannot receive raw Wi-Fi packets.</p>
+        <div class="meta">Raw Broadcast · devourer driver · powered hub required</div>
+      </div>
+      <div class="acard">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+        <h3>A computer with adb</h3>
+        <p>Android <a href="https://developer.android.com/tools/releases/platform-tools" target="_blank" rel="noopener" style="color: var(--paper); text-decoration: underline">platform-tools</a> (<code>adb</code> and <code>fastboot</code>) and a USB data cable. Unlocking and OpenPacific also need the tools listed in the OpenPacific README.</p>
+        <div class="meta">Windows · Linux · macOS</div>
+      </div>
+    </div>
+    <div class="note">
+      <b>Use a powered USB hub.</b> Connect the Wi-Fi adapter through a powered USB OTG hub, never directly. The Go's built-in USB power chip cannot supply enough current for the adapter: it overheats, and the Oculus Go then refuses to turn on for a while.
+    </div>
+  </div>
+</section>
+
+<hr class="hairline" />
+
+<!-- ===================== UNLOCK ===================== -->
+<section class="section" id="unlock">
+  <div class="wrap">
+    <div class="lead-block">
+      <span class="label">Step 1 · Unlock and revive</span>
+      <h2 class="h">Unlock the headset</h2>
+      <p>Meta published an official unlocked OS build for the Oculus Go in October 2021. It unlocks the bootloader and gives full root access. Follow <a href="https://developers.meta.com/horizon/blog/unlocking-oculus-go/" target="_blank" rel="noopener">Meta's unlock guide</a>; the short version is below.</p>
+    </div>
+    <div class="note">
+      <b>Warning.</b> Meta states that unlocking is not reversible and the headset will no longer receive OTA updates. <code class="inl">fastboot oem unlock</code> factory-resets the headset and erases all data on it. Never pair an unlocked Go with the Meta Horizon phone app: it can factory-reset the headset.
+    </div>
+    <div class="numlist" style="margin-top: 32px">
+      <div class="row">
+        <div class="num">01</div>
+        <div>
+          <div class="it-title">Download Meta's unlock package</div>
+          <div class="it-desc">Get <a href="https://developers.meta.com/horizon/downloads/package/oculus-go-sw-unlock" target="_blank" rel="noopener">Oculus Go SW Unlock</a> from Meta's developer site. It contains <code class="inl">unlocked_build.zip</code>. It only works on the Oculus Go.</div>
+        </div>
+      </div>
+      <div class="row">
+        <div class="num">02</div>
+        <div>
+          <div class="it-title">Boot into the bootloader menu</div>
+          <div class="it-desc">With developer mode enabled you can run <code class="inl">adb reboot bootloader</code>. Without it (the usual case today, since the phone app no longer pairs), power the headset off and hold a volume button while pressing power. Meta's guide says Volume Up; on our test headset it was <b>Volume Down + Power</b>. Use the volume buttons to select <b>Sideload</b> and confirm with the power button.</div>
+        </div>
+      </div>
+      <div class="row">
+        <div class="num">03</div>
+        <div>
+          <div class="it-title">Sideload the unlocked build</div>
+          <div class="it-desc">Connect the Go to the computer and wait for the sideload to finish and the headset to reboot.</div>
+          <code class="cmd">adb sideload unlocked_build.zip</code>
+          <div class="it-meta">Windows: if <code class="inl">adb devices</code> shows the headset as offline during sideload, run <code class="inl">set ADB_LIBUSB=1</code> first. If <code class="inl">fastboot devices</code> does not see the bootloader, install the Oculus ADB driver.</div>
+        </div>
+      </div>
+      <div class="row">
+        <div class="num">04</div>
+        <div>
+          <div class="it-title">Unlock the bootloader</div>
+          <div class="it-desc">Boot into the bootloader again (step 02) and unlock it. This erases all data on the headset.</div>
+          <code class="cmd">fastboot oem unlock</code>
+          <div class="it-meta">After unlocking, the headset shows a warning at boot that it may be running modified software. This is expected.</div>
+        </div>
+      </div>
+      <div class="row">
+        <div class="num">05</div>
+        <div>
+          <div class="it-title">Install OpenPacific (offline Home)</div>
+          <div class="it-desc">The unlocked stock software still waits for the dead Meta login after the reset. <a href="https://github.com/Poket-Jony/open-pacific" target="_blank" rel="noopener">OpenPacific</a> builds a patched system from Meta's unlock ZIP, so Home boots offline, the library lists your installed apps, and root (Magisk) works. It keeps unmodified stock firmware on slot <code class="inl">_a</code> as a fallback and installs OpenPacific on slot <code class="inl">_b</code>. Follow its README; the install is one command:</div>
+          <code class="cmd">scripts/deploy.sh path/to/unlocked_build.zip</code>
+          <div class="it-meta">OpenPacific redistributes no Meta binaries; everything is built from your copy of the unlock ZIP. Read its notes on weakened signature checks before installing other software.</div>
+        </div>
+      </div>
+    </div>
+    <div class="srclist">
+      <span class="label">Sources</span>
+      <a href="https://developers.meta.com/horizon/blog/unlocking-oculus-go/" target="_blank" rel="noopener">Meta for Developers — Unlocking Oculus Go (21 Oct 2021)</a>
+      <a href="https://developers.meta.com/horizon/downloads/package/oculus-go-sw-unlock" target="_blank" rel="noopener">Meta for Developers — Oculus Go SW Unlock package</a>
+      <a href="https://github.com/Poket-Jony/open-pacific" target="_blank" rel="noopener">OpenPacific — offline stock Home for the unlocked Oculus Go</a>
+      <a href="https://en.wikipedia.org/wiki/Oculus_Go" target="_blank" rel="noopener">Wikipedia — Oculus Go (discontinuation and store closure)</a>
+      <a href="https://www.phonearena.com/news/oculus-go-apps-stop-working-meta-explains_id158592" target="_blank" rel="noopener">PhoneArena — Meta confirms Oculus Go support has ended</a>
+    </div>
+  </div>
+</section>
+
+<hr class="hairline" />
+
+<!-- ===================== INSTALL ===================== -->
+<section class="section" id="install">
+  <div class="wrap">
+    <div class="lead-block">
+      <span class="label">Step 2 · Install the app</span>
+      <h2 class="h">Install the ground station</h2>
+    </div>
+    <div class="numlist" style="margin-top: 32px">
+      <div class="row">
+        <div class="num">01</div>
+        <div>
+          <div class="it-title">Download the APK</div>
+          <div class="it-desc">Download <code class="inl">hx-esp32-cam-fpv-oculus-go-&lt;version&gt;.apk</code> from the <a href="https://github.com/RomanLut/hx-esp32-cam-fpv/releases" target="_blank" rel="noopener">GitHub releases</a>.</div>
+        </div>
+      </div>
+      <div class="row">
+        <div class="num">02</div>
+        <div>
+          <div class="it-title">Install it over USB</div>
+          <div class="it-desc">Connect the headset to the computer and install the APK.</div>
+          <code class="cmd">adb install -r hx-esp32-cam-fpv-oculus-go-&lt;version&gt;.apk</code>
+        </div>
+      </div>
+      <div class="row">
+        <div class="num">03</div>
+        <div>
+          <div class="it-title">Connect the Wi-Fi adapter and start the app</div>
+          <div class="it-desc">Connect the adapter to the Go's USB port through a powered USB OTG hub and start the app from the headset library. The first time, Android asks which app should handle the adapter: choose the ground station and tick <b>Use by default</b>. After that it no longer asks for USB access when the adapter is plugged in.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<hr class="hairline" />
+
+<!-- ===================== SETUP ===================== -->
+<section class="section" id="setup">
+  <div class="wrap">
+    <div class="lead-block">
+      <span class="label">Step 3 · Setup</span>
+      <h2 class="h">Make the Go wake straight into the video</h2>
+      <p>By default, the Go shows a "press the Home button" wake-up screen over the running app every time it wakes up. For dedicated FPV goggles, change two settings in the headset's <b>Settings</b>:</p>
+    </div>
+    <div class="split2" style="margin-top: 40px">
+      <div class="qcard light">
+        <div class="qh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><path d="M3 3l18 18"/></svg> 1 · Disable Auto Wake</div>
+        <p>With Auto Wake on, the headset wakes by itself when you put it on and the system covers the ground station with the wake-up screen until you press Home.</p>
+        <p style="margin-top: 12px">With Auto Wake off, the wake-up screen is not shown. Put the headset on and press the <b>power button</b>: the ground station is back immediately, exactly where you left it.</p>
+        <span class="setting">Auto Wake → Off</span>
+      </div>
+      <div class="qcard light">
+        <div class="qh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> 2 · Set Auto Sleep to 5 minutes or more</div>
+        <p>Auto Sleep is the delay before the headset goes to sleep. A short delay can put the goggles to sleep while you prepare the aircraft or rest them between flights.</p>
+        <p style="margin-top: 12px">Set it to <b>5 minutes or longer</b>.</p>
+        <span class="setting">Auto Sleep → 5 min or more</span>
+      </div>
+    </div>
+    <div class="note">
+      <b>Leave the ground station running.</b> The power button returns to the app that was open when the headset went to sleep. If you exit to Home, start the ground station from the library again.
+    </div>
+  </div>
+</section>
+
+<!-- ===================== FOOTER ===================== -->
+<footer class="footer" style="padding: 80px 0px 40px">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div>
+        <div class="mark" style="margin: 0px">hx-esp32-cam-fpv</div>
+        <p class="fdesc" style="font-size: 12px">Open source digital low-latency FPV system based on the ESP32.</p>
+      </div>
+      <div class="fcol"><h4>Docs</h4><a href="index.html">Home</a><a href="index.html#downloads">Downloads</a><a href="https://github.com/RomanLut/hx-esp32-cam-fpv#ground-station" target="_blank" rel="noopener">Ground stations</a></div>
+      <div class="fcol"><h4>Project</h4><a href="https://github.com/RomanLut/hx-esp32-cam-fpv" target="_blank" rel="noopener">GitHub repo</a><a href="https://github.com/RomanLut/hx-esp32-cam-fpv/releases" target="_blank" rel="noopener">Releases</a><a href="https://github.com/RomanLut/hx-esp32-cam-fpv/issues" target="_blank" rel="noopener">Issues</a></div>
+      <div class="fcol"><h4>Oculus Go</h4><a href="https://developers.meta.com/horizon/blog/unlocking-oculus-go/" target="_blank" rel="noopener">Meta unlock guide</a><a href="https://github.com/Poket-Jony/open-pacific" target="_blank" rel="noopener">OpenPacific</a></div>
+    </div>
+    <div class="footer-bot" style="margin: 60px 0px 0px; padding: 24px 0px 0px; border-width: 1px 0px 0px">
+      <p>© <span data-year>2026</span> hx-esp32-cam-fpv contributors · Not affiliated with Meta or Espressif.</p>
+      <span class="mit">MIT License</span>
+    </div>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>

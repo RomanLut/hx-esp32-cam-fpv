@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <string>
 
 #include "../../components/common/Clock.h"
@@ -86,7 +87,7 @@ struct TGroundstationConfig
     bool screenFlipV = false;
     float screenZoom = 1.0f;
     float screenVrSeparation = 0.0f; // -30%...+30%, default 0
-    float screenVrDistance = 1.5f; // meters, 1.0...3.0, used by Oculus Quest VR quad layer
+    float screenVrDistance = 1.5f; // meters, 1.0...3.0, used by the headset VR quad layer
     bool screenVrCurved = false; // false=flat quad, true=cylinder layer (Oculus)
     float screenVrCurvatureAngleDeg = 55.0f; // 30...85 degrees, central angle of cylinder
     uint8_t screenVrPassthroughLevel = 0; // 0=Off, 1..7 = 2%,5%,10%,20%,50%,75%,100% opacity (Oculus passthrough)
@@ -104,7 +105,29 @@ struct TGroundstationConfig
     uint8_t GPIOKeysLayout = 0;
 };
 
+// Physical size of the headset virtual screen (flat quad; the curved cylinder keeps the
+// same aspect ratio). Shared by the Quest/Go runtimes and the VR Settings resolution
+// estimate so the menu always describes the geometry that is actually rendered.
+constexpr float kHeadsetScreenWidthM = 1.5f;
+constexpr float kHeadsetScreenHeightM = 0.84375f;
+
+//===================================================================================
+//===================================================================================
+// Per-eye display density of the headset the GS runs in. Published by the headset
+// runtime thread (Quest OpenXR, Go VrApi), read by the renderer thread for the
+// VR Settings "Resolution" estimate. All zero until the runtime knows the display.
+// One density serves both axes: panel pixels are square and the lens magnifies both
+// axes alike, while panels have rows outside the lens field (the Go reports a 1280x1440
+// eye area for a 90x90 deg field), so it is derived from the horizontal span only.
+struct HeadsetDisplayInfo
+{
+    std::atomic<float> pixelsPerTan{0.0f}; // display pixels per unit of view tangent
+    std::atomic<float> fovTanX{0.0f};      // full tangent span of one eye's view
+    std::atomic<float> fovTanY{0.0f};
+};
+
 extern TGroundstationConfig s_groundstation_config;
+extern HeadsetDisplayInfo s_headsetDisplayInfo;
 extern LensCorrectionState s_lensCorrectionState;
 extern ImageStabilizationState s_imageStabilizationState;
 extern PostprocessingState s_postprocessingState;

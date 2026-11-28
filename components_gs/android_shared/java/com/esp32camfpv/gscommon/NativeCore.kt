@@ -181,8 +181,8 @@ object NativeCore {
     external fun handleTap(handle: Long, x: Float, y: Float, viewWidth: Float, viewHeight: Float)
     external fun handleTouchDown(handle: Long, x: Float, y: Float, viewWidth: Float, viewHeight: Float): Boolean
     external fun handleKey(handle: Long, keyCode: Int): Boolean
-    // Nullable because the Quest backend clears the surface by passing null; the phone
-    // build always passes a real Surface.
+    // Nullable because headset (GS_HEADSET) builds pass null to request offscreen EGL
+    // init in the pbuffer backend; the phone build always passes a real Surface.
     external fun setRenderSurface(handle: Long, surface: Surface?)
     external fun clearRenderSurface(handle: Long)
     external fun consumeExitRequested(handle: Long): Boolean

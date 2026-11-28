@@ -200,8 +200,8 @@ struct NativeHandle
         s_playbackManager = &playback_manager;
         s_runtimeCore.resetState(gs_device_id_value);
         loadSharedSettings(gs_device_id_value);
-#if defined(OCULUS_QUEST_GS)
-        // The Quest compositor samples an RGB888 texture, and the headset has no
+#if defined(GS_HEADSET)
+        // The headset compositor samples an RGB888 texture, and a headset has no
         // screen orientation of its own: VR mode and vertical flip are properties of
         // the phone/tablet presentation path only and must stay off here regardless
         // of what the persisted settings contain.
@@ -2159,10 +2159,11 @@ Java_com_esp32camfpv_gscommon_NativeCore_setRenderSurface(JNIEnv* env,
         return;
     }
 
-#if defined(OCULUS_QUEST_GS)
-    // On Quest the renderer's GL backend is pbuffer-only — it ignores the window
-    // pointer. A null Surface from Kotlin maps to a non-null sentinel here so the
-    // surface backend treats it as "(re-)init EGL"; the matching clearRenderSurface
+#if defined(GS_HEADSET)
+    // In headset builds the renderer's GL backend (android_surface_backend_offscreen)
+    // is pbuffer-only — it ignores the window pointer. A null Surface from Kotlin
+    // maps to a non-null sentinel here so the surface backend treats it as
+    // "(re-)init EGL"; the matching clearRenderSurface
     // JNI calls renderer.clearSurface() which sends null and tears EGL down.
     ANativeWindow* window = (surface != nullptr)
         ? ANativeWindow_fromSurface(env, surface)

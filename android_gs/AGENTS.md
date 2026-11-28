@@ -24,3 +24,4 @@ windows adb path:
 android install script:
 - `android_gs\install.bat` installs `app-debug.apk` with `--user 0`
 - `android_gs\deploy.bat` runs the full force-stop, rebuild, wait, primary-user install, launch, and verification sequence
+- `deploy.bat` is a thin wrapper over the shared `scripts\android_app_deploy.bat` (also used by `oculus_quest_gs`); change the sequence there, not in the wrapper

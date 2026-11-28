@@ -1,0 +1,34 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(android_gs_core)
+
+# Common GS native sources, include dirs, defines and libraries live in the shared
+# module; this file only adds what is specific to the Oculus Go headset build.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../../../../components_gs/android_shared/cmake/gs_android_native.cmake)
+
+# GLESv3 provides the ES 3.0 entry points (glFenceSync/glWaitSync/glDeleteSync) used to
+# synchronise the renderer thread's texture writes with the VrApi thread's sampling.
+find_library(gles3-lib GLESv3)
+
+# VrApi loader: the Go's own /system/lib64/libvrapi.so (1.1.34), committed with the SDK
+# 1.50 headers. See third_party/vrapi/README.md for why the SDK's loader cannot be used.
+add_library(vrapi_loader SHARED IMPORTED)
+set_target_properties(vrapi_loader PROPERTIES
+    IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vrapi/lib/${ANDROID_ABI}/libvrapi.so)
+
+# Oculus Go headset: the renderer draws offscreen into a texture shared (EGL share group)
+# with the VrApi compositor thread via headset_compositor_bridge. GS_HEADSET enables the
+# headset-generic paths in shared code (no touch nav, no phone VR split / flip, offscreen
+# render-surface sentinel).
+gs_add_android_native_library(
+    BACKEND_SOURCE ${GS_ANDROID_SHARED_CPP_DIR}/android_surface_backend_offscreen.cpp
+    SOURCES
+        vrapi_go_runtime.cpp
+        ${GS_ANDROID_SHARED_CPP_DIR}/headset_compositor_bridge.cpp
+    INCLUDE_DIRS
+        third_party/vrapi/include
+    DEFINITIONS
+        GS_HEADSET=1
+    LIBS
+        ${gles3-lib}
+        vrapi_loader
+)

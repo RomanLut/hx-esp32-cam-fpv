@@ -53,6 +53,7 @@ Open source digital FPV system based on esp32cam https://romanlut.github.io/hx-e
 - [x] optimized rendering on Radxa and RPI
 - [x] proper ov3660 support on GS
 - [x] **Release v0.6.4**
+- [x] Oculus Go GS
 - [ ] color grading on GS ?
 - [ ] tune image stabilization
 - [ ] adjust esp32c5 air unit recording
@@ -93,6 +94,7 @@ See a list of all supported sensor/boards combinations below.
 - **Runcam WiFiLink VRX** - 5.8GHz only (experimental)
 - **Android Phone or Tablet with rtl8812au USB adapter**
 - **Oculus Quest 2/3 rtl8812au USB adapter**
+- **Oculus Go with rtl8812au USB adapter** (dedicated FPV goggles from a $30–40 used headset)
 - GS Software also can be run on x86_64 notebook on Ubuntu or Fedora Linux
 
 # Recommended hardware
@@ -120,7 +122,7 @@ JPEG image sizes vary depending on scene complexity. Adaptive JPEG compression d
 
 The Ground Station can be a **Radxa Zero 3W**, **Raspberry Pi Zero 2W, up to Raspberry Pi 4**, equipped with Wi-Fi cards in monitor mode such as **Realtek 8812AU** (recommended), **Realtek 8821AU** or **AR9271**. Dual Wi-Fi cards can be used for diversity reception.
 
-Since release 0.6.3, Android phone and Oculus Qeust 2/3 can be used for Ground station. **Realtek 8812AU** or **Realtek 8821AU** wifi card are still required for **Raw Broadcast** mode. In **APFPV mode**, built-in wifi can be used.
+Since release 0.6.3, Android phone and Oculus Qeust 2/3 can be used for Ground station. Oculus Go is supported as well. **Realtek 8812AU** or **Realtek 8821AU** wifi card are still required for **Raw Broadcast** mode. In **APFPV mode**, built-in wifi can be used.
 
 **8812au** with a low-noise amplifier (LNA) is preferred; however, a high-power amplifier (PA) is not critical since the range is primarily limited by the **ESP32's** maximum transmit power of 100 mW (20 dBm).
 
@@ -240,6 +242,7 @@ Hint: For quick start, you can use Android GS and esp32cam in APFPV mode.
 | Raspberry Pi 2/3/4 | + | + | [Building guide](/doc/ground_station_raspberry_pi_2_3_4.md) |
 | Android | + | + | [Building guide](/doc/ground_station_android.md) |
 | Oculus Quest | + | + | [Building guide](/doc/ground_station_oculus_quest.md) |
+| Oculus Go | + | + | [Building guide](/doc/ground_station_oculus_go.md) |
 | Runcam WiFiLink VRX |  | + | [Building guide](/doc/ground_station_runcam_wifi_link.md) |
 | Eachine Sphere Link | + | + | [Building guide](/doc/ground_station_eachine_sphere_link.md) |
 | Emax Wyvern Link VRX | + | + | [Building guide](/doc/ground_station_emax_wyvern_link.md) |
@@ -257,9 +260,9 @@ Hint: For quick start, you can use Android GS and esp32cam in APFPV mode.
 
 ? The chipset itself (e.g. RTL8822BU, RTL8812BU, RTL8821CU) supports both 2.4 GHz and 5 GHz, but the finished hardware may not implement both bands.
 
-## Android/Oculus Quest supported network cards
+## Android/Oculus Quest/Oculus Go supported network cards
 
-This project uses [OpenIPC devourer](https://github.com/OpenIPC/devourer/tree/master) for Android/Oculus Quest Raw Broadcast Wi-Fi adapter support.
+This project uses [OpenIPC devourer](https://github.com/OpenIPC/devourer/tree/master) for Android/Oculus Quest/Oculus Go Raw Broadcast Wi-Fi adapter support.
 
 Tested cards: 
 

@@ -2,6 +2,7 @@
 #include "gs_runtime_core.h"
 
 TGroundstationConfig s_groundstation_config = {};
+HeadsetDisplayInfo s_headsetDisplayInfo;
 LensCorrectionState s_lensCorrectionState = {};
 ImageStabilizationState s_imageStabilizationState = {};
 PostprocessingState s_postprocessingState = {};

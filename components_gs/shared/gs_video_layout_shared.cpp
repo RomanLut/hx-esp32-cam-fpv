@@ -14,6 +14,39 @@ namespace gs::render
 {
 //===================================================================================
 //===================================================================================
+// Returns the shown part of a frame. A frame qualifies for cropping only when its
+// width is a whole 16:9 width and its height exceeds the exact 16:9 height by less
+// than one JPEG block row (8 rows), i.e. the height was rounded up for the encoder.
+// 800x456 -> rows 3..452 shown (800x450). 640x360, 1280x720, 800x600 are unchanged.
+// The display shader's lens correction and stabilization treat the shown window as
+// the whole frame (as for crop-to-fill); for a trim of under 8 rows the resulting
+// error is about a pixel at the frame edges.
+DisplayFrameWindow getDisplayFrameWindow(int frame_width, int frame_height)
+{
+    DisplayFrameWindow window;
+    window.visible_height = frame_height;
+    if (frame_width <= 0 || frame_height <= 0 || (frame_width * 9) % 16 != 0)
+    {
+        return window;
+    }
+
+    const int exact_height = frame_width * 9 / 16;
+    const int extra_rows = frame_height - exact_height;
+    if (extra_rows <= 0 || extra_rows >= 8)
+    {
+        return window;
+    }
+
+    const int top_rows = extra_rows / 2;
+    const int bottom_rows = extra_rows - top_rows;
+    window.visible_height = exact_height;
+    window.v_top = static_cast<float>(top_rows) / static_cast<float>(frame_height);
+    window.v_bottom = 1.0f - static_cast<float>(bottom_rows) / static_cast<float>(frame_height);
+    return window;
+}
+
+//===================================================================================
+//===================================================================================
 // Computes a letterboxed (or pillarboxed) rectangle that fits the given video
 // aspect ratio within the supplied screen region, respecting the screen aspect
 // ratio override setting.
@@ -101,6 +134,9 @@ NavPadLayout buildTouchNavPadLayout(int surface_width, int surface_height)
 //===================================================================================
 // Builds a VideoQuad for rendering a video frame into a rectangle.
 // screen_mode 1 = letterbox/pillarbox, screen_mode 2 = crop-to-fill.
+// Only the getDisplayFrameWindow() rows are mapped (800x456 is laid out as 800x450).
+// V coordinates follow the pre-swap convention used by the callers: v1 is the top
+// texture row, v0 the bottom one; callers swap them before drawing.
 VideoQuad buildVideoQuad(float rect_x,
                          float rect_y,
                          float rect_width,
@@ -120,7 +156,11 @@ VideoQuad buildVideoQuad(float rect_x,
         return quad;
     }
 
-    const float video_aspect = static_cast<float>(frame_width) / static_cast<float>(frame_height);
+    const DisplayFrameWindow window = getDisplayFrameWindow(frame_width, frame_height);
+    quad.v1 = window.v_top;
+    quad.v0 = window.v_bottom;
+
+    const float video_aspect = static_cast<float>(frame_width) / static_cast<float>(window.visible_height);
     const float rect_aspect = rect_width / rect_height;
 
     if (screen_mode == 1)
@@ -148,13 +188,29 @@ VideoQuad buildVideoQuad(float rect_x,
         else
         {
             const float visible = video_aspect / rect_aspect;
-            const float margin = (1.0f - visible) * 0.5f;
-            quad.v1 = margin;
-            quad.v0 = 1.0f - margin;
+            const float margin = (window.v_bottom - window.v_top) * (1.0f - visible) * 0.5f;
+            quad.v1 = window.v_top + margin;
+            quad.v0 = window.v_bottom - margin;
         }
     }
 
     return quad;
+}
+
+namespace
+{
+//===================================================================================
+//===================================================================================
+// Maps a normalized frame coordinate to screen space through a drawn quad. Uses the
+// quad's UV range, so frames shown cropped (crop-to-fill, 800x456 row trim) still
+// line up with what is actually on screen. Expects v0 = top row (post-swap order).
+void mapFrameCoordToQuad(const VideoQuad& quad, float nx, float ny, float& out_x, float& out_y)
+{
+    const float u_range = quad.u1 - quad.u0;
+    const float v_range = quad.v1 - quad.v0;
+    out_x = quad.x + (std::abs(u_range) > 0.0001f ? (nx - quad.u0) / u_range : nx) * quad.width;
+    out_y = quad.y + (std::abs(v_range) > 0.0001f ? (ny - quad.v0) / v_range : ny) * quad.height;
+}
 }
 
 //===================================================================================
@@ -217,10 +273,8 @@ bool computeStabilizationRoiScreenRect(float layout_rect_x,
     const float nx1 = static_cast<float>(rx + rw) * inv_fw;
     const float ny1 = static_cast<float>(ry + rh) * inv_fh;
 
-    out_rect.min_x = quad.x + nx0 * quad.width;
-    out_rect.max_x = quad.x + nx1 * quad.width;
-    out_rect.min_y = quad.y + ny0 * quad.height;
-    out_rect.max_y = quad.y + ny1 * quad.height;
+    mapFrameCoordToQuad(quad, nx0, ny0, out_rect.min_x, out_rect.min_y);
+    mapFrameCoordToQuad(quad, nx1, ny1, out_rect.max_x, out_rect.max_y);
     return true;
 }
 
@@ -278,14 +332,19 @@ bool computeStabilizationRoiScreenRectLetterboxed(int layout_quad_x,
     const RectI letterboxed =
         buildLetterboxedRect(layout_quad_x, layout_y, layout_width, layout_height, video_aspect, screen_aspect_ratio);
     const RectI zoomed = applyScreenZoomToRectI(letterboxed, screen_zoom);
-    const float qx = static_cast<float>(zoomed.x1);
-    const float qy = static_cast<float>(zoomed.y1);
-    const float qw = static_cast<float>(zoomed.x2 - zoomed.x1);
-    const float qh = static_cast<float>(zoomed.y2 - zoomed.y1);
-    if (qw <= 0.0f || qh <= 0.0f)
+    VideoQuad quad;
+    quad.x = static_cast<float>(zoomed.x1);
+    quad.y = static_cast<float>(zoomed.y1);
+    quad.width = static_cast<float>(zoomed.x2 - zoomed.x1);
+    quad.height = static_cast<float>(zoomed.y2 - zoomed.y1);
+    if (quad.width <= 0.0f || quad.height <= 0.0f)
     {
         return false;
     }
+    // Same row window as PI_HAL drawVideoInViewport (v0 = top row there).
+    const DisplayFrameWindow window = getDisplayFrameWindow(frame_width, frame_height);
+    quad.v0 = window.v_top;
+    quad.v1 = window.v_bottom;
 
     const int fw = frame_width;
     const int fh = frame_height;
@@ -303,10 +362,8 @@ bool computeStabilizationRoiScreenRectLetterboxed(int layout_quad_x,
     const float nx1 = static_cast<float>(rx + rw) * inv_fw;
     const float ny1 = static_cast<float>(ry + rh) * inv_fh;
 
-    out_rect.min_x = qx + nx0 * qw;
-    out_rect.max_x = qx + nx1 * qw;
-    out_rect.min_y = qy + ny0 * qh;
-    out_rect.max_y = qy + ny1 * qh;
+    mapFrameCoordToQuad(quad, nx0, ny0, out_rect.min_x, out_rect.min_y);
+    mapFrameCoordToQuad(quad, nx1, ny1, out_rect.max_x, out_rect.max_y);
     return true;
 }
 }

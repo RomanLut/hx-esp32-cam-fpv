@@ -136,7 +136,8 @@ void drawRuntimeMenuOverlay(const RuntimeMenuUiState& state)
 // Draws the runtime touch navigation pad above the menu when touch input is enabled.
 void drawRuntimeMenuTouchNav(const RuntimeMenuUiState& state)
 {
-#ifdef OCULUS_QUEST_GS
+#ifdef GS_HEADSET
+    // Headsets have no touch screen; the touch navigation pad is never drawn.
     (void)state;
     return;
 #else

@@ -84,7 +84,7 @@
         </activity>
 
         <service
-            android:name=".KeepAliveService"
+            android:name="com.esp32camfpv.gscommon.KeepAliveService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

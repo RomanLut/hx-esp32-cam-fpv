@@ -7,37 +7,7 @@ if "%~1"=="" (
   exit /b 1
 )
 
-set TARGET=%~1
-set PACKAGE=com.esp32camfpv.questgs
-set ACTIVITY=com.esp32camfpv.questgs/.MainActivity
-
-set ADB=D:\Android\android-sdk\platform-tools\adb.exe
-if not exist "%ADB%" set ADB=%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe
-
-pushd "%~dp0"
-
-"%ADB%" connect %TARGET% >nul
-
-"%ADB%" -s %TARGET% shell am force-stop %PACKAGE%
-if errorlevel 1 exit /b 1
-
-call gradlew.bat assembleDebug
-if errorlevel 1 exit /b 1
-
-timeout /t 1 /nobreak >nul
-
-rem Reinstall only the APK. Do not clear app data, uninstall, or delete external
-rem storage files here; Quest GS recordings are user data and must survive deploys.
-"%ADB%" -s %TARGET% install --user 0 -r "app\build\outputs\apk\debug\app-debug.apk"
-if errorlevel 1 exit /b 1
-
-"%ADB%" -s %TARGET% shell am start --user 0 -n %ACTIVITY%
-if errorlevel 1 exit /b 1
-
-"%ADB%" -s %TARGET% shell pidof %PACKAGE% >nul
-if errorlevel 1 exit /b 1
-
-"%ADB%" -s %TARGET% shell dumpsys activity activities | findstr /C:"%ACTIVITY%" | findstr /C:"Resumed" >nul
-if errorlevel 1 exit /b 1
-
-echo Oculus Quest GS deployed over Wi-Fi to %TARGET%.
+rem Deploy sequence against a Wi-Fi ADB target; the steps live in
+rem scripts\android_app_deploy.bat (shared with deploy.bat and android_gs).
+call "%~dp0..\scripts\android_app_deploy.bat" "%~dp0." com.esp32camfpv.questgs com.esp32camfpv.questgs/.MainActivity "Oculus Quest GS" "%~1"
+exit /b %errorlevel%

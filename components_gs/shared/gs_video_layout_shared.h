@@ -46,6 +46,20 @@ struct NavPadLayout
     float down_y = 0.0f;
 };
 
+//===================================================================================
+//===================================================================================
+// Part of a decoded frame that is shown on screen. The camera rounds 16:9 frame
+// heights up to the JPEG 8-row grid (800x450 is sent as 800x456), so those extra
+// rows are hidden, split between top and bottom, and the frame is laid out as
+// exact 16:9. All other frames are shown whole.
+struct DisplayFrameWindow
+{
+    int visible_height = 0; // frame rows that are shown
+    float v_top = 0.0f;     // normalized texture row where the shown part starts
+    float v_bottom = 1.0f;  // normalized texture row where the shown part ends
+};
+
+DisplayFrameWindow getDisplayFrameWindow(int frame_width, int frame_height);
 NavPadLayout buildTouchNavPadLayout(int surface_width, int surface_height);
 RectI buildLetterboxedRect(int origin_x,
                            int origin_y,
