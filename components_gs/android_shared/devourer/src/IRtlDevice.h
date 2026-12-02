@@ -49,8 +49,11 @@ public:
    * — Init is the RX-only convenience wrapper (bring-up + StartRxLoop). */
   virtual void StartRxLoop(Action_ParsedRadioPacket packetProcessor) = 0;
 
-  /* Ask a running StartRxLoop to exit (sets a flag; the caller then joins
-   * whatever thread runs StartRxLoop). Default no-op. */
+  /* Ask StartRxLoop to exit (sets a flag; the caller then joins whatever
+   * thread runs StartRxLoop). Default no-op. The request is sticky until a loop
+   * consumes it on exit: a stop issued while Init() is still bringing the chip
+   * up (before the loop starts) makes that loop return immediately instead of
+   * being lost, so a join() right after an early stop cannot hang. */
   virtual void StopRxLoop() {}
   virtual void SetMonitorChannel(SelectedChannel channel) = 0;
 

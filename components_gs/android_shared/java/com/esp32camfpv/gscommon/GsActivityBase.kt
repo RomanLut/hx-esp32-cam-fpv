@@ -81,6 +81,7 @@ abstract class GsActivityBase : ComponentActivity()
         NativeCore.setActivity(this)
         NativeCore.setAssetManager(assets)
         NativeCore.setSettingsPath(filesDir.resolve("gs.ini").absolutePath)
+        NativeCore.setUsbLockDirectory(filesDir.absolutePath)
         NativeCore.setRecordingsPath(Environment.getExternalStorageDirectory().absolutePath)
     }
 

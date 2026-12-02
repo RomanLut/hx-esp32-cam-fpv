@@ -73,6 +73,31 @@ class RawBroadcastUsbController(
     private var permissionFlowNeedsFocusRecovery = false
     private val syncMutex = Mutex()
 
+    //===================================================================================
+    //===================================================================================
+    // An adapter whose pre-init reset made it re-enumerate (native RAW_USB_START_REENUMERATING).
+    // Its replacement is the first supported device with the same VID:PID whose name did
+    // not exist before the reset. Entries are consumed by that replacement only; they are
+    // deliberately not cleared when no adapter is listed, because a single adapter is
+    // briefly absent from UsbManager while it re-enumerates. resetDeviceName is the node
+    // that went away; its detach is expected and must not count as a topology change.
+    private data class ReenumeratingAdapter(
+        val vendorId: Int,
+        val productId: Int,
+        val resetDeviceName: String,
+        val deviceNamesBeforeReset: Set<String>
+    )
+    {
+        fun isReplacement(device: UsbDevice): Boolean
+        {
+            return device.vendorId == vendorId &&
+                device.productId == productId &&
+                device.deviceName !in deviceNamesBeforeReset
+        }
+    }
+
+    private val reenumeratingAdapters = mutableListOf<ReenumeratingAdapter>()
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -108,8 +133,17 @@ class RawBroadcastUsbController(
                                 permissionRequestObservedFocusLoss = false
                             }
                             detachedDeviceName?.let { permissionDeniedDeviceNames.remove(it) }
+                            // Our own pre-init reset re-enumerates some adapters (Oculus Go).
+                            // That node was already closed and its replacement is expected, so
+                            // it must not bump the detach generation: doing so stopped the other,
+                            // healthy adapter while its devourer Init() was still running.
+                            val expectedResetDetach = detachedDeviceName != null &&
+                                detachedDeviceName !in activeDeviceNames &&
+                                reenumeratingAdapters.any { it.resetDeviceName == detachedDeviceName }
                             usbTopologyChanged = true
-                            usbDetachGeneration++
+                            if (!expectedResetDetach) {
+                                usbDetachGeneration++
+                            }
                         }
                         syncNowSafely(allowPermissionRequest = false)
                     }
@@ -378,10 +412,36 @@ class RawBroadcastUsbController(
                     continue
                 }
 
-                val started = withContext(Dispatchers.Default) {
-                    NativeCore.startRawBroadcastUsb(handle, connection.fileDescriptor)
+                // A node that appeared after our own reset re-enumerated its adapter is
+                // already in power-on state; resetting it again would re-enumerate it again.
+                val reenumerated = reenumeratingAdapters.firstOrNull { it.isReplacement(targetDevice) }
+                reenumerated?.let { reenumeratingAdapters.remove(it) }
+                // Snapshot before the reset: the re-enumerated node can already be listed by
+                // the time the native call returns, and it must not count as pre-existing.
+                val deviceNamesBeforeStart = usbManager.deviceList.keys.toSet()
+                val startResult = withContext(Dispatchers.Default) {
+                    NativeCore.startRawBroadcastUsb(
+                        handle,
+                        connection.fileDescriptor,
+                        reenumerated == null
+                    )
                 }
-                if (!started) {
+                if (startResult == NativeCore.RAW_USB_START_REENUMERATING) {
+                    connection.close()
+                    reenumeratingAdapters += ReenumeratingAdapter(
+                        targetDevice.vendorId,
+                        targetDevice.productId,
+                        targetDevice.deviceName,
+                        deviceNamesBeforeStart
+                    )
+                    Log.i(
+                        LOG_TAG,
+                        "USB adapter ${targetDevice.deviceName} re-enumerated after reset; " +
+                            "waiting for its new device node"
+                    )
+                    continue
+                }
+                if (startResult != NativeCore.RAW_USB_START_STARTED) {
                     connection.close()
                     Log.w(LOG_TAG, "Native raw-broadcast start failed for ${targetDevice.deviceName}")
                     continue

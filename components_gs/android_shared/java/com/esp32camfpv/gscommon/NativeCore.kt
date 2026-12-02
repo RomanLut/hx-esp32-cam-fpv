@@ -45,52 +45,115 @@ object NativeCore {
     fun ensureLoaded() {
     }
 
+    //===================================================================================
+    //===================================================================================
+    // Creates a MediaStore video entry for a new recording and returns its raw FD, or -1
+    // when storage is not available (permission missing, directory or file not creatable).
+    //
+    // Pre-Q (API < 29) needs BOTH READ_ and WRITE_EXTERNAL_STORAGE: Android 7's
+    // getExternalStorageMountMode() checks READ first and mounts the app's /storage from
+    // /mnt/runtime/default (not writable by the app) when READ is missing, even if WRITE is
+    // granted. Seen on the Oculus Go with only WRITE granted: mkdirs() silently failed and
+    // MediaProvider's openFileDescriptor threw FileNotFoundException.
+    //
+    // Called from a native recording thread through JNI: it must never throw, because a
+    // pending Java exception on a detaching native thread kills the whole GS process.
     @JvmStatic
-    fun createRecordingFd(filename: String): Int {
+    fun createRecordingFd(filename: String): Int
+    {
         val activity = activityRef?.get() ?: return -1
+        try
+        {
+            return if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
+            {
+                createLegacyRecordingFd(activity, filename)
+            }
+            else
+            {
+                createScopedRecordingFd(activity, filename)
+            }
+        }
+        catch (t: Throwable)
+        {
+            Log.w(LOG_TAG, "createRecordingFd($filename) failed", t)
+            return -1
+        }
+    }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            if (ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED) {
-                activity.runOnUiThread {
-                    ActivityCompat.requestPermissions(
-                        activity, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 0)
-                }
-                return -1
+    //===================================================================================
+    //===================================================================================
+    // Pre-Q recording file: requests storage permissions when missing, creates
+    // Movies/esp32-cam-fpv and registers the file in MediaStore by absolute path.
+    private fun createLegacyRecordingFd(activity: Activity, filename: String): Int
+    {
+        val storagePermissions = arrayOf(
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        )
+        val missing = storagePermissions.filter {
+            ContextCompat.checkSelfPermission(activity, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty())
+        {
+            Log.w(LOG_TAG, "createRecordingFd: requesting storage permissions $missing")
+            activity.runOnUiThread {
+                ActivityCompat.requestPermissions(activity, missing.toTypedArray(), 0)
             }
-            val dir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                "esp32-cam-fpv"
-            )
-            dir.mkdirs()
-            @Suppress("DEPRECATION")
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, filename)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/x-msvideo")
-                put(MediaStore.Video.Media.DATA, File(dir, filename).absolutePath)
-            }
-            val resolver = activity.contentResolver
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return -1
-            val fd = resolver.openFileDescriptor(uri, "rwt")?.detachFd() ?: run {
-                resolver.delete(uri, null, null)
-                return -1
-            }
-            pendingRecordingUri = uri
-            return fd
+            return -1
         }
 
-        @Suppress("InlinedApi")
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+            "esp32-cam-fpv"
+        )
+        if (!dir.isDirectory && !dir.mkdirs())
+        {
+            Log.w(LOG_TAG, "createRecordingFd: cannot create ${dir.absolutePath}")
+            return -1
+        }
+        @Suppress("DEPRECATION")
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/x-msvideo")
+            put(MediaStore.Video.Media.DATA, File(dir, filename).absolutePath)
+        }
+        return openMediaStoreRecordingFd(activity, values)
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Q+ recording file: a pending MediaStore entry under Movies/esp32-cam-fpv.
+    @Suppress("InlinedApi")
+    private fun createScopedRecordingFd(activity: Activity, filename: String): Int
+    {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, filename)
             put(MediaStore.Video.Media.MIME_TYPE, "video/x-msvideo")
             put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/esp32-cam-fpv")
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
+        return openMediaStoreRecordingFd(activity, values)
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Inserts the MediaStore row and opens it for writing; removes the row again when the
+    // file cannot be opened so no empty gallery entry is left behind.
+    private fun openMediaStoreRecordingFd(activity: Activity, values: ContentValues): Int
+    {
         val resolver = activity.contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return -1
-        val fd = resolver.openFileDescriptor(uri, "rwt")?.detachFd() ?: run {
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return -1
+        val fd = try
+        {
+            resolver.openFileDescriptor(uri, "rwt")?.detachFd()
+        }
+        catch (t: Throwable)
+        {
+            Log.w(LOG_TAG, "createRecordingFd: cannot open $uri", t)
+            null
+        }
+        if (fd == null)
+        {
             resolver.delete(uri, null, null)
             return -1
         }
@@ -161,7 +224,15 @@ object NativeCore {
     ): Boolean
     external fun stopUdpClient(handle: Long)
     external fun isUdpClientRunning(handle: Long): Boolean
-    external fun startRawBroadcastUsb(handle: Long, fd: Int): Boolean
+    // Mirrors AndroidRawBroadcastTransport::UsbAdapterStartResult.
+    const val RAW_USB_START_FAILED = 0
+    const val RAW_USB_START_STARTED = 1
+    // The pre-init reset re-enumerated the adapter: the fd is dead and the adapter comes
+    // back under a new device name, which must be started with resetBeforeInit = false.
+    const val RAW_USB_START_REENUMERATING = 2
+
+    external fun startRawBroadcastUsb(handle: Long, fd: Int, resetBeforeInit: Boolean): Int
+    external fun setUsbLockDirectory(path: String)
     external fun stopRawBroadcastUsb(handle: Long)
     external fun isRawBroadcastUsbRunning(handle: Long): Boolean
     external fun getRawBroadcastUsbAdapterCount(handle: Long): Int

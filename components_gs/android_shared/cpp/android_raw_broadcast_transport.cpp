@@ -24,6 +24,12 @@ namespace
 
 constexpr size_t kAndroidRawAdapterCount = 2;
 
+// Directory for devourer's per-adapter lock files: the app's own files dir, set from
+// Kotlin (Context.filesDir). Each GS app (phone, Quest, Go) has a different package,
+// so this must not be a hardcoded /data/user/0/<package>/files path.
+std::mutex s_usbLockDirectoryMutex;
+std::string s_usbLockDirectory;
+
 //===================================================================================
 //===================================================================================
 // Finds the vendor Wi-Fi interface of a composite RTL USB device.
@@ -556,14 +562,30 @@ std::string AndroidRawBroadcastTransport::getTransportMessage() const
 
 //===================================================================================
 //===================================================================================
+// Sets the directory devourer uses for its per-adapter lock files (Context.filesDir).
+void AndroidRawBroadcastTransport::setUsbLockDirectory(const std::string& directory)
+{
+    std::lock_guard<std::mutex> lock(s_usbLockDirectoryMutex);
+    s_usbLockDirectory = directory;
+}
+
+//===================================================================================
+//===================================================================================
 // Starts one Android RTL adapter from an already-open USB file descriptor.
-bool AndroidRawBroadcastTransport::startUsbAdapter(int fd)
+// reset_before_init resets the adapter to its power-on state first (see below); the
+// caller passes false for a node that just re-enumerated because of that reset.
+// Devourer reports USB I/O failures by throwing (std::ios_base::failure from rtw_read),
+// so device creation is guarded here: this runs on a Kotlin coroutine thread through
+// JNI and an escaping exception would abort the whole GS process.
+AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport::startUsbAdapter(
+    int fd,
+    bool reset_before_init)
 {
     std::lock_guard<std::mutex> stop_lock(m_stop_mutex);
     if (fd < 0)
     {
         LOGE("Refusing to start adapter with invalid fd={}", fd);
-        return false;
+        return UsbAdapterStartResult::Failed;
     }
 
     std::shared_ptr<UsbAdapter> adapter = std::make_shared<UsbAdapter>();
@@ -579,24 +601,40 @@ bool AndroidRawBroadcastTransport::startUsbAdapter(int fd)
             if (active_adapter->fd == fd)
             {
                 LOGI("RTL adapter fd={} is already running", fd);
-                return true;
+                return UsbAdapterStartResult::Started;
             }
         }
         if (m_usb_adapters.size() >= 2)
         {
             LOGW("Ignoring extra RTL adapter fd={} because Android raw transport supports two", fd);
-            return false;
+            return UsbAdapterStartResult::Failed;
         }
         adapter->fd = fd;
         adapter->index = m_usb_adapters.size();
     }
+
+    // Releases the libusb objects of an adapter that did not start. The fd itself is
+    // owned by Kotlin's UsbDeviceConnection and closed there.
+    const auto release_usb = [&adapter](bool interface_claimed)
+    {
+        if (interface_claimed && adapter->usb_handle != nullptr)
+        {
+            libusb_release_interface(adapter->usb_handle, adapter->usb_interface_number);
+        }
+        if (adapter->libusb_context != nullptr)
+        {
+            libusb_exit(adapter->libusb_context);
+        }
+        adapter->libusb_context = nullptr;
+        adapter->usb_handle = nullptr;
+    };
 
     libusb_set_option(nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
     if (libusb_init(&adapter->libusb_context) < 0)
     {
         LOGE("libusb_init failed");
         adapter->libusb_context = nullptr;
-        return false;
+        return UsbAdapterStartResult::Failed;
     }
 
     if (libusb_wrap_sys_device(adapter->libusb_context,
@@ -604,10 +642,8 @@ bool AndroidRawBroadcastTransport::startUsbAdapter(int fd)
                                &adapter->usb_handle) < 0)
     {
         LOGE("libusb_wrap_sys_device failed fd={}", fd);
-        libusb_exit(adapter->libusb_context);
-        adapter->libusb_context = nullptr;
-        adapter->usb_handle = nullptr;
-        return false;
+        release_usb(false);
+        return UsbAdapterStartResult::Failed;
     }
 
     adapter->usb_interface_number = findRtlWifiInterface(adapter->usb_handle);
@@ -621,10 +657,8 @@ bool AndroidRawBroadcastTransport::startUsbAdapter(int fd)
     if (libusb_claim_interface(adapter->usb_handle, adapter->usb_interface_number) < 0)
     {
         LOGE("libusb_claim_interface failed on interface {}", adapter->usb_interface_number);
-        libusb_exit(adapter->libusb_context);
-        adapter->libusb_context = nullptr;
-        adapter->usb_handle = nullptr;
-        return false;
+        release_usb(false);
+        return UsbAdapterStartResult::Failed;
     }
 
     // Match the Linux rtl88x2bu probe path: reset the adapter after exclusive
@@ -633,62 +667,102 @@ bool AndroidRawBroadcastTransport::startUsbAdapter(int fd)
     // download. Some Android USB stacks reject a userspace reset; retain the
     // claimed handle in that case so those devices can still use their existing
     // power-on path.
-    const int reset_result = libusb_reset_device(adapter->usb_handle);
-    if (reset_result == LIBUSB_SUCCESS)
+    //
+    // LIBUSB_ERROR_NOT_FOUND is different: the reset happened, but the kernel then
+    // re-enumerated the device (a warm RTL8812AU on the Oculus Go comes back as a new
+    // /dev/bus/usb node). The handle and fd now point at a gone device, and using them
+    // made devourer's rtw_read throw and abort the app. The re-enumerated node is in
+    // power-on state, so Kotlin opens it next with reset_before_init = false.
+    if (reset_before_init)
     {
-        if (libusb_claim_interface(adapter->usb_handle, adapter->usb_interface_number) < 0)
+        const int reset_result = libusb_reset_device(adapter->usb_handle);
+        if (reset_result == LIBUSB_SUCCESS)
         {
-            LOGE("libusb_claim_interface failed after adapter reset");
-            libusb_exit(adapter->libusb_context);
-            adapter->libusb_context = nullptr;
-            adapter->usb_handle = nullptr;
-            return false;
+            if (libusb_claim_interface(adapter->usb_handle, adapter->usb_interface_number) < 0)
+            {
+                LOGE("libusb_claim_interface failed after adapter reset");
+                release_usb(false);
+                return UsbAdapterStartResult::Failed;
+            }
+        }
+        else if (reset_result == LIBUSB_ERROR_NOT_FOUND)
+        {
+            LOGI("RTL adapter fd={} re-enumerated after reset; waiting for its new device node", fd);
+            release_usb(false);
+            return UsbAdapterStartResult::ReEnumerating;
+        }
+        else
+        {
+            LOGW("libusb_reset_device skipped rc={}", reset_result);
         }
     }
     else
     {
-        LOGW("libusb_reset_device skipped rc={}", reset_result);
+        LOGI("RTL adapter fd={} opened without reset (fresh node after re-enumeration)", fd);
     }
 
     devourer::DeviceConfig device_config = {};
     // RTL8812EU needs the TX-oriented bring-up to keep its RX path alive while
     // the GS also sends control packets.
     device_config.rx.enable_with_tx = true;
-    device_config.usb.lock_dir = "/data/user/0/com.esp32camfpv.androidgs/files";
-    std::unique_ptr<IRtlDevice> created_device =
-        m_wifi_driver->CreateRtlDevice(adapter->usb_handle,
-                                       adapter->libusb_context,
-                                       nullptr,
-                                       device_config);
+    {
+        std::lock_guard<std::mutex> lock(s_usbLockDirectoryMutex);
+        device_config.usb.lock_dir = s_usbLockDirectory;
+    }
+    std::unique_ptr<IRtlDevice> created_device;
+    try
+    {
+        created_device = m_wifi_driver->CreateRtlDevice(adapter->usb_handle,
+                                                        adapter->libusb_context,
+                                                        nullptr,
+                                                        device_config);
+    }
+    catch (const std::exception& e)
+    {
+        LOGE("CreateRtlDevice threw on fd={}: {}", fd, e.what());
+    }
     if (!created_device)
     {
         LOGE("CreateRtlDevice failed");
-        libusb_release_interface(adapter->usb_handle, adapter->usb_interface_number);
-        libusb_exit(adapter->libusb_context);
-        adapter->libusb_context = nullptr;
-        adapter->usb_handle = nullptr;
-        return false;
+        release_usb(true);
+        return UsbAdapterStartResult::Failed;
     }
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         adapter->device = std::shared_ptr<IRtlDevice>(created_device.release());
-        if (m_usb_adapters.empty())
-        {
-            resetTxAssemblerLocked();
-            m_tx_block_packets.clear();
-            m_next_block_index = 1;
-        }
         if (m_tx_power > 0)
         {
-            std::lock_guard<std::mutex> channel_change_lock(
-                adapter->channel_change_coordinator->mutex);
-            std::lock_guard<std::mutex> io_lock(adapter->device_io_mutex);
-            adapter->device->SetTxPower(m_tx_power);
+            try
+            {
+                std::lock_guard<std::mutex> channel_change_lock(
+                    adapter->channel_change_coordinator->mutex);
+                std::lock_guard<std::mutex> io_lock(adapter->device_io_mutex);
+                adapter->device->SetTxPower(m_tx_power);
+            }
+            catch (const std::exception& e)
+            {
+                LOGE("SetTxPower threw on fd={}: {}", fd, e.what());
+                adapter->device.reset();
+            }
         }
-        adapter->requested_tx_power.store(m_tx_power);
-        adapter->applied_tx_power.store(m_tx_power);
-        m_usb_adapters.push_back(adapter);
+        if (adapter->device)
+        {
+            if (m_usb_adapters.empty())
+            {
+                resetTxAssemblerLocked();
+                m_tx_block_packets.clear();
+                m_next_block_index = 1;
+            }
+            adapter->requested_tx_power.store(m_tx_power);
+            adapter->applied_tx_power.store(m_tx_power);
+            m_usb_adapters.push_back(adapter);
+        }
+    }
+    if (!adapter->device)
+    {
+        release_usb(true);
+        return UsbAdapterStartResult::Failed;
     }
 
     LOGI("Started RTL adapter {} fd={} channel={}",
@@ -826,7 +900,7 @@ bool AndroidRawBroadcastTransport::startUsbAdapter(int fd)
         adapter->channel_worker_running.store(false);
     }).detach();
 
-    return true;
+    return UsbAdapterStartResult::Started;
 }
 
 //===================================================================================

@@ -77,6 +77,24 @@ By default, the Go shows a "press the Home button" wake-up screen over the runni
 
 Leave the ground station running: the power button returns to the app that was open when the headset went to sleep. If you exit to Home, start the ground station from the library again.
 
+## Sleep when still
+
+Independently of Auto Sleep, the Go goes to sleep after about 15 minutes without any movement, for example while it lies on the desk between flights. To keep it awake, turn off the headset's motion-idle sleep from a PC with adb (needs the rooted OpenPacific setup from above):
+
+```
+adb shell "su -c 'setprop persist.sys.disableIdleMonitor 1'"
+adb reboot
+```
+
+The setting survives reboots and applies to the whole headset. A headset lying still then stays awake until you press the power button.
+
+To restore the default behaviour:
+
+```
+adb shell "su -c 'setprop persist.sys.disableIdleMonitor 0'"
+adb reboot
+```
+
 # Controls
 
 | Oculus Go controller | GS action |
@@ -90,6 +108,6 @@ The touchpad is split along its diagonals into four click zones. Swipes are not 
 
 # VR Settings
 
-**Ground Station... → Display Settings... → VR Settings...** sets the virtual screen distance (1.0–3.0 m) and tilt. The Go shows a flat screen; the curved screen and passthrough options of the Quest app are not available. The gray **Resolution** line shows how many headset display pixels the virtual screen covers at the current distance. On the Go, a 1.2 m distance shows the 800x456 video mode (displayed as 800x450, see below) almost pixel-for-pixel, and 2.0 m gives 480x270.
+**Ground Station... → Display Settings... → VR Settings...** sets the virtual screen shape (flat or curved), distance (1.0–3.0 m), curvature (30–85°) and tilt, like the Quest app. The passthrough option is not available: the Go has no cameras. The gray **Resolution** line shows how many headset display pixels the virtual screen covers at the current settings. On the Go, a 1.2 m distance shows the 800x456 video mode (displayed as 800x450, see below) almost pixel-for-pixel, and 2.0 m gives 480x270.
 
 The 800x456 video mode is drawn as 800x450 (3 rows trimmed at the top and at the bottom) so that it fills the 16:9 screen exactly; the camera rounds the 16:9 height up to the JPEG 8-row grid.

@@ -87,6 +87,11 @@ void initRecordingJniRefs(JNIEnv* env)
         s_nativeCoreClass, "finalizeRecordingFd", "()V");
 }
 
+//===================================================================================
+//===================================================================================
+// Asks NativeCore.createRecordingFd (MediaStore) for a recording FD; returns -1 on failure.
+// A Java exception left pending here would be raised when the thread detaches and kill
+// the GS process ("FATAL EXCEPTION: Thread-N"), so it is logged and cleared instead.
 int createRecordingFdFromNative(const std::string& path)
 {
     JavaVM* javaVm = androidGetJavaVm();
@@ -115,7 +120,14 @@ int createRecordingFdFromNative(const std::string& path)
     const std::string filename = (sep == std::string::npos) ? path : path.substr(sep + 1);
 
     jstring jFilename = env->NewStringUTF(filename.c_str());
-    const jint fd = env->CallStaticIntMethod(s_nativeCoreClass, s_createRecordingFdMethod, jFilename);
+    jint fd = env->CallStaticIntMethod(s_nativeCoreClass, s_createRecordingFdMethod, jFilename);
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        LOGW("createRecordingFd threw for {}", filename);
+        fd = -1;
+    }
     env->DeleteLocalRef(jFilename);
 
     if (didAttach)
@@ -1698,16 +1710,20 @@ Java_com_esp32camfpv_gscommon_NativeCore_stopUdpClient(JNIEnv* /* env */,
     native_handle->stopUdpClient();
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
+// Starts one RTL adapter; returns AndroidRawBroadcastTransport::UsbAdapterStartResult
+// (mirrored by NativeCore.RAW_USB_START_* in Kotlin).
+extern "C" JNIEXPORT jint JNICALL
 Java_com_esp32camfpv_gscommon_NativeCore_startRawBroadcastUsb(JNIEnv* /* env */,
                                                                jobject /* thiz */,
                                                                jlong handle,
-                                                               jint fd)
+                                                               jint fd,
+                                                               jboolean resetBeforeInit)
 {
+    using StartResult = AndroidRawBroadcastTransport::UsbAdapterStartResult;
     NativeHandle* native_handle = fromJLong(handle);
     if (native_handle == nullptr)
     {
-        return JNI_FALSE;
+        return static_cast<jint>(StartResult::Failed);
     }
 
     bool should_start = false;
@@ -1719,10 +1735,20 @@ Java_com_esp32camfpv_gscommon_NativeCore_startRawBroadcastUsb(JNIEnv* /* env */,
 
     if (!should_start)
     {
-        return JNI_FALSE;
+        return static_cast<jint>(StartResult::Failed);
     }
 
-    return native_handle->transport_manager.rawBroadcastTransport().startUsbAdapter(fd) ? JNI_TRUE : JNI_FALSE;
+    return static_cast<jint>(native_handle->transport_manager.rawBroadcastTransport().startUsbAdapter(
+        fd,
+        resetBeforeInit == JNI_TRUE));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_setUsbLockDirectory(JNIEnv* env,
+                                                              jobject /* thiz */,
+                                                              jstring path)
+{
+    AndroidRawBroadcastTransport::setUsbLockDirectory(fromJString(env, path));
 }
 
 extern "C" JNIEXPORT void JNICALL

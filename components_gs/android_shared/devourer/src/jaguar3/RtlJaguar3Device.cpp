@@ -102,8 +102,9 @@ void RtlJaguar3Device::Init(Action_ParsedRadioPacket packetProcessor,
 
 void RtlJaguar3Device::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
   _packetProcessor = std::move(packetProcessor);
-  /* Restartable: clear any stop request left by a prior StopRxLoop(). */
-  _rx_stop = false;
+  /* Do NOT clear _rx_stop here: a StopRxLoop() issued during Init() bring-up
+   * must make the loop exit at once; clearing it on entry lost such a stop and
+   * hung the owner's join(). It is consumed when the loop exits instead. */
   /* Take over bulk-IN from the coex thread's C2H drain up front — also during
    * the register restore below, so its 200 ms bulk reads don't interleave with
    * the RX-path enable sequence. */
@@ -279,6 +280,8 @@ void RtlJaguar3Device::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
   _device.bulk_read_async_loop(32 * 1024, 8, on_data, [this]() -> bool {
     return _rx_stop || g_devourer_should_stop;
   });
+  /* Consume the stop request that ended this loop (see StartRxLoop entry). */
+  _rx_stop = false;
   _rx_loop_active = false;
 }
 

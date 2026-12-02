@@ -44,7 +44,9 @@ architecture notes:
 - the content view is a bare `SurfaceView` because VrApi needs an Android window surface to present to; nothing is drawn into it by Android
 - `MainActivity` lifecycle order matters: `configureNativeCore()` (first `NativeCore` use) → `GoVrApi.start()` (publishes the EGL share context) → native handle render surface
 - exiting from the runtime menu kills the process: the bridge keeps process-global state that does not survive Activity recreation (same rule as the Quest build)
-- `GS_HEADSET=1` is defined; `GS_HEADSET_CURVED_SCREEN` and `GS_HEADSET_PASSTHROUGH` are not (flat panel only, no cameras)
+- `GS_HEADSET=1` and `GS_HEADSET_CURVED_SCREEN=1` are defined; `GS_HEADSET_PASSTHROUGH` is not (no cameras)
+- flat screen = projection layer with a homography `TexCoordsFromTanAngles`; curved screen = `VRAPI_LAYER_TYPE_CYLINDER2` layer centred on the head; the cylinder matrix layout (mat3 = ray rotation, M[0..2][3] = eye position in cylinder space, M[3][3] = radius, s over 180° of arc, t over one radius of height, then `TextureMatrix`) was read from the Go runtime's own hemicylinder shader in `libvrapiimpl.so`, not from the SDK header comment (which claims a 60° vertical FOV that the shader does not use)
+- the composited VR image cannot be captured from adb: `screencap` is black and the `com.oculus.systemactivities.SCREENSHOT` broadcast is rejected without a trusted sender's PendingIntent; layer geometry changes need visual confirmation in the headset
 
 controller input:
 - controller input lives in `syncControllerInputs()` in `vrapi_go_runtime.cpp` (VrApi input API), not in Kotlin key handling
@@ -53,12 +55,23 @@ controller input:
 
 USB:
 - the manifest registers `USB_DEVICE_ATTACHED` with the shared `@xml/usb_device_filter`: on Android 7 the "use by default" choice only grants USB permission automatically if the default app declares a matching attach filter; without it the permission dialog returns on every plug
+- the filter lists the RTL adapters and the USB-UART adapters (RC/telemetry, mirrors the usb-serial-for-android prober); a UART missing from it needed a dialog after every replug
+- the filter is on the shared `com.esp32camfpv.gscommon.UsbAttachActivity` (direct-boot aware, no UI, forwards to `MainActivity`), not on `MainActivity`: the Go uses file-based encryption, adapters plugged in at power-on attach ~3 s before the user is unlocked, and Android 7 then resolves only direct-boot-aware components; with the filter on `MainActivity` that boot-time attach granted nothing and every adapter needed a dialog after each reboot. `UsbAttachActivity` must not start `MainActivity` while the user is locked
+- on a hub, the system restarts the GS for each child it is default handler of; that restart raises the GS above any permission dialog opened a moment earlier for another child, so `SerialTelemetryUsbController` requests permission only from its periodic pass (never from attach events) and re-requests a dialog that the lifecycle shows was covered
+- boot start (always on, no option): the shared `BootStartReceiver` starts `MainActivity` on `BOOT_COMPLETED` when an attached RTL adapter already has USB permission (granted at boot only to its "Use by default" handler); verified with the headset worn and on the desk, the GS comes up ~6–8 s after Oculus Home
+- a force-stopped package gets no `BOOT_COMPLETED`; the stopped flag is persisted ~10 s after it changes, so after the deploy sequence (which force-stops) launch the GS and wait >10 s before a reboot test, or the reboot comes up with `stopped=true` and no boot start
 
 headset system behavior (wake-up screen):
 - the "press Home" screen after wake is `com.oculus.vralertservice`'s WakeupDialog, which force-pauses the foreground app by launching `com.oculus.os.clearactivity`
 - it is suppressed when the Oculus setting Auto Wake (`autowake`) is off; the user guide tells users to disable Auto Wake and wake the headset with the power button
 - never send `com.oculus.os.clearactivity.FINISH` by hand: ClearActivity is a reference-counted gate (asserts its count stays ≥ 0), a manual FINISH desyncs it from vralertservice and causes a crash loop that only a reboot clears
 - Oculus settings are served by binder `SettingsService` (`oculus.internal.ISettingsService`); as root: read `service call SettingsService 6 s16 <name> i32 0`, write `service call SettingsService 5 s16 <name> s16 <value> i32 0`; `dumpsys SettingsService` lists all values
+
+headset system behavior (sleep when still):
+- the Go sleeps after ~15 min without motion even on a desk: `libtracker-pacific`'s IdleMonitor logs "stopped moving" and notifies `com.oculus.vrpowermanager` ("device idling"), which goes HEADSET_MOUNTED → WAITING_FOR_SLEEP_MSG and calls goToSleep 5 s later ("Going to sleep by application request (uid 1000)"); Auto Sleep (`autosleep_time`, default 15 s) only times the unmounted state and a headset on a desk usually reads as mounted
+- the only switch is `persist.sys.disableIdleMonitor` (1 = disabled, 0 = stock), read once when `com.oculus.os.trackingservice` (persistent, uid 1000) starts; it logs `idle-monitor disabled` / `idle-monitor enabled`; apply it with a reboot, or kill the tracker as root (a running GS survives the tracker restart)
+- it is a provisioning setting set over adb as root (documented in `doc/ground_station_oculus_go.md`), not a GS menu option: the app has no root, and SELinux denies `untrusted_app` the `vrpowermanager` service lookup
+- for tests, `service call vrpowermanager 3` (`notifyDeviceIdle`, as shell) simulates the 15-minute idle instantly; code 4 is `notifyDeviceNotIdle`, 5 is `getMountWakeLock(IBinder)`
 
 debugging:
 - `VrApi: eye display 1280x1440 px over fov 90.0x90.0 deg` — display info published (640 px per tan unit)

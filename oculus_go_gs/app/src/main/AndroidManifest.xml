@@ -10,10 +10,15 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- Pre-Q recording needs READ too: without it Android 7 mounts /storage read-only for the app. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
     <application
@@ -43,16 +48,33 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="com.oculus.intent.category.VR" />
             </intent-filter>
+        </activity>
 
-            <!-- Required for "Use by default for this USB device" to persist. On Android 7
-                 that checkbox only stores this package as the default handler for the
-                 device; the permission itself is per-attach. On each attach the system
-                 re-grants it automatically only to a default package whose manifest has
-                 a matching USB_DEVICE_ATTACHED filter. Without this filter the stored
-                 default never matches and the app's requestPermission() shows the
-                 "Allow access" dialog on every plug-in. Placed on the singleTask
-                 MainActivity (no trampoline activity): an attach while running arrives
-                 via onNewIntent and is handled by handleUsbAttachIntent(). -->
+        <!-- Required for "Use by default for this USB device" to persist. On Android 7
+             that checkbox only stores this package as the default handler for the
+             device; the permission itself is per-attach. On each attach the system
+             re-grants it automatically only to a default package whose manifest has
+             a matching USB_DEVICE_ATTACHED filter. Without this filter the stored
+             default never matches and the app's requestPermission() shows the
+             "Allow access" dialog on every plug-in. The filter lists both the RTL
+             adapters and the USB-UART adapters, so a UART on the same hub reconnects
+             after a replug without a permission dialog.
+             The filter lives on this direct-boot-aware activity, not on MainActivity:
+             adapters plugged in at power-on attach while the user is still locked,
+             when Android 7 only resolves direct-boot-aware components; on a
+             non-aware MainActivity that boot-time attach found no handler, granted
+             nothing, and every adapter needed a dialog after each reboot. It is the
+             only component with this filter, so the first-plug chooser lists the GS
+             once. It forwards to MainActivity (an attach while running arrives via
+             onNewIntent and is handled by handleUsbAttachIntent()). -->
+        <activity
+            android:name="com.esp32camfpv.gscommon.UsbAttachActivity"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -62,6 +84,15 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/usb_device_filter" />
         </activity>
+
+        <!-- Starts the GS after boot when an RTL adapter it is default handler of is attached. -->
+        <receiver
+            android:name="com.esp32camfpv.gscommon.BootStartReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name="com.esp32camfpv.gscommon.KeepAliveService"

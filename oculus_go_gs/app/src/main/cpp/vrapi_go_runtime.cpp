@@ -7,7 +7,8 @@
 //   - initializes VrApi and enters VR mode on the activity's Android Surface while the
 //     activity is resumed and the surface exists (VrApi.h lifecycle rules);
 //   - every display frame samples the renderer's 1280x720 texture into a VrApi swapchain
-//     and submits it as a head-locked panel;
+//     and submits it as a head-locked screen, flat (projection layer) or curved
+//     (cylinder layer) as selected in VR Settings;
 //   - reads the Go controller through the VrApi input API and forwards ImGui keys to the
 //     renderer through the bridge's key queue.
 //
@@ -50,13 +51,17 @@ constexpr int k_panel_width = 1280;
 constexpr int k_panel_height = 720;
 
 // Virtual screen size in metres, shared with the Quest build's quad and the VR Settings
-// resolution estimate. Its distance and tilt come from the GS "VR Settings" menu
-// (screenVrDistance / screenVrTiltDeg), with the same limits as the Quest runtime.
+// resolution estimate. Its distance, tilt, shape and curvature come from the GS
+// "VR Settings" menu (screenVrDistance / screenVrTiltDeg / screenVrCurved /
+// screenVrCurvatureAngleDeg), with the same limits as the Quest runtime.
 constexpr float k_panel_size_x_m = kHeadsetScreenWidthM;
 constexpr float k_panel_size_y_m = kHeadsetScreenHeightM;
 constexpr float k_panel_distance_min_m = 1.0f;
 constexpr float k_panel_distance_max_m = 3.0f;
 constexpr float k_panel_tilt_max_deg = 20.0f;
+// Curved screen arc limits, same as the menu and the Quest cylinder layer.
+constexpr float k_panel_curvature_min_deg = 30.0f;
+constexpr float k_panel_curvature_max_deg = 85.0f;
 // Used when VrApi does not report an IPD (the Go's lens setup logs iad=0.063).
 constexpr float k_default_ipd_m = 0.063f;
 
@@ -137,6 +142,66 @@ ovrMatrix4f panelTexCoordsFromTanAngles(float distance, float tilt_rad, float ey
 
 //===================================================================================
 //===================================================================================
+// Builds the TexCoordsFromTanAngles matrix of a VRAPI_LAYER_TYPE_CYLINDER2 layer for a
+// cylinder centred on the head with radius `distance`, its axis pitched by `tilt_rad`
+// about the head's horizontal axis (same pose as the Quest cylinder layer: positive =
+// top towards the viewer), seen from an eye at (eye_x, 0, 0) in head space.
+//
+// The Go runtime's hemicylinder shader (LAYER_HEMICYL in libvrapiimpl.so, VrDriver 18)
+// uses the matrix like this:
+//   dir    = mat3(M) * (tanX, tanY, -1)          ray direction in cylinder space
+//   origin = (M[0][3], M[1][3], M[2][3])         eye position in cylinder space
+//   radius = M[3][3]
+//   hit    = origin + dir * f on the circle x^2 + z^2 = radius^2 (far intersection)
+//   s = 0.5 + atan(hit.x, -hit.z) / pi           180 degrees of arc across s 0..1
+//   t = 0.5 - hit.y                              one cylinder-space unit of height
+// then applies TextureMatrix (see cylinderTextureMatrix). Cylinder space here is head
+// space rotated by -tilt and scaled by 1 / distance, so the radius is 1.
+ovrMatrix4f cylinderTexCoordsFromTanAngles(float distance, float tilt_rad, float eye_x)
+{
+    const float c = std::cos(tilt_rad);
+    const float s = std::sin(tilt_rad);
+    ovrMatrix4f m{};
+    // Rotation by -tilt about x: head-space directions into cylinder space.
+    m.M[0][0] = 1.0f;
+    m.M[1][1] = c;
+    m.M[1][2] = s;
+    m.M[2][1] = -s;
+    m.M[2][2] = c;
+    // The eye's offset lies on the x axis, which the pitch rotation leaves unchanged.
+    m.M[0][3] = eye_x / distance;
+    m.M[1][3] = 0.0f;
+    m.M[2][3] = 0.0f;
+    m.M[3][3] = 1.0f;
+    return m;
+}
+
+//===================================================================================
+//===================================================================================
+// Builds the cylinder layer's TextureMatrix that maps the runtime's hemicylinder
+// coordinates (s: 180 degrees of arc, t: one radius of height, top at t = 0) onto the
+// 1280x720 image spread over `arc_rad` of arc. The image keeps the panel's 16:9 shape:
+// its height on the cylinder is arc length * k_panel_size_y_m / k_panel_size_x_m (the
+// Quest's XrCompositionLayerCylinderKHR aspectRatio). The swapchain image is upright in
+// GL convention (top row at t = 1), so the vertical mapping is flipped.
+ovrMatrix4f cylinderTextureMatrix(float arc_rad)
+{
+    const float pi = static_cast<float>(M_PI);
+    const float height_in_radii = arc_rad * k_panel_size_y_m / k_panel_size_x_m;
+    const float scale_x = pi / arc_rad;
+    const float scale_y = -1.0f / height_in_radii;
+    ovrMatrix4f m{};
+    m.M[0][0] = scale_x;
+    m.M[0][2] = 0.5f - 0.5f * scale_x;
+    m.M[1][1] = scale_y;
+    m.M[1][2] = 0.5f - 0.5f * scale_y;
+    m.M[2][2] = 1.0f;
+    m.M[3][3] = 1.0f;
+    return m;
+}
+
+//===================================================================================
+//===================================================================================
 // Auto-repeat state for one controller input mapped to an ImGui key.
 struct KeyRepeat
 {
@@ -204,6 +269,8 @@ private:
     GLint m_blit_loc_tex = -1;
     GLuint m_blit_vbo = 0;
     long long m_frame_index = 1;
+    // Screen shape of the last submitted frame, for a log line when it changes (-1 = none).
+    int m_last_curved = -1;
 
     // Go controller state.
     bool m_remote_caps_known = false;
@@ -714,9 +781,11 @@ void GoVrApiRuntime::leaveVrMode()
 //===================================================================================
 //===================================================================================
 // Copies the renderer's latest texture into the next swapchain image and submits it as
-// a FIXED_TO_VIEW (head-locked) projection layer. Each eye gets its own tan-angle
-// mapping of a flat virtual screen at the configured distance and tilt, so the screen
-// has correct stereo depth, like the Quest build's head-locked quad.
+// a FIXED_TO_VIEW (head-locked) layer: a projection layer mapping a flat virtual screen,
+// or, when VR Settings select a curved screen, a cylinder layer (VRAPI_LAYER_TYPE_CYLINDER2)
+// centred on the head. Each eye gets its own mapping at the configured distance, tilt and
+// curvature, so the screen has correct stereo depth, like the Quest build's head-locked
+// quad / cylinder layers.
 void GoVrApiRuntime::renderFrame()
 {
     const double display_time = vrapi_GetPredictedDisplayTime(m_ovr, m_frame_index);
@@ -783,17 +852,51 @@ void GoVrApiRuntime::renderFrame()
         ipd = k_default_ipd_m;
     }
 
-    ovrLayerProjection2 layer = vrapi_DefaultLayerProjection2();
-    layer.HeadPose = tracking.HeadPose;
-    layer.Header.Flags |= VRAPI_FRAME_LAYER_FLAG_FIXED_TO_VIEW | VRAPI_FRAME_LAYER_FLAG_CLIP_TO_TEXTURE_RECT;
-    for (int eye = 0; eye < VRAPI_FRAME_LAYER_EYE_MAX; eye++)
+    const bool curved = s_groundstation_config.screenVrCurved;
+    if (curved != m_last_curved)
     {
-        const float eye_x = (eye == VRAPI_EYE_LEFT ? -0.5f : 0.5f) * ipd;
-        layer.Textures[eye].ColorSwapChain = m_swapchain;
-        layer.Textures[eye].SwapChainIndex = image_index;
-        layer.Textures[eye].TexCoordsFromTanAngles = panelTexCoordsFromTanAngles(distance, tilt_rad, eye_x);
+        LOGI("VrApi: screen shape {}", curved ? "curved (cylinder layer)" : "flat (projection layer)");
+        m_last_curved = curved;
     }
-    const ovrLayerHeader2* layers[] = {&layer.Header};
+
+    // Both layers are FIXED_TO_VIEW (head-locked). CLIP_TO_TEXTURE_RECT makes everything
+    // outside the image black instead of repeating its edge pixels.
+    const uint32_t layer_flags = VRAPI_FRAME_LAYER_FLAG_FIXED_TO_VIEW | VRAPI_FRAME_LAYER_FLAG_CLIP_TO_TEXTURE_RECT;
+    ovrLayerProjection2 flat_layer = vrapi_DefaultLayerProjection2();
+    ovrLayerCylinder2 cylinder_layer = vrapi_DefaultLayerCylinder2();
+    const ovrLayerHeader2* layer_header = nullptr;
+    if (curved)
+    {
+        const float arc_rad = std::clamp(s_groundstation_config.screenVrCurvatureAngleDeg,
+                                         k_panel_curvature_min_deg, k_panel_curvature_max_deg) *
+                              static_cast<float>(M_PI) / 180.0f;
+        const ovrMatrix4f texture_matrix = cylinderTextureMatrix(arc_rad);
+        cylinder_layer.HeadPose = tracking.HeadPose;
+        cylinder_layer.Header.Flags |= layer_flags;
+        for (int eye = 0; eye < VRAPI_FRAME_LAYER_EYE_MAX; eye++)
+        {
+            const float eye_x = (eye == VRAPI_EYE_LEFT ? -0.5f : 0.5f) * ipd;
+            cylinder_layer.Textures[eye].ColorSwapChain = m_swapchain;
+            cylinder_layer.Textures[eye].SwapChainIndex = image_index;
+            cylinder_layer.Textures[eye].TexCoordsFromTanAngles = cylinderTexCoordsFromTanAngles(distance, tilt_rad, eye_x);
+            cylinder_layer.Textures[eye].TextureMatrix = texture_matrix;
+        }
+        layer_header = &cylinder_layer.Header;
+    }
+    else
+    {
+        flat_layer.HeadPose = tracking.HeadPose;
+        flat_layer.Header.Flags |= layer_flags;
+        for (int eye = 0; eye < VRAPI_FRAME_LAYER_EYE_MAX; eye++)
+        {
+            const float eye_x = (eye == VRAPI_EYE_LEFT ? -0.5f : 0.5f) * ipd;
+            flat_layer.Textures[eye].ColorSwapChain = m_swapchain;
+            flat_layer.Textures[eye].SwapChainIndex = image_index;
+            flat_layer.Textures[eye].TexCoordsFromTanAngles = panelTexCoordsFromTanAngles(distance, tilt_rad, eye_x);
+        }
+        layer_header = &flat_layer.Header;
+    }
+    const ovrLayerHeader2* layers[] = {layer_header};
     ovrSubmitFrameDescription2 frame_desc{};
     frame_desc.SwapInterval = 1;
     frame_desc.FrameIndex = static_cast<uint64_t>(m_frame_index);

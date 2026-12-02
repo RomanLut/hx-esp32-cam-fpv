@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -54,7 +55,20 @@ public:
 
     std::string getTransportMessage() const override;
 
-    bool startUsbAdapter(int fd);
+    // Outcome of startUsbAdapter(). Values are mirrored by NativeCore.RAW_USB_START_* in
+    // Kotlin; keep them in sync.
+    enum class UsbAdapterStartResult : int
+    {
+        Failed = 0,
+        Started = 1,
+        // The pre-init USB reset made the adapter drop off the bus and enumerate again
+        // under a new device node; the passed fd is dead. The caller must open the new
+        // node and start it without another reset (that would re-enumerate it again).
+        ReEnumerating = 2,
+    };
+
+    UsbAdapterStartResult startUsbAdapter(int fd, bool reset_before_init);
+    static void setUsbLockDirectory(const std::string& directory);
     void stopUsbAdapter();
     bool isUsbAdapterRunning() const;
     size_t activeUsbAdapterCount() const;

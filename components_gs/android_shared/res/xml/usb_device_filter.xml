@@ -71,4 +71,28 @@
     <usb-device vendor-id="3034" product-id="43034" /> <!-- 0x0BDA:0xA81A (LB-LINK BL-M8812EU2) -->
     <usb-device vendor-id="3034" product-id="59426" /> <!-- 0x0BDA:0xE822 -->
     <usb-device vendor-id="3034" product-id="43050" /> <!-- 0x0BDA:0xA82A -->
+    <!-- USB-UART adapters for RC / telemetry (SerialTelemetryUsbController). Listing them
+         here lets "Use by default for this USB device" make Android 7 re-grant the UART
+         permission on every attach, like the RTL adapters, instead of needing a permission
+         dialog after each replug. Mirrors the usb-serial-for-android 3.7.0 default prober:
+         CDC-ACM by interface class (ESP32-S3 USB/TinyUSB CDC, CH9102, STM32 VCP, ...),
+         plus the vendor-specific drivers by VID:PID. -->
+    <usb-device class="2" subclass="2" /> <!-- CDC-ACM control interface -->
+    <usb-device vendor-id="1027" product-id="24577" /> <!-- 0x0403:0x6001 FTDI FT232R -->
+    <usb-device vendor-id="1027" product-id="24592" /> <!-- 0x0403:0x6010 FTDI FT2232H -->
+    <usb-device vendor-id="1027" product-id="24593" /> <!-- 0x0403:0x6011 FTDI FT4232H -->
+    <usb-device vendor-id="1027" product-id="24596" /> <!-- 0x0403:0x6014 FTDI FT232H -->
+    <usb-device vendor-id="1027" product-id="24597" /> <!-- 0x0403:0x6015 FTDI FT231X -->
+    <usb-device vendor-id="4292" product-id="60000" /> <!-- 0x10C4:0xEA60 CP2102 -->
+    <usb-device vendor-id="4292" product-id="60016" /> <!-- 0x10C4:0xEA70 CP2105 -->
+    <usb-device vendor-id="4292" product-id="60017" /> <!-- 0x10C4:0xEA71 CP2108 -->
+    <usb-device vendor-id="1659" product-id="8963" /> <!-- 0x067B:0x2303 PL2303 -->
+    <usb-device vendor-id="1659" product-id="9123" /> <!-- 0x067B:0x23A3 PL2303GC -->
+    <usb-device vendor-id="1659" product-id="9139" /> <!-- 0x067B:0x23B3 PL2303GB -->
+    <usb-device vendor-id="1659" product-id="9155" /> <!-- 0x067B:0x23C3 PL2303GT -->
+    <usb-device vendor-id="1659" product-id="9171" /> <!-- 0x067B:0x23D3 PL2303GL -->
+    <usb-device vendor-id="1659" product-id="9187" /> <!-- 0x067B:0x23E3 PL2303GE -->
+    <usb-device vendor-id="1659" product-id="9203" /> <!-- 0x067B:0x23F3 PL2303GS -->
+    <usb-device vendor-id="6790" product-id="29987" /> <!-- 0x1A86:0x7523 CH340 -->
+    <usb-device vendor-id="6790" product-id="21795" /> <!-- 0x1A86:0x5523 CH341A -->
 </resources>

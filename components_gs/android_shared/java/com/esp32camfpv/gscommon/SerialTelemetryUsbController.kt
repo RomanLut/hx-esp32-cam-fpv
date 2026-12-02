@@ -9,8 +9,11 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
@@ -27,6 +30,13 @@ import kotlinx.coroutines.sync.withLock
 //===================================================================================
 //===================================================================================
 // Bridges one USB-UART device to native telemetry with single-flight permission handling.
+//
+// Permission dialogs are requested only from the periodic pass, never from attach events:
+// a hub reports each child as a separate attach, and when the GS is the default handler of
+// another child (the RTL adapters on the Oculus Go) the system restarts the GS activity for
+// that later attach, which raises the GS task above a dialog opened for the UART a few
+// hundred milliseconds earlier. The buried dialog is never answered, so a request that is
+// still pending while the GS is back in front is treated as covered and issued again.
 //
 // requestVrFocusRecovery is a no-op on the phone build; the Quest build uses it to
 // reclaim VR input after the system permission dialog has taken focus away.
@@ -46,6 +56,10 @@ class SerialTelemetryUsbController(
     private var syncJob: Job? = null
     private var receiverRegistered = false
     private var permissionRequestPendingDeviceName: String? = null
+    // Lifecycle evidence for a covered dialog: the dialog pauses the GS when it opens; if
+    // the GS is resumed again without a result, something was started above the dialog.
+    private var permissionRequestObservedPause = false
+    private var lastResumedAtMs = 0L
     private val permissionDeniedDeviceNames = mutableSetOf<String>()
     private var lastPermissionSelection: String? = null
     private var usbDetachGeneration = 0L
@@ -58,6 +72,22 @@ class SerialTelemetryUsbController(
     private var activeIoManager: SerialInputOutputManager? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
+    private val lifecycleObserver = LifecycleEventObserver { _, event ->
+        when (event)
+        {
+            Lifecycle.Event.ON_PAUSE ->
+            {
+                if (permissionRequestPendingDeviceName != null)
+                {
+                    permissionRequestObservedPause = true
+                }
+            }
+            Lifecycle.Event.ON_RESUME -> lastResumedAtMs = SystemClock.uptimeMillis()
+            else -> {}
+        }
+    }
+    private var lifecycleObserverRegistered = false
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -65,6 +95,9 @@ class SerialTelemetryUsbController(
                     val permissionDevice = intent.getUsbDevice() ?: findSupportedDevice("auto")
                     UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
                     permissionRequestPendingDeviceName = null
+                    permissionRequestObservedPause = false
+                    Log.i(LOG_TAG, "USB permission result for ${permissionDevice?.deviceName}: " +
+                        "granted=${intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)}")
                     if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
                         permissionDevice?.deviceName?.let { permissionDeniedDeviceNames.remove(it) }
                     } else {
@@ -84,11 +117,12 @@ class SerialTelemetryUsbController(
                             if (permissionRequestPendingDeviceName == detachedDeviceName) {
                                 UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
                                 permissionRequestPendingDeviceName = null
+                                permissionRequestObservedPause = false
                             }
                             detachedDeviceName?.let { permissionDeniedDeviceNames.remove(it) }
                             usbDetachGeneration++
                         }
-                        syncNowSafely()
+                        syncNowSafely(allowPermissionRequest = false)
                     }
                 }
 
@@ -101,7 +135,10 @@ class SerialTelemetryUsbController(
                                 permissionDeniedDeviceNames.remove(it)
                             }
                         }
-                        syncNowSafely()
+                        // Open a UART that already has permission right away (a default
+                        // handler is granted on attach), but leave a permission dialog to
+                        // the periodic pass, after the hub's attach burst has finished.
+                        syncNowSafely(allowPermissionRequest = false)
                     }
                 }
             }
@@ -123,14 +160,18 @@ class SerialTelemetryUsbController(
             }
             receiverRegistered = true
         }
+        if (!lifecycleObserverRegistered) {
+            activity.lifecycle.addObserver(lifecycleObserver)
+            lifecycleObserverRegistered = true
+        }
 
         NativeCore.setSerialTelemetryWriter(::writeBytesFromNative)
 
         if (syncJob != null) return
         syncJob = activity.lifecycleScope.launch(Dispatchers.Main) {
             while (true) {
-                syncNowSafely()
-                delay(3_000L)
+                syncNowSafely(allowPermissionRequest = true)
+                delay(SYNC_PERIOD_MS)
             }
         }
     }
@@ -138,6 +179,11 @@ class SerialTelemetryUsbController(
     fun stop() {
         UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
         permissionRequestPendingDeviceName = null
+        permissionRequestObservedPause = false
+        if (lifecycleObserverRegistered) {
+            activity.lifecycle.removeObserver(lifecycleObserver)
+            lifecycleObserverRegistered = false
+        }
         syncJob?.cancel()
         syncJob = null
         activity.lifecycleScope.launch(Dispatchers.Main) {
@@ -150,11 +196,11 @@ class SerialTelemetryUsbController(
         NativeCore.setSerialTelemetryWriter(null)
     }
 
-    private suspend fun syncNowSafely()
+    private suspend fun syncNowSafely(allowPermissionRequest: Boolean = true)
     {
         try
         {
-            syncNow()
+            syncNow(allowPermissionRequest)
         }
         catch (cancelled: CancellationException)
         {
@@ -168,7 +214,7 @@ class SerialTelemetryUsbController(
         }
     }
 
-    private suspend fun syncNow() {
+    private suspend fun syncNow(allowPermissionRequest: Boolean) {
         syncMutex.withLock {
             // Publish the current set of attached UART devices first so the OSD
             // menu list reflects the latest state even when "None" is selected.
@@ -176,14 +222,12 @@ class SerialTelemetryUsbController(
 
             val selection = try { NativeCore.getTelemetryUartSelection() } catch (_: Throwable) { "auto" }
             if (selection != lastPermissionSelection) {
-                UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
-                permissionRequestPendingDeviceName = null
+                clearPermissionRequest()
                 permissionDeniedDeviceNames.clear()
                 lastPermissionSelection = selection
             }
             if (selection == "none") {
-                UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
-                permissionRequestPendingDeviceName = null
+                clearPermissionRequest()
                 permissionDeniedDeviceNames.clear()
                 if (activeDeviceName != null) {
                     Log.i(LOG_TAG, "Adapter closed (telemetry UART set to None)")
@@ -194,8 +238,7 @@ class SerialTelemetryUsbController(
 
             val target = findSupportedDevice(selection)
             if (target == null) {
-                UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
-                permissionRequestPendingDeviceName = null
+                clearPermissionRequest()
                 permissionDeniedDeviceNames.clear()
                 if (activeDeviceName != null) {
                     Log.i(LOG_TAG, "Adapter detached or no longer matches selection")
@@ -221,19 +264,32 @@ class SerialTelemetryUsbController(
             }
 
             if (!usbManager.hasPermission(target)) {
+                if (allowPermissionRequest &&
+                    permissionRequestPendingDeviceName != null &&
+                    isPermissionDialogCovered()
+                ) {
+                    // The dialog paused the GS when it opened, and the GS is in front again
+                    // without a result: a later activity start (on the Oculus Go, the system
+                    // restarting the GS for the next hub child it is default handler of) sits
+                    // above the dialog. Nobody can answer it there, so ask again on top.
+                    Log.i(LOG_TAG, "Permission dialog for $permissionRequestPendingDeviceName was covered; requesting again")
+                    clearPermissionRequest()
+                }
                 // The platform does not coalesce repeated UsbManager requests. Keep one dialog
                 // in flight and remember denial until the topology or selection changes.
-                if (permissionRequestPendingDeviceName == null &&
+                if (allowPermissionRequest &&
+                    permissionRequestPendingDeviceName == null &&
                     target.deviceName !in permissionDeniedDeviceNames &&
                     UsbPermissionRequestCoordinator.tryAcquire(PERMISSION_OWNER, target.deviceName)
                 ) {
                     permissionRequestPendingDeviceName = target.deviceName
+                    permissionRequestObservedPause = false
+                    Log.i(LOG_TAG, "Requesting USB permission for UART ${target.deviceName}")
                     requestPermission(target)
                 }
                 return
             }
-            UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
-            permissionRequestPendingDeviceName = null
+            clearPermissionRequest()
             permissionDeniedDeviceNames.remove(target.deviceName)
 
             // Different device than the one we had open — tear down first.
@@ -305,6 +361,25 @@ class SerialTelemetryUsbController(
             NativeCore.serialTelemetryOnOpen()
             Log.i(LOG_TAG, "Opened UART ${target.deviceName} VID=0x${target.vendorId.toString(16)} @ 115200")
         }
+    }
+
+    // Forgets the in-flight permission request so a later pass may issue a new one.
+    private fun clearPermissionRequest()
+    {
+        UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
+        permissionRequestPendingDeviceName = null
+        permissionRequestObservedPause = false
+    }
+
+    // True when the pending dialog can no longer be in front of the user: it paused the GS
+    // when it opened, and the GS has been resumed for a full sync period since, which leaves
+    // time for the result broadcast of a dialog the user really answered to arrive first.
+    // Platforms whose dialogs do not pause the GS never report a covered dialog here.
+    private fun isPermissionDialogCovered(): Boolean
+    {
+        return permissionRequestObservedPause &&
+            activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            SystemClock.uptimeMillis() - lastResumedAtMs >= SYNC_PERIOD_MS
     }
 
     private fun teardownActive() {
@@ -389,5 +464,6 @@ class SerialTelemetryUsbController(
         const val LOG_TAG = "SerialTelemetryUsb"
         const val PERMISSION_OWNER = "serial-telemetry"
         const val WRITE_TIMEOUT_MS = 100
+        const val SYNC_PERIOD_MS = 3_000L
     }
 }

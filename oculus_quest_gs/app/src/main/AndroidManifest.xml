@@ -18,6 +18,7 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Android 14 (API 34) requires the granular per-type permission in addition to
          FOREGROUND_SERVICE for KeepAliveService's android:foregroundServiceType="dataSync". -->
@@ -25,6 +26,10 @@
     <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- Pre-Q recording needs READ too: without it Android 7 mounts /storage read-only for the app. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
@@ -82,6 +87,43 @@
                 <category android:name="com.oculus.intent.category.VR" />
             </intent-filter>
         </activity>
+
+        <!-- "Use by default for this USB device" only makes Android re-grant USB permission
+             on each attach to a default package whose manifest has a matching
+             USB_DEVICE_ATTACHED filter; without it the permission dialog returns on every
+             plug-in and after every reboot. The filter lives on this invisible,
+             direct-boot-aware activity, not on MainActivity: adapters plugged in at
+             power-on attach before the user is unlocked, when only direct-boot-aware
+             components resolve, so on MainActivity the boot-time attach granted nothing.
+             NoDisplay + empty taskAffinity keep it from drawing or stacking on the GS task
+             (an earlier visible attach activity inside the GS task disturbed VR focus). It
+             forwards to MainActivity, where handleUsbAttachIntent() handles the attach. -->
+        <activity
+            android:name="com.esp32camfpv.gscommon.UsbAttachActivity"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
+        </activity>
+
+        <!-- Starts the GS after boot when an RTL adapter it is default handler of is attached. -->
+        <receiver
+            android:name="com.esp32camfpv.gscommon.BootStartReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name="com.esp32camfpv.gscommon.KeepAliveService"

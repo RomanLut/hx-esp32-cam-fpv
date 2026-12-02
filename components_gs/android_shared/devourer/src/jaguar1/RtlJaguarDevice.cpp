@@ -670,8 +670,11 @@ void RtlJaguarDevice::Init(Action_ParsedRadioPacket packetProcessor,
 
 void RtlJaguarDevice::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
   _packetProcessor = std::move(packetProcessor);
-  /* Restartable: clear any stop request left by a prior StopRxLoop(). */
-  should_stop = false;
+  /* Do NOT clear should_stop here: a StopRxLoop() issued while Init() is still
+   * bringing the chip up (before this point) must make the loop exit at once.
+   * Clearing it on entry lost such a stop and the owner's join() hung forever
+   * (Android GS stopping an adapter right after start). The request is consumed
+   * when the loop exits instead, which keeps the loop restartable. */
 
   /* DEVOURER_RX_PATHS=0xNN restricts which RX chains the chip enables/combines,
    * by masking the RX-path-enable register (0x808 byte 0: bits 0/4 = path A
@@ -808,6 +811,8 @@ void RtlJaguarDevice::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
   _device.bulk_read_async_loop(32 * 1024, rx_urbs, on_data, [this]() -> bool {
     return should_stop || g_devourer_should_stop;
   });
+  /* Consume the stop request that ended this loop (see StartRxLoop entry). */
+  should_stop = false;
 
   _rxmask_stop.store(true);
   if (_rxmask_thread.joinable())

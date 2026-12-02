@@ -358,8 +358,9 @@ void RtlJaguar2Device::Init(Action_ParsedRadioPacket packetProcessor,
 
 void RtlJaguar2Device::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
   _packetProcessor = std::move(packetProcessor);
-  /* Restartable: clear any stop request left by a prior StopRxLoop(). */
-  _rx_stop = false;
+  /* Do NOT clear _rx_stop here: a StopRxLoop() issued during Init() bring-up
+   * must make the loop exit at once; clearing it on entry lost such a stop and
+   * hung the owner's join(). It is consumed when the loop exits instead. */
   /* Start the DIG thread: track IGI to the false-alarm rate so weak signals are
    * caught without an FA storm (a fixed IGI can't span the range). */
   _dig_stop = false;
@@ -476,6 +477,8 @@ void RtlJaguar2Device::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
   _device.bulk_read_async_loop(32 * 1024, 8, on_data, [this]() -> bool {
     return _rx_stop || g_devourer_should_stop;
   });
+  /* Consume the stop request that ended this loop (see StartRxLoop entry). */
+  _rx_stop = false;
   stop_dig();
   _logger->info("RtlJaguar2Device: RX loop exited ({} frames, {} reads)", frames,
                 reads);

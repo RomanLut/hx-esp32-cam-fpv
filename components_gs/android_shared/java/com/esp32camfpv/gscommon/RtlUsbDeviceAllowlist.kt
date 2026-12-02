@@ -6,11 +6,12 @@ import android.hardware.usb.UsbDevice
 // v5.2.20-rssi-fix-but-sometimes-crash, os_dep/linux/usb_intf.c.
 // Keep this limited to chip families implemented by the bundled Devourer HAL.
 //
-// This list must stay a superset-consistent match with the shared
+// This list must stay a superset-consistent match with the RTL entries of the shared
 // components_gs/android_shared/res/xml/usb_device_filter.xml manifest filter: the
 // manifest decides which devices can launch/notify the app, this table decides which
 // devices the controllers will actually claim. When the two disagree, a device is
-// advertised by the manifest and then silently rejected at runtime.
+// advertised by the manifest and then silently rejected at runtime. The filter's
+// USB-UART entries belong to SerialTelemetryUsbController and are not listed here.
 object RtlUsbDeviceAllowlist {
     val RTL8812A_DEVICE_IDS: Set<Pair<Int, Int>> = setOf(
         0x0BDA to 0x8812,

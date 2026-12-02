@@ -27,10 +27,14 @@ Two GL contexts in the same EGL share group, each on its own thread:
      Android `Surface` while the activity is resumed and the surface exists
      (VrApi.h lifecycle rules).
    - Each display frame samples the renderer's offscreen 1280×720 color texture into
-     a VrApi swapchain and submits it as a head-locked panel. The panel is a flat
-     virtual screen (`kHeadsetScreenWidthM` × `kHeadsetScreenHeightM`) placed at the
-     VR Settings distance and tilt through the layer's `TexCoordsFromTanAngles`
-     homography.
+     a VrApi swapchain and submits it as a head-locked layer, chosen by VR Settings:
+     - **Flat**: a projection layer showing a `kHeadsetScreenWidthM` ×
+       `kHeadsetScreenHeightM` virtual screen at the configured distance and tilt
+       through the layer's `TexCoordsFromTanAngles` homography.
+     - **Curved**: a `VRAPI_LAYER_TYPE_CYLINDER2` layer centred on the head (radius =
+       distance, arc = curvature, 16:9 image), the same geometry as the Quest's
+       `XrCompositionLayerCylinderKHR`. The matrix layout follows the Go runtime's
+       hemicylinder shader; see `cylinderTexCoordsFromTanAngles()`.
    - Reads the Go controller through the VrApi input API and pushes ImGui keys into
      the bridge's key queue.
    - Publishes the per-eye display density (`s_headsetDisplayInfo`) for the
@@ -47,8 +51,8 @@ Two GL contexts in the same EGL share group, each on its own thread:
      shared `EGLContext`, renderer's color texture, cross-context GL fence,
      controller-key queue. It contains no VrApi or OpenXR calls.
    - `GS_HEADSET` (defined by this app's CMakeLists) enables the headset paths in shared
-     code. `GS_HEADSET_CURVED_SCREEN` and `GS_HEADSET_PASSTHROUGH` are not defined: the
-     Go shows a flat screen and has no cameras, so those VR Settings items are hidden.
+     code. `GS_HEADSET_CURVED_SCREEN` is defined (screen shape and curvature items);
+     `GS_HEADSET_PASSTHROUGH` is not: the Go has no cameras, so that item is hidden.
 
 ## Why VrApi 1.1.34
 

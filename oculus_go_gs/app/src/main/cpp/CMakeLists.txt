@@ -18,7 +18,9 @@ set_target_properties(vrapi_loader PROPERTIES
 # Oculus Go headset: the renderer draws offscreen into a texture shared (EGL share group)
 # with the VrApi compositor thread via headset_compositor_bridge. GS_HEADSET enables the
 # headset-generic paths in shared code (no touch nav, no phone VR split / flip, offscreen
-# render-surface sentinel).
+# render-surface sentinel). GS_HEADSET_CURVED_SCREEN shows the VR Settings screen shape
+# and curvature items (the Go runtime supports VrApi cylinder layers). GS_HEADSET_PASSTHROUGH
+# is not defined: the Go has no cameras.
 gs_add_android_native_library(
     BACKEND_SOURCE ${GS_ANDROID_SHARED_CPP_DIR}/android_surface_backend_offscreen.cpp
     SOURCES
@@ -28,6 +30,7 @@ gs_add_android_native_library(
         third_party/vrapi/include
     DEFINITIONS
         GS_HEADSET=1
+        GS_HEADSET_CURVED_SCREEN=1
     LIBS
         ${gles3-lib}
         vrapi_loader

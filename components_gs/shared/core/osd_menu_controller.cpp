@@ -2671,8 +2671,8 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
 
 #if defined(GS_HEADSET_CURVED_SCREEN)
     // Only runtimes with a curved (cylinder) layer define GS_HEADSET_CURVED_SCREEN
-    // (Quest via XR_KHR_composition_layer_cylinder). The Oculus Go runtime draws a flat
-    // screen only, so the shape item is hidden there and a saved "Curved" is ignored.
+    // (Quest via XR_KHR_composition_layer_cylinder, Oculus Go via the VrApi cylinder
+    // layer). Elsewhere the shape item is hidden and a saved "Curved" is ignored.
     const bool curved = gs_config.screenVrCurved;
     {
         char buf[256];

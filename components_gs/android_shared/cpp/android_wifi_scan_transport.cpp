@@ -135,8 +135,17 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
         return false;
     }
 
-    std::unique_ptr<IRtlDevice> created_device =
-        m_wifi_driver->CreateRtlDevice(m_usb_handle, m_libusb_context);
+    // Devourer reports USB I/O failures by throwing (rtw_read); this runs on a Kotlin
+    // coroutine thread through JNI, where an escaping exception aborts the GS process.
+    std::unique_ptr<IRtlDevice> created_device;
+    try
+    {
+        created_device = m_wifi_driver->CreateRtlDevice(m_usb_handle, m_libusb_context);
+    }
+    catch (const std::exception& e)
+    {
+        LOGE("CreateRtlDevice threw on fd={}: {}", fd, e.what());
+    }
     if (!created_device)
     {
         LOGE("CreateRtlDevice failed");
