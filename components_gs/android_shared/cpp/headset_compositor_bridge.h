@@ -41,6 +41,8 @@ bool getRendererTexture(unsigned int& gl_texture, int& width, int& height);
 // Both are no-ops until the first fence exists.
 void publishRendererFence();
 void waitForRendererFence();
+// True if the renderer's latest fence has signalled (non-blocking; diagnostics only).
+bool isRendererFenceSignaled();
 void resetRendererFence();
 
 // True once the renderer has confirmed its GL context was created in the compositor

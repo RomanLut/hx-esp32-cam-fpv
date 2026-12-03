@@ -150,6 +150,22 @@ void waitForRendererFence()
 
 //===================================================================================
 //===================================================================================
+// True if the renderer's latest fence has signalled, i.e. its GPU work had finished
+// (non-blocking). Diagnostic for the headset late latch: the copy waits on that fence.
+bool isRendererFenceSignaled()
+{
+    std::lock_guard<std::mutex> lock(g_fence_mutex);
+    if (g_renderer_fence == nullptr)
+    {
+        return true;
+    }
+    GLint status = GL_UNSIGNALED;
+    glGetSynciv(g_renderer_fence, GL_SYNC_STATUS, 1, nullptr, &status);
+    return status == GL_SIGNALED;
+}
+
+//===================================================================================
+//===================================================================================
 // Drops the pending fence. Called on teardown while a context is still current.
 void resetRendererFence()
 {

@@ -110,4 +110,6 @@ The touchpad is split along its diagonals into four click zones. Swipes are not 
 
 **Ground Station... → Display Settings... → VR Settings...** sets the virtual screen shape (flat or curved), distance (1.0–3.0 m), curvature (30–85°) and tilt, like the Quest app. The passthrough option is not available: the Go has no cameras. The gray **Resolution** line shows how many headset display pixels the virtual screen covers at the current settings. On the Go, a 1.2 m distance shows the 800x456 video mode (displayed as 800x450, see below) almost pixel-for-pixel, and 2.0 m gives 480x270.
 
+**Refresh rate** switches the Go display between 60 Hz (default) and 72 Hz. At 72 Hz video reaches the eye about 5 ms sooner, but 30 fps video no longer divides the refresh rate evenly: frames are shown for two and three refreshes in turn, which can look like slight judder. Choose the one you prefer.
+
 The 800x456 video mode is drawn as 800x450 (3 rows trimmed at the top and at the bottom) so that it fills the 16:9 screen exactly; the camera rounds the 16:9 height up to the JPEG 8-row grid.

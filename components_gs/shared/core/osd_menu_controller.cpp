@@ -2656,8 +2656,9 @@ static bool estimateHeadsetScreenPixels(const TGroundstationConfig& gs_config, b
 //===================================================================================
 //===================================================================================
 // Draws the headset VR settings submenu: screen shape/curvature (curved-capable
-// runtimes), distance, tilt, passthrough (passthrough-capable runtimes) and a gray
-// estimate of the display pixels the screen covers.
+// runtimes), distance, tilt, display refresh rate (runtimes that publish several rates),
+// passthrough (passthrough-capable runtimes) and a gray estimate of the display pixels
+// the screen covers.
 void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
 {
     (void)config;
@@ -2763,6 +2764,63 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
         this->drawMenuItem( buf, item);
     }
 
+#if defined(GS_HEADSET)
+    // Shown only when the headset runtime publishes more than one display refresh rate
+    // (Oculus Go: 60 / 72 Hz). Left/Right step through the rates, Enter cycles them.
+    bool refresh_focused = false;
+    {
+        float rates[HeadsetDisplayInfo::kMaxRefreshRates] = {};
+        const int rate_count = std::min(s_headsetDisplayInfo.refreshRateCount.load(std::memory_order_acquire),
+                                        HeadsetDisplayInfo::kMaxRefreshRates);
+        for (int i = 0; i < rate_count; i++)
+        {
+            rates[i] = s_headsetDisplayInfo.refreshRatesHz[i].load(std::memory_order_relaxed);
+        }
+        if (rate_count > 1)
+        {
+            // The saved rate may not be one this headset offers; show the nearest.
+            int current = 0;
+            for (int i = 1; i < rate_count; i++)
+            {
+                if (std::fabs(rates[i] - gs_config.screenVrRefreshHz) < std::fabs(rates[current] - gs_config.screenVrRefreshHz))
+                {
+                    current = i;
+                }
+            }
+            int selected = current;
+            const int item = next_item++;
+            refresh_focused = (this->selectedItem == item);
+            if (m_draw_mode == DrawMode::Interactive && refresh_focused && !this->keyHandled)
+            {
+                if (isMenuAdjustIncreasePressed())
+                {
+                    selected = std::min(current + 1, rate_count - 1);
+                    this->keyHandled = true;
+                    adjust_handled = true;
+                }
+                else if (isMenuAdjustDecreasePressed())
+                {
+                    selected = std::max(current - 1, 0);
+                    this->keyHandled = true;
+                    adjust_handled = true;
+                }
+            }
+            char buf[256];
+            sprintf(buf, "<>Refresh rate: %d Hz##vr_refresh", static_cast<int>(std::lround(rates[selected])));
+            if ( this->drawMenuItem( buf, item) )
+            {
+                selected = (current + 1) % rate_count;
+            }
+            const int selected_hz = static_cast<int>(std::lround(rates[selected]));
+            if (selected_hz != gs_config.screenVrRefreshHz)
+            {
+                gs_config.screenVrRefreshHz = selected_hz;
+                s_settingsStorage.saveGroundStationConfig();
+            }
+        }
+    }
+#endif
+
 #if defined(GS_HEADSET_PASSTHROUGH)
     // Only headsets with camera passthrough define GS_HEADSET_PASSTHROUGH (Quest via
     // XR_FB_passthrough); the Oculus Go has no cameras, so the item is hidden there.
@@ -2794,6 +2852,13 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
         }
         drawSpacing();
         this->drawStatus(buf);
+        // Measured on the Go: 72 Hz shows video ~5 ms sooner than 60 Hz (shorter display
+        // pipeline), but 30 fps video no longer divides the refresh rate, so its frames
+        // are shown for 2 and 3 refreshes in turn.
+        if (refresh_focused)
+        {
+            this->drawStatus("Higher rate: lower latency, video may judder##vr_refresh_hint");
+        }
     }
 #endif
 

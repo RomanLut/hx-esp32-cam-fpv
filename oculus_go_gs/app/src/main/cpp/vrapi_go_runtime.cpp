@@ -22,13 +22,17 @@
 #include <GLES3/gl3.h>
 #include <GLES3/gl32.h>
 #include <sys/prctl.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <vector>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
 
@@ -79,12 +83,262 @@ constexpr int k_vrapi_minor_version = 34;
 constexpr int k_cpu_level = 2;
 constexpr int k_gpu_level = 2;
 
-// Latest moment, before a frame's predicted display time, at which renderFrame() still
-// samples the renderer texture (late latch). Submitting later than VrApi's deadline makes
-// the compositor repeat the previous frame (VrApi log "Stale="). Measured on the Go:
-// 28 ms gave ~0.6 stale frames/s; 32 ms gave none at 50 fps and ~1 per minute at 30 fps.
-// Each ms less lead is a ms less latency, so keep the margin for heavier GPU load.
-constexpr double k_latch_lead_s = 0.032;
+// Late latch (see renderFrame): the VrApi thread sleeps until `lead` before each frame's
+// predicted display time, then copies the newest renderer texture and submits it, so a
+// video frame finished just before that moment is shown at that display time.
+//
+// Measured on the Go (lead sweep, 1280x720, 60 Hz): the compositor repeats the previous
+// frame (VrApi "Stale=") whenever the copy finishes on the GPU later than
+//   one refresh period + VrApi's scanout latency  (16.7 + 8.4 = ~25.1 ms)
+// before the predicted display time. Finishing earlier than that gains nothing: with a
+// 24 ms lead the copy still finished 18-23 ms before display, yet every frame was stale
+// and VrApi halved the app frame rate. That deadline is fixed by the display pipeline, so
+// it is computed from VrApi's own timing (period between predicted display times, scanout
+// latency status) instead of a constant, which also covers 72 Hz. What varies is the
+// latch -> copy-done time: ~1.2 ms normally, up to ~6 ms at 1280x720 when the renderer is
+// still drawing at the latch (the copy waits on its fence), more with heavier GPU load.
+// A fixed 32 ms lead covered that worst case everywhere. The lead now follows the copy
+// times seen recently:
+//   lead = refresh period + scanout latency
+//          + k_latch_copy_quantile of the copy times (last k_latch_copy_window_s)
+//          + k_latch_margin_s + stale guard
+// The stale guard grows by k_latch_guard_step_s for every second in which VrApi reports
+// more stale frames than copies that finished past the deadline (causes the copy
+// measurement cannot see) and decays slowly.
+constexpr double k_latch_margin_s = 0.001;
+// Long copies come in waves: the renderer is busy at the latch only while the video frame
+// phase, drifting against the display refresh, puts its draw there. With a 2 s window the
+// lead dropped between waves and the first long copy of the next wave was stale (3 stale
+// frames per 40 s at 1280x720 vs 0 with a fixed 32 ms lead), so the window spans waves.
+constexpr double k_latch_copy_window_s = 10.0;
+// Rare isolated copies of ~8 ms (2 in 40 s at 1280x720, vs a usual maximum of ~5.5 ms)
+// are stale with any lead that does not cover them, including the old fixed 32 ms. Sizing
+// the lead by the window maximum kept it at ~35.5 ms for 10 s after each one, so it is
+// sized by a high quantile that covers the busy-renderer waves (10-20% of frames) and
+// leaves out such single outliers.
+constexpr double k_latch_copy_quantile = 0.995;
+constexpr double k_latch_guard_step_s = 0.001;
+constexpr double k_latch_guard_max_s = 0.008;
+// The guard decays by k_latch_guard_decay_s per second once no stale frame was reported
+// for k_latch_guard_hold_s.
+constexpr double k_latch_guard_hold_s = 10.0;
+constexpr double k_latch_guard_decay_s = 0.00025;
+// vrapi_SubmitFrame2 releases this thread ~40-46 ms before the display time anyway.
+constexpr double k_latch_lead_max_s = 0.045;
+// Used until the first frames and VrApi's status report the real values.
+constexpr double k_default_refresh_period_s = 1.0 / 60.0;
+// Interval of the "LATCH" log summary.
+constexpr double k_latch_log_period_s = 2.0;
+
+//===================================================================================
+//===================================================================================
+// Reads an Android system property as a number; returns 0 when unset or not a number.
+double readDebugPropertyNumber(const char* name)
+{
+    char value[PROP_VALUE_MAX] = {};
+    if (__system_property_get(name, value) <= 0)
+    {
+        return 0.0;
+    }
+    return atof(value);
+}
+
+//===================================================================================
+//===================================================================================
+// Adaptive late-latch lead (formula above), used by the VrApi thread only. Logs a "LATCH"
+// summary every k_latch_log_period_s. Test hook for A/B measurements:
+// `adb shell setprop debug.gs.latch_lead_ms <ms>` forces a fixed lead; 0 restores the
+// adaptive lead.
+class AdaptiveLatchLead
+{
+public:
+    void reset();
+    double leadSeconds() const;
+    void addFrame(double done_vr, double refresh_period_s, double copy_s, bool renderer_busy, double lead_s);
+    void tick(const ovrJava* java, double now_vr);
+
+private:
+    struct CopySample
+    {
+        double done_vr = 0.0;
+        double copy_s = 0.0;
+    };
+
+    void logSummary(double now_vr);
+
+    std::deque<CopySample> m_copies;
+    std::vector<double> m_copy_scratch;
+    double m_refresh_period_s = k_default_refresh_period_s;
+    double m_scanout_s = k_default_refresh_period_s / 2.0;
+    double m_copy_budget_s = 0.0;
+    // Copies that finished after the deadline since the last tick (expected stale frames).
+    int m_late_copies = 0;
+    double m_guard_s = 0.0;
+    double m_forced_lead_s = 0.0;
+    double m_last_tick_vr = 0.0;
+    double m_last_stale_vr = 0.0;
+
+    // Current log window.
+    double m_log_start_vr = 0.0;
+    std::vector<float> m_log_copy_ms;
+    std::vector<float> m_log_lead_ms;
+    int m_log_busy = 0;
+    int m_log_stale = 0;
+    int m_log_late = 0;
+};
+
+//===================================================================================
+//===================================================================================
+// Forgets all measurements (VR mode re-entered: new compositor session).
+void AdaptiveLatchLead::reset()
+{
+    *this = AdaptiveLatchLead();
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the lead for the next frame: the debug override if set, else the adaptive value.
+double AdaptiveLatchLead::leadSeconds() const
+{
+    if (m_forced_lead_s > 0.0)
+    {
+        return m_forced_lead_s;
+    }
+    const double deadline_s = m_refresh_period_s + m_scanout_s;
+    const double lead_s = deadline_s + m_copy_budget_s + k_latch_margin_s + m_guard_s;
+    return std::min(lead_s, k_latch_lead_max_s);
+}
+
+//===================================================================================
+//===================================================================================
+// Records one submitted frame: when its copy finished, how long the copy took after the
+// latch (with the lead used for it), and the refresh period from VrApi's predicted
+// display times; updates the copy budget of the lead.
+void AdaptiveLatchLead::addFrame(double done_vr, double refresh_period_s, double copy_s, bool renderer_busy,
+                                 double lead_s)
+{
+    // Predicted display times of consecutive frames are one refresh apart; ignore
+    // anything that is not a plausible display period.
+    if (refresh_period_s > 1.0 / 150.0 && refresh_period_s < 1.0 / 30.0)
+    {
+        m_refresh_period_s = refresh_period_s;
+    }
+
+    m_copies.push_back({done_vr, copy_s});
+    while (!m_copies.empty() && done_vr - m_copies.front().done_vr > k_latch_copy_window_s)
+    {
+        m_copies.pop_front();
+    }
+    m_copy_scratch.clear();
+    for (const CopySample& sample : m_copies)
+    {
+        m_copy_scratch.push_back(sample.copy_s);
+    }
+    const size_t budget_index = std::min(m_copy_scratch.size() - 1,
+        static_cast<size_t>(k_latch_copy_quantile * static_cast<double>(m_copy_scratch.size() - 1) + 0.5));
+    std::nth_element(m_copy_scratch.begin(), m_copy_scratch.begin() + static_cast<std::ptrdiff_t>(budget_index),
+                     m_copy_scratch.end());
+    m_copy_budget_s = m_copy_scratch[budget_index];
+
+    if (copy_s > lead_s - (m_refresh_period_s + m_scanout_s))
+    {
+        m_late_copies++;
+        m_log_late++;
+    }
+
+    m_log_copy_ms.push_back(static_cast<float>(copy_s * 1000.0));
+    m_log_lead_ms.push_back(static_cast<float>(lead_s * 1000.0));
+    if (renderer_busy)
+    {
+        m_log_busy++;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Once per second: reads VrApi's scanout latency and stale-frame rate, updates the stale
+// guard and the debug override, and logs the summary when its window is complete.
+void AdaptiveLatchLead::tick(const ovrJava* java, double now_vr)
+{
+    if (m_last_tick_vr == 0.0)
+    {
+        m_last_tick_vr = now_vr;
+        m_last_stale_vr = now_vr;
+        m_log_start_vr = now_vr;
+        return;
+    }
+    if (now_vr - m_last_tick_vr < 1.0)
+    {
+        return;
+    }
+    m_last_tick_vr = now_vr;
+
+    // Average vsync -> scanout time (8.4 ms on the Go at 60 Hz).
+    const double scanout_s = vrapi_GetSystemStatusFloat(java, VRAPI_SYS_STATUS_SCANOUT_LATENCY_MILLISECONDS) / 1000.0;
+    m_scanout_s = (scanout_s > 0.0 && scanout_s <= m_refresh_period_s) ? scanout_s : m_refresh_period_s / 2.0;
+
+    const double forced_ms = readDebugPropertyNumber("debug.gs.latch_lead_ms");
+    m_forced_lead_s = (forced_ms >= 4.0 && forced_ms <= 45.0) ? forced_ms / 1000.0 : 0.0;
+
+    // Frames VrApi showed late during the last second. Those explained by a copy that
+    // finished past the deadline are already in the copy budget; only the rest (causes
+    // the copy measurement cannot see) raise the guard.
+    const int stale = vrapi_GetSystemStatusInt(java, VRAPI_SYS_STATUS_STALE_FRAMES_PER_SECOND);
+    const int unexplained_stale = stale - m_late_copies;
+    m_late_copies = 0;
+    m_log_stale += stale;
+    if (stale > 0)
+    {
+        m_last_stale_vr = now_vr;
+    }
+    if (unexplained_stale > 0 && m_forced_lead_s == 0.0)
+    {
+        m_guard_s = std::min(m_guard_s + k_latch_guard_step_s, k_latch_guard_max_s);
+    }
+    if (stale == 0 && now_vr - m_last_stale_vr > k_latch_guard_hold_s)
+    {
+        m_guard_s = std::max(0.0, m_guard_s - k_latch_guard_decay_s);
+    }
+
+    if (now_vr - m_log_start_vr >= k_latch_log_period_s)
+    {
+        logSummary(now_vr);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the q-quantile (0..1) of the values (sorts them), or 0 when empty.
+float latchQuantile(std::vector<float>& values, float q)
+{
+    if (values.empty())
+    {
+        return 0.0f;
+    }
+    std::sort(values.begin(), values.end());
+    const size_t index = static_cast<size_t>(q * static_cast<float>(values.size() - 1) + 0.5f);
+    return values[std::min(values.size() - 1, index)];
+}
+
+//===================================================================================
+//===================================================================================
+// Logs the "LATCH" summary of the current window and starts a new one.
+void AdaptiveLatchLead::logSummary(double now_vr)
+{
+    LOGI("LATCH {:.1f}s {:.1f} Hz deadline={:.1f} (refresh {:.1f} + scanout {:.1f}) frames={} renderer_busy={}"
+         " | lead med/min/max {:.1f}/{:.1f}/{:.1f} | copy med/p95/max {:.2f}/{:.2f}/{:.2f} | guard={:.2f} stale={} late={}{}",
+         now_vr - m_log_start_vr, 1.0 / m_refresh_period_s, (m_refresh_period_s + m_scanout_s) * 1000.0,
+         m_refresh_period_s * 1000.0, m_scanout_s * 1000.0, m_log_copy_ms.size(), m_log_busy,
+         latchQuantile(m_log_lead_ms, 0.5f), latchQuantile(m_log_lead_ms, 0.0f), latchQuantile(m_log_lead_ms, 1.0f),
+         latchQuantile(m_log_copy_ms, 0.5f), latchQuantile(m_log_copy_ms, 0.95f), latchQuantile(m_log_copy_ms, 1.0f),
+         m_guard_s * 1000.0, m_log_stale, m_log_late, m_forced_lead_s > 0.0 ? " (forced lead)" : "");
+    m_log_copy_ms.clear();
+    m_log_lead_ms.clear();
+    m_log_busy = 0;
+    m_log_stale = 0;
+    m_log_late = 0;
+    m_log_start_vr = now_vr;
+}
 
 
 //===================================================================================
@@ -239,12 +493,14 @@ private:
     bool initEgl();
     bool initVrApi(JNIEnv* env);
     void publishDisplayInfo();
+    void publishRefreshRates();
     bool initSwapChain();
     bool initBlitPipeline();
     void runLoop();
     void enterVrModeIfWanted();
     void leaveVrMode();
     void renderFrame();
+    void applyRefreshRateSetting();
     void syncControllerInputs();
     void handleRepeat(bool current, KeyRepeat& repeat, ImGuiKey key);
     void shutdown();
@@ -283,6 +539,9 @@ private:
     long long m_frame_index = 1;
     // Screen shape of the last submitted frame, for a log line when it changes (-1 = none).
     int m_last_curved = -1;
+    AdaptiveLatchLead m_latch;
+    // Display refresh rate last requested in this VR mode session (0 = none yet).
+    float m_refresh_hz_applied = 0.0f;
 
     // Go controller state.
     bool m_remote_caps_known = false;
@@ -547,6 +806,7 @@ bool GoVrApiRuntime::initVrApi(JNIEnv* env)
 // FOV horizontally (its 1440 px height extends past the lens field, see HeadsetDisplayInfo).
 void GoVrApiRuntime::publishDisplayInfo()
 {
+    publishRefreshRates();
     constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
     const int display_width = vrapi_GetSystemPropertyInt(&m_java, VRAPI_SYS_PROP_DISPLAY_PIXELS_WIDE);
     const int display_height = vrapi_GetSystemPropertyInt(&m_java, VRAPI_SYS_PROP_DISPLAY_PIXELS_HIGH);
@@ -568,6 +828,31 @@ void GoVrApiRuntime::publishDisplayInfo()
     s_headsetDisplayInfo.pixelsPerTan.store(eye_width_px / fov_tan_x, std::memory_order_relaxed);
     LOGI("VrApi: eye display {:.0f}x{:.0f} px over fov {:.1f}x{:.1f} deg",
          eye_width_px, eye_height_px, fov_x_deg, fov_y_deg);
+}
+
+//===================================================================================
+//===================================================================================
+// Publishes the display refresh rates the headset supports for the VR Settings
+// "Refresh rate" item, ascending.
+void GoVrApiRuntime::publishRefreshRates()
+{
+    float rates[HeadsetDisplayInfo::kMaxRefreshRates] = {};
+    const int reported = vrapi_GetSystemPropertyInt(&m_java, VRAPI_SYS_PROP_NUM_SUPPORTED_DISPLAY_REFRESH_RATES);
+    int count = 0;
+    if (reported > 0)
+    {
+        count = vrapi_GetSystemPropertyFloatArray(&m_java, VRAPI_SYS_PROP_SUPPORTED_DISPLAY_REFRESH_RATES, rates,
+                                                  HeadsetDisplayInfo::kMaxRefreshRates);
+    }
+    count = std::clamp(count, 0, HeadsetDisplayInfo::kMaxRefreshRates);
+    std::sort(rates, rates + count);
+    for (int i = 0; i < count; i++)
+    {
+        s_headsetDisplayInfo.refreshRatesHz[i].store(rates[i], std::memory_order_relaxed);
+    }
+    s_headsetDisplayInfo.refreshRateCount.store(count, std::memory_order_release);
+    LOGI("VrApi: {} supported display refresh rates (reported {}): {:.0f} {:.0f} {:.0f} {:.0f}",
+         count, reported, rates[0], rates[1], rates[2], rates[3]);
 }
 
 //===================================================================================
@@ -764,6 +1049,10 @@ void GoVrApiRuntime::enterVrModeIfWanted()
         return;
     }
     vrapi_SetClockLevels(m_ovr, k_cpu_level, k_gpu_level);
+    // A new VR mode session starts at the default refresh rate with new compositor timing,
+    // so the VR Settings rate is requested again on the first frame.
+    m_latch.reset();
+    m_refresh_hz_applied = 0.0f;
     vrapi_SetPerfThread(m_ovr, VRAPI_PERF_THREAD_TYPE_MAIN, static_cast<uint32_t>(gettid()));
     m_in_vr_mode.store(true);
     gs::mcp::setInjectedInputEnabled(true);
@@ -792,7 +1081,39 @@ void GoVrApiRuntime::leaveVrMode()
 
 //===================================================================================
 //===================================================================================
-// Waits until the late-latch deadline (k_latch_lead_s before this frame's display time),
+// Applies the VR Settings "Refresh rate" (s_groundstation_config.screenVrRefreshHz) when it
+// differs from the rate last requested in this VR mode session. Read every frame like the
+// other VR settings; a rate the headset does not offer is replaced by the nearest one.
+// The late latch follows the new rate by itself (AdaptiveLatchLead measures the period).
+void GoVrApiRuntime::applyRefreshRateSetting()
+{
+    const int rate_count = s_headsetDisplayInfo.refreshRateCount.load(std::memory_order_acquire);
+    if (rate_count < 2)
+    {
+        return;
+    }
+    const float wanted_hz = static_cast<float>(s_groundstation_config.screenVrRefreshHz);
+    float requested_hz = s_headsetDisplayInfo.refreshRatesHz[0].load(std::memory_order_relaxed);
+    for (int i = 1; i < std::min(rate_count, HeadsetDisplayInfo::kMaxRefreshRates); i++)
+    {
+        const float rate_hz = s_headsetDisplayInfo.refreshRatesHz[i].load(std::memory_order_relaxed);
+        if (std::fabs(rate_hz - wanted_hz) < std::fabs(requested_hz - wanted_hz))
+        {
+            requested_hz = rate_hz;
+        }
+    }
+    if (requested_hz == m_refresh_hz_applied)
+    {
+        return;
+    }
+    const ovrResult result = vrapi_SetDisplayRefreshRate(m_ovr, requested_hz);
+    LOGI("VrApi: display refresh rate {:.0f} Hz requested, result {}", requested_hz, static_cast<int>(result));
+    m_refresh_hz_applied = requested_hz;
+}
+
+//===================================================================================
+//===================================================================================
+// Waits until the late-latch moment (the adaptive lead before this frame's display time),
 // then copies the renderer's latest texture into the next swapchain image and submits it as
 // a FIXED_TO_VIEW (head-locked) layer: a projection layer mapping a flat virtual screen,
 // or, when VR Settings select a curved screen, a cylinder layer (VRAPI_LAYER_TYPE_CYLINDER2)
@@ -802,19 +1123,26 @@ void GoVrApiRuntime::leaveVrMode()
 void GoVrApiRuntime::renderFrame()
 {
     const double display_time = vrapi_GetPredictedDisplayTime(m_ovr, m_frame_index);
+    // Consecutive predicted display times are one refresh apart (60 or 72 Hz).
+    const double refresh_period_s = vrapi_GetPredictedDisplayTime(m_ovr, m_frame_index + 1) - display_time;
+    const double frame_start_vr = vrapi_GetTimeInSeconds();
+    m_latch.tick(&m_java, frame_start_vr);
+    applyRefreshRateSetting();
 
     // Late latch. vrapi_SubmitFrame2 releases this thread about 40 ms before the next
     // frame's predicted display time (VrApi "Prd=40ms" on the Go), and the display time
     // of a frame index does not move when it is submitted later. Sampling the renderer
     // texture right away therefore showed a video frame finished a moment later only one
-    // refresh later (~8 ms average wait measured). Instead, sample at k_latch_lead_s
-    // before the display time: the latest safe moment always shows the newest frame.
+    // refresh later (~8 ms average wait measured). Instead, sample at the latch lead
+    // before the display time (AdaptiveLatchLead): the latest safe moment always shows
+    // the newest frame.
     // Waking early on "a new video frame arrived" was tried and is wrong: at 50 fps a
     // frame has usually arrived before the window opens, so the wait ended at once and
     // frames finishing inside the window missed it (no gain measured at 50 fps).
     // Without this sleep one app run was also seen to settle a whole refresh ahead of the
     // display (VrApi "Early=60,Prd=57ms"), adding 16.7 ms to every frame of that run.
-    const double latch_deadline_vr = display_time - k_latch_lead_s;
+    const double lead_s = m_latch.leadSeconds();
+    const double latch_deadline_vr = display_time - lead_s;
     const double latch_now_vr = vrapi_GetTimeInSeconds();
     if (latch_deadline_vr > latch_now_vr)
     {
@@ -840,6 +1168,8 @@ void GoVrApiRuntime::renderFrame()
     const bool traced = have_renderer_tex && gs::latency::renderedFrameId(traced_frame_id);
     const TimePoint blit_tp = Clock::now();
     const double blit_vr_time = vrapi_GetTimeInSeconds();
+    // Whether the copy will have to wait for the renderer's GPU work (LATCH log only).
+    const bool renderer_busy = !gs::headset::isRendererFenceSignaled();
     // The renderer writes from another context in the share group; a GL fence orders
     // its writes before this context samples them.
     gs::headset::waitForRendererFence();
@@ -876,6 +1206,19 @@ void GoVrApiRuntime::renderFrame()
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glFlush();
+
+    // Wait until the copy (including its wait on the renderer fence) has finished on the
+    // GPU and feed the latch -> done time to the adaptive lead. Blocking here costs
+    // nothing: the compositor needs the copy finished by its deadline anyway, and this
+    // thread has no other work before vrapi_SubmitFrame2.
+    const GLsync copy_done = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (copy_done != nullptr)
+    {
+        glClientWaitSync(copy_done, GL_SYNC_FLUSH_COMMANDS_BIT, 50000000ull);
+        glDeleteSync(copy_done);
+        const double done_vr = vrapi_GetTimeInSeconds();
+        m_latch.addFrame(done_vr, refresh_period_s, done_vr - blit_vr_time, renderer_busy, lead_s);
+    }
 
     // Settings are read every frame so menu changes apply immediately (the Quest runtime
     // reads the same fields from its compositor thread the same way).

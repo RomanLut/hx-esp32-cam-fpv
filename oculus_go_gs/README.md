@@ -26,8 +26,11 @@ Two GL contexts in the same EGL share group, each on its own thread:
    - Initializes VrApi requesting API **1.1.34** and enters VR mode on the activity's
      Android `Surface` while the activity is resumed and the surface exists
      (VrApi.h lifecycle rules).
-   - Each display frame samples the renderer's offscreen 1280×720 color texture into
-     a VrApi swapchain and submits it as a head-locked layer, chosen by VR Settings:
+   - Each display frame sleeps until the late-latch moment (`AdaptiveLatchLead`: one
+     refresh + VrApi's scanout latency + the recent copy time before the predicted
+     display time; logged as `LATCH` every 2 s), then samples the renderer's offscreen
+     1280×720 color texture into a VrApi swapchain and submits it as a head-locked
+     layer, chosen by VR Settings:
      - **Flat**: a projection layer showing a `kHeadsetScreenWidthM` ×
        `kHeadsetScreenHeightM` virtual screen at the configured distance and tilt
        through the layer's `TexCoordsFromTanAngles` homography.
@@ -38,7 +41,9 @@ Two GL contexts in the same EGL share group, each on its own thread:
    - Reads the Go controller through the VrApi input API and pushes ImGui keys into
      the bridge's key queue.
    - Publishes the per-eye display density (`s_headsetDisplayInfo`) for the
-     VR Settings "Resolution" estimate.
+     VR Settings "Resolution" estimate, and the supported refresh rates (60/72 Hz, from
+     `VRAPI_SYS_PROP_SUPPORTED_DISPLAY_REFRESH_RATES`) for the "Refresh rate" item,
+     which it applies with `vrapi_SetDisplayRefreshRate`.
 
 2. **Renderer thread** (shared `GsVideoRenderer` from `components_gs/shared/`)
    - Same as the Quest build: a tiny pbuffer EGL surface in the VrApi thread's share

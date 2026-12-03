@@ -92,6 +92,7 @@ struct TGroundstationConfig
     float screenVrCurvatureAngleDeg = 55.0f; // 30...85 degrees, central angle of cylinder
     uint8_t screenVrPassthroughLevel = 0; // 0=Off, 1..7 = 2%,5%,10%,20%,50%,75%,100% opacity (Oculus passthrough)
     float screenVrTiltDeg = 0.0f; // -45...+45 degrees, pitch of virtual screen (Oculus)
+    int screenVrRefreshHz = 60; // headset display refresh rate, one of HeadsetDisplayInfo::refreshRatesHz (Oculus Go: 60/72)
     std::string txInterface = "";
     std::string apfpvInterface = "";
     // Telemetry UART selection for the GS-side serial bridge.
@@ -119,11 +120,19 @@ constexpr float kHeadsetScreenHeightM = 0.84375f;
 // One density serves both axes: panel pixels are square and the lens magnifies both
 // axes alike, while panels have rows outside the lens field (the Go reports a 1280x1440
 // eye area for a 90x90 deg field), so it is derived from the horizontal span only.
+// The runtime also publishes the display refresh rates it can switch between for the
+// VR Settings "Refresh rate" item; with fewer than two rates the item is hidden.
 struct HeadsetDisplayInfo
 {
+    static constexpr int kMaxRefreshRates = 8;
+
     std::atomic<float> pixelsPerTan{0.0f}; // display pixels per unit of view tangent
     std::atomic<float> fovTanX{0.0f};      // full tangent span of one eye's view
     std::atomic<float> fovTanY{0.0f};
+    // Supported refresh rates in Hz, ascending. The rates are stored before the count
+    // (release), so a reader that loads the count (acquire) sees complete rates.
+    std::atomic<float> refreshRatesHz[kMaxRefreshRates] = {};
+    std::atomic<int> refreshRateCount{0};
 };
 
 extern TGroundstationConfig s_groundstation_config;
