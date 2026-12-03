@@ -19,6 +19,11 @@ if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
 endif()
 
 get_filename_component(GS_LJT_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../OpenCV/OpenCV/3rdparty/libjpeg-turbo" ABSOLUTE)
+# The sources come from the OpenCV git submodule; a checkout without submodules (for
+# example a CI job without `submodules: true`) does not have them.
+if(NOT EXISTS "${GS_LJT_DIR}/src/jpeglib.h")
+    message(FATAL_ERROR "gs_libjpeg_turbo: ${GS_LJT_DIR} is missing; run `git submodule update --init OpenCV/OpenCV`")
+endif()
 
 # A function keeps the configure_file variables (VERSION, CMAKE_PROJECT_NAME, ...) out of
 # the including app's scope.
