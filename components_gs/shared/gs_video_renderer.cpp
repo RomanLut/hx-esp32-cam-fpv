@@ -182,7 +182,7 @@ void GsVideoRenderer::submitFrame(std::shared_ptr<void> external_frame_ref,
                                        int stride,
                                        uint32_t frame_id,
                                        PixelFormat pixel_format,
-                                       bool stabilization_prepared,
+                                       const gs::stabilization::StabilizationTransform& stabilization_transform,
                                        const gs::render::VideoPostprocessingParams& postprocessing_params)
 {
     const int min_stride = pixel_format == PixelFormat::RGB565
@@ -207,7 +207,7 @@ void GsVideoRenderer::submitFrame(std::shared_ptr<void> external_frame_ref,
     frame.stride = stride;
     frame.frame_id = frame_id;
     frame.pixel_format = pixel_format;
-    frame.stabilization_prepared = stabilization_prepared;
+    frame.stabilization_transform = stabilization_transform;
     frame.postprocessing_params = postprocessing_params;
     submitPendingFrame(std::move(frame));
 }
@@ -1329,8 +1329,9 @@ void GsVideoRenderer::drawVideoShaderLocked(float quad_x,
 
     const gs::render::LensCorrectionParams lens_params =
         gs::render::buildLensCorrectionParams(s_lensCorrectionState);
-    gs::stabilization::StabilizationTransform stabilization_transform =
-        gs::stabilization::getRenderTrajectoryTransform();
+    // The warp computed for the frame being drawn, not the decoder's latest one.
+    const gs::stabilization::StabilizationTransform& stabilization_transform =
+        m_locked_frame.stabilization_transform;
     const float image_brightness = m_menu_visible ? kRuntimeMenuImageBrightness : 1.0f;
     m_video_shader_renderer.draw(m_texture,
                                  quad,

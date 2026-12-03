@@ -108,9 +108,9 @@ typedef struct GsVisionStabilizerFrameResult
     float transform_12;           // element [1][2] of the 2x3 affine matrix: final Y translation after zoom composition
 
     // Raw inter-frame motion from estimateAffinePartial2D, before any smoothing, clamping, or trajectory accumulation.
-    // Useful for diagnosing sensor drift or sudden camera movement.
-    float measured_dx;            // raw frame-to-frame X translation in pixels
-    float measured_dy;            // raw frame-to-frame Y translation in pixels
+    // Translation is the displacement of the frame center (rotation is about the frame center).
+    float measured_dx;            // raw frame-to-frame X displacement of the frame center in pixels
+    float measured_dy;            // raw frame-to-frame Y displacement of the frame center in pixels
     float measured_angle_radians; // raw frame-to-frame rotation in radians
 
     // Output of the trajectory-compensation stage: negated + gain-scaled cumulative trajectory,

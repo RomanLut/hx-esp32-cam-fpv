@@ -484,6 +484,7 @@ void AndroidBitmapJpegDecoder::workerThreadProc()
         }
 
         bool run_prepare_after_publish = false;
+        gs::stabilization::StabilizationTransform stabilization_transform = {};
         const GsVisionImageFormat vision_format = use_rgb565
             ? GS_VISION_IMAGE_FORMAT_RGB565
             : GS_VISION_IMAGE_FORMAT_RGBA8;
@@ -497,7 +498,7 @@ void AndroidBitmapJpegDecoder::workerThreadProc()
                                              vision_format,
                                              false,
                                              0);
-            gs::stabilization::updateRenderTrajectoryStateForFrame(
+            stabilization_transform = gs::stabilization::updateRenderTrajectoryStateForFrame(
                 input.frame_id,
                 static_cast<uint32_t>(width),
                 static_cast<uint32_t>(height));
@@ -522,7 +523,7 @@ void AndroidBitmapJpegDecoder::workerThreadProc()
             use_rgb565
                 ? GsVideoRenderer::PixelFormat::RGB565
                 : GsVideoRenderer::PixelFormat::RGBA8888,
-            true,
+            stabilization_transform,
             postprocessing_params);
         m_submitted_frames.fetch_add(1);
 

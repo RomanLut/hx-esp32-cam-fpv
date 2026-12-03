@@ -837,15 +837,20 @@ StabilizationStats consumeStats()
 
 //===================================================================================
 //===================================================================================
-// Updates shared decoder trajectory state from latest motion estimate for one frame.
-void updateRenderTrajectoryStateForFrame(uint32_t frame_id, uint32_t width, uint32_t height)
+// Updates shared decoder trajectory state from latest motion estimate for one frame and
+// returns the render transform for that frame. The caller hands the transform to the
+// renderer together with the frame: the renderer may draw a frame after the decoder has
+// already estimated the next one (redraw between estimate and submit, dropped frames,
+// the Linux output queue), so a "latest transform" read at draw time can belong to
+// another frame.
+StabilizationTransform updateRenderTrajectoryStateForFrame(uint32_t frame_id, uint32_t width, uint32_t height)
 {
     const gs::stabilization::StabilizationMotionEstimate latest_motion_estimate = getLatestMotionEstimate();
     std::lock_guard<std::mutex> trajectory_lock(s_render_trajectory_state_mutex);
     if(!isEnabled())
     {
         s_render_trajectory_state = {};
-        return;
+        return {};
     }
 
     const bool is_same_frame_id =
@@ -853,16 +858,21 @@ void updateRenderTrajectoryStateForFrame(uint32_t frame_id, uint32_t width, uint
         s_render_trajectory_state.last_valid_transform_frame_id == frame_id;
     if(is_same_frame_id)
     {
-        return;
+        return s_render_trajectory_state.last_valid_transform;
     }
 
     if(latest_motion_estimate.valid)
     {
-        // The OpenCV wrapper already publishes RANSAC-filtered affine translation.
-        // Replacing it with raw pair-averaged feature displacement reintroduces
-        // outlier/object motion jitter into the render trajectory.
-        const float measured_dx = latest_motion_estimate.measured_dx;
-        const float measured_dy = latest_motion_estimate.measured_dy;
+        // The OpenCV wrapper publishes the RANSAC-filtered motion of the frame center,
+        // the same center buildAffineTransform rotates about. Replacing it with raw
+        // pair-averaged feature displacement reintroduces outlier/object motion jitter.
+        // A weak fit (too few tracked points or inliers) carries no usable motion: it
+        // adds nothing to the trajectory, which still decays, instead of feeding its
+        // erratic values into the correction.
+        const bool usable = !latest_motion_estimate.weak_fit;
+        const float measured_dx = usable ? latest_motion_estimate.measured_dx : 0.0f;
+        const float measured_dy = usable ? latest_motion_estimate.measured_dy : 0.0f;
+        const float measured_angle = usable ? latest_motion_estimate.measured_angle : 0.0f;
 
         const std::chrono::steady_clock::time_point now_tp = std::chrono::steady_clock::now();
         const std::chrono::duration<float> frame_delta =
@@ -879,7 +889,7 @@ void updateRenderTrajectoryStateForFrame(uint32_t frame_id, uint32_t width, uint
         constexpr float kMaxTrajectoryAngleDeg = 45.0f;
         s_render_trajectory_state.trajectory_accum_dx += measured_dx;
         s_render_trajectory_state.trajectory_accum_dy += measured_dy;
-        s_render_trajectory_state.trajectory_accum_angle += latest_motion_estimate.measured_angle;
+        s_render_trajectory_state.trajectory_accum_angle += measured_angle;
         gs::stabilization::clampTrajectoryToSafetyLimits(width,
                                                          height,
                                                          kMaxTrajectoryOffsetScreenFraction,
@@ -923,14 +933,6 @@ void updateRenderTrajectoryStateForFrame(uint32_t frame_id, uint32_t width, uint
 
     s_render_trajectory_state.last_valid_transform_frame_id = frame_id;
     s_render_trajectory_state.last_valid_transform_frame_id_valid = true;
-}
-
-//===================================================================================
-//===================================================================================
-// Returns the latest decoder trajectory-based render transform.
-StabilizationTransform getRenderTrajectoryTransform()
-{
-    std::lock_guard<std::mutex> trajectory_lock(s_render_trajectory_state_mutex);
     return s_render_trajectory_state.last_valid_transform;
 }
 

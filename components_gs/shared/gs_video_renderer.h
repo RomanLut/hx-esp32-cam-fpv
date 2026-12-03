@@ -137,7 +137,8 @@ public:
                      int stride,
                      uint32_t frame_id,
                      PixelFormat pixel_format = PixelFormat::RGB24,
-                     bool stabilization_prepared = false,
+                     const gs::stabilization::StabilizationTransform& stabilization_transform =
+                         gs::stabilization::StabilizationTransform(),
                      const gs::render::VideoPostprocessingParams& postprocessing_params =
                          gs::render::VideoPostprocessingParams());
     void setVsync(bool enabled);
@@ -177,7 +178,9 @@ private:
         int stride = 0;
         uint32_t frame_id = 0;
         PixelFormat pixel_format = PixelFormat::RGB24;
-        bool stabilization_prepared = false;
+        // Stabilization warp computed for this frame (disabled when none); drawn only
+        // with this frame.
+        gs::stabilization::StabilizationTransform stabilization_transform = {};
         gs::render::VideoPostprocessingParams postprocessing_params = {};
     };
 

@@ -204,13 +204,9 @@ StabilizationStats consumeStats();
 
 //===================================================================================
 //===================================================================================
-// Updates shared decoder trajectory state from latest motion estimate for one frame.
-void updateRenderTrajectoryStateForFrame(uint32_t frame_id, uint32_t width, uint32_t height);
-
-//===================================================================================
-//===================================================================================
-// Returns the latest decoder trajectory-based render transform.
-StabilizationTransform getRenderTrajectoryTransform();
+// Updates shared decoder trajectory state from latest motion estimate for one frame and
+// returns that frame's render transform, to be drawn with that frame only.
+StabilizationTransform updateRenderTrajectoryStateForFrame(uint32_t frame_id, uint32_t width, uint32_t height);
 
 //===================================================================================
 //===================================================================================

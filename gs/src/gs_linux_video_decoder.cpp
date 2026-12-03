@@ -57,6 +57,8 @@ struct Output
     uint32_t frame_id = 0;
     std::vector<uint8_t> rgb_data;
     gs::render::VideoPostprocessingParams postprocessing_params = {};
+    // Stabilization warp computed for this frame; latched with it at upload.
+    gs::stabilization::StabilizationTransform stabilization_transform = {};
 
     ~Output(){
         if(texture != 0)
@@ -94,6 +96,7 @@ struct gs_linux_video_decoder::Impl
 
     std::deque<Output_ptr> locked_outputs;
     gs::render::VideoPostprocessingParams current_postprocessing_params = {};
+    gs::stabilization::StabilizationTransform current_stabilization_transform = {};
 };
 
 //===================================================================================
@@ -178,10 +181,12 @@ gs::render::VideoPostprocessingParams gs_linux_video_decoder::get_postprocessing
 
 //===================================================================================
 //===================================================================================
-// Returns the latest GPU render stabilization transform with trajectory decay applied.
+// Returns the stabilization transform of the currently uploaded frame. Decoded frames
+// wait in a small output queue, so the decoder's latest transform can belong to a frame
+// that is not on screen yet.
 gs::stabilization::StabilizationTransform gs_linux_video_decoder::getRenderStabilizationTransform() const
 {
-    return gs::stabilization::getRenderTrajectoryTransform();
+    return m_impl->current_stabilization_transform;
 }
 
 //===================================================================================
@@ -356,10 +361,12 @@ void gs_linux_video_decoder::decoder_thread_proc(size_t /* thread_index */)
                                              GS_VISION_IMAGE_FORMAT_RGB8,
                                              true,
                                              output->frame_id);
-            gs::stabilization::updateRenderTrajectoryStateForFrame(output->frame_id, output->width, output->height);
+            output->stabilization_transform =
+                gs::stabilization::updateRenderTrajectoryStateForFrame(output->frame_id, output->width, output->height);
         }
         else
         {
+            output->stabilization_transform = {};
             gs::stabilization::resetRenderTrajectoryState();
         }
 
@@ -541,6 +548,7 @@ size_t gs_linux_video_decoder::lock_output()
     m_texture = output.texture;
     m_resolution = ImVec2((float)output.width, (float)output.height);
     m_impl->current_postprocessing_params = output.postprocessing_params;
+    m_impl->current_stabilization_transform = output.stabilization_transform;
 
     return count;
 }
@@ -596,6 +604,7 @@ void gs_linux_video_decoder::invalidate_displayed_frame()
     m_texture = 0;
     m_resolution = ImVec2(0.0f, 0.0f);
     m_impl->current_postprocessing_params = {};
+    m_impl->current_stabilization_transform = {};
     gs::stabilization::resetRenderTrajectoryState();
     gs::stabilization::reset();
 }
