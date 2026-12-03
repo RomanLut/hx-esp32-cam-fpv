@@ -12,7 +12,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -203,21 +202,6 @@ private fun AndroidGsApp(
 )
 {
     val nativeHandle = remember(gsDeviceId) { NativeCore.createHandle(gsDeviceId) }
-    DisposableEffect(nativeHandle) {
-        onHandleChanged(nativeHandle)
-        // Trigger renderer EGL init in offscreen pbuffer mode. The Quest build
-        // doesn't display an Android Surface — drawing goes into a 1280x720 FBO
-        // shared with the OpenXR thread. A null Surface here signals "init in
-        // offscreen mode" to the JNI bridge.
-        NativeCore.setRenderSurface(nativeHandle, null)
-        onDispose {
-            onHandleChanged(0L)
-            NativeCore.clearRenderSurface(nativeHandle)
-            NativeCore.stopUdpClient(nativeHandle)
-            NativeCore.destroyHandle(nativeHandle)
-        }
-    }
-
     val buildInfo = remember { NativeCore.getBuildInfo() }
     val stateSync = remember(nativeHandle) {
         GsNativeStateSync(
@@ -229,12 +213,23 @@ private fun AndroidGsApp(
         )
     }
 
-    LaunchedEffect(nativeHandle) {
-        stateSync.runInitialSync()
-    }
-
-    LaunchedEffect(nativeHandle) {
-        stateSync.runPollLoop(onExitApp)
+    DisposableEffect(nativeHandle) {
+        onHandleChanged(nativeHandle)
+        // Trigger renderer EGL init in offscreen pbuffer mode. The Quest build
+        // doesn't display an Android Surface — drawing goes into a 1280x720 FBO
+        // shared with the OpenXR thread. A null Surface here signals "init in
+        // offscreen mode" to the JNI bridge.
+        NativeCore.setRenderSurface(nativeHandle, null)
+        stateSync.start(onExitApp)
+        onDispose {
+            onHandleChanged(0L)
+            // The sync's native calls must have returned before the handle is destroyed
+            // (see GsNativeStateSync).
+            stateSync.stopAndWait()
+            NativeCore.clearRenderSurface(nativeHandle)
+            NativeCore.stopUdpClient(nativeHandle)
+            NativeCore.destroyHandle(nativeHandle)
+        }
     }
 
     // No on-screen Compose content — the user only sees the OpenXR head-locked

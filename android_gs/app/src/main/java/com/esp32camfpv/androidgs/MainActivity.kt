@@ -12,7 +12,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.Lifecycle
@@ -29,9 +28,11 @@ import com.esp32camfpv.gscommon.NativeCore
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 private val VideoBackgroundColor = Color(0xFF0A0D14)
 //===================================================================================
@@ -118,15 +119,6 @@ private fun AndroidGsApp(
 )
 {
     val nativeHandle = remember(gsDeviceId) { NativeCore.createHandle(gsDeviceId) }
-    DisposableEffect(nativeHandle) {
-        onHandleChanged(nativeHandle)
-        onDispose {
-            onHandleChanged(0L)
-            NativeCore.stopUdpClient(nativeHandle)
-            NativeCore.destroyHandle(nativeHandle)
-        }
-    }
-
     val buildInfo = remember { NativeCore.getBuildInfo() }
     val stateSync = remember(nativeHandle) {
         GsNativeStateSync(
@@ -138,12 +130,17 @@ private fun AndroidGsApp(
         )
     }
 
-    LaunchedEffect(nativeHandle) {
-        stateSync.runInitialSync()
-    }
-
-    LaunchedEffect(nativeHandle) {
-        stateSync.runPollLoop(onExitApp)
+    DisposableEffect(nativeHandle) {
+        onHandleChanged(nativeHandle)
+        stateSync.start(onExitApp)
+        onDispose {
+            onHandleChanged(0L)
+            // The sync's native calls must have returned before the handle is destroyed
+            // (see GsNativeStateSync).
+            stateSync.stopAndWait()
+            NativeCore.stopUdpClient(nativeHandle)
+            NativeCore.destroyHandle(nativeHandle)
+        }
     }
 
     Box(
@@ -185,7 +182,10 @@ private fun NativeVideoSurface(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            touchRepeatJobRef.getAndSet(null)?.cancel()
+            // The repeat job calls into the native handle on Dispatchers.Default; wait for
+            // an in-flight call to return before the parent destroys the handle (same race
+            // as GsNativeStateSync). The job never needs the main thread to finish.
+            touchRepeatJobRef.getAndSet(null)?.let { job -> runBlocking { job.cancelAndJoin() } }
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }

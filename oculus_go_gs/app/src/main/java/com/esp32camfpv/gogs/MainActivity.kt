@@ -6,14 +6,11 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import androidx.lifecycle.lifecycleScope
 import com.esp32camfpv.gscommon.AndroidGsDeviceId
 import com.esp32camfpv.gscommon.GsActivityBase
 import com.esp32camfpv.gscommon.GsNativeStateSync
 import com.esp32camfpv.gscommon.KeepAliveService
 import com.esp32camfpv.gscommon.NativeCore
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 //===================================================================================
 //===================================================================================
@@ -35,7 +32,7 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
     private val autoStartUsbControllers = true
     private var vrApiStarted = false
     private var nativeHandle = 0L
-    private val nativeJobs = mutableListOf<Job>()
+    private var nativeStateSync: GsNativeStateSync? = null
 
     //===================================================================================
     //===================================================================================
@@ -95,17 +92,18 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
             // GS_HEADSET forces vertical flip off; the headset has no screen orientation.
             onScreenFlipVChanged = {}
         )
-        nativeJobs += lifecycleScope.launch { stateSync.runInitialSync() }
-        nativeJobs += lifecycleScope.launch { stateSync.runPollLoop { exitFromRuntimeMenu() } }
+        stateSync.start { exitFromRuntimeMenu() }
+        nativeStateSync = stateSync
     }
 
     //===================================================================================
     //===================================================================================
-    // Stops the state sync loops and destroys the GS native handle.
+    // Stops the state sync and destroys the GS native handle. The sync's native calls
+    // must have returned before the handle is destroyed (see GsNativeStateSync).
     private fun destroyNativeHandle()
     {
-        nativeJobs.forEach { it.cancel() }
-        nativeJobs.clear()
+        nativeStateSync?.stopAndWait()
+        nativeStateSync = null
         if (nativeHandle != 0L)
         {
             inputNativeHandle = 0L
