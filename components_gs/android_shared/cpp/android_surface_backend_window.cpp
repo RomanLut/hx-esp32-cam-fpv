@@ -1,7 +1,10 @@
 #include "android_surface_backend.h"
 
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <android/native_window.h>
+
+#include <cstring>
 
 namespace
 {
@@ -100,6 +103,66 @@ bool GsGlSurfaceBackend::swapBuffers()
 
 //===================================================================================
 //===================================================================================
+// Returns the EGL frame id the next swapBuffers() will present (frame timestamps).
+bool GsGlSurfaceBackend::nextFrameId(uint64_t& frame_id)
+{
+    if (!isReady() || m_get_next_frame_id == nullptr)
+    {
+        return false;
+    }
+    EGLuint64KHR id = 0;
+    const auto get_next = reinterpret_cast<PFNEGLGETNEXTFRAMEIDANDROIDPROC>(m_get_next_frame_id);
+    if (get_next(static_cast<EGLDisplay>(m_egl_display), static_cast<EGLSurface>(m_egl_surface), &id) != EGL_TRUE)
+    {
+        return false;
+    }
+    frame_id = static_cast<uint64_t>(id);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the display present time of an earlier swapped frame. present_ns is
+// CLOCK_MONOTONIC, the clock std::chrono::steady_clock uses on Android. final_result is
+// set when no time will ever arrive for that frame (dropped, or too old to query).
+bool GsGlSurfaceBackend::presentTimeNs(uint64_t frame_id, int64_t& present_ns, bool& final_result)
+{
+    final_result = false;
+    if (!isReady() || m_get_frame_timestamps == nullptr)
+    {
+        final_result = true;
+        return false;
+    }
+    const EGLint names[] = {EGL_DISPLAY_PRESENT_TIME_ANDROID};
+    EGLnsecsANDROID values[1] = {EGL_TIMESTAMP_PENDING_ANDROID};
+    const auto get_timestamps = reinterpret_cast<PFNEGLGETFRAMETIMESTAMPSANDROIDPROC>(m_get_frame_timestamps);
+    if (get_timestamps(static_cast<EGLDisplay>(m_egl_display),
+                       static_cast<EGLSurface>(m_egl_surface),
+                       static_cast<EGLuint64KHR>(frame_id),
+                       1,
+                       names,
+                       values) != EGL_TRUE)
+    {
+        // EGL_BAD_ACCESS: the frame fell out of the timestamp history.
+        final_result = true;
+        return false;
+    }
+    if (values[0] == EGL_TIMESTAMP_PENDING_ANDROID)
+    {
+        return false;
+    }
+    if (values[0] == EGL_TIMESTAMP_INVALID_ANDROID || values[0] <= 0)
+    {
+        final_result = true;
+        return false;
+    }
+    present_ns = static_cast<int64_t>(values[0]);
+    final_result = true;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
 // Checks if surface backend is ready for rendering
 bool GsGlSurfaceBackend::isReady() const
 {
@@ -184,6 +247,19 @@ bool GsGlSurfaceBackend::initEgl(bool vsync_enabled)
 
     eglSwapInterval(display, vsync_enabled ? 1 : 0);
 
+    // Frame timestamps let the latency trace report when a frame actually reached the
+    // display instead of when eglSwapBuffers returned (which hides SurfaceFlinger's
+    // queue, composition and scanout).
+    m_get_next_frame_id = nullptr;
+    m_get_frame_timestamps = nullptr;
+    const char* extensions = eglQueryString(display, EGL_EXTENSIONS);
+    if (extensions != nullptr && std::strstr(extensions, "EGL_ANDROID_get_frame_timestamps") != nullptr &&
+        eglSurfaceAttrib(display, surface, EGL_TIMESTAMPS_ANDROID, EGL_TRUE) == EGL_TRUE)
+    {
+        m_get_next_frame_id = reinterpret_cast<void*>(eglGetProcAddress("eglGetNextFrameIdANDROID"));
+        m_get_frame_timestamps = reinterpret_cast<void*>(eglGetProcAddress("eglGetFrameTimestampsANDROID"));
+    }
+
     m_surface_width = ANativeWindow_getWidth(asNativeWindow(m_window));
     m_surface_height = ANativeWindow_getHeight(asNativeWindow(m_window));
     m_egl_display = display;
@@ -222,6 +298,8 @@ void GsGlSurfaceBackend::destroyEgl()
     m_egl_display = nullptr;
     m_egl_surface = nullptr;
     m_egl_context = nullptr;
+    m_get_next_frame_id = nullptr;
+    m_get_frame_timestamps = nullptr;
     m_surface_width = 0;
     m_surface_height = 0;
 }

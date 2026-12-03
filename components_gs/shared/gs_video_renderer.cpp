@@ -268,6 +268,38 @@ void GsVideoRenderer::setScreenMode(int screen_mode)
 
 //===================================================================================
 //===================================================================================
+// Window builds: reports the EGL present time of swapped video frames to the latency
+// trace once the compositor has shown them (usually 1-3 swaps later). Frames that never
+// get a time (dropped by SurfaceFlinger, or out of the timestamp history) are discarded.
+void GsVideoRenderer::trackPresentTimesLocked()
+{
+    constexpr size_t kMaxPendingPresents = 16;
+    while (m_pending_presents.size() > kMaxPendingPresents)
+    {
+        m_pending_presents.pop_front();
+    }
+    for (auto it = m_pending_presents.begin(); it != m_pending_presents.end();)
+    {
+        int64_t present_ns = 0;
+        bool final_result = false;
+        if (m_surface_backend.presentTimeNs(it->egl_frame_id, present_ns, final_result))
+        {
+            const TimePoint present_tp{std::chrono::nanoseconds(present_ns)};
+            gs::latency::markDisplayed(it->video_frame_id, it->swap_end, present_tp);
+        }
+        if (final_result)
+        {
+            it = m_pending_presents.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Enables or disables vertical sync for rendering. In headset builds (compositor
 // bridge present) the SurfaceView is never visible, so we always force vsync off —
 // otherwise eglSwapBuffers blocks on SurfaceFlinger throttling and pins the
@@ -1500,6 +1532,8 @@ void GsVideoRenderer::drawFrameLocked()
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 
+    uint64_t egl_frame_id = 0;
+    const bool have_egl_frame_id = !offscreen && m_surface_backend.nextFrameId(egl_frame_id);
     const auto swap_begin = Clock::now();
     // Headset builds: the offscreen backend's swapBuffers() presents nothing; it inserts
     // the GL fence the compositor thread waits on before sampling the shared texture and
@@ -1510,14 +1544,29 @@ void GsVideoRenderer::drawFrameLocked()
     if (m_has_uploaded_frame)
     {
         // Latency trace: the output now holds m_locked_frame. Headset builds report the
-        // display time from the compositor thread; window builds have no later stage
-        // visible to the app, so the swap is taken as the display time (the swap wait is
-        // then part of the "render" stage).
+        // display time from the compositor thread. Window builds take the EGL present
+        // time of the first swap that showed this frame (trackPresentTimesLocked); only
+        // without EGL_ANDROID_get_frame_timestamps is the swap taken as the display time.
         gs::latency::markRenderEnd(m_locked_frame.frame_id, swap_end);
-        if (!offscreen)
+        const bool new_video_frame = !m_have_swapped_video_frame ||
+                                     m_last_swapped_video_frame_id != m_locked_frame.frame_id;
+        if (!offscreen && new_video_frame)
         {
-            gs::latency::markDisplayed(m_locked_frame.frame_id, swap_end, swap_end);
+            if (have_egl_frame_id)
+            {
+                m_pending_presents.push_back({egl_frame_id, m_locked_frame.frame_id, swap_end});
+            }
+            else
+            {
+                gs::latency::markDisplayed(m_locked_frame.frame_id, swap_end, swap_end);
+            }
         }
+        m_last_swapped_video_frame_id = m_locked_frame.frame_id;
+        m_have_swapped_video_frame = true;
+    }
+    if (!offscreen)
+    {
+        trackPresentTimesLocked();
     }
     const uint32_t swap_duration_ms = static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(swap_end - swap_begin).count());

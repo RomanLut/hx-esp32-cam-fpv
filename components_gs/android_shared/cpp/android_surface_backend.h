@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 //===================================================================================
 //===================================================================================
 // GL/EGL presentation backend for the Android-family ground stations.
@@ -35,6 +37,13 @@ public:
     bool applyPendingSurface(bool vsync_enabled);
     void setVsync(bool enabled);
     bool swapBuffers();
+    // Present-time measurement (EGL_ANDROID_get_frame_timestamps). nextFrameId()
+    // returns the id the next swapBuffers() will get; presentTimeNs() later returns
+    // when that frame actually reached the display (CLOCK_MONOTONIC ns), or false
+    // while it is pending or when the extension is unavailable. The offscreen
+    // implementation presents nothing and always returns false.
+    bool nextFrameId(uint64_t& frame_id);
+    bool presentTimeNs(uint64_t frame_id, int64_t& present_ns, bool& final_result);
     bool isReady() const;
     int surfaceWidth() const;
     int surfaceHeight() const;
@@ -50,6 +59,9 @@ private:
     void* m_egl_display = nullptr;
     void* m_egl_surface = nullptr;
     void* m_egl_context = nullptr;
+    // EGL_ANDROID_get_frame_timestamps entry points (window implementation only).
+    void* m_get_next_frame_id = nullptr;
+    void* m_get_frame_timestamps = nullptr;
     int m_surface_width = 0;
     int m_surface_height = 0;
 };

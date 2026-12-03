@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -18,6 +19,7 @@
 #include <vector>
 #include "packets.h"
 #include "core/stats_panel_shared.h"
+#include "../../components/common/Clock.h"
 
 namespace gs::menu
 {
@@ -242,6 +244,18 @@ private:
     int m_uploaded_height = 0;
     PixelFormat m_uploaded_pixel_format = PixelFormat::RGB24;
     bool m_has_uploaded_frame = false;
+    // Latency trace on window builds: swapped video frames waiting for their EGL
+    // present time (see trackPresentTimesLocked()).
+    struct PendingPresent
+    {
+        uint64_t egl_frame_id = 0;
+        uint32_t video_frame_id = 0;
+        TimePoint swap_end{};
+    };
+    std::deque<PendingPresent> m_pending_presents;
+    uint32_t m_last_swapped_video_frame_id = 0;
+    bool m_have_swapped_video_frame = false;
+    void trackPresentTimesLocked();
     gs::imgui::TopOverlayData m_overlay_input;
     RuntimeFrameUiState m_frame_ui_state;
     bool m_frame_ui_state_applied = false;

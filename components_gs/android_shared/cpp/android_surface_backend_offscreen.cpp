@@ -96,6 +96,27 @@ bool GsGlSurfaceBackend::swapBuffers()
 
 //===================================================================================
 //===================================================================================
+// Headset builds present through the headset compositor, which reports its own display
+// time; there is no EGL frame to track here.
+bool GsGlSurfaceBackend::nextFrameId(uint64_t& frame_id)
+{
+    (void)frame_id;
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
+// See nextFrameId(): nothing is presented by this backend.
+bool GsGlSurfaceBackend::presentTimeNs(uint64_t frame_id, int64_t& present_ns, bool& final_result)
+{
+    (void)frame_id;
+    (void)present_ns;
+    final_result = true;
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
 bool GsGlSurfaceBackend::isReady() const
 {
     return m_egl_display != nullptr && m_egl_surface != nullptr && m_egl_context != nullptr;
