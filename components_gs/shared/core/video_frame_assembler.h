@@ -42,6 +42,17 @@ public:
         uint8_t completedPartIndex = 0;
         uint32_t completedFrameIndex = 0;
         FrameBufferPtr frameData;
+
+        // Set when this packet's payload was appended to the frame in order, so a streaming
+        // consumer (the JPEG decoder) can follow the frame while it is still arriving.
+        // appendedData points into the caller's payload and is valid only during the call
+        // chain that passed it to pushPacket().
+        bool appendedPart = false;
+        bool appendedLastPart = false;
+        uint8_t appendedPartIndex = 0;
+        uint32_t appendedFrameIndex = 0;
+        const uint8_t* appendedData = nullptr;
+        size_t appendedSize = 0;
     };
 
     VideoFrameAssembler();

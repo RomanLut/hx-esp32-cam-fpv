@@ -8,11 +8,14 @@
 //                        (libusb completion callback for RAW, processing time otherwise)
 //   last_dequeue         the runtime thread took that last packet from the RX queue
 //   complete             frame assembled from its last part (after FEC and session parsing)
-//   decode_start / _end  JPEG decoder worker picked the frame up / produced pixels
+//   decode_start / _end  JPEG decoder worker picked the frame up / produced pixels. The
+//                        Android decoder decodes while the frame arrives and reports
+//                        decode_start as the frame's completion, so "decode" is the decode
+//                        time left after the last part (plus stabilization when enabled)
 //   render_start / _end  renderer started uploading the frame / finished drawing it
 //   blit                 headset compositor sampled the renderer texture holding the frame
-//   display              predicted display time of that compositor frame (VrApi), or the
-//                        buffer swap time on non-headset builds
+//   display              predicted display time of that compositor frame (VrApi on the Go,
+//                        OpenXR on the Quest), or the EGL present time on non-headset builds
 //
 // "render>display" (render_end -> display) isolates the display path from CPU-speed
 // dependent stages such as decode, whose time follows the clock VrApi picks per run.

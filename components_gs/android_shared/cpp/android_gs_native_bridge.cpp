@@ -791,15 +791,13 @@ void processSessionPacketLocked(NativeHandle& handle,
                     from_raw_queue ? handle.current_packet_rx_tp : processed_packet.processed_tp,
                     from_raw_queue ? handle.current_packet_dequeue_tp : processed_packet.processed_tp);
 
+                const bool playback_active = s_playbackManager != nullptr && s_playbackManager->status().active;
                 const CompletedVideoFrameView& completed_frame = video_decision.completed_frame;
                 if (completed_frame.has_frame)
                 {
-                    const bool playback_active = s_playbackManager != nullptr && s_playbackManager->status().active;
                     if (!playback_active)
                     {
                         gs::latency::markFrameComplete(completed_frame.frame_index, Clock::now());
-                        handle.jpeg_decoder.submitJpeg(completed_frame.frame_data,
-                                                       completed_frame.frame_index);
                     }
                     if (s_recordingsStorage != nullptr && s_recordingsStorage->isRecording())
                     {
@@ -812,6 +810,19 @@ void processSessionPacketLocked(NativeHandle& handle,
                         g_gsUDPBroadcast->sendVideoFrame(completed_frame.data,
                                                          completed_frame.size);
                     }
+                }
+
+                // Live video is decoded while it arrives: every part the assembler appended
+                // goes to the decoder. This runs after markFrameComplete() so the latency
+                // trace already knows the frame is complete when the decoder finishes it.
+                const gs::core::VideoFrameAssembler::Result& frame_result = video_event.frame_result;
+                if (frame_result.appendedPart && !playback_active)
+                {
+                    handle.jpeg_decoder.appendStreamPart(frame_result.appendedFrameIndex,
+                                                         frame_result.appendedPartIndex,
+                                                         frame_result.appendedData,
+                                                         frame_result.appendedSize,
+                                                         frame_result.appendedLastPart);
                 }
             },
         }

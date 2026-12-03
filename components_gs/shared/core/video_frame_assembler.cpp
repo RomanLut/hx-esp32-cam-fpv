@@ -135,6 +135,13 @@ VideoFrameAssembler::Result VideoFrameAssembler::pushPacket(const Air2Ground_Vid
     m_currentFrame->data.resize(offset + payloadSize);
     memcpy(m_currentFrame->data.data() + offset, payload, payloadSize);
 
+    result.appendedPart = true;
+    result.appendedLastPart = packet.last_part != 0;
+    result.appendedPartIndex = packet.part_index;
+    result.appendedFrameIndex = packet.frame_index;
+    result.appendedData = payload;
+    result.appendedSize = payloadSize;
+
     if (packet.last_part == 0)
     {
         return result;
