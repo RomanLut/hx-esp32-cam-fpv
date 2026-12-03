@@ -280,6 +280,7 @@ class SerialTelemetryUsbController(
                 if (allowPermissionRequest &&
                     permissionRequestPendingDeviceName == null &&
                     target.deviceName !in permissionDeniedDeviceNames &&
+                    UsbPermissionRequestCoordinator.canRequestPermission(activity) &&
                     UsbPermissionRequestCoordinator.tryAcquire(PERMISSION_OWNER, target.deviceName)
                 ) {
                     permissionRequestPendingDeviceName = target.deviceName

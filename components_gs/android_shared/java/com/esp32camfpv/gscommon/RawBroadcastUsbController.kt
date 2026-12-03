@@ -334,6 +334,7 @@ class RawBroadcastUsbController(
                 )
                 if (allowPermissionRequest &&
                     permissionRequestPendingDeviceName == null &&
+                    UsbPermissionRequestCoordinator.canRequestPermission(activity) &&
                     UsbPermissionRequestCoordinator.tryAcquire(
                         PERMISSION_OWNER,
                         permissionTarget.deviceName

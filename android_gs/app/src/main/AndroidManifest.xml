@@ -43,6 +43,34 @@
             </intent-filter>
         </activity>
 
+        <!-- USB attach handler (shared with the headset apps). Android re-grants USB
+             permission on attach only to a default package whose manifest has a matching
+             USB_DEVICE_ATTACHED filter. Without it the phone GS asked for permission with
+             requestPermission(), whose dialog has no "always" option: every adapter and
+             UART needed a dialog on each plug-in, and again each time it re-enumerated at
+             a new USB address (RTL adapters do when the GS starts them), e.g. 6 dialogs for
+             2 adapters + 1 UART. With this filter the attach dialog offers "Use by default";
+             once chosen, Android grants permission on every later attach of that device.
+             The activity forwards to MainActivity (attach while running arrives via
+             onNewIntent and is handled by handleUsbAttachIntent()). -->
+        <activity
+            android:name="com.esp32camfpv.gscommon.UsbAttachActivity"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
+        </activity>
+
     </application>
 
 </manifest>

@@ -7,11 +7,12 @@ import android.os.UserManager
 
 //===================================================================================
 //===================================================================================
-// Invisible USB_DEVICE_ATTACHED handler of the headset GS apps (Oculus Go and Quest):
-// forwards the attach to the app's main activity once the user is unlocked, and only
-// finishes before that.
+// Invisible USB_DEVICE_ATTACHED handler of the Android GS apps (phone, Oculus Go and
+// Quest): forwards the attach to the app's main activity once the user is unlocked, and
+// only finishes before that. Owning the attach filter makes "Use by default" available, so
+// Android grants USB permission automatically on every later attach of that device.
 //
-// It exists because of direct boot. The headsets use file-based encryption, and devices
+// It is a separate activity because of direct boot (headsets). The headsets use file-based encryption, and devices
 // that are already plugged in at power-on are enumerated by system_server a few seconds
 // before the user's storage is unlocked. While the user is locked, Android resolves the
 // attach intent only against direct-boot-aware components, so a non-aware main activity

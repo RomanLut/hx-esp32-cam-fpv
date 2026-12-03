@@ -237,6 +237,7 @@ class WifiScanUsbController(
                 )
                 if (permissionRequestPendingDeviceName == null &&
                     permissionDeniedDeviceName != targetDevice.deviceName &&
+                    UsbPermissionRequestCoordinator.canRequestPermission(activity) &&
                     UsbPermissionRequestCoordinator.tryAcquire(
                         PERMISSION_OWNER,
                         targetDevice.deviceName
