@@ -15,6 +15,9 @@ find_library(dl-lib dl)
 # the headset-generic paths in shared code (no touch nav, no phone VR split / flip,
 # offscreen render-surface sentinel). GS_HEADSET_PASSTHROUGH and GS_HEADSET_CURVED_SCREEN
 # show the VR Settings items this runtime implements (XR_FB_passthrough, cylinder layer).
+# GS_HEADSET_DEFAULT_REFRESH_HZ: default VR Settings "Refresh rate". Measured on Quest 2
+# at 30 fps video: 120 Hz shows frames ~6 ms (median) / ~8 ms (p95) sooner than the 72 Hz
+# runtime default and divides 30 fps evenly (72 Hz alternates 2 and 3 refreshes per frame).
 gs_add_android_native_library(
     BACKEND_SOURCE ${GS_ANDROID_SHARED_CPP_DIR}/android_surface_backend_offscreen.cpp
     SOURCES
@@ -26,6 +29,7 @@ gs_add_android_native_library(
         GS_HEADSET=1
         GS_HEADSET_PASSTHROUGH=1
         GS_HEADSET_CURVED_SCREEN=1
+        GS_HEADSET_DEFAULT_REFRESH_HZ=120
     LIBS
         ${gles3-lib}
         ${dl-lib}

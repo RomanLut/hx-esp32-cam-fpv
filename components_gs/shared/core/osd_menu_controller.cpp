@@ -2766,7 +2766,8 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
 
 #if defined(GS_HEADSET)
     // Shown only when the headset runtime publishes more than one display refresh rate
-    // (Oculus Go: 60 / 72 Hz). Left/Right step through the rates, Enter cycles them.
+    // (Oculus Go: 60 / 72 Hz, Quest 2: 60 / 72 / 80 / 90 / 120 Hz). Left/Right step through
+    // the rates, Enter cycles them.
     bool refresh_focused = false;
     {
         float rates[HeadsetDisplayInfo::kMaxRefreshRates] = {};
@@ -2854,7 +2855,9 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
         this->drawStatus(buf);
         // Measured on the Go: 72 Hz shows video ~5 ms sooner than 60 Hz (shorter display
         // pipeline), but 30 fps video no longer divides the refresh rate, so its frames
-        // are shown for 2 and 3 refreshes in turn.
+        // are shown for 2 and 3 refreshes in turn. Quest 2 at 30 fps (median/p95 last
+        // packet -> display): 72 Hz 26/32 ms, 90 Hz 23/28 ms, 120 Hz 20/24 ms; 90 and
+        // 120 Hz divide 30 fps evenly.
         if (refresh_focused)
         {
             this->drawStatus("Higher rate: lower latency, video may judder##vr_refresh_hint");

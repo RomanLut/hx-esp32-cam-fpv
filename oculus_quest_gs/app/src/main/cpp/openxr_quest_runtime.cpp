@@ -10,9 +10,11 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <time.h>
 #include <vector>
 
 #include "Log.h"
+#include "gs_latency_trace.h"
 #include "android_jni_shared.h"
 #include "headset_compositor_bridge.h"
 #include "imgui.h"
@@ -33,6 +35,17 @@ static constexpr int k_quad_height = 720;
 // runtime and the VR Settings resolution estimate.
 static constexpr float k_quad_size_x = kHeadsetScreenWidthM;
 static constexpr float k_quad_size_y = kHeadsetScreenHeightM;
+
+//===================================================================================
+//===================================================================================
+// Returns CLOCK_MONOTONIC in nanoseconds, the clock XrTime uses on the Quest.
+static int64_t monotonicNowNs()
+{
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+
 
 //===================================================================================
 //===================================================================================
@@ -473,6 +486,10 @@ private:
                 {
                     m_touch_plus_supported = true;
                 }
+                else if (strcmp(p.extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME) == 0)
+                {
+                    m_refresh_rate_supported = true;
+                }
             }
             LOGI("OpenXR: cylinder layer extension {}", m_cylinder_supported ? "supported" : "not supported");
             LOGI("OpenXR: passthrough extension {}", m_passthrough_supported ? "supported" : "not supported");
@@ -496,6 +513,10 @@ private:
             // oculus/touch_controller profile, but enabling the extension lets us suggest
             // bindings against the native profile as well.
             exts.push_back("XR_META_touch_controller_plus");
+        }
+        if (m_refresh_rate_supported)
+        {
+            exts.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
         }
         instance_info.enabledExtensionCount = static_cast<uint32_t>(exts.size());
         instance_info.enabledExtensionNames = exts.data();
@@ -601,6 +622,7 @@ private:
             return false;
         }
         LOGI("OpenXR: xrCreateSession ok");
+        publishRefreshRates();
 
         // VIEW space — quad layer will be head-locked to this space
         XrReferenceSpaceCreateInfo view_space_info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
@@ -1245,6 +1267,16 @@ private:
             }
 
             XrFrameWaitInfo wait_info{XR_TYPE_FRAME_WAIT_INFO};
+            // No late latch here (unlike the Go): measured on Quest 2 at 120 Hz, xrWaitFrame
+            // releases this thread ~15 ms before the predicted display time and the frame is
+            // submitted ~0.4 ms later, yet delaying the blit by only ~1 ms made ~35% of the
+            // compositor frames stale and delays of 3 ms or more made nearly all of them
+            // stale. The runtime already wakes the app at the latest point it accepts; the
+            // remaining ~15 ms is its compositor and scanout pipeline.
+            // The renderer's GPU work was still pending at the blit for ~4-5% of frames
+            // (the copy then waits for it on the GPU), but VrApi's ~1 stale frame per 17 s
+            // did not follow those frames, so double-buffering the renderer texture would
+            // not remove it.
             XrFrameState frame_state{XR_TYPE_FRAME_STATE};
             const XrResult wait_result = m_xrWaitFrame(m_session, &wait_info, &frame_state);
             if (wait_result != XR_SUCCESS)
@@ -1281,6 +1313,7 @@ private:
 
             // Read controller inputs: sync each frame and emit ImGui keys on rising edges.
             syncControllerInputs(session_state);
+            applyRefreshRateSetting();
 
             XrFrameEndInfo end_info{XR_TYPE_FRAME_END_INFO};
             end_info.displayTime = frame_state.predictedDisplayTime;
@@ -1442,16 +1475,112 @@ private:
 
     //===================================================================================
     //===================================================================================
+    // Publishes the display refresh rates the headset offers (XR_FB_display_refresh_rate)
+    // for the VR Settings "Refresh rate" item, ascending. Without the extension nothing is
+    // published, the item stays hidden and the runtime keeps its default rate.
+    void publishRefreshRates()
+    {
+        m_refresh_hz_applied = 0.0f;
+        m_xrRequestDisplayRefreshRateFB = nullptr;
+        if (!m_refresh_rate_supported)
+        {
+            return;
+        }
+        PFN_xrVoidFunction fn = nullptr;
+        PFN_xrEnumerateDisplayRefreshRatesFB enumerate_fn = nullptr;
+        if (m_xrGetInstanceProcAddr(m_instance, "xrEnumerateDisplayRefreshRatesFB", &fn) == XR_SUCCESS)
+        {
+            enumerate_fn = reinterpret_cast<PFN_xrEnumerateDisplayRefreshRatesFB>(fn);
+        }
+        if (m_xrGetInstanceProcAddr(m_instance, "xrRequestDisplayRefreshRateFB", &fn) == XR_SUCCESS)
+        {
+            m_xrRequestDisplayRefreshRateFB = reinterpret_cast<PFN_xrRequestDisplayRefreshRateFB>(fn);
+        }
+        uint32_t count = 0;
+        if (enumerate_fn == nullptr || m_xrRequestDisplayRefreshRateFB == nullptr ||
+            enumerate_fn(m_session, 0, &count, nullptr) != XR_SUCCESS)
+        {
+            LOGW("OpenXR: display refresh rate functions unavailable");
+            m_xrRequestDisplayRefreshRateFB = nullptr;
+            return;
+        }
+        std::vector<float> rates(count);
+        if (enumerate_fn(m_session, count, &count, rates.data()) != XR_SUCCESS)
+        {
+            LOGW("OpenXR: xrEnumerateDisplayRefreshRatesFB failed");
+            m_xrRequestDisplayRefreshRateFB = nullptr;
+            return;
+        }
+        rates.resize(count);
+        std::sort(rates.begin(), rates.end());
+        const int published = std::min<int>(static_cast<int>(rates.size()), HeadsetDisplayInfo::kMaxRefreshRates);
+        std::string text;
+        for (int i = 0; i < published; i++)
+        {
+            s_headsetDisplayInfo.refreshRatesHz[i].store(rates[i], std::memory_order_relaxed);
+            text += fmt::format(" {:.0f}", rates[i]);
+        }
+        s_headsetDisplayInfo.refreshRateCount.store(published, std::memory_order_release);
+        LOGI("OpenXR: {} supported display refresh rates:{}", published, text);
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Applies the VR Settings "Refresh rate" (s_groundstation_config.screenVrRefreshHz) when it
+    // differs from the rate last requested in this session. Read every frame like the other
+    // VR settings; a rate the headset does not offer is replaced by the nearest one. The
+    // setting always wins over the runtime's own default (72 Hz on Quest 2); this app's
+    // default is 120 Hz (GS_HEADSET_DEFAULT_REFRESH_HZ in CMakeLists.txt).
+    void applyRefreshRateSetting()
+    {
+        const int rate_count = s_headsetDisplayInfo.refreshRateCount.load(std::memory_order_acquire);
+        if (m_xrRequestDisplayRefreshRateFB == nullptr || rate_count < 2)
+        {
+            return;
+        }
+        const float wanted_hz = static_cast<float>(s_groundstation_config.screenVrRefreshHz);
+        float requested_hz = s_headsetDisplayInfo.refreshRatesHz[0].load(std::memory_order_relaxed);
+        for (int i = 1; i < std::min(rate_count, HeadsetDisplayInfo::kMaxRefreshRates); i++)
+        {
+            const float rate_hz = s_headsetDisplayInfo.refreshRatesHz[i].load(std::memory_order_relaxed);
+            if (std::fabs(rate_hz - wanted_hz) < std::fabs(requested_hz - wanted_hz))
+            {
+                requested_hz = rate_hz;
+            }
+        }
+        if (requested_hz == m_refresh_hz_applied)
+        {
+            return;
+        }
+        const XrResult result = m_xrRequestDisplayRefreshRateFB(m_session, requested_hz);
+        LOGI("OpenXR: display refresh rate {:.0f} Hz requested: {}", requested_hz, xrStr(result));
+        m_refresh_hz_applied = requested_hz;
+    }
+
+    //===================================================================================
+    //===================================================================================
     // Submits a frame and reports failures. xrEndFrame is where a malformed layer set is
     // rejected, so a silent failure here means a permanently black panel with no clue why.
+    // A submitted frame that sampled a traced video frame is reported to the latency trace
+    // with the predicted display time. XrTime on the Quest is CLOCK_MONOTONIC nanoseconds;
+    // it is converted through the offset taken at the blit instead of assuming that
+    // steady_clock shares its epoch.
     void endFrameChecked(const XrFrameEndInfo& end_info)
     {
         const XrResult result = m_xrEndFrame(m_session, &end_info);
         if (result == XR_SUCCESS)
         {
             m_log_end_frame.consecutive_failures = 0;
+            if (m_traced && end_info.layerCount > 0)
+            {
+                const TimePoint display_tp = m_traced_blit_tp +
+                    std::chrono::nanoseconds(end_info.displayTime - m_traced_blit_mono_ns);
+                gs::latency::markDisplayed(m_traced_frame_id, m_traced_blit_tp, display_tp);
+            }
+            m_traced = false;
             return;
         }
+        m_traced = false;
         uint64_t skipped = 0;
         if (shouldLog(m_log_end_frame, skipped))
         {
@@ -1529,6 +1658,13 @@ private:
             }
             have_renderer_tex = false;
         }
+
+        // Latency trace: which video frame the renderer texture holds at the moment it is
+        // sampled, and the monotonic clock at that moment to convert the predicted display
+        // time (XrTime) once xrEndFrame accepted the frame.
+        m_traced = have_renderer_tex && gs::latency::renderedFrameId(m_traced_frame_id);
+        m_traced_blit_tp = Clock::now();
+        m_traced_blit_mono_ns = monotonicNowNs();
 
         // Wait for the renderer thread's writes to that texture to be visible to this
         // context. The two threads use separate contexts in one share group, so a producer
@@ -2121,6 +2257,9 @@ void main() { frag = texture(u_tex, v_uv); }
     bool m_passthrough_color_capable = false;
     bool m_passthrough_create_failed = false;
     bool m_touch_plus_supported = false;
+    bool m_refresh_rate_supported = false;  // XR_FB_display_refresh_rate present in the extension list
+    PFN_xrRequestDisplayRefreshRateFB m_xrRequestDisplayRefreshRateFB = nullptr;
+    float m_refresh_hz_applied = 0.0f;      // rate last requested in this session, 0 = none
     XrPassthroughFB m_passthrough = XR_NULL_HANDLE;
     XrPassthroughLayerFB m_passthrough_layer = XR_NULL_HANDLE;
     bool m_passthrough_running = false;
@@ -2146,6 +2285,13 @@ void main() { frag = texture(u_tex, v_uv); }
     LogThrottle m_log_fbo;
     LogThrottle m_log_gl_error;
     LogThrottle m_log_unshared;
+
+    // Latency trace state of the frame being submitted (set in renderQuadFrame, reported
+    // and cleared in endFrameChecked).
+    bool m_traced = false;
+    uint32_t m_traced_frame_id = 0;
+    TimePoint m_traced_blit_tp{};
+    int64_t m_traced_blit_mono_ns = 0;
 
     bool m_egl_display_initialized = false;
 
