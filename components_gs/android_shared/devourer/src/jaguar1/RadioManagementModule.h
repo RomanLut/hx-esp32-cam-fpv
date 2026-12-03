@@ -71,9 +71,17 @@ class RadioManagementModule {
   HwPort _hwPort = HwPort::HW_PORT0;
   bool _needIQK = false;
   bool _warned_uncharacterized = false; /* one-shot extended-channel warning */
-  ChannelWidth_t _currentChannelBw;
-  uint8_t _currentChannel;
-  BandType current_band_type;
+  /* "Nothing programmed yet" until the first channel set. These must be
+   * initialised: the channel-set path skips the RF channel write when
+   * _currentChannel already equals the requested channel. When the GS reopened
+   * a replugged adapter in the same process, this object was allocated in the
+   * freed memory of the previous one, the stale value matched (ch44), and the
+   * 8821AU stayed on the radio table's RF 0x18 default (ch42): no RX, no TX.
+   * init_hw_mlme_ext() skips its reset-and-redo pass on the 8821AU, so nothing
+   * corrected it; other chips redo the channel set and hid the bug. */
+  ChannelWidth_t _currentChannelBw = ChannelWidth_t::CHANNEL_WIDTH_MAX;
+  uint8_t _currentChannel = 0;
+  BandType current_band_type = BandType::BAND_MAX;
   bool _swChannel = false;
   bool _channelBwInitialized = false;
   bool _setChannelBw = false;
@@ -107,9 +115,9 @@ class RadioManagementModule {
    * Primed lazily from a 20 MHz state; invalidated by set_channel_bwmode. */
   uint32_t _bw_cached_8ac = 0;
   bool _bw_cache_valid = false;
-  uint8_t _cur40MhzPrimeSc;
-  uint8_t _cur80MhzPrimeSc;
-  uint8_t _currentCenterFrequencyIndex;
+  uint8_t _cur40MhzPrimeSc = 0;
+  uint8_t _cur80MhzPrimeSc = 0;
+  uint8_t _currentCenterFrequencyIndex = 0;
   uint8_t power = 16;
   /* Experiment knob: when >= 0, every per-rate TXAGC index is forced to this
    * value instead of the EFUSE-derived per-rate table (or the `power`
