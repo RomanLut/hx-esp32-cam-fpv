@@ -241,6 +241,7 @@ private:
     bool m_has_uploaded_frame = false;
     gs::imgui::TopOverlayData m_overlay_input;
     RuntimeFrameUiState m_frame_ui_state;
+    bool m_frame_ui_state_applied = false;
     gs::stats::FullscreenStatsSnapshot m_overlay_stats_snapshot;
     OverlayMenuState m_overlay_menu;
     gs::menu::OSDMenuController* m_menu_controller = nullptr;

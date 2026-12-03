@@ -36,6 +36,7 @@
 #include "android_jni_shared.h"
 #include "headset_compositor_bridge.h"
 #include "gs_shared_state.h"
+#include "gs_latency_trace.h"
 #include "imgui.h"
 #include "mcp/gs_mcp_server.h"
 
@@ -71,8 +72,19 @@ constexpr float k_default_ipd_m = 0.063f;
 constexpr int k_vrapi_minor_version = 34;
 
 // Go CPU/GPU clock levels while in VR mode (the runtime reports levels 0..5).
+// VrApi pins each cluster to one frequency (scaling_min = max). The CPU level only moves
+// cpu0-1 (level 2: 1286 MHz, levels 3-4: 1593 MHz); cpu2-3, where the JPEG decoder
+// mostly runs, stay at 1056 MHz at every level, so higher levels did not measurably
+// speed up decode (within run-to-run noise) and only add heat.
 constexpr int k_cpu_level = 2;
 constexpr int k_gpu_level = 2;
+
+// Latest moment, before a frame's predicted display time, at which renderFrame() still
+// samples the renderer texture (late latch). Submitting later than VrApi's deadline makes
+// the compositor repeat the previous frame (VrApi log "Stale="). Measured on the Go:
+// 28 ms gave ~0.6 stale frames/s; 32 ms gave none at 50 fps and ~1 per minute at 30 fps.
+// Each ms less lead is a ms less latency, so keep the margin for heavier GPU load.
+constexpr double k_latch_lead_s = 0.032;
 
 
 //===================================================================================
@@ -780,7 +792,8 @@ void GoVrApiRuntime::leaveVrMode()
 
 //===================================================================================
 //===================================================================================
-// Copies the renderer's latest texture into the next swapchain image and submits it as
+// Waits until the late-latch deadline (k_latch_lead_s before this frame's display time),
+// then copies the renderer's latest texture into the next swapchain image and submits it as
 // a FIXED_TO_VIEW (head-locked) layer: a projection layer mapping a flat virtual screen,
 // or, when VR Settings select a curved screen, a cylinder layer (VRAPI_LAYER_TYPE_CYLINDER2)
 // centred on the head. Each eye gets its own mapping at the configured distance, tilt and
@@ -789,6 +802,25 @@ void GoVrApiRuntime::leaveVrMode()
 void GoVrApiRuntime::renderFrame()
 {
     const double display_time = vrapi_GetPredictedDisplayTime(m_ovr, m_frame_index);
+
+    // Late latch. vrapi_SubmitFrame2 releases this thread about 40 ms before the next
+    // frame's predicted display time (VrApi "Prd=40ms" on the Go), and the display time
+    // of a frame index does not move when it is submitted later. Sampling the renderer
+    // texture right away therefore showed a video frame finished a moment later only one
+    // refresh later (~8 ms average wait measured). Instead, sample at k_latch_lead_s
+    // before the display time: the latest safe moment always shows the newest frame.
+    // Waking early on "a new video frame arrived" was tried and is wrong: at 50 fps a
+    // frame has usually arrived before the window opens, so the wait ended at once and
+    // frames finishing inside the window missed it (no gain measured at 50 fps).
+    // Without this sleep one app run was also seen to settle a whole refresh ahead of the
+    // display (VrApi "Early=60,Prd=57ms"), adding 16.7 ms to every frame of that run.
+    const double latch_deadline_vr = display_time - k_latch_lead_s;
+    const double latch_now_vr = vrapi_GetTimeInSeconds();
+    if (latch_deadline_vr > latch_now_vr)
+    {
+        std::this_thread::sleep_for(std::chrono::duration<double>(latch_deadline_vr - latch_now_vr));
+    }
+
     const ovrTracking2 tracking = vrapi_GetPredictedTracking2(m_ovr, display_time);
     const int image_index = static_cast<int>(m_frame_index % m_swapchain_length);
     const GLuint swapchain_tex = vrapi_GetTextureSwapChainHandle(m_swapchain, image_index);
@@ -802,6 +834,12 @@ void GoVrApiRuntime::renderFrame()
     {
         have_renderer_tex = false;
     }
+    // Latency trace: which video frame the renderer texture holds at the moment it is
+    // sampled, and the VrApi clock at that moment to convert the predicted display time.
+    uint32_t traced_frame_id = 0;
+    const bool traced = have_renderer_tex && gs::latency::renderedFrameId(traced_frame_id);
+    const TimePoint blit_tp = Clock::now();
+    const double blit_vr_time = vrapi_GetTimeInSeconds();
     // The renderer writes from another context in the share group; a GL fence orders
     // its writes before this context samples them.
     gs::headset::waitForRendererFence();
@@ -907,6 +945,12 @@ void GoVrApiRuntime::renderFrame()
     if (result != ovrSuccess)
     {
         LOGE("VrApi: vrapi_SubmitFrame2 failed: {}", static_cast<int>(result));
+    }
+    else if (traced)
+    {
+        const TimePoint display_tp = blit_tp + std::chrono::duration_cast<Clock::duration>(
+                                                   std::chrono::duration<double>(display_time - blit_vr_time));
+        gs::latency::markDisplayed(traced_frame_id, blit_tp, display_tp);
     }
     m_frame_index++;
 }

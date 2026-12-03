@@ -8,14 +8,16 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 
 //===================================================================================
 //===================================================================================
-// Decodes JPEG frames received from the video assembler using the Android Bitmap API
-// via JNI, running a single worker thread and submitting decoded frames to the
-// video renderer in the pipeline format selected from GS postprocessing settings.
+// Decodes JPEG frames received from the video assembler with libjpeg-turbo (Neon) on a
+// single worker thread and submits the pixels to the video renderer in the pipeline
+// format selected from GS postprocessing settings (RGBA8888 or RGB565). Pixel buffers
+// are recycled through a small pool shared with the renderer's frame references.
 class AndroidBitmapJpegDecoder
 {
 public:
@@ -46,9 +48,12 @@ private:
         uint32_t frame_id = 0;
     };
 
+    class PixelBufferPool;
+
     void workerThreadProc();
 
     GsVideoRenderer& m_renderer;
+    std::shared_ptr<PixelBufferPool> m_pixel_pool;
     std::mutex m_input_mutex;
     std::condition_variable m_input_cv;
     std::deque<InputFrame> m_input_queue;

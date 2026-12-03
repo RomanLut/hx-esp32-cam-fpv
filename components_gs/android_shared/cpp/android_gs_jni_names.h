@@ -17,12 +17,5 @@
 
 #define ANDROID_GS_NATIVE_CORE_CLASS ANDROID_GS_JAVA_PACKAGE_PATH "/NativeCore"
 
-#define ANDROID_GS_BITMAP_DECODE_BRIDGE_CLASS \
-    ANDROID_GS_JAVA_PACKAGE_PATH "/BitmapDecodeBridge"
-#define ANDROID_GS_BITMAP_DECODE_RESULT_CLASS \
-    ANDROID_GS_BITMAP_DECODE_BRIDGE_CLASS "$Result"
-#define ANDROID_GS_BITMAP_DECODE_RESULT_SIGNATURE \
-    "([B)L" ANDROID_GS_BITMAP_DECODE_RESULT_CLASS ";"
-
 // Expands to the exported JNI symbol for one NativeCore method.
 #define ANDROID_GS_JNI(name) Java_com_esp32camfpv_gscommon_NativeCore_##name

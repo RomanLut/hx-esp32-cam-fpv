@@ -30,6 +30,17 @@ set(GS_ANDROID_SHARED_DIR ${GS_COMPONENTS_GS_DIR}/android_shared)
 set(GS_ANDROID_SHARED_CPP_DIR ${GS_ANDROID_SHARED_DIR}/cpp)
 set(ANDROID_SHARED_DEVOURER_DIR ${GS_ANDROID_SHARED_DIR}/devourer)
 
+# Debug APKs build native code optimized. AGP builds debuggable variants as CMake Debug
+# (-O0), and every device test here uses a debug APK; at -O0 the RX path (FEC, session
+# parsing, frame assembly) cost ~470 us per packet instead of ~22 us on the Oculus Go,
+# which kept the runtime thread busy ~17 ms per pass and added ~18 ms of video latency,
+# so -O0 measurements did not represent the shipped GS. -g keeps symbols for stack traces.
+set(CMAKE_C_FLAGS_DEBUG "-O2 -g")
+set(CMAKE_CXX_FLAGS_DEBUG "-O2 -g")
+
+# libjpeg-turbo (static, Neon) for the native JPEG decoder.
+include(${CMAKE_CURRENT_LIST_DIR}/gs_libjpeg_turbo.cmake)
+
 # Creates the android_gs_core shared library from the common GS sources plus the
 # app-specific backend, sources, include dirs, definitions and libraries.
 function(gs_add_android_native_library)
@@ -88,6 +99,7 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_video_shader_renderer.cpp
         ${CG}/shared/gs_jpeg_dct_postprocessing.cpp
         ${CG}/shared/gs_video_renderer.cpp
+        ${CG}/shared/gs_latency_trace.cpp
         ${CG}/imgui/imgui.cpp
         ${CG}/imgui/imgui_draw.cpp
         ${CG}/imgui/imgui_tables.cpp
@@ -254,6 +266,7 @@ function(gs_add_android_native_library)
         ${GS_APP_LIBS}
         libusb_prebuilt
         opencv_wrapper_prebuilt
+        gs_libjpeg_turbo
         ${log-lib}
     )
 endfunction()

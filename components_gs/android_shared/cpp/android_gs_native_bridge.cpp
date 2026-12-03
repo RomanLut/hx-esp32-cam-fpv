@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -34,6 +35,7 @@
 #include "android_runtime_platform_services.h"
 #include "android_transport_manager.h"
 #include "gs_video_renderer.h"
+#include "gs_latency_trace.h"
 #include "fec.h"
 #include "fec_block_decoder.h"
 #include "Log.h"
@@ -196,6 +198,8 @@ struct QueuedRawTransportPacket
     std::vector<uint8_t> data;
     int input_dbm = 0;
     size_t interface_index = 0;
+    // When the libusb completion callback queued the packet (latency trace).
+    Clock::time_point rx_tp{};
 };
 
 struct NativeHandle
@@ -251,7 +255,13 @@ struct NativeHandle
 
     ~NativeHandle()
     {
-        stop_background.store(true);
+        {
+            // Under the queue mutex so the runtime thread cannot miss the wakeup between
+            // checking its wait predicate and blocking.
+            std::lock_guard<std::mutex> queue_lock(raw_transport_packet_queue_mutex);
+            stop_background.store(true);
+        }
+        raw_transport_packet_cv.notify_all();
         if (background_runtime_thread && background_runtime_thread->joinable())
         {
             background_runtime_thread->join();
@@ -287,6 +297,16 @@ struct NativeHandle
     std::unique_ptr<std::thread> background_runtime_thread;
     std::mutex raw_transport_packet_queue_mutex;
     std::deque<QueuedRawTransportPacket> raw_transport_packet_queue;
+    // Signalled by the libusb completion callback for every queued packet (and on
+    // shutdown) so the runtime thread processes video as soon as it arrives instead of on
+    // its next periodic tick.
+    std::condition_variable raw_transport_packet_cv;
+    // USB arrival / dequeue time of the raw packet currently being processed by the drain
+    // loop, so the latency trace measures from the radio handover and can separate the RX
+    // queue wait. Default (epoch) when the packet came from another path (APFPV UDP,
+    // polled transport).
+    Clock::time_point current_packet_rx_tp{};
+    Clock::time_point current_packet_dequeue_tp{};
 };
 
 //===================================================================================
@@ -765,12 +785,19 @@ void processSessionPacketLocked(NativeHandle& handle,
                     s_runtimeCore.restored_video_parts++;
                 }
 
+                const bool from_raw_queue = handle.current_packet_rx_tp != Clock::time_point{};
+                gs::latency::markVideoPart(
+                    video_event.frame_index,
+                    from_raw_queue ? handle.current_packet_rx_tp : processed_packet.processed_tp,
+                    from_raw_queue ? handle.current_packet_dequeue_tp : processed_packet.processed_tp);
+
                 const CompletedVideoFrameView& completed_frame = video_decision.completed_frame;
                 if (completed_frame.has_frame)
                 {
                     const bool playback_active = s_playbackManager != nullptr && s_playbackManager->status().active;
                     if (!playback_active)
                     {
+                        gs::latency::markFrameComplete(completed_frame.frame_index, Clock::now());
                         handle.jpeg_decoder.submitJpeg(completed_frame.frame_data,
                                                        completed_frame.frame_index);
                     }
@@ -1014,6 +1041,7 @@ void drainQueuedRawTransportPacketsLocked(NativeHandle& handle, size_t maximum_p
     std::deque<QueuedRawTransportPacket> queued_packets;
     {
         std::lock_guard<std::mutex> queue_lock(handle.raw_transport_packet_queue_mutex);
+        handle.current_packet_dequeue_tp = Clock::now();
         const size_t packet_count = std::min(maximum_packet_count, handle.raw_transport_packet_queue.size());
         for (size_t index = 0; index < packet_count; ++index)
         {
@@ -1024,6 +1052,7 @@ void drainQueuedRawTransportPacketsLocked(NativeHandle& handle, size_t maximum_p
 
     for (const QueuedRawTransportPacket& packet : queued_packets)
     {
+        handle.current_packet_rx_tp = packet.rx_tp;
         processTransportPacket(handle,
                                packet.data.data(),
                                packet.data.size(),
@@ -1031,6 +1060,8 @@ void drainQueuedRawTransportPacketsLocked(NativeHandle& handle, size_t maximum_p
                                packet.input_dbm,
                                packet.interface_index);
     }
+    handle.current_packet_rx_tp = Clock::time_point{};
+    handle.current_packet_dequeue_tp = Clock::time_point{};
 }
 
 std::vector<std::vector<uint8_t>> buildControlTransportPacketsLocked(NativeHandle& handle)
@@ -1242,16 +1273,20 @@ Java_com_esp32camfpv_gscommon_NativeCore_createHandle(JNIEnv* /* env */,
             packet.data.assign(data, data + size);
             packet.input_dbm = input_dbm;
             packet.interface_index = interface_index;
+            packet.rx_tp = Clock::now();
 
             // This callback runs from devourer's libusb completion thread. Never
             // take handle->mutex here: decoding JPEG/FEC while holding it delays
             // resubmitting the USB RX transfer and makes RTL8812EU reception stall.
-            std::lock_guard<std::mutex> queue_lock(handle->raw_transport_packet_queue_mutex);
-            if (handle->raw_transport_packet_queue.size() >= kMaxQueuedRawTransportPackets)
             {
-                handle->raw_transport_packet_queue.pop_front();
+                std::lock_guard<std::mutex> queue_lock(handle->raw_transport_packet_queue_mutex);
+                if (handle->raw_transport_packet_queue.size() >= kMaxQueuedRawTransportPackets)
+                {
+                    handle->raw_transport_packet_queue.pop_front();
+                }
+                handle->raw_transport_packet_queue.emplace_back(std::move(packet));
             }
-            handle->raw_transport_packet_queue.emplace_back(std::move(packet));
+            handle->raw_transport_packet_cv.notify_one();
         });
     handle->background_runtime_thread = std::make_unique<std::thread>(
         [handle]()
@@ -1292,7 +1327,22 @@ Java_com_esp32camfpv_gscommon_NativeCore_createHandle(JNIEnv* /* env */,
                             s_runtimeCore.gs_stats);
                     }
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                // Wake as soon as the libusb callback queues a packet. A fixed 16 ms sleep
+                // here used to hold the last packet of every frame for 0-16 ms (median
+                // ~10 ms measured on the Oculus Go) before FEC, assembly and decode saw it.
+                // The 16 ms timeout keeps the periodic work above (control packets,
+                // deferred channel change, serial telemetry) running without video.
+                {
+                    std::unique_lock<std::mutex> queue_lock(handle->raw_transport_packet_queue_mutex);
+                    handle->raw_transport_packet_cv.wait_for(
+                        queue_lock,
+                        std::chrono::milliseconds(16),
+                        [handle]
+                        {
+                            return handle->stop_background.load() ||
+                                   !handle->raw_transport_packet_queue.empty();
+                        });
+                }
             }
         });
     return toJLong(handle);

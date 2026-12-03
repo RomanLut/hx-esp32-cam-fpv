@@ -18,6 +18,7 @@
 #include "gs_video_stabilization_shared.h"
 #include "gs_video_layout_shared.h"
 #include "gs_video_shader_renderer.h"
+#include "gs_latency_trace.h"
 #include "imgui.h"
 #include "backends/imgui_impl_opengl3.h"
 #include "utils/lodepng.h"
@@ -36,6 +37,23 @@ namespace
 
 constexpr float kLinuxMenuFontGlobalScale = 2.0f;
 constexpr float kTouchNavLabelScale = 0.75f;
+
+//===================================================================================
+//===================================================================================
+// True if two frame UI states draw the same picture. The runtime re-sends this state on
+// every UI poll (~16 ms); only a real change may trigger an immediate redraw.
+bool sameFrameUiState(const RuntimeFrameUiState& a, const RuntimeFrameUiState& b)
+{
+    return a.overlay_stats_visible == b.overlay_stats_visible &&
+           a.menu_footer == b.menu_footer &&
+           a.screen_mode == b.screen_mode &&
+           a.vsync == b.vsync &&
+           a.vr_mode == b.vr_mode &&
+           a.screen_flip_v == b.screen_flip_v &&
+           a.flight_osd_is_16x9 == b.flight_osd_is_16x9 &&
+           a.screen_zoom == b.screen_zoom &&
+           a.vr_separation == b.vr_separation;
+}
 
 bool shouldReplacePendingFrame(uint32_t new_frame_id, uint32_t old_frame_id)
 {
@@ -237,7 +255,13 @@ void GsVideoRenderer::submitPendingFrame(PendingFrame&& frame)
 void GsVideoRenderer::setScreenMode(int screen_mode)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_screen_mode = std::clamp(screen_mode, 0, 2);
+    const int clamped_mode = std::clamp(screen_mode, 0, 2);
+    // Called on every UI poll; only a change needs a redraw.
+    if (clamped_mode == m_screen_mode)
+    {
+        return;
+    }
+    m_screen_mode = clamped_mode;
     m_mode_dirty = true;
     m_cv.notify_all();
 }
@@ -270,6 +294,11 @@ void GsVideoRenderer::setVrMode(bool enabled)
         // The headset layer is already presented to both eyes; force single-eye render.
         enabled = false;
     }
+    // Called on every UI poll; only a change needs a redraw.
+    if (enabled == m_vr_mode)
+    {
+        return;
+    }
     m_vr_mode = enabled;
     m_mode_dirty = true;
     m_cv.notify_all();
@@ -277,7 +306,8 @@ void GsVideoRenderer::setVrMode(bool enabled)
 
 //===================================================================================
 //===================================================================================
-// Updates the flight OSD data for display.
+// Updates the flight OSD data for display. Like other periodic overlay data it does not
+// wake the render thread: it is drawn with the next video frame or idle tick (see run()).
 void GsVideoRenderer::updateFlightOsd(const uint8_t* data, uint16_t size)
 {
     if (data == nullptr || size == 0)
@@ -287,30 +317,25 @@ void GsVideoRenderer::updateFlightOsd(const uint8_t* data, uint16_t size)
 
     std::lock_guard<std::mutex> lock(m_mutex);
     s_flightOSD.update(data, size);
-    m_overlay_dirty = true;
-    m_cv.notify_all();
 }
 
 //===================================================================================
 //===================================================================================
-// Clears the flight OSD display.
+// Clears the flight OSD display (drawn with the next video frame or idle tick).
 void GsVideoRenderer::clearFlightOsd()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     s_flightOSD.clear();
-    m_overlay_dirty = true;
-    m_cv.notify_all();
 }
 
 //===================================================================================
 //===================================================================================
-// Sets the font for flight OSD display.
+// Sets the font for flight OSD display (called on every UI poll; a changed font is
+// loaded and drawn with the next video frame or idle tick).
 void GsVideoRenderer::setFlightOsdFont(const std::string& font_name)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     s_flightOSD.setFontName(font_name);
-    m_overlay_dirty = true;
-    m_cv.notify_all();
 }
 
 
@@ -319,13 +344,13 @@ void GsVideoRenderer::setFlightOsdFont(const std::string& font_name)
 // Stores the top overlay payload separately from the frame UI state.
 //===================================================================================
 //===================================================================================
-// Sets the overlay input data for display.
+// Sets the overlay input data for display. It is re-sent on every UI poll (~16 ms) and
+// always differs (timestamp, packet counters), so it does not wake the render thread:
+// it is drawn with the next video frame or idle tick (see run()).
 void GsVideoRenderer::setOverlayInput(const gs::imgui::TopOverlayData& overlay_input)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_overlay_input = overlay_input;
-    m_overlay_dirty = true;
-    m_cv.notify_all();
 }
 
 //===================================================================================
@@ -337,6 +362,11 @@ void GsVideoRenderer::setOverlayInput(const gs::imgui::TopOverlayData& overlay_i
 void GsVideoRenderer::setFrameUiState(const RuntimeFrameUiState& frame_ui_state)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_frame_ui_state_applied && sameFrameUiState(frame_ui_state, m_frame_ui_state))
+    {
+        return;
+    }
+    m_frame_ui_state_applied = true;
     m_frame_ui_state = frame_ui_state;
     m_screen_mode = std::clamp(static_cast<int>(frame_ui_state.screen_mode), 0, 2);
     // In headset builds (compositor bridge present) the SurfaceView is hidden behind
@@ -584,6 +614,14 @@ void GsVideoRenderer::run()
     std::unique_lock<std::mutex> lock(m_mutex);
     while (!m_exit)
     {
+        // Redraw policy: wake for a new video frame, a surface or mode change, menu
+        // requests and key presses. Periodic overlay data (top status, stats, flight OSD,
+        // link gauges) does not wake this thread; it is drawn with the next video frame,
+        // or by the idle tick below when no video arrives. Waking for it made the headset
+        // renderer draw ~115 times/s for 30 fps video (the Android UI poll re-sends the
+        // overlay every ~16 ms), and at 1280x720 that extra GPU load made VrApi miss
+        // ~10 of 60 compositor frames per second. Controller (XR) and MCP keys are read
+        // during a draw, so they surface with the next frame or tick.
         // Cap the idle wait at 50 ms so the menu/UI keeps ticking at >= 20 FPS
         // even when no video frames are arriving. Mirrors processLinuxFrameTick().
         m_cv.wait_for(lock, std::chrono::milliseconds(50), [this] {
@@ -858,6 +896,7 @@ void GsVideoRenderer::uploadFrameLocked()
     }
 
     const auto upload_begin = Clock::now();
+    gs::latency::markRenderStart(m_locked_frame.frame_id, upload_begin);
     ensureTextureLocked();
     glBindTexture(GL_TEXTURE_2D, m_texture);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -1461,19 +1500,26 @@ void GsVideoRenderer::drawFrameLocked()
     }
 
     const auto swap_begin = Clock::now();
-    if (offscreen)
+    // Headset builds: the offscreen backend's swapBuffers() presents nothing; it inserts
+    // the GL fence the compositor thread waits on before sampling the shared texture and
+    // flushes. A bare glFlush here (as before) never published that fence, so the
+    // compositor sampled without sync.
+    m_surface_backend.swapBuffers();
+    const auto swap_end = Clock::now();
+    if (m_has_uploaded_frame)
     {
-        // Headset immersive: nothing to swap (we rendered into the shared texture
-        // directly). Just drain the GL queue so the compositor thread sees the
-        // updated pixels on its next sample.
-        glFlush();
-    }
-    else
-    {
-        m_surface_backend.swapBuffers();
+        // Latency trace: the output now holds m_locked_frame. Headset builds report the
+        // display time from the compositor thread; window builds have no later stage
+        // visible to the app, so the swap is taken as the display time (the swap wait is
+        // then part of the "render" stage).
+        gs::latency::markRenderEnd(m_locked_frame.frame_id, swap_end);
+        if (!offscreen)
+        {
+            gs::latency::markDisplayed(m_locked_frame.frame_id, swap_end, swap_end);
+        }
     }
     const uint32_t swap_duration_ms = static_cast<uint32_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - swap_begin).count());
+        std::chrono::duration_cast<std::chrono::milliseconds>(swap_end - swap_begin).count());
     m_gpu_wait_last_ms.store(swap_duration_ms);
     m_swap_count.fetch_add(1);
     m_swap_total_ms.fetch_add(swap_duration_ms);
