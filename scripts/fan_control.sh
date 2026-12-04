@@ -27,7 +27,7 @@
 
 # Duty cycles specified in percentages
 DUTY_MIN_PERCENT=20   # 20%  minimum speed at which fan can reliably start to spin
-DUTY_MAX_PERCENT=100  # 100%  maximum allowed speed
+DUTY_MAX_PERCENT=50   # 50%  maximum allowed speed
 
 # Temperature thresholds in degrees Celsius
 # Script will try to achieve temperature in the middle
