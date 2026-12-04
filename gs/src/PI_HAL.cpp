@@ -32,6 +32,8 @@
 #include "gs_lens_correction_shared.h"
 #include "gs_video_shader_renderer.h"
 #include "gs_video_stabilization_shared.h"
+#include "gs_latency_trace.h"
+#include "linux_kms_present_tracker.h"
 
 #ifdef USE_MANGA_SCREEN2
 #include <tslib.h> //needs libts-dev 
@@ -366,6 +368,10 @@ struct PI_HAL::Impl
 
     bool fullscreen = true;
     bool vsync = true;
+
+    // Latency trace: video frame shown by the previous swap.
+    uint32_t last_swapped_video_frame_id = 0;
+    bool has_swapped_video_frame = false;
 
     std::mutex context_mutex;
 
@@ -989,14 +995,33 @@ bool PI_HAL::update_display()
             std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - gl_finish_begin).count());
     }
 
+    // Latency trace: every swap that shows an uploaded video frame counts as a draw; the
+    // first swap of a new frame also gets its display time from the KMS present tracker.
+    uint32_t uploaded_frame_id = 0;
+    const bool has_uploaded_frame = s_decoder.get_uploaded_frame_id(uploaded_frame_id);
+    const bool new_video_frame = has_uploaded_frame &&
+        (!m_impl->has_swapped_video_frame || m_impl->last_swapped_video_frame_id != uploaded_frame_id);
+    void* present_fence = new_video_frame ? gs::linux_present::createGpuFence() : nullptr;
+
     const Clock::time_point swap_begin = Clock::now();
     SDL_GL_SwapWindow(m_impl->window);
+    const Clock::time_point swap_end = Clock::now();
+    if (has_uploaded_frame)
+    {
+        gs::latency::markRenderEnd(uploaded_frame_id, swap_end);
+    }
+    if (new_video_frame)
+    {
+        gs::linux_present::trackSwap(uploaded_frame_id, swap_end, present_fence);
+        m_impl->last_swapped_video_frame_id = uploaded_frame_id;
+        m_impl->has_swapped_video_frame = true;
+    }
     const int ui_build_duration_us = static_cast<int>(
         std::chrono::duration_cast<std::chrono::microseconds>(ui_build_end - ui_build_begin).count());
     const int gl_submit_duration_us = static_cast<int>(
         std::chrono::duration_cast<std::chrono::microseconds>(gl_submit_end - gl_submit_begin).count());
     const int swap_duration_us = static_cast<int>(
-        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - swap_begin).count());
+        std::chrono::duration_cast<std::chrono::microseconds>(swap_end - swap_begin).count());
     const int swap_duration_ms = swap_duration_us / 1000;
     {
         std::lock_guard<std::mutex> lock(s_gs_stats_mutex);

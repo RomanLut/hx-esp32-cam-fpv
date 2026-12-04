@@ -7,7 +7,6 @@
 #include <deque>
 #include <mutex>
 #include <memory>
-#include <thread>
 #include <condition_variable>
 #include "fmt/format.h"
 #include "../../components/common/Clock.h"
@@ -15,36 +14,23 @@
 #include "gs_gl_debug.h"
 #include "gs_stats.h"
 #include "gs_camera_calibration_shared.h"
-#include "gs_jpeg_dct_postprocessing.h"
+#include "gs_jpeg_stream_decoder.h"
 #include "gs_video_stabilization_shared.h"
 #include "gs_shared_state.h"
-#include "gs_image_histogram.h"
+#include "gs_latency_trace.h"
 #include "IHAL.h"
 #include <SDL2/SDL.h>
 
-#if defined(GS_ENABLE_DCT_CALIBRATION)
-#include "gs_runtime_state.h"
-#include "dct_calibration.h"
-#endif
-
 extern "C"
 {
-#include <turbojpeg.h>
 #include <GLES3/gl3.h>
 #include <GLES3/gl3ext.h>
 }
 
 //===================================================================================
 //===================================================================================
-struct Input
-{
-    gs::core::VideoFrameAssembler::FrameBufferPtr jpeg_buffer;
-    uint32_t frame_id = 0;
-};
-using Input_ptr = Pool<Input>::Ptr;
-
-//===================================================================================
-//===================================================================================
+// One decoded frame (RGB888 pixels) and the GL texture it is uploaded to. Outputs are
+// recycled through a pool, so a texture is created once per pooled output.
 struct Output
 {
     uint32_t pbo;
@@ -76,19 +62,16 @@ using Output_ptr = Pool<Output>::Ptr;
 
 //===================================================================================
 //===================================================================================
+// Decoder state: the shared streaming JPEG decoder, the decoded outputs waiting for the
+// render thread, and the outputs the render thread holds (current texture and a few
+// previous ones for the debug previous-frame toggle).
 struct gs_linux_video_decoder::Impl
 {
     SDL_Window* window = nullptr;
-    std::vector<SDL_GLContext> contexts;
-    std::vector<std::thread> threads;
-
-    Pool<Input> input_pool;
-
-    std::mutex input_queue_mutex;
-    std::deque<Input_ptr> input_queue;
-    std::condition_variable input_queue_cv;
 
     Pool<Output> output_pool;
+    // Output being filled by the decoder worker (FrameSink calls, worker thread only).
+    Output_ptr decoding_output;
 
     std::mutex output_queue_mutex;
     std::condition_variable output_ready_cv;
@@ -97,15 +80,10 @@ struct gs_linux_video_decoder::Impl
     std::deque<Output_ptr> locked_outputs;
     gs::render::VideoPostprocessingParams current_postprocessing_params = {};
     gs::stabilization::StabilizationTransform current_stabilization_transform = {};
-};
 
-//===================================================================================
-//===================================================================================
-static bool shouldReplaceDecodedFrame(uint32_t new_frame_id, uint32_t old_frame_id)
-{
-    return new_frame_id > old_frame_id ||
-           (old_frame_id >= 10u && new_frame_id < old_frame_id - 10u);
-}
+    // Created last and destroyed first: its worker thread calls the FrameSink methods.
+    std::unique_ptr<gs::jpeg::StreamingJpegDecoder> stream_decoder;
+};
 
 //===================================================================================
 //===================================================================================
@@ -116,21 +94,17 @@ gs_linux_video_decoder::gs_linux_video_decoder()
 
 //===================================================================================
 //===================================================================================
+// Stops the decoder worker before the outputs it fills are destroyed.
 gs_linux_video_decoder::~gs_linux_video_decoder()
 {
-    {
-        std::unique_lock<std::mutex> lg(m_impl->input_queue_mutex);
-        m_exit = true;
-    }
-    m_impl->input_queue_cv.notify_all();
-
-    for (auto& t: m_impl->threads)
-        if (t.joinable())
-            t.join();
+    m_exit = true;
+    m_impl->stream_decoder.reset();
+    m_impl->output_ready_cv.notify_all();
 }
 
 //===================================================================================
 //===================================================================================
+// Starts the streaming JPEG decoder.
 bool gs_linux_video_decoder::init(IHAL& hal)
 {
     m_hal = &hal;
@@ -138,20 +112,7 @@ bool gs_linux_video_decoder::init(IHAL& hal)
     m_impl->window = (SDL_Window*)hal.get_window();
     assert(m_impl->window != nullptr);
 
-    // Input objects are recycled by Pool. A frame discarded from input_queue must
-    // release its assembler buffer before the object is parked in the pool;
-    // otherwise the three-buffer assembler can remain starved under backpressure.
-    m_impl->input_pool.on_release = [](Input& input)
-    {
-        input.jpeg_buffer.reset();
-        input.frame_id = 0;
-    };
-
-    m_impl->output_pool.on_acquire = [this](Output& output)
-    {
-    };
-
-    m_impl->threads.push_back(std::thread([this]() { decoder_thread_proc(0); }));
+    m_impl->stream_decoder = std::make_unique<gs::jpeg::StreamingJpegDecoder>(*this);
 
     return true;
 }
@@ -191,240 +152,167 @@ gs::stabilization::StabilizationTransform gs_linux_video_decoder::getRenderStabi
 
 //===================================================================================
 //===================================================================================
+// Decodes a whole JPEG frame (recording playback). Live frames go through
+// append_stream_part instead.
 bool gs_linux_video_decoder::decode_data(gs::core::VideoFrameAssembler::FrameBufferPtr jpeg_buffer, uint32_t frame_id)
 {
-    if (!jpeg_buffer || jpeg_buffer->data.empty())
+    if (!jpeg_buffer || jpeg_buffer->data.empty() || !m_impl->stream_decoder)
     {
         std::lock_guard<std::mutex> lg(s_gs_stats_mutex);
         s_gs_stats.brokenFrames++;
         return false;
     }
-
-    Input_ptr input = m_impl->input_pool.acquire();
-    input->jpeg_buffer = std::move(jpeg_buffer);
-    input->frame_id = frame_id;
-
-    {
-        std::unique_lock<std::mutex> lg(m_impl->input_queue_mutex);
-        if (!m_impl->input_queue.empty())
-        {
-            std::lock_guard<std::mutex> stats_lg(s_gs_stats_mutex);
-            s_gs_stats.discardedFramesDecoderInput += static_cast<int>(m_impl->input_queue.size());
-            m_impl->input_queue.clear();
-        }
-        m_impl->input_queue.push_back(input);
-    }
-
-    m_impl->input_queue_cv.notify_all();
-
+    m_impl->stream_decoder->submitJpeg(jpeg_buffer->data.data(), jpeg_buffer->data.size(), frame_id);
     return true;
 }
 
-
 //===================================================================================
 //===================================================================================
-void gs_linux_video_decoder::decoder_thread_proc(size_t /* thread_index */)
+// Feeds one in-order part of a live frame, so it is decoded while the rest arrives.
+void gs_linux_video_decoder::append_stream_part(uint32_t frame_id,
+                                                uint8_t part_index,
+                                                const uint8_t* data,
+                                                size_t size,
+                                                bool last_part)
 {
-    while (!m_exit)
+    if (m_impl->stream_decoder)
     {
-        Input_ptr input;
+        m_impl->stream_decoder->appendStreamPart(frame_id, part_index, data, size, last_part);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Adds the streaming decoder's statistics since the last call to the GS stats window
+// (decode time = time from frame completion to pixels ready).
+void gs_linux_video_decoder::accumulate_stats()
+{
+    if (!m_impl->stream_decoder)
+    {
+        return;
+    }
+    const gs::jpeg::StreamingJpegDecoder::Stats stats = m_impl->stream_decoder->consumeStats();
+    std::lock_guard<std::mutex> lg(s_gs_stats_mutex);
+    s_gs_stats.brokenFrames += static_cast<uint8_t>(std::min<uint32_t>(stats.broken_frames, 255));
+    s_gs_stats.discardedFramesDecoderInput += static_cast<int>(stats.dropped_input_count);
+    s_gs_stats.decodedJpegCount += static_cast<int>(stats.decoded_count);
+    s_gs_stats.decodedJpegTimeTotalMS += static_cast<int>(stats.decoded_total_ms);
+    if (stats.decoded_count > 0)
+    {
+        s_gs_stats.decodedJpegTimeMinMS = std::min(s_gs_stats.decodedJpegTimeMinMS, static_cast<int>(stats.decoded_min_ms));
+        s_gs_stats.decodedJpegTimeMaxMS = std::max(s_gs_stats.decodedJpegTimeMaxMS, static_cast<int>(stats.decoded_max_ms));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// FrameSink: the fast IDCT and plain upsampling the GS used with TurboJPEG
+// (TJFLAG_FASTDCT | TJFLAG_FASTUPSAMPLE); without them decoding is ~80% slower on the
+// Raspberry Pi with no visible difference.
+gs::jpeg::DecodeOptions gs_linux_video_decoder::decodeOptions()
+{
+    gs::jpeg::DecodeOptions options;
+    options.fast_dct = true;
+    options.fast_upsample = true;
+    return options;
+}
+
+//===================================================================================
+//===================================================================================
+// FrameSink: RGB888, uploaded as a GL_RGB texture. RGBA8888 was measured on the Radxa
+// ZERO 3 (Mali-G52) with the same GPU time per frame, so the smaller format is kept.
+gs::jpeg::OutputFormat gs_linux_video_decoder::outputFormat()
+{
+    return gs::jpeg::OutputFormat::RGB888;
+}
+
+//===================================================================================
+//===================================================================================
+// FrameSink: takes a pooled output for the frame and returns its pixel memory.
+uint8_t* gs_linux_video_decoder::beginFrame(uint32_t frame_id, int width, int height, int stride)
+{
+    Output_ptr output = m_impl->output_pool.acquire();
+    output->rgb_data.resize(static_cast<size_t>(stride) * static_cast<size_t>(height));
+    output->width = static_cast<uint32_t>(width);
+    output->height = static_cast<uint32_t>(height);
+    output->frame_id = frame_id;
+    m_impl->decoding_output = std::move(output);
+    return m_impl->decoding_output->rgb_data.data();
+}
+
+//===================================================================================
+//===================================================================================
+// FrameSink: returns the frame's output to the pool.
+void gs_linux_video_decoder::abortFrame()
+{
+    m_impl->decoding_output.reset();
+}
+
+//===================================================================================
+//===================================================================================
+// FrameSink: estimates stabilization on the decoded RGB frame and publishes it to the
+// render thread.
+void gs_linux_video_decoder::finishFrame(const gs::jpeg::DecodedFrame& frame)
+{
+    Output_ptr output = std::move(m_impl->decoding_output);
+    if (!output)
+    {
+        return;
+    }
+    output->postprocessing_params = frame.postprocessing_params;
+
+    // Linux `gs` estimates stabilization here on the decoded RGB buffer before upload. Android uses
+    // GsVideoRenderer::submitFrame instead; never run both on the same frame (stateful OpenCV path).
+    const bool stabilization_enabled = gs::stabilization::isEnabled();
+    if (stabilization_enabled)
+    {
+        gs::stabilization::estimateFrame(output->rgb_data.data(),
+                                         output->rgb_data.size(),
+                                         output->width,
+                                         output->height,
+                                         output->width * 3,
+                                         GS_VISION_IMAGE_FORMAT_RGB8,
+                                         true,
+                                         output->frame_id);
+        output->stabilization_transform =
+            gs::stabilization::updateRenderTrajectoryStateForFrame(output->frame_id, output->width, output->height);
+    }
+    else
+    {
+        output->stabilization_transform = {};
+        gs::stabilization::resetRenderTrajectoryState();
+    }
+
+    // The pixels stay valid for prepareFrameFeatures below even if the render thread
+    // drops the output first.
+    Output_ptr published = output;
+    {
+        std::lock_guard<std::mutex> lg(m_impl->output_queue_mutex);
+        // A small FIFO absorbs the phase difference between a 50 fps camera and
+        // 60 Hz KMSDRM page flips. Keep it bounded so real render overload cannot
+        // accumulate visible latency indefinitely.
+        constexpr size_t kMaxPendingOutputs = 3;
+        if (m_impl->pending_outputs.size() >= kMaxPendingOutputs)
         {
-            std::unique_lock<std::mutex> lg(m_impl->input_queue_mutex);
-            if (m_impl->input_queue.empty())
-                m_impl->input_queue_cv.wait(lg, [this] { return m_impl->input_queue.empty() == false || m_exit == true; });
-
-            if (m_exit)
-                break;
-
-            if (!m_impl->input_queue.empty())
-            {
-                input = m_impl->input_queue.back();
-                if (m_impl->input_queue.size() > 1)
-                {
-                    std::lock_guard<std::mutex> stats_lg(s_gs_stats_mutex);
-                    s_gs_stats.discardedFramesDecoderInput += static_cast<int>(m_impl->input_queue.size() - 1);
-                }
-                m_impl->input_queue.clear();
-            }
-            else
-                continue;
+            m_impl->pending_outputs.pop_front();
+            std::lock_guard<std::mutex> stats_lg(s_gs_stats_mutex);
+            s_gs_stats.discardedFramesDecodedOutput++;
         }
-        const uint8_t* data = input->jpeg_buffer->data.data();
-        size_t size = input->jpeg_buffer->data.size();
+        gs::latency::markDecodeEnd(output->frame_id, Clock::now());
+        m_impl->pending_outputs.push_back(std::move(output));
+    }
+    m_impl->output_ready_cv.notify_one();
 
-        //find the end marker for JPEG. Data after that can be discarded
-        const uint8_t* dptr = &data[size - 2];
-        while (dptr > data)
-        {
-            if (dptr[0] == 0xFF && dptr[1] == 0xD9)
-            {
-                dptr += 2;
-                size = dptr - data;
-                if ((size & 0x1FF) == 0)
-                    size += 1;
-                if ((size % 100) == 0)
-                    size += 1;
-                break;
-            }
-            dptr--;
-        }
-
-        //LOGI("In size = {}, correct size = {}", _size, size);
-
-        //auto start_tp = Clock::now();
-
-        {
-            std::lock_guard<std::mutex> lg(m_impl->output_queue_mutex);
-            if (!m_impl->pending_outputs.empty() &&
-                !shouldReplaceDecodedFrame(input->frame_id, m_impl->pending_outputs.back()->frame_id))
-            {
-                // The display thread already has this or a newer frame queued, and this JPEG is
-                // strictly older than what is already decoded. A full RGB decode would be
-                // discarded immediately, so skip it and return the assembler buffer sooner.
-                input->jpeg_buffer.reset();
-                continue;
-            }
-        }
-
-        int width, height;
-        int inSubsamp, inColorspace;
-
-        tjhandle tjInstance = tjInitDecompress();
-
-        if (tjDecompressHeader3(tjInstance, data, size, &width, &height, &inSubsamp, &inColorspace) < 0)
-        {
-            input->jpeg_buffer.reset();
-            std::lock_guard<std::mutex> lg(s_gs_stats_mutex);
-            s_gs_stats.brokenFrames++;
-            tjDestroy(tjInstance);
-            LOGE("Jpeg header error: {}", tjGetErrorStr());
-            continue;
-        }
-
-        Output_ptr output = m_impl->output_pool.acquire();
-
-        output->rgb_data.resize(tjBufSize(width,height,inSubsamp));
-
-        output->width = width;
-        output->height = height;
-        output->frame_id = input->frame_id;
-        gs::render::buildJpegDctPostprocessingParams(data, size, output->postprocessing_params);
-
-#if defined(GS_ENABLE_DCT_CALIBRATION)
-        gs::ov2640::observeJpegDctTables(data, size, s_curr_quality);
-#endif
-
-        Clock::time_point t1 = Clock::now();
-
-        //without flags decoding performance is 80% slower
-        //visually there is no impact on image quality
-        int flags = TJ_FASTUPSAMPLE | TJFLAG_FASTDCT;
-
-        //if (tjDecompressToYUVPlanes(tjInstance, data, size, planesPtr.data(), 0, nullptr, 0, flags) < 0)
-        if(tjDecompress2(tjInstance, data, size,output->rgb_data.data(),width,0,height,TJPF_RGB,flags))
-        {
-            std::lock_guard<std::mutex> lg(s_gs_stats_mutex);
-            s_gs_stats.brokenFrames++;
-            //tjDestroy(m_impl->tjInstance);
-            LOGE("decompressing JPEG image: {}", tjGetErrorStr());
-            //return false;
-        }
-        else
-        {
-            // Histogram color counting is intentionally gated inside this call so normal
-            // video decoding has no per-pixel histogram cost outside Image Settings.
-            gs::image_histogram::updateFromRgb888(output->rgb_data.data(), width, height, width * 3);
-        }
-
-        tjDestroy(tjInstance);
-        input->jpeg_buffer.reset();
-
-        Clock::time_point t2 = Clock::now();
-        int duration = std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
-        {
-            std::lock_guard<std::mutex> lg(s_gs_stats_mutex);
-            s_gs_stats.decodedJpegCount++;
-            s_gs_stats.decodedJpegTimeTotalMS += duration;
-            s_gs_stats.decodedJpegTimeMinMS = std::min( s_gs_stats.decodedJpegTimeMinMS, duration );
-            s_gs_stats.decodedJpegTimeMaxMS = std::max( s_gs_stats.decodedJpegTimeMaxMS, duration );
-        }
-
-        // Linux `gs` estimates stabilization here on the decoded RGB buffer before upload. Android uses
-        // GsVideoRenderer::submitFrame instead; never run both on the same frame (stateful OpenCV path).
-        if (gs::stabilization::isEnabled())
-        {
-            gs::stabilization::estimateFrame(output->rgb_data.data(),
-                                             output->rgb_data.size(),
-                                             output->width,
-                                             output->height,
-                                             output->width * 3,
-                                             GS_VISION_IMAGE_FORMAT_RGB8,
-                                             true,
-                                             output->frame_id);
-            output->stabilization_transform =
-                gs::stabilization::updateRenderTrajectoryStateForFrame(output->frame_id, output->width, output->height);
-        }
-        else
-        {
-            output->stabilization_transform = {};
-            gs::stabilization::resetRenderTrajectoryState();
-        }
-
-        const uint8_t* prepared_pixels = nullptr;
-        size_t prepared_size = 0;
-        int prepared_width = 0;
-        int prepared_height = 0;
-        int prepared_stride = 0;
-        bool run_prepare_after_publish = false;
-        if(gs::stabilization::isEnabled())
-        {
-            prepared_pixels = output->rgb_data.data();
-            prepared_size = output->rgb_data.size();
-            prepared_width = output->width;
-            prepared_height = output->height;
-            prepared_stride = output->width * 3;
-            run_prepare_after_publish = true;
-        }
-
-        {
-            std::lock_guard<std::mutex> lg(m_impl->output_queue_mutex);
-            if (!m_impl->pending_outputs.empty() &&
-                !shouldReplaceDecodedFrame(output->frame_id, m_impl->pending_outputs.back()->frame_id))
-            {
-                std::lock_guard<std::mutex> lg(s_gs_stats_mutex);
-                s_gs_stats.discardedFramesDecodedOutput++;
-                // If we skip a stale frame, feature preparation is skipped too. The next
-                // stabilization estimate will use the last frame actually presented.
-                continue;
-            }
-
-            // A small FIFO absorbs the phase difference between a 50 fps camera and
-            // 60 Hz KMSDRM page flips. Keep it bounded so real render overload cannot
-            // accumulate visible latency indefinitely.
-            constexpr size_t kMaxPendingOutputs = 3;
-            if (m_impl->pending_outputs.size() >= kMaxPendingOutputs)
-            {
-                m_impl->pending_outputs.pop_front();
-                std::lock_guard<std::mutex> stats_lg(s_gs_stats_mutex);
-                s_gs_stats.discardedFramesDecodedOutput++;
-            }
-            m_impl->pending_outputs.push_back(std::move(output));
-        }
-        m_impl->output_ready_cv.notify_one();
-
-        if(run_prepare_after_publish)
-        {
-            // Keep current-frame estimate on the critical path, but defer next-frame
-            // feature extraction until after publish/notify so rendering can start first.
-            gs::stabilization::prepareFrameFeatures(prepared_pixels,
-                                                    prepared_size,
-                                                    prepared_width,
-                                                    prepared_height,
-                                                    prepared_stride,
-                                                    GS_VISION_IMAGE_FORMAT_RGB8);
-        }
-
-        //LOGI("Decompressed in {}us, {}", std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start_tp).count(), input->jpeg_buffer->data.size() - size);
+    if (stabilization_enabled)
+    {
+        // Keep current-frame estimate on the critical path, but defer next-frame
+        // feature extraction until after publish/notify so rendering can start first.
+        gs::stabilization::prepareFrameFeatures(published->rgb_data.data(),
+                                                published->rgb_data.size(),
+                                                published->width,
+                                                published->height,
+                                                published->width * 3,
+                                                GS_VISION_IMAGE_FORMAT_RGB8);
     }
 }
 
@@ -438,6 +326,9 @@ size_t gs_linux_video_decoder::lock_output()
         if (m_impl->pending_outputs.empty())
             return 0;
 
+        // FIFO, not newest-first: showing only the newest pending frame was measured on the
+        // Radxa ZERO 3 with no latency change, because the queue rarely holds more than one
+        // frame; the wait before upload comes from the render loop being inside its swap.
         Output_ptr pending_output = std::move(m_impl->pending_outputs.front());
         m_impl->pending_outputs.pop_front();
 
@@ -477,6 +368,7 @@ size_t gs_linux_video_decoder::lock_output()
 
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     Clock::time_point upload_t1 = Clock::now();
+    gs::latency::markRenderStart(output.frame_id, upload_t1);
     GLCHK(glBindTexture(GL_TEXTURE_2D, output.texture));
     const char* renderer_name = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
     const bool raspberry_pi_renderer = renderer_name != nullptr &&
@@ -500,6 +392,7 @@ size_t gs_linux_video_decoder::lock_output()
     Clock::time_point upload_t2 = Clock::now();
 #else
     Clock::time_point upload_t1 = Clock::now();
+    gs::latency::markRenderStart(output.frame_id, upload_t1);
     //calculate total size
     GLCHK(glBindBuffer(GL_PIXEL_UNPACK_BUFFER, output.pbo));
     size_t pbo_size = output.rgb_data.size();
@@ -546,6 +439,8 @@ size_t gs_linux_video_decoder::lock_output()
     }
 
     m_texture = output.texture;
+    m_uploaded_frame_id = output.frame_id;
+    m_has_uploaded_frame = true;
     m_resolution = ImVec2((float)output.width, (float)output.height);
     m_impl->current_postprocessing_params = output.postprocessing_params;
     m_impl->current_stabilization_transform = output.stabilization_transform;
@@ -591,9 +486,9 @@ bool gs_linux_video_decoder::unlock_output()
 // Invalidates the currently displayed decoder output and drops queued stale frames.
 void gs_linux_video_decoder::invalidate_displayed_frame()
 {
+    if (m_impl->stream_decoder)
     {
-        std::lock_guard<std::mutex> input_lock(m_impl->input_queue_mutex);
-        m_impl->input_queue.clear();
+        m_impl->stream_decoder->clearPending();
     }
 
     {
@@ -602,6 +497,7 @@ void gs_linux_video_decoder::invalidate_displayed_frame()
     }
 
     m_texture = 0;
+    m_has_uploaded_frame = false;
     m_resolution = ImVec2(0.0f, 0.0f);
     m_impl->current_postprocessing_params = {};
     m_impl->current_stabilization_transform = {};
@@ -616,4 +512,17 @@ bool gs_linux_video_decoder::isAspect16x9()
    if ( m_resolution.y == 0 ) return false;
    float aspect =  m_resolution.x / m_resolution.y;
    return aspect > 1.4f;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the frame id of the texture last uploaded by lock_output() (render thread only).
+bool gs_linux_video_decoder::get_uploaded_frame_id(uint32_t& frame_id) const
+{
+    if (!m_has_uploaded_frame)
+    {
+        return false;
+    }
+    frame_id = m_uploaded_frame_id;
+    return true;
 }

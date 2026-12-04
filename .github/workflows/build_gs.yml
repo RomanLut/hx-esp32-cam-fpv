@@ -34,7 +34,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libsdl2-dev \
-            libturbojpeg0-dev \
+            cmake \
             libpcap-dev \
             libgles2-mesa-dev \
             libfreetype-dev

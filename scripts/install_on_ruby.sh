@@ -78,7 +78,7 @@ echo "MAKE_JOBS=$MAKE_JOBS"
 
 sudo apt update
 
-sudo apt install --no-install-recommends -y libdrm-dev libgbm-dev libgles2-mesa-dev libpcap-dev libturbojpeg0-dev libts-dev libfreetype6-dev build-essential autoconf automake libtool libasound2-dev libudev-dev libdbus-1-dev libxext-dev libsdl2-dev dkms git aircrack-ng cmake
+sudo apt install --no-install-recommends -y libdrm-dev libgbm-dev libgles2-mesa-dev libpcap-dev libts-dev libfreetype6-dev build-essential autoconf automake libtool libasound2-dev libudev-dev libdbus-1-dev libxext-dev libsdl2-dev dkms git aircrack-ng cmake
 
 if [ "$IS_RADXA" = false ]; then
     sudo apt install --no-install-recommends -y raspberrypi-kernel-headers

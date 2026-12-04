@@ -666,6 +666,12 @@ bool VideoShaderRenderer::draw(unsigned int texture,
     const bool dithering_enabled = postprocessing_params.dithering_strength > 0.0f;
     // Artifact correction is defined on the source JPEG pixel grid on every platform.
     // This keeps JPEG block boundaries and the dither pattern stable under display scaling.
+    // GPU cost measured on the Radxa ZERO 3 (Mali-G52 2EE, devfreq max 400 MHz, 1280x720
+    // camera on a 1280x720 KMS mode, direct pass): whole frame 24.3 ms with deblocking +
+    // dithering vs ~6 ms without (deblocking alone ~20.6 ms). That exceeds one 60 Hz refresh,
+    // so the Linux render loop takes two vblanks per frame (~+20 ms video latency). The
+    // pass is ALU/divergence bound there: mediump colour math saved only ~10%, an RGBA
+    // source texture and a higher DDR clock changed nothing.
     const bool dither_in_artifact_pass = dithering_enabled;
     const bool artifact_pass_enabled = deblocking_enabled || dither_in_artifact_pass;
     const bool full_frame_uv = std::abs(std::abs(quad.u1 - quad.u0) - 1.0f) < 0.0001f &&

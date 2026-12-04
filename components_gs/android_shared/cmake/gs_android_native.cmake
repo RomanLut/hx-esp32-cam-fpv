@@ -38,8 +38,8 @@ set(ANDROID_SHARED_DEVOURER_DIR ${GS_ANDROID_SHARED_DIR}/devourer)
 set(CMAKE_C_FLAGS_DEBUG "-O2 -g")
 set(CMAKE_CXX_FLAGS_DEBUG "-O2 -g")
 
-# libjpeg-turbo (static, Neon) for the native JPEG decoder.
-include(${CMAKE_CURRENT_LIST_DIR}/gs_libjpeg_turbo.cmake)
+# libjpeg-turbo (static, Neon) for the native JPEG decoder; shared with the Linux GS.
+include(${CMAKE_CURRENT_LIST_DIR}/../../libjpeg_turbo/gs_libjpeg_turbo.cmake)
 
 # Creates the android_gs_core shared library from the common GS sources plus the
 # app-specific backend, sources, include dirs, definitions and libraries.
@@ -71,6 +71,7 @@ function(gs_add_android_native_library)
         ${AS}/android_gs_native_bridge.cpp
         ${CG}/mcp/gs_mcp_server.cpp
         ${CG}/shared/frame_packets_debug.cpp
+        ${CG}/shared/gs_jpeg_stream_decoder.cpp
         ${CG}/shared/gs_runtime_config.cpp
         ${CG}/shared/gs_runtime_core.cpp
         ${CG}/shared/gs_runtime_event_pipeline.cpp

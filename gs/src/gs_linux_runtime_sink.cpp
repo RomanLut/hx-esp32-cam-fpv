@@ -13,6 +13,10 @@
 #include "Log.h"
 #include "gs_udp_broadcast.h"
 
+#if defined(GS_ENABLE_DCT_CALIBRATION)
+#include "dct_calibration.h"
+#endif
+
 void logInvalidLinuxSessionEvent(const gs::core::SessionEvent& event, uint32_t current_frame_index)
 {
     if (event.kind == gs::core::SessionEventKind::InvalidVideoPacket)
@@ -53,11 +57,11 @@ void handleLinuxVideoDispatch(const VideoDispatchDecision& video_decision)
 
     auto video_frame = completed_frame.frame_data;
     uint8_t* video_frame_data = completed_frame.data;
-    const bool playback_active = s_playbackManager != nullptr && s_playbackManager->status().active;
-    if (!playback_active)
-    {
-        s_decoder.decode_data(video_frame, completed_frame.frame_index);
-    }
+    // Live frames reach the decoder part by part while they arrive (comms thread), not
+    // here as completed frames.
+#if defined(GS_ENABLE_DCT_CALIBRATION)
+    gs::ov2640::observeJpegDctTables(video_frame_data, completed_frame.size, s_curr_quality);
+#endif
     if (s_recordingsStorage->isRecording())
     {
         s_recordingsStorage->writeVideoFrame(video_frame_data,

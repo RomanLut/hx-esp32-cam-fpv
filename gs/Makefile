@@ -6,7 +6,6 @@ SRCS := src/main.cpp \
 	../components_gs/shared/core/gs_session_core.cpp \
 	../components_gs/shared/core/osd_menu_common.cpp \
 	../components_gs/shared/core/osd_menu_controller.cpp \
-	../components_gs/shared/core/jpeg_decoder_core.cpp \
 	../components_gs/shared/core/osd_menu_imgui_shared.cpp \
 	../components_gs/shared/core/stats_panel_shared.cpp \
 	../components_gs/shared/core/transport_manager_base.cpp \
@@ -56,6 +55,9 @@ SRCS := src/main.cpp \
 	../components/common/util.cpp \
 	../components_gs/shared/fontwalksnail.cpp \
 	src/PI_HAL.cpp \
+	src/linux_kms_present_tracker.cpp \
+	../components_gs/shared/gs_latency_trace.cpp \
+	../components_gs/shared/gs_jpeg_stream_decoder.cpp \
 	src/linux_raw_broadcast_transport.cpp \
 	src/gs_linux_video_decoder.cpp \
 	src/dct_calibration.cpp \
@@ -113,7 +115,17 @@ LD := g++
 # tar
 TAR := tar
 
+# Bundled libjpeg-turbo 3.1.2 (OpenCV/OpenCV/3rdparty/libjpeg-turbo, the copy the Android
+# GS also uses) replaces the system TurboJPEG library: the streaming decoder needs the
+# libjpeg API with a suspending data source, which TurboJPEG does not expose. It is built
+# with CMake from components_gs/libjpeg_turbo (Neon SIMD on aarch64 / 32-bit Arm).
+LJT_SOURCE_DIR := ../components_gs/libjpeg_turbo
+LJT_BUILD_DIR := build/libjpeg-turbo
+LJT_LIB := $(LJT_BUILD_DIR)/libgs_libjpeg_turbo.a
+
 INCLUDE  := -Isrc \
+	-I$(LJT_BUILD_DIR)/gs_libjpeg_turbo \
+	-I../OpenCV/OpenCV/3rdparty/libjpeg-turbo/src \
 	-I../components_gs \
 	-I../components_gs/shared \
 	-I../components_gs/utils \
@@ -145,7 +157,7 @@ CFLAGS = $(CXXFLAGS)
 #LDFLAGS := -L/usr/lib -L=/opt/vc/lib -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lmmal_core -lmmal_util -lmmal_vc_client -lvcos -lbcm_host -lbrcmGLESv2 -lbrcmEGL -lts
 #LDFLAGS := -L/usr/lib -L=/opt/vc/lib -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lSDL2 -lGLESv2 -lturbojpeg -lmmal_core -lmmal_util -lmmal_vc_client -lvcos -lepoxy
 LDFLAGS := -L/usr/lib/aarch64-linux-gnu/ -L/usr/lib/ -L/opt/vc/lib/ 
-LDLIBS := -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lSDL2 -lturbojpeg -lpcap -lGLESv2 -lstdc++fs -ldl
+LDLIBS := -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lSDL2 -lpcap -lGLESv2 -lstdc++fs -ldl
 
 # GCC implements 64-bit atomics through libatomic on 32-bit ARM targets.
 ifneq ($(filter armv6l armv7l,$(shell uname -m)),)
@@ -176,7 +188,7 @@ dist: $(DISTFILES)
 
 .PHONY: clean
 clean:
-	$(RM) -r $(OBJDIR) $(DEPDIR)
+	$(RM) -r $(OBJDIR) $(DEPDIR) $(LJT_BUILD_DIR)
 
 .PHONY: distclean
 distclean: clean
@@ -202,8 +214,15 @@ debug: CXXFLAGS += $(DEBUG_FLAGS)
 debug: CFLAGS += $(DEBUG_FLAGS)
 debug: all
 
-$(BIN): $(OBJS)
+$(BIN): $(OBJS) $(LJT_LIB)
 	$(LINK.o) $^ $(LDLIBS)
+
+# The generated jconfig.h must exist before any GS source including jpeglib.h compiles.
+$(OBJS): | $(LJT_LIB)
+
+$(LJT_LIB):
+	cmake -S $(LJT_SOURCE_DIR) -B $(LJT_BUILD_DIR) -DCMAKE_BUILD_TYPE=Release
+	cmake --build $(LJT_BUILD_DIR) --parallel
 
 
 $(OBJDIR)/%.o: %.c

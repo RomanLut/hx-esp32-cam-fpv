@@ -28,6 +28,7 @@
 #include "gs_recordings_storage.h"
 #include "gs_playback_manager.h"
 #include "gs_runtime_frame_ui.h"
+#include "gs_latency_trace.h"
 #include "gs_runtime_menu_ui.h"
 #include "gs_shared_state.h"
 #include "gs_camera_calibration_shared.h"
@@ -207,6 +208,7 @@ void comms_thread_proc()
             const gs::core::VideoFrameAssembler::Stats assembler_stats = s_runtimeCore.assembler.consumeStats();
             const gs::stabilization::StabilizationStats stabilization_stats =
                 gs::stabilization::consumeStats();
+            s_decoder.accumulate_stats();
             LOGI("Sent: {}, RX len: {}, TlmIn: {}, TlmOut: {}, RSSI: {}/{}, Latency: {}/{}/{}, vfps: {}, AIR:0x{:04X}, GS:0x{:04X}",
                 periodic_stats.sent_count, periodic_stats.total_data, periodic_stats.in_tlm_size, periodic_stats.out_tlm_size,
                 (int)s_last_gs_stats.rssiDbm[0], (int)s_last_gs_stats.rssiDbm[1],
@@ -382,9 +384,35 @@ void comms_thread_proc()
                 {
                 },
                 {
-                    [&, restoredByFEC](const ProcessedVideoEvent&, const VideoDispatchDecision& video_decision)
+                    [&, restoredByFEC](const ProcessedVideoEvent& video_event, const VideoDispatchDecision& video_decision)
                     {
+                        // Latency trace: the Linux FEC decoder has no per-packet RX time at its
+                        // output, so the packet's processing time stands in for its arrival.
+                        // This hides the pcap->comms polling delay (the thread sleeps 1 ms when idle).
+                        gs::latency::markVideoPart(video_event.frame_index,
+                                                   processed_packet.processed_tp,
+                                                   processed_packet.processed_tp);
+                        const bool playback_active =
+                            s_playbackManager != nullptr && s_playbackManager->status().active;
+                        if (video_decision.completed_frame.has_frame && !playback_active)
+                        {
+                            gs::latency::markFrameComplete(video_decision.completed_frame.frame_index, Clock::now());
+                        }
                         handleLinuxVideoDispatch(video_decision);
+
+                        // Live video is decoded while it arrives: every part the assembler
+                        // appended goes to the decoder. This runs after markFrameComplete() so
+                        // the latency trace already knows the frame is complete when the
+                        // decoder finishes it.
+                        const gs::core::VideoFrameAssembler::Result& frame_result = video_event.frame_result;
+                        if (frame_result.appendedPart && !playback_active)
+                        {
+                            s_decoder.append_stream_part(frame_result.appendedFrameIndex,
+                                                         frame_result.appendedPartIndex,
+                                                         frame_result.appendedData,
+                                                         frame_result.appendedSize,
+                                                         frame_result.appendedLastPart);
+                        }
                     }
                 }
             };
