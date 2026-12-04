@@ -288,9 +288,8 @@ void gs_linux_video_decoder::finishFrame(const gs::jpeg::DecodedFrame& frame)
     Output_ptr published = output;
     {
         std::lock_guard<std::mutex> lg(m_impl->output_queue_mutex);
-        // A small FIFO absorbs the phase difference between a 50 fps camera and
-        // 60 Hz KMSDRM page flips. Keep it bounded so real render overload cannot
-        // accumulate visible latency indefinitely.
+        // The render thread shows only the newest pending output (lock_output); the bound
+        // only matters while the render thread is stalled.
         constexpr size_t kMaxPendingOutputs = 3;
         if (m_impl->pending_outputs.size() >= kMaxPendingOutputs)
         {
@@ -326,9 +325,17 @@ size_t gs_linux_video_decoder::lock_output()
         if (m_impl->pending_outputs.empty())
             return 0;
 
-        // FIFO, not newest-first: showing only the newest pending frame was measured on the
-        // Radxa ZERO 3 with no latency change, because the queue rarely holds more than one
-        // frame; the wait before upload comes from the render loop being inside its swap.
+        // Show the newest decoded frame and drop older pending ones. When rendering takes
+        // longer than a camera frame (Radxa ZERO 3: two 60 Hz vblanks per frame with JPEG
+        // postprocessing), a FIFO backs up to its full depth and adds up to ~3 frames of
+        // latency; measured over 60 s: worst 2 s window p95 90 -> 50 ms, average median
+        // 43 -> 37 ms. A frame that is never shown is counted as discarded.
+        while (m_impl->pending_outputs.size() > 1)
+        {
+            m_impl->pending_outputs.pop_front();
+            std::lock_guard<std::mutex> stats_lg(s_gs_stats_mutex);
+            s_gs_stats.discardedFramesDecodedOutput++;
+        }
         Output_ptr pending_output = std::move(m_impl->pending_outputs.front());
         m_impl->pending_outputs.pop_front();
 

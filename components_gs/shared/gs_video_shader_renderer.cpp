@@ -45,28 +45,32 @@ constexpr uint8_t kDisplayShaderFeatureMasks[] = {
 };
 
 constexpr char kComposedFragmentShader[] = R"glsl(
+// Precision: texture coordinates, pixel positions, lens/stabilization math and the dither
+// hash need more than fp16 at camera resolution (GS_HP). Colour math runs at mediump:
+// fp16 doubles ALU throughput on Mali, where the artifact pass is ALU bound.
 #ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
+#define GS_HP highp
 #else
-precision mediump float;
+#define GS_HP mediump
 #endif
+precision mediump float;
 
 uniform sampler2D uTexture;
-uniform vec2 uUv0;
-uniform vec2 uUv1;
+uniform GS_HP vec2 uUv0;
+uniform GS_HP vec2 uUv1;
 uniform float uImageBrightness;
 #if GS_NEEDS_FRAME_SIZE
-uniform vec2 uFrameSize;
+uniform GS_HP vec2 uFrameSize;
 #endif
 #if GS_FEATURE_LENS
-uniform vec3 uRadial;
-uniform vec2 uTangential;
-uniform vec2 uFocalNorm;
-uniform vec2 uPrincipalNorm;
+uniform GS_HP vec3 uRadial;
+uniform GS_HP vec2 uTangential;
+uniform GS_HP vec2 uFocalNorm;
+uniform GS_HP vec2 uPrincipalNorm;
 #endif
 #if GS_FEATURE_STABILIZATION
-uniform vec3 uStabilizationInv0;
-uniform vec3 uStabilizationInv1;
+uniform GS_HP vec3 uStabilizationInv0;
+uniform GS_HP vec3 uStabilizationInv1;
 #endif
 #if GS_FEATURE_DEBLOCKING
 uniform vec4 uDeblockParams;
@@ -74,37 +78,34 @@ uniform vec4 uDeblockParams;
 #if GS_FEATURE_DITHERING
 uniform vec2 uDitherParams;
 #endif
-varying vec2 vTexCoord;
+varying GS_HP vec2 vTexCoord;
 
-vec2 normalizedVideoCoord()
+#if GS_FEATURE_LENS || GS_FEATURE_STABILIZATION
+GS_HP vec2 normalizedVideoCoord()
 {
-    vec2 range = uUv1 - uUv0;
+    GS_HP vec2 range = uUv1 - uUv0;
     range.x = abs(range.x) < 0.0001 ? 0.0001 : range.x;
     range.y = abs(range.y) < 0.0001 ? 0.0001 : range.y;
     return (vTexCoord - uUv0) / range;
 }
 
-bool inVideoFrame(vec2 coord)
+bool inVideoFrame(GS_HP vec2 coord)
 {
     return coord.x >= 0.0 && coord.x <= 1.0 && coord.y >= 0.0 && coord.y <= 1.0;
 }
-
-vec3 sampleVideo(vec2 coord)
-{
-    return texture2D(uTexture, mix(uUv0, uUv1, coord)).rgb;
-}
+#endif
 
 #if GS_FEATURE_LENS
-vec2 applyLensCorrection(vec2 normalized_coord)
+GS_HP vec2 applyLensCorrection(GS_HP vec2 normalized_coord)
 {
-    vec2 focal = max(uFocalNorm, vec2(0.0001, 0.0001));
-    vec2 p = (normalized_coord - uPrincipalNorm) / focal;
-    float r2 = dot(p, p);
-    float r4 = r2 * r2;
-    float r6 = r4 * r2;
-    float radial = 1.0 + uRadial.x * r2 + uRadial.y * r4 + uRadial.z * r6;
-    float xy2 = 2.0 * p.x * p.y;
-    vec2 corrected = vec2(
+    GS_HP vec2 focal = max(uFocalNorm, vec2(0.0001, 0.0001));
+    GS_HP vec2 p = (normalized_coord - uPrincipalNorm) / focal;
+    GS_HP float r2 = dot(p, p);
+    GS_HP float r4 = r2 * r2;
+    GS_HP float r6 = r4 * r2;
+    GS_HP float radial = 1.0 + uRadial.x * r2 + uRadial.y * r4 + uRadial.z * r6;
+    GS_HP float xy2 = 2.0 * p.x * p.y;
+    GS_HP vec2 corrected = vec2(
         p.x * radial + uTangential.x * xy2 + uTangential.y * (r2 + 2.0 * p.x * p.x),
         p.y * radial + uTangential.x * (r2 + 2.0 * p.y * p.y) + uTangential.y * xy2);
     return corrected * focal + uPrincipalNorm;
@@ -112,9 +113,9 @@ vec2 applyLensCorrection(vec2 normalized_coord)
 #endif
 
 #if GS_FEATURE_STABILIZATION
-vec2 applyStabilization(vec2 sample_coord)
+GS_HP vec2 applyStabilization(GS_HP vec2 sample_coord)
 {
-    vec2 pixel_coord = sample_coord * uFrameSize;
+    GS_HP vec2 pixel_coord = sample_coord * uFrameSize;
     return vec2(
         dot(uStabilizationInv0, vec3(pixel_coord, 1.0)) / uFrameSize.x,
         dot(uStabilizationInv1, vec3(pixel_coord, 1.0)) / uFrameSize.y);
@@ -129,108 +130,85 @@ float luma(vec3 c)
 #endif
 
 #if GS_FEATURE_DITHERING
-float hashNoise(vec2 p)
+GS_HP float hashNoise(GS_HP vec2 p)
 {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
 #endif
 
 #if GS_FEATURE_DEBLOCKING
-vec3 applyDeblocking(vec2 sample_coord, vec3 color)
+// smoothstep(edge0, edge0 + 1 / inv_range, x) with a multiply instead of a divide.
+float smoothstepFast(float edge0, float inv_range, float x)
 {
-    vec2 px = 1.0 / max(uFrameSize, vec2(1.0, 1.0));
-    vec2 pixel = floor(sample_coord * uFrameSize);
-    vec3 result = color;
-    float color_luma = luma(color);
-    float block_x = mod(pixel.x, 8.0);
-    if (block_x < 0.5 || block_x > 6.5)
-    {
-        bool q_side = block_x < 0.5;
-        vec2 p0_coord = sample_coord + vec2(q_side ? -px.x : 0.0, 0.0);
-        vec2 q0_coord = sample_coord + vec2(q_side ? 0.0 : px.x, 0.0);
-        vec2 p1_coord = sample_coord + vec2(q_side ? -2.0 * px.x : -px.x, 0.0);
-        vec2 q1_coord = sample_coord + vec2(q_side ? px.x : 2.0 * px.x, 0.0);
-        if (inVideoFrame(p1_coord) && inVideoFrame(q1_coord))
-        {
-            vec3 p1c = sampleVideo(p1_coord);
-            vec3 across_c = sampleVideo(q_side ? p0_coord : q0_coord);
-            vec3 q1c = sampleVideo(q1_coord);
-            float p1 = luma(p1c);
-            float across_luma = luma(across_c);
-            float q1 = luma(q1c);
-            float p0 = q_side ? across_luma : color_luma;
-            float q0 = q_side ? color_luma : across_luma;
-            float edge = abs(q0 - p0);
-            float flatness = max(abs(p0 - p1), abs(q1 - q0));
-            if (edge < uDeblockParams.y && flatness < uDeblockParams.z)
-            {
-                float weight = uDeblockParams.x *
-                               (1.0 - smoothstep(uDeblockParams.y * 0.35, uDeblockParams.y, edge)) *
-                               (1.0 - smoothstep(uDeblockParams.z * 0.35, uDeblockParams.z, flatness));
-                vec3 local = (p1c + color + across_c + q1c) * 0.25;
-                result = mix(result, mix(across_c, local, 0.35), clamp(weight, 0.0, uDeblockParams.w));
-            }
-        }
-    }
+    float t = clamp((x - edge0) * inv_range, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
 
-    float block_y = mod(pixel.y, 8.0);
-    if (block_y < 0.5 || block_y > 6.5)
+// One axis of the JPEG deblocking filter for the pixel at `index` (source pixel grid);
+// returns `result` blended toward the filtered value when the pixel borders an 8x8 block
+// edge. The pixel is q0 (first of a block) or p0 (last of a block); the filter reads
+// p1 p0 | q0 q1 across the edge, i.e. offsets (-2,-1,+1) or (-1,+1,+2), and applies only
+// when p1 and q1 lie inside the frame. The blend weight falls to exactly 0 as the edge
+// step reaches alpha or the flatness reaches beta.
+// Written for few ALU operations: on the Radxa ZERO 3 (Mali-G52 2EE at 400 MHz) this
+// pass is ALU bound and nearly every warp holds an edge pixel, so every pixel pays for
+// the edge path; this form cut the 1280x720 frame from 24.3 to 18.9 ms of GPU time.
+vec3 deblockAxis(GS_HP vec2 tc,
+                 GS_HP vec2 uv_step,
+                 GS_HP float index,
+                 GS_HP float size,
+                 vec3 color,
+                 float color_luma,
+                 vec3 result)
+{
+    GS_HP float block = index - 8.0 * floor(index * 0.125);
+    bool q_side = block < 0.5;
+    if (!q_side && block < 6.5)
     {
-        bool q_side = block_y < 0.5;
-        vec2 p0_coord = sample_coord + vec2(0.0, q_side ? -px.y : 0.0);
-        vec2 q0_coord = sample_coord + vec2(0.0, q_side ? 0.0 : px.y);
-        vec2 p1_coord = sample_coord + vec2(0.0, q_side ? -2.0 * px.y : -px.y);
-        vec2 q1_coord = sample_coord + vec2(0.0, q_side ? px.y : 2.0 * px.y);
-        if (inVideoFrame(p1_coord) && inVideoFrame(q1_coord))
-        {
-            vec3 p1c = sampleVideo(p1_coord);
-            vec3 across_c = sampleVideo(q_side ? p0_coord : q0_coord);
-            vec3 q1c = sampleVideo(q1_coord);
-            float p1 = luma(p1c);
-            float across_luma = luma(across_c);
-            float q1 = luma(q1c);
-            float p0 = q_side ? across_luma : color_luma;
-            float q0 = q_side ? color_luma : across_luma;
-            float edge = abs(q0 - p0);
-            float flatness = max(abs(p0 - p1), abs(q1 - q0));
-            if (edge < uDeblockParams.y && flatness < uDeblockParams.z)
-            {
-                float weight = uDeblockParams.x *
-                               (1.0 - smoothstep(uDeblockParams.y * 0.35, uDeblockParams.y, edge)) *
-                               (1.0 - smoothstep(uDeblockParams.z * 0.35, uDeblockParams.z, flatness));
-                vec3 local = (p1c + color + across_c + q1c) * 0.25;
-                result = mix(result, mix(across_c, local, 0.35), clamp(weight, 0.0, uDeblockParams.w));
-            }
-        }
+        return result;
     }
-
-    return clamp(result, 0.0, 1.0);
+    GS_HP float across_offset = q_side ? -1.0 : 1.0;
+    GS_HP float p1_offset = across_offset * 0.5 - 1.5;
+    GS_HP float q1_offset = across_offset * 0.5 + 1.5;
+    if (index + p1_offset < 0.0 || index + q1_offset > size - 1.0)
+    {
+        return result;
+    }
+    vec3 p1c = texture2D(uTexture, tc + uv_step * p1_offset).rgb;
+    vec3 across_c = texture2D(uTexture, tc + uv_step * across_offset).rgb;
+    vec3 q1c = texture2D(uTexture, tc + uv_step * q1_offset).rgb;
+    float across_luma = luma(across_c);
+    float p0 = q_side ? across_luma : color_luma;
+    float q0 = q_side ? color_luma : across_luma;
+    float edge = abs(q0 - p0);
+    float flatness = max(abs(p0 - luma(p1c)), abs(luma(q1c) - q0));
+    float weight = uDeblockParams.x *
+                   (1.0 - smoothstepFast(uDeblockParams.y * 0.35, 1.0 / (uDeblockParams.y * 0.65), edge)) *
+                   (1.0 - smoothstepFast(uDeblockParams.z * 0.35, 1.0 / (uDeblockParams.z * 0.65), flatness));
+    // mix(across, (p1 + p0 + q0 + q1) / 4, 0.35) folded into one weighted sum.
+    vec3 target = across_c * 0.7375 + (p1c + color + q1c) * 0.0875;
+    return mix(result, target, clamp(weight, 0.0, uDeblockParams.w));
 }
 #endif
 
 #if GS_FEATURE_DITHERING
-vec3 applyDithering(vec2 sample_coord, vec3 color)
+// Adds hash noise in flat areas. image_pixel is the integer source pixel; the noise is
+// seeded with the high-precision luma so the pattern does not depend on fp16 rounding.
+vec3 applyDithering(GS_HP vec2 image_pixel, GS_HP vec2 uv_step, vec3 color)
 {
-    float color_luma = luma(color);
+    GS_HP float color_luma = dot(color, vec3(0.299, 0.587, 0.114));
 #if GS_HAS_STANDARD_DERIVATIVES
     // The artifact pass always rasterizes one fragment per source pixel. Screen
     // derivatives therefore measure image-space gradients without two texture reads.
     float g = max(abs(dFdx(color_luma)), abs(dFdy(color_luma)));
 #else
     // GLES 2 drivers without GL_OES_standard_derivatives cannot compile dFdx/dFdy.
-    // Sample adjacent source pixels instead so adaptive dithering remains available.
-    vec2 px = 1.0 / max(uFrameSize, vec2(1.0, 1.0));
-    float right_luma = luma(sampleVideo(clamp(sample_coord + vec2(px.x, 0.0),
-                                              vec2(0.0, 0.0),
-                                              vec2(1.0, 1.0))));
-    float down_luma = luma(sampleVideo(clamp(sample_coord + vec2(0.0, px.y),
-                                             vec2(0.0, 0.0),
-                                             vec2(1.0, 1.0))));
+    // Sample adjacent source pixels instead (CLAMP_TO_EDGE repeats the frame edge).
+    float right_luma = luma(texture2D(uTexture, vTexCoord + vec2(uv_step.x, 0.0)).rgb);
+    float down_luma = luma(texture2D(uTexture, vTexCoord + vec2(0.0, uv_step.y)).rgb);
     float g = max(abs(right_luma - color_luma), abs(down_luma - color_luma));
 #endif
     float flat_area = 1.0 - smoothstep(uDitherParams.y * 0.5, uDitherParams.y, g);
-    vec2 max_pixel = max(uFrameSize - vec2(1.0, 1.0), vec2(0.0, 0.0));
-    vec2 image_pixel = floor(clamp(sample_coord * uFrameSize, vec2(0.0, 0.0), max_pixel));
     float n = hashNoise(image_pixel + vec2(color_luma * 31.0, color_luma * 17.0)) - 0.5;
     return clamp(color + vec3(n * uDitherParams.x * flat_area), 0.0, 1.0);
 }
@@ -238,7 +216,8 @@ vec3 applyDithering(vec2 sample_coord, vec3 color)
 
 void main()
 {
-    vec2 sample_coord = normalizedVideoCoord();
+#if GS_FEATURE_LENS || GS_FEATURE_STABILIZATION
+    GS_HP vec2 sample_coord = normalizedVideoCoord();
 #if GS_FEATURE_LENS
     sample_coord = applyLensCorrection(sample_coord);
 #endif
@@ -250,14 +229,29 @@ void main()
         gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
-    vec3 color = sampleVideo(sample_coord);
+    vec3 color = texture2D(uTexture, mix(uUv0, uUv1, sample_coord)).rgb;
+    gl_FragColor = vec4(color * uImageBrightness, 1.0);
+#else
+    // Without coordinate remapping the quad spans exactly the source frame (uUv0..uUv1),
+    // so every fragment samples inside it and vTexCoord is its texture coordinate.
+    vec3 color = texture2D(uTexture, vTexCoord).rgb;
+#if GS_FEATURE_DEBLOCKING || GS_FEATURE_DITHERING
+    GS_HP vec2 range = uUv1 - uUv0;
+    range.x = abs(range.x) < 0.0001 ? 0.0001 : range.x;
+    range.y = abs(range.y) < 0.0001 ? 0.0001 : range.y;
+    GS_HP vec2 pixel = floor((vTexCoord - uUv0) / range * uFrameSize);
+    GS_HP vec2 uv_step = range / uFrameSize;
+#endif
 #if GS_FEATURE_DEBLOCKING
-    color = applyDeblocking(sample_coord, color);
+    float color_luma = luma(color);
+    vec3 deblocked = deblockAxis(vTexCoord, vec2(uv_step.x, 0.0), pixel.x, uFrameSize.x, color, color_luma, color);
+    color = deblockAxis(vTexCoord, vec2(0.0, uv_step.y), pixel.y, uFrameSize.y, color, color_luma, deblocked);
 #endif
 #if GS_FEATURE_DITHERING
-    color = applyDithering(sample_coord, color);
+    color = applyDithering(pixel, uv_step, color);
 #endif
     gl_FragColor = vec4(color * uImageBrightness, 1.0);
+#endif
 }
 )glsl";
 
@@ -667,11 +661,11 @@ bool VideoShaderRenderer::draw(unsigned int texture,
     // Artifact correction is defined on the source JPEG pixel grid on every platform.
     // This keeps JPEG block boundaries and the dither pattern stable under display scaling.
     // GPU cost measured on the Radxa ZERO 3 (Mali-G52 2EE, devfreq max 400 MHz, 1280x720
-    // camera on a 1280x720 KMS mode, direct pass): whole frame 24.3 ms with deblocking +
-    // dithering vs ~6 ms without (deblocking alone ~20.6 ms). That exceeds one 60 Hz refresh,
-    // so the Linux render loop takes two vblanks per frame (~+20 ms video latency). The
-    // pass is ALU/divergence bound there: mediump colour math saved only ~10%, an RGBA
-    // source texture and a higher DDR clock changed nothing.
+    // camera on a 1280x720 KMS mode, direct pass): whole frame 18.9 ms with deblocking +
+    // dithering (24.3 ms before the shader rewrite) vs ~5.8 ms without. The pass is ALU
+    // bound: neighbour fetches, constant folding, an RGBA source texture and a higher DDR
+    // clock changed little. A per-edge precompute pass was estimated at only ~2 ms more,
+    // because branches and lookups in the main pass cost as much as the work they replace.
     const bool dither_in_artifact_pass = dithering_enabled;
     const bool artifact_pass_enabled = deblocking_enabled || dither_in_artifact_pass;
     const bool full_frame_uv = std::abs(std::abs(quad.u1 - quad.u0) - 1.0f) < 0.0001f &&
