@@ -131,6 +131,127 @@ void IRAM_ATTR ll_cam_send_event(cam_obj_t *cam, cam_event_t* cam_event, BaseTyp
 
 #define MAX_FRAME_SIZE (500*1024)
 
+// Where the frame-end search is inside the JPEG stream. FF D9 can be taken as the end
+// marker only in the entropy-coded data after the SOS header, where the encoder stuffs
+// every data 0xFF as FF 00. The header segments before it hold raw table bytes: at low
+// quality the DQT tables contain FF D9 (e.g. "... ff ff d9 ..."), and a plain byte scan
+// from SOI ended the frame there, sending a 79-byte frame and dropping the real one. Up
+// to half of the frames were lost this way on a weak link, where adaptive quality is low.
+typedef enum
+{
+    JPEG_PARSE_MARKER,  // expecting the 0xFF of the next header marker
+    JPEG_PARSE_CODE,    // expecting a marker code
+    JPEG_PARSE_LEN_HI,  // segment length, high byte
+    JPEG_PARSE_LEN_LO,  // segment length, low byte
+    JPEG_PARSE_SKIP,    // skipping the segment payload
+    JPEG_PARSE_SCAN     // entropy-coded data: FF D9 ends the frame
+} jpeg_parse_state_t;
+
+static jpeg_parse_state_t s_jpeg_state = JPEG_PARSE_SCAN;
+static uint8_t s_jpeg_marker = 0;
+static uint32_t s_jpeg_skip = 0;
+
+//===================================================================================
+//===================================================================================
+// Searches data for the end of the current JPEG frame, continuing the parse state of
+// the previous buffers (s_jpeg_state, lastByte). Header segments are skipped by their
+// length fields; only after the SOS header is FF D9 the end marker. A malformed header
+// falls back to the plain FF D9 scan. Returns the byte count up to and including the
+// end marker, or 0 when the frame does not end in this buffer.
+static uint32_t jpeg_find_frame_end(const uint8_t* data, uint32_t count, uint8_t* lastByte)
+{
+    uint32_t pos = 0;
+    while (pos < count)
+    {
+        if (s_jpeg_state == JPEG_PARSE_SCAN)
+        {
+            const uint8_t b = data[pos++];
+            if ((b == 0xd9) && (*lastByte == 0xff))
+            {
+                *lastByte = b;
+                return pos;
+            }
+            *lastByte = b;
+            continue;
+        }
+        if (s_jpeg_state == JPEG_PARSE_SKIP)
+        {
+            const uint32_t n = (count - pos) < s_jpeg_skip ? (count - pos) : s_jpeg_skip;
+            pos += n;
+            s_jpeg_skip -= n;
+            if (s_jpeg_skip == 0)
+            {
+                s_jpeg_state = (s_jpeg_marker == 0xda) ? JPEG_PARSE_SCAN : JPEG_PARSE_MARKER;
+                *lastByte = 0;
+            }
+            continue;
+        }
+
+        const uint8_t b = data[pos++];
+        switch (s_jpeg_state)
+        {
+        case JPEG_PARSE_MARKER:
+            if (b == 0xff)
+            {
+                s_jpeg_state = JPEG_PARSE_CODE;
+            }
+            else
+            {
+                s_jpeg_state = JPEG_PARSE_SCAN;
+                *lastByte = b;
+            }
+            break;
+        case JPEG_PARSE_CODE:
+            if (b == 0xff)
+            {
+                // fill byte before the marker code
+            }
+            else if (b == 0xd9)
+            {
+                // EOI inside the header: an empty frame, end it here
+                *lastByte = b;
+                return pos;
+            }
+            else if ((b == 0xd8) || (b == 0x01) || ((b >= 0xd0) && (b <= 0xd7)))
+            {
+                // markers without a length field
+                s_jpeg_state = JPEG_PARSE_MARKER;
+            }
+            else if (b == 0x00)
+            {
+                s_jpeg_state = JPEG_PARSE_SCAN;
+                *lastByte = b;
+            }
+            else
+            {
+                s_jpeg_marker = b;
+                s_jpeg_state = JPEG_PARSE_LEN_HI;
+            }
+            break;
+        case JPEG_PARSE_LEN_HI:
+            s_jpeg_skip = (uint32_t)b << 8;
+            s_jpeg_state = JPEG_PARSE_LEN_LO;
+            break;
+        case JPEG_PARSE_LEN_LO:
+            s_jpeg_skip |= b;
+            if (s_jpeg_skip < 2)
+            {
+                s_jpeg_state = JPEG_PARSE_SCAN;
+                *lastByte = b;
+            }
+            else
+            {
+                s_jpeg_skip -= 2;
+                s_jpeg_state = JPEG_PARSE_SKIP;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return 0;
+}
+
 //-------------------------------------------------------------------------------------
 static void cam_task(void *arg)
 {
@@ -173,6 +294,8 @@ static void cam_task(void *arg)
                             //pass 0xff explicitly
                             data_available_callback((void *)cam_obj, &byteFF, 1, false);
                             frameSize = 1;
+                            //pData points to 0xd8: the parser continues at the marker code
+                            s_jpeg_state = JPEG_PARSE_CODE;
                         }
                         else
                         {
@@ -180,6 +303,7 @@ static void cam_task(void *arg)
                             pData--;
                             availBytes++;
                             frameSize = 0;
+                            s_jpeg_state = JPEG_PARSE_MARKER;
                         }
                         break;
                     }
@@ -193,25 +317,12 @@ static void cam_task(void *arg)
             {
                 uint32_t frameBytes = availBytes;
 
-                //look for end of frame in the buffer
-                const uint8_t* pData2 = pData;
-                uint32_t availBytes2 = availBytes;
-
-                //REVIEW: can free few CPU cycles by skipping search in the first 512 bytes of frame
-
-                while (availBytes2 > 0)
+                //look for end of frame in the buffer (after the JPEG header, see jpeg_find_frame_end)
+                const uint32_t endBytes = jpeg_find_frame_end(pData, availBytes, &lastByte);
+                if (endBytes > 0)
                 {
-                    const uint8_t b = *pData2;
-                    if ( (b == 0xd9) && (lastByte == 0xff) )
-                    {
-                        cam_obj->state = CAM_STATE_IDLE;
-                        frameBytes = (pData2 - pData) + 1;  //include 0xd9
-                        lastByte = b;
-                        break;
-                    }
-                    lastByte = b;
-                    pData2++;
-                    availBytes2--;
+                    cam_obj->state = CAM_STATE_IDLE;
+                    frameBytes = endBytes;  //includes 0xd9
                 }
 
                 if ( frameSize > MAX_FRAME_SIZE)

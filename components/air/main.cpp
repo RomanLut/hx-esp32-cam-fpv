@@ -2841,6 +2841,56 @@ and even on the block wich has 16 zeros at end
 
 //=============================================================================================
 //=============================================================================================
+// Returns the sample index of the first entropy-coded byte (after the SOS segment) of the
+// JPEG frame that starts with FF D8 at src, walking the header segments by their length
+// fields; count samples are stride bytes apart. Returns 0 when the header does not end
+// within these samples or is malformed, so the caller searches from the frame start.
+// FF D9 is the end marker only in the entropy-coded data, where every data 0xFF is
+// stuffed as FF 00; the header's DQT tables contain raw FF D9 at low quality, and a
+// search from the frame start cut such frames to ~79 bytes and dropped the real frame.
+// (ESP32-C5 finds the frame end in cam_hal.c, which skips the header the same way.)
+#if !defined(BOARD_ESP32C5)
+static IRAM_ATTR size_t find_jpeg_scan_start(const uint8_t* src, size_t count, size_t stride)
+{
+    size_t i = 2; //after FF D8
+    while (i + 3 < count)
+    {
+        if (src[i * stride] != 0xFF)
+        {
+            return 0;
+        }
+        const uint8_t marker = src[(i + 1) * stride];
+        if (marker == 0xFF)
+        {
+            i++; //fill byte
+            continue;
+        }
+        if ((marker == 0xD8) || (marker == 0x01) || ((marker >= 0xD0) && (marker <= 0xD7)))
+        {
+            i += 2; //marker without a length field
+            continue;
+        }
+        if ((marker == 0x00) || (marker == 0xD9))
+        {
+            return 0;
+        }
+        const size_t length = ((size_t)src[(i + 2) * stride] << 8) | src[(i + 3) * stride];
+        if (length < 2)
+        {
+            return 0;
+        }
+        i += 2 + length;
+        if (marker == 0xDA)
+        {
+            return i < count ? i : 0;
+        }
+    }
+    return 0;
+}
+#endif
+
+//=============================================================================================
+//=============================================================================================
 IRAM_ATTR size_t camera_data_available(void * cam_obj,const uint8_t* data, size_t count, bool last)
 {
     if ( !s_initialized ) return count;
@@ -2981,7 +3031,14 @@ IRAM_ATTR size_t camera_data_available(void * cam_obj,const uint8_t* data, size_
                     {
                         //search from the start of the block
                         //tail of the block can contain end markers in garbage
+                        //A block that also holds the frame start is searched only after the
+                        //JPEG header: its DQT tables contain FF D9 at low quality (see
+                        //find_jpeg_scan_start).
                         const uint8_t* dptr = src;
+                        if (s_video_full_frame_size == 0)
+                        {
+                            dptr = src + find_jpeg_scan_start(src, count, stride) * stride;
+                        }
                         const uint8_t* dptrEnd = src + (count - 2) * stride;
                         while (dptr <= dptrEnd)
                         {
