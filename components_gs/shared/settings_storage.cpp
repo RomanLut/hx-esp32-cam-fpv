@@ -244,6 +244,16 @@ void SettingsStorage::loadGroundStationConfig()
     }
 
     {
+        s_postprocessingState.postprocessing_location = 1;
+        std::string& temp = (*this)["gs"]["postprocessing_location"];
+        if (!temp.empty())
+        {
+            s_postprocessingState.postprocessing_location =
+                static_cast<uint8_t>(std::clamp(std::atoi(temp.c_str()), 0, 1));
+        }
+    }
+
+    {
         s_postprocessingState.adaptive_dithering_level = 2;
         std::string& temp = (*this)["gs"]["postprocessing_adaptive_dithering_level"];
         if (!temp.empty())
@@ -428,6 +438,7 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["vr_tilt_deg"] = std::to_string(s_groundstation_config.screenVrTiltDeg);
     (*this)["gs"]["vr_refresh_hz"] = std::to_string(s_groundstation_config.screenVrRefreshHz);
     (*this)["gs"]["postprocessing_jpeg_deblocking"] = std::to_string(s_postprocessingState.jpeg_deblocking_enabled ? 1 : 0);
+    (*this)["gs"]["postprocessing_location"] = std::to_string(static_cast<int>(s_postprocessingState.postprocessing_location));
     (*this)["gs"].remove("postprocessing_debanding_level");
     (*this)["gs"]["postprocessing_adaptive_dithering_level"] = std::to_string(std::clamp<int>(s_postprocessingState.adaptive_dithering_level, 0, 3));
     (*this)["gs"]["postprocessing_pipeline_mode"] =

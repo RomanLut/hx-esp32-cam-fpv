@@ -231,7 +231,14 @@ public:
     void beginStream(const uint8_t* base, size_t capacity);
     void provide(size_t available, bool complete);
     Step readHeader(OutputFormat format, const DecodeOptions& options, int& width, int& height);
-    Step readRows(uint8_t* pixels, int stride);
+    // Called after every scanline batch with the number of rows decoded so far.
+    using ProgressFn = void (*)(void* context, int rows_decoded);
+    Step readRows(uint8_t* pixels, int stride, ProgressFn progress = nullptr, void* progress_context = nullptr);
+    // Rows decoded so far in the current frame (valid while readRows returns NeedData).
+    int rowsDecoded() const
+    {
+        return static_cast<int>(m_cinfo.output_scanline);
+    }
     void abort();
 
 private:
@@ -336,7 +343,10 @@ StreamingJpegDecoder::LibjpegDecoder::readHeader(OutputFormat format,
 // for the EOI marker, which adds nothing to the picture.
 // A truncated frame is not an error here: libjpeg pads the missing part and warns.
 StreamingJpegDecoder::LibjpegDecoder::Step
-StreamingJpegDecoder::LibjpegDecoder::readRows(uint8_t* pixels, int stride)
+StreamingJpegDecoder::LibjpegDecoder::readRows(uint8_t* pixels,
+                                               int stride,
+                                               ProgressFn progress,
+                                               void* progress_context)
 {
     if (setjmp(m_error.jump) != 0)
     {
@@ -357,6 +367,10 @@ StreamingJpegDecoder::LibjpegDecoder::readRows(uint8_t* pixels, int stride)
         if (jpeg_read_scanlines(&m_cinfo, rows, row_count) == 0)
         {
             return Step::NeedData;
+        }
+        if (progress != nullptr)
+        {
+            progress(progress_context, static_cast<int>(m_cinfo.output_scanline));
         }
     }
     jpeg_abort_decompress(&m_cinfo);
@@ -701,7 +715,9 @@ void StreamingJpegDecoder::workerThreadProc()
 //===================================================================================
 // Decodes one frame while its data arrives: waits for more data whenever libjpeg
 // suspends, stops if the frame is abandoned, and once all rows are decoded updates the
-// statistics and the histogram and hands the frame to the sink.
+// statistics and the histogram and hands the frame to the sink. When the sink asks for CPU
+// postprocessing, the postprocess threads deblock and dither decoded rows as they come, so
+// only the last block row is filtered after the frame completes.
 void StreamingJpegDecoder::decodeSlot(StreamSlot& slot, LibjpegDecoder& jpeg_decoder)
 {
     uint32_t frame_id = 0;
@@ -717,6 +733,7 @@ void StreamingJpegDecoder::decodeSlot(StreamSlot& slot, LibjpegDecoder& jpeg_dec
     frame.frame_id = frame_id;
     frame.format = format;
     bool header_done = false;
+    bool cpu_postprocess = false;
     size_t seen = 0;
     bool complete = false;
     Clock::time_point complete_tp = {};
@@ -737,6 +754,10 @@ void StreamingJpegDecoder::decodeSlot(StreamSlot& slot, LibjpegDecoder& jpeg_dec
                 jpeg_decoder.abort();
                 if (header_done)
                 {
+                    if (cpu_postprocess)
+                    {
+                        m_postprocess_threads.cancel();
+                    }
                     m_sink.abortFrame();
                 }
                 return;
@@ -750,6 +771,10 @@ void StreamingJpegDecoder::decodeSlot(StreamSlot& slot, LibjpegDecoder& jpeg_dec
             jpeg_decoder.abort();
             if (header_done)
             {
+                if (cpu_postprocess)
+                {
+                    m_postprocess_threads.cancel();
+                }
                 m_sink.abortFrame();
             }
             return;
@@ -782,16 +807,52 @@ void StreamingJpegDecoder::decodeSlot(StreamSlot& slot, LibjpegDecoder& jpeg_dec
             header_done = true;
             // The DQT tables are in the header, which libjpeg has read completely.
             gs::render::buildJpegDctPostprocessingParams(slot.data.data(), available, frame.postprocessing_params);
+            const PostprocessLocation location = m_sink.postprocessLocation();
+            const bool cpu_capable = format != OutputFormat::RGB565;
+            const bool deblock = frame.postprocessing_params.deblocking_strength > 0.0f;
+            const bool dither = frame.postprocessing_params.dithering_strength > 0.0f;
+            cpu_postprocess = (deblock || dither) && cpu_capable && location == PostprocessLocation::CpuThreads;
+            if (cpu_postprocess)
+            {
+                m_postprocess_threads.begin(frame.pixels, frame.width, frame.height, frame.stride,
+                                            bytesPerPixel(format), frame.postprocessing_params);
+            }
         }
 
-        const LibjpegDecoder::Step step = jpeg_decoder.readRows(frame.pixels, frame.stride);
+        // Report progress after every scanline batch, not only when libjpeg runs out of
+        // data: the end of a frame often arrives in a burst that libjpeg decodes without
+        // suspending, and the postprocess threads would otherwise get those rows only after
+        // the whole frame is decoded (that wait was most of the time between frame
+        // completion and pixels ready with CPU postprocessing).
+        const LibjpegDecoder::ProgressFn progress = [](void* context, int rows)
+        {
+            static_cast<CpuPostprocessThreads*>(context)->rowsDecoded(rows);
+        };
+        const LibjpegDecoder::Step step = jpeg_decoder.readRows(frame.pixels,
+                                                                frame.stride,
+                                                                cpu_postprocess ? progress : nullptr,
+                                                                &m_postprocess_threads);
         if (step == LibjpegDecoder::Step::Done)
         {
+            if (cpu_postprocess)
+            {
+                m_postprocess_threads.finish();
+                frame.postprocessing_params.deblocking_strength = 0.0f;
+                frame.postprocessing_params.dithering_strength = 0.0f;
+            }
             break;
+        }
+        if (cpu_postprocess && step == LibjpegDecoder::Step::NeedData)
+        {
+            m_postprocess_threads.rowsDecoded(jpeg_decoder.rowsDecoded());
         }
         if (step == LibjpegDecoder::Step::Failed || complete)
         {
             jpeg_decoder.abort();
+            if (cpu_postprocess)
+            {
+                m_postprocess_threads.cancel();
+            }
             m_sink.abortFrame();
             m_broken_frames.fetch_add(1);
             return;

@@ -56,8 +56,10 @@ SRCS := src/main.cpp \
 	../components_gs/shared/fontwalksnail.cpp \
 	src/PI_HAL.cpp \
 	src/linux_kms_present_tracker.cpp \
+	src/gs_linux_gpu_clock.cpp \
 	../components_gs/shared/gs_latency_trace.cpp \
 	../components_gs/shared/gs_jpeg_stream_decoder.cpp \
+	../components_gs/shared/gs_jpeg_cpu_deblock.cpp \
 	src/linux_raw_broadcast_transport.cpp \
 	src/gs_linux_video_decoder.cpp \
 	src/dct_calibration.cpp \
@@ -216,6 +218,12 @@ debug: all
 
 $(BIN): $(OBJS) $(LJT_LIB)
 	$(LINK.o) $^ $(LDLIBS)
+
+# Cortex-A55 instruction scheduling for the CPU deblocker on 64-bit ARM: the Radxa ZERO 3's
+# in-order cores run its NEON loops ~20% faster with it (25 -> 20 ms per 1280x720 frame).
+ifeq ($(shell uname -m),aarch64)
+$(OBJDIR)/../components_gs/shared/gs_jpeg_cpu_deblock.o: CXXFLAGS += -mtune=cortex-a55
+endif
 
 # The generated jconfig.h must exist before any GS source including jpeglib.h compiles.
 $(OBJS): | $(LJT_LIB)

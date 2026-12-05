@@ -1,4 +1,5 @@
 #include "gs_linux_runtime_platform_services.h"
+#include "gs_linux_gpu_clock.h"
 
 #include <arpa/inet.h>
 #include <cstdio>
@@ -154,6 +155,7 @@ void LinuxRuntimePlatformServices::exitApp()
     {
         s_recordingsStorage->toggleRecording(0, 0, "exit_app");
     }
+    gs::linux_gpu_clock::restore();
     std::_Exit(0);
 }
 

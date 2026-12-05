@@ -228,6 +228,18 @@ gs::jpeg::OutputFormat gs_linux_video_decoder::outputFormat()
 
 //===================================================================================
 //===================================================================================
+// FrameSink: where deblocking / dithering run (GS menu "Postprocessing on"). The Radxa ZERO 3
+// GPU needs 18.9 ms per 1280x720 frame for the artifact pass with deblocking and dithering,
+// more than a 60 Hz refresh; the plain video pass fits in one.
+gs::jpeg::PostprocessLocation gs_linux_video_decoder::postprocessLocation()
+{
+    return s_postprocessingState.postprocessing_location == 0
+        ? gs::jpeg::PostprocessLocation::Gpu
+        : gs::jpeg::PostprocessLocation::CpuThreads;
+}
+
+//===================================================================================
+//===================================================================================
 // FrameSink: takes a pooled output for the frame and returns its pixel memory.
 uint8_t* gs_linux_video_decoder::beginFrame(uint32_t frame_id, int width, int height, int stride)
 {

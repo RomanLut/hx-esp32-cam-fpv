@@ -19,6 +19,9 @@ public:
     virtual std::string getDisplayModeSummary() const { return {}; }
     virtual bool supportsCustomScreenAspectModes() const = 0;
     virtual bool supportsPipelineModeSelection() const { return false; }
+    // True when the video decoder can deblock and dither on the CPU
+    // (PostprocessingState::cpu_postprocessing).
+    virtual bool supportsCpuPostprocessing() const { return false; }
     virtual void setVsync(bool enabled) = 0;
     virtual void exitApp() = 0;
     virtual bool supportsGPIOKeys() const { return true; }

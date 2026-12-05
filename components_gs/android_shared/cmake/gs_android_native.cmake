@@ -72,6 +72,7 @@ function(gs_add_android_native_library)
         ${CG}/mcp/gs_mcp_server.cpp
         ${CG}/shared/frame_packets_debug.cpp
         ${CG}/shared/gs_jpeg_stream_decoder.cpp
+        ${CG}/shared/gs_jpeg_cpu_deblock.cpp
         ${CG}/shared/gs_runtime_config.cpp
         ${CG}/shared/gs_runtime_core.cpp
         ${CG}/shared/gs_runtime_event_pipeline.cpp

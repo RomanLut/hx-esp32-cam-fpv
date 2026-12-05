@@ -1,4 +1,5 @@
 #include "gs_linux_bootstrap.h"
+#include "gs_linux_gpu_clock.h"
 
 #include <cstdlib>
 #include <random>
@@ -260,6 +261,8 @@ int runLinuxBootstrap(int argc, const char* argv[])
     }
 
     std::atexit(cleanupLinuxSingleInstancePidFile);
+    // Only the owning instance changes the GPU clock; exitApp() restores it.
+    gs::linux_gpu_clock::lockToMaximum();
     gs::mcp::GsMcpServer::instance().start();
     struct GsMcpServerStopScope
     {

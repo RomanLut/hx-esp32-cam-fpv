@@ -2534,6 +2534,20 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
         }
     }
 
+    if (s_RuntimePlatformServices != nullptr &&
+        s_RuntimePlatformServices->supportsCpuPostprocessing())
+    {
+        char buf[256];
+        const char* location_names[] = { "GPU", "CPU" };
+        const uint8_t location = std::min<uint8_t>(s_postprocessingState.postprocessing_location, 1);
+        sprintf(buf, "Postprocessing on: %s##postprocessing_location", location_names[location]);
+        if ( this->drawMenuItem( buf, item_index++) )
+        {
+            s_postprocessingState.postprocessing_location = static_cast<uint8_t>((location + 1) % 2);
+            s_settingsStorage.saveGroundStationConfig();
+        }
+    }
+
     {
         char buf[256];
         const uint8_t level = std::min<uint8_t>(s_postprocessingState.adaptive_dithering_level, 3);

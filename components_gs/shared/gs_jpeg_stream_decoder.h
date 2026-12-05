@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../../components/common/Clock.h"
+#include "gs_jpeg_cpu_deblock.h"
 #include "gs_video_shader_renderer.h"
 
 namespace gs::jpeg
@@ -22,6 +23,13 @@ enum class OutputFormat : uint8_t
     RGB888,
     RGBA8888,
     RGB565
+};
+
+// Where JPEG deblocking / dithering run (GS menu "Postprocessing on").
+enum class PostprocessLocation : uint8_t
+{
+    Gpu,         // artifact pass shader
+    CpuThreads   // CpuDeblocker / CpuDitherer threads following the decoder
 };
 
 // Bytes per pixel of an output format.
@@ -59,6 +67,9 @@ public:
     // Decode options and output format of the next frame.
     virtual DecodeOptions decodeOptions() = 0;
     virtual OutputFormat outputFormat() = 0;
+    // Where this frame is deblocked / dithered. Work done on the CPU is removed from the
+    // frame's postprocessing params (strength 0) before finishFrame, so the GPU skips it.
+    virtual PostprocessLocation postprocessLocation() { return PostprocessLocation::Gpu; }
     // Returns memory for height rows of stride bytes, valid until finishFrame/abortFrame.
     virtual uint8_t* beginFrame(uint32_t frame_id, int width, int height, int stride) = 0;
     // The frame begun last failed or was dropped.
@@ -155,6 +166,8 @@ private:
     std::atomic<uint32_t> m_decoded_total_ms = 0;
     std::atomic<uint32_t> m_decoded_min_ms = 99;
     std::atomic<uint32_t> m_decoded_max_ms = 0;
+    // Used by the worker thread only; destroyed after it is joined (member order).
+    CpuPostprocessThreads m_postprocess_threads;
     // Last member: started after everything above is constructed, joined first.
     std::thread m_thread;
 };

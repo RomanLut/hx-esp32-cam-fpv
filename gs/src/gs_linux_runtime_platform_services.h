@@ -12,6 +12,7 @@ public:
     std::string getSystemIPv4() const override;
     std::string getDisplayModeSummary() const override;
     bool supportsCustomScreenAspectModes() const override;
+    bool supportsCpuPostprocessing() const override { return true; }
     void setVsync(bool enabled) override;
     void exitApp() override;
     void restartGPIOButtons() override;

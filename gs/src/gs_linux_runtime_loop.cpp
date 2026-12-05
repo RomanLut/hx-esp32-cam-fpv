@@ -450,10 +450,12 @@ void comms_thread_proc()
 
 //===================================================================================
 //===================================================================================
-// Handles SIGTERM and SIGINT signals to perform graceful application shutdown.
+// Handles SIGTERM, SIGINT and SIGHUP signals to perform graceful application shutdown.
+// SIGHUP arrives when the controlling terminal goes away (e.g. `tmux kill-session` of a
+// GS started in tmux); exiting through exitApp() also restores the GPU clock lock.
 void signalHandler(int signal)
 {
-    if (signal == SIGTERM || signal == SIGINT)
+    if (signal == SIGTERM || signal == SIGINT || signal == SIGHUP)
     {
         std::cout << "Received termination signal. Exiting gracefully..." << std::endl;
         cleanupLinuxSingleInstancePidFile();
@@ -743,6 +745,7 @@ int runLinuxRuntimeLoop(char* argv[])
 
     std::signal(SIGTERM, signalHandler);
     std::signal(SIGINT, signalHandler);
+    std::signal(SIGHUP, signalHandler);
 
     while (true)
     {

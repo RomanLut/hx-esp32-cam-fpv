@@ -173,8 +173,7 @@ const Mapping* mappings = mappings_pi;
 
 static BOOL debug = DEBUG;
 
-// quit will be set true in the quit signal handler, ending the program's
-//   main loop
+// quit is set by gpio_buttons_stop() to end the polling thread's loop.
 static BOOL quit = FALSE;
 
 static int uinput_fd = -1;
@@ -200,16 +199,6 @@ static void dbglog(const char *fmt, ...)
   va_start(ap, fmt);
   vfprintf(stderr, fmt, ap);
   va_end(ap);
-}
-
-/*======================================================================
-  quit_signal
-  Signal handler. Just set quit=TRUE, to end the main loop
-======================================================================*/
-void quit_signal(int dummy)
-{
-  (void)dummy;
-  quit = TRUE;
 }
 
 /*======================================================================
@@ -677,10 +666,11 @@ void gpio_buttons_start()
     return;
   }
 
-  std::signal(SIGQUIT, quit_signal);
-  std::signal(SIGTERM, quit_signal);
-  std::signal(SIGHUP, quit_signal);
-  std::signal(SIGINT, quit_signal);
+  // No signal handlers here: this code came from a standalone daemon whose SIGTERM / SIGHUP /
+  // SIGINT handlers only set `quit`. Installed inside the GS (and again on every
+  // restartGPIOButtons()), they replaced the GS shutdown handler, so SIGTERM no longer ended
+  // the GS, process supervisors fell back to SIGKILL and exit cleanup (GPU clock restore)
+  // was skipped. gpio_buttons_stop() ends the polling thread itself.
 
   uinput_fd = open_uinput();
   if (uinput_fd < 0)
