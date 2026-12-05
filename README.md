@@ -344,6 +344,8 @@ Untested cards:
 
 [Development guide](https://github.com/RomanLut/hx-esp32-cam-fpv/blob/master/doc/development.md)
 
+[Latency Measurement Tool](/doc/latency_meter.md)
+
 [Original project](/doc/original_project.md)
 
 [Unsuccessfull attempts](/doc/unsuccessful_attempts.md)
