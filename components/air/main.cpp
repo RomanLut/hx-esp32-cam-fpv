@@ -1910,12 +1910,24 @@ void handle_ground2air_config_packetEx2(bool forceCameraSettings)
 
     if (camera_uses_ov5640_mode_table())
     {
-        // OV5640-family gain ceiling is 0...0x3ff and high values do not cause the severe
-        // low-light noise seen on OV2640, so leave its full gain range available.
-        if (forceCameraSettings || (dst.camera.gainceiling != src.camera.gainceiling))
+        // OV5640-family gain ceiling is 0...0x3ff (16 = 1x) and high values do not cause the severe
+        // low-light noise seen on OV2640, so leave its full gain range available in the 30 fps modes.
+        // The OV5640 high FPS modes (640x360/800x456@50, 640x480@40) run the sensor at ~77-81 MHz SCLK,
+        // where the dark noise floor is much higher: with the x64 ceiling the AEC got into a 4-frame
+        // limit cycle in dark scenes (gain x64 -> x40 -> x64, every 2 frames, frame average 50 <-> 32,
+        // visible as brightness pulsing), cutting gain at x64 although the average (50) was below the
+        // target window (59..70). With the ceiling at x32 the AEC sits steadily at the ceiling.
+        // The OmniVision reference settings use 15.5x (0xf8) or lower.
+        const bool ov5640HighFpsMode = camera_is_ov5640() && src.camera.ov5640HighFPS &&
+            ((src.camera.resolution == Resolution::VGA) ||
+             (src.camera.resolution == Resolution::VGA16) ||
+             (src.camera.resolution == Resolution::SVGA16));
+        const bool ov5640HighFpsModeChanged = resolutionChanged || ov5640HighFPSChanged;
+        if (forceCameraSettings || ov5640HighFpsModeChanged || (dst.camera.gainceiling != src.camera.gainceiling))
         {
-            LOG("Camera gainceiling from %d to %d\n", (int)dst.camera.gainceiling, (int)src.camera.gainceiling);
-            s->set_gainceiling(s, (gainceiling_t)(0x3ff));
+            const int ceiling = ov5640HighFpsMode ? 0x200 : 0x3ff;
+            LOG("Camera gainceiling 0x%03x\n", ceiling);
+            s->set_gainceiling(s, (gainceiling_t)ceiling);
         }
     }
     else

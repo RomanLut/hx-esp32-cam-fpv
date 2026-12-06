@@ -214,6 +214,17 @@ static int set_pll(sensor_t *sensor, bool bypass, uint8_t multiplier, uint8_t sy
 
     s_sysclk = calc_sysclk(sensor->xclk_freq_hz, bypass, multiplier, sys_div, pre_div, root_2x, pclk_root_div, pclk_manual, pclk_div);
 
+    // The PLL multiplier (0x3036) and pre-divider (0x3037) are separate writes, so between them
+    // the PLL briefly runs with one old and one new value. Switching 800x456@50 (x32, pre_div 1)
+    // to 1280x720 (x98, pre_div 4) multiplier-first gave a momentary VCO of 24 MHz * 98 = 2352 MHz,
+    // far above the datasheet's 800 MHz VCO maximum; the PLL never recovered (60 fps garbled frames with correct
+    // registers) until it was reprogrammed with different values. Write the pre-divider first
+    // when it grows and the multiplier first when it shrinks, so the intermediate VCO always lies
+    // between the old and the new VCO.
+    const int old_pll_ctrl3 = read_reg(sensor->slv_addr, 0x3037);
+    const bool pre_div_first = (old_pll_ctrl3 >= 0) && ((pre_div & 0x0f) > (old_pll_ctrl3 & 0x0f));
+    const uint8_t pre_div_reg = (pre_div & 0xf) | (root_2x?0x10:0x00);
+
     ret = write_reg(sensor->slv_addr, 0x3039, bypass?0x80:0x00);
     if (ret == 0) {
         ret = write_reg(sensor->slv_addr, 0x3034, 0x1A);//10bit mode
@@ -221,11 +232,14 @@ static int set_pll(sensor_t *sensor, bool bypass, uint8_t multiplier, uint8_t sy
     if (ret == 0) {
         ret = write_reg(sensor->slv_addr, 0x3035, 0x01 | ((sys_div & 0x0f) << 4));
     }
+    if (ret == 0 && pre_div_first) {
+        ret = write_reg(sensor->slv_addr, 0x3037, pre_div_reg);
+    }
     if (ret == 0) {
         ret = write_reg(sensor->slv_addr, 0x3036, multiplier & 0xff);
     }
-    if (ret == 0) {
-        ret = write_reg(sensor->slv_addr, 0x3037, (pre_div & 0xf) | (root_2x?0x10:0x00));
+    if (ret == 0 && !pre_div_first) {
+        ret = write_reg(sensor->slv_addr, 0x3037, pre_div_reg);
     }
     if (ret == 0) {
         ret = write_reg(sensor->slv_addr, 0x3108, (pclk_root_div & 0x3) << 4 | 0x06);
@@ -457,6 +471,11 @@ static int set_framesize(sensor_t *sensor, framesize_t framesize)
         ret  = write_addr_reg(sensor->slv_addr, X_TOTAL_SIZE_H, settings.total_x, settings.total_y)
             || write_addr_reg(sensor->slv_addr, X_OFFSET_H, settings.offset_x, settings.offset_y);
     } else {
+        //Binned modes scaled by the ISP to JPEG (640x360 ... 800x600) keep HTS 2060 even in the high FPS
+        //modes, which therefore need a higher SCLK. Do not shorten the line to lower SCLK: with HTS 1800
+        //and 1896 (C5, 800x456@50 and 640x480@40, JPEG) every second frame came out with the Bayer phase
+        //shifted by one pixel (strong magenta frames alternating with normal ones, seen as pale, blinking
+        //colors), independent of SCLK (also at 58.8 MHz), exposure and banding; HTS 2060 and 2644 are clean.
         hts = (w > 920) ? (settings.total_x - 200) : 2060;
         vts = settings.total_y / 2;
         ret = write_addr_reg(sensor->slv_addr, X_TOTAL_SIZE_H, hts, vts);
