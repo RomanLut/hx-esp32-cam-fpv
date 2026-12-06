@@ -109,6 +109,21 @@ Mode | Trials | min | **median** | mean | max
 | ![1280x720 30 fps](/doc/images/latency/radxa_skyzone_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/radxa_skyzone_800x456_30.svg) |
 | ![800x456 50 fps](/doc/images/latency/radxa_skyzone_800x456_50.svg) | |
 
+### Raspberry Pi Zero 2W GS, RAW Broadcast
+
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor (1280x720), sensor in the center of the screen. Postprocessing on GPU (the Raspberry Pi default), JPEG deblocking ON, adaptive dithering MED.
+
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+1280x720 30 fps | 169 | 103.9 ms | **137.4 ms** | 137.1 ms | 170.6 ms
+800x456 30 fps  | 180 | 68.1 ms | **89.1 ms** | 89.9 ms | 117.8 ms
+800x456 50 fps (Higher FPS Modes) | 190 | 63.1 ms | **81.0 ms** | 81.4 ms | 112.2 ms
+
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/rpi02w_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/rpi02w_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/rpi02w_800x456_50.svg) | |
+
 ### Oculus Go GS, RAW Broadcast
 
 Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Display refresh rate 60 Hz, sensor on the lens.
