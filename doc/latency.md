@@ -34,6 +34,51 @@ Mode | Trials | min | **median** | mean | max
 | ![1280x720 30 fps](/doc/images/latency/s20fe_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/s20fe_800x456_30.svg) |
 | ![800x456 50 fps](/doc/images/latency/s20fe_800x456_50.svg) | |
 
+### Samsung Galaxy S20 FE GS, RAW Broadcast, ESP32-S3 + OV5640 air unit
+
+Air unit: Seeed XIAO ESP32-S3 Sense + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Strong (6/12). Sensor in the middle of the screen.
+
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+640x480 30 fps  | 209 | 35.3 ms | **57.4 ms** | 58.7 ms | 169.0 ms
+800x456 30 fps  | 198 | 34.2 ms | **56.5 ms** | 61.1 ms | 200.0 ms
+800x456 50 fps (Higher FPS Modes) | 202 | 30.1 ms | **45.0 ms** | 47.4 ms | 124.4 ms
+
+| | |
+|---|---|
+| ![640x480 30 fps](/doc/images/latency/s3_s20fe_640x480_30.svg) | ![800x456 30 fps](/doc/images/latency/s3_s20fe_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/s3_s20fe_800x456_50.svg) | |
+
+### Samsung Galaxy S20 FE GS, RAW Broadcast, ESP32-S3 + OV3660 air unit
+
+Air unit: Seeed XIAO ESP32-S3 Sense + OV3660, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Strong (6/12). Sensor in the middle of the screen.
+
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+640x480 30 fps  | 196 | 37.4 ms | **60.3 ms** | 65.8 ms | 422.6 ms
+800x456 30 fps  | 192 | 34.8 ms | **61.2 ms** | 63.5 ms | 151.9 ms
+800x456 50 fps (Higher FPS Modes) | 201 | 28.6 ms | **44.9 ms** | 45.8 ms | 105.9 ms
+
+| | |
+|---|---|
+| ![640x480 30 fps](/doc/images/latency/s3_ov3660_s20fe_640x480_30.svg) | ![800x456 30 fps](/doc/images/latency/s3_ov3660_s20fe_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/s3_ov3660_s20fe_800x456_50.svg) | |
+
+### Samsung Galaxy S20 FE GS, RAW Broadcast, ESP32-CAM + OV2640 air unit
+
+Air unit: ESP32-CAM + OV2640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Strong (6/12). Sensor in the middle of the screen.
+
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+640x480 30 fps  | 196 | 36.7 ms | **65.9 ms** | 75.6 ms | 580.5 ms
+800x456 30 fps  | 192 | 34.0 ms | **63.3 ms** | 72.2 ms | 584.5 ms
+800x456 40 fps (Higher FPS (overclock)) | 200 | 32.4 ms | **54.9 ms** | 62.1 ms | 143.7 ms
+
+| | |
+|---|---|
+| ![640x480 30 fps](/doc/images/latency/esp32cam_s20fe_640x480_30.svg) | ![800x456 30 fps](/doc/images/latency/esp32cam_s20fe_800x456_30.svg) |
+| ![800x456 40 fps](/doc/images/latency/esp32cam_s20fe_800x456_40.svg) | |
+
 ### Radxa ZERO 3W GS, RAW Broadcast
 
 Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen.

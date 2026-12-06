@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="200" viewBox="0 0 360 200" font-family="sans-serif" font-size="11">
+<text x="180.0" y="14" text-anchor="middle" font-size="12" font-weight="bold" fill="#888888">XIAO S3 + S20 FE, 800x456 30 fps</text>
+<text x="180.0" y="27" text-anchor="middle" fill="#888888">n=194, median 56.1 ms</text>
+<rect x="34.5" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
+<rect x="52.1" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
+<rect x="69.6" y="162.0" width="16.6" height="4.0" fill="#4a90d9"/>
+<rect x="87.2" y="130.0" width="16.6" height="36.0" fill="#4a90d9"/>
+<rect x="104.7" y="78.0" width="16.6" height="88.0" fill="#4a90d9"/>
+<rect x="122.3" y="66.0" width="16.6" height="100.0" fill="#4a90d9"/>
+<rect x="139.8" y="34.0" width="16.6" height="132.0" fill="#4a90d9"/>
+<rect x="157.4" y="82.0" width="16.6" height="84.0" fill="#4a90d9"/>
+<rect x="174.9" y="54.0" width="16.6" height="112.0" fill="#4a90d9"/>
+<rect x="192.5" y="74.0" width="16.6" height="92.0" fill="#4a90d9"/>
+<rect x="210.1" y="126.0" width="16.6" height="40.0" fill="#4a90d9"/>
+<rect x="227.6" y="150.0" width="16.6" height="16.0" fill="#4a90d9"/>
+<rect x="245.2" y="146.0" width="16.6" height="20.0" fill="#4a90d9"/>
+<rect x="262.7" y="158.0" width="16.6" height="8.0" fill="#4a90d9"/>
+<rect x="280.3" y="150.0" width="16.6" height="16.0" fill="#4a90d9"/>
+<rect x="297.8" y="154.0" width="16.6" height="12.0" fill="#4a90d9"/>
+<rect x="315.4" y="154.0" width="16.6" height="12.0" fill="#4a90d9"/>
+<rect x="332.9" y="162.0" width="16.6" height="4.0" fill="#4a90d9"/>
+<line x1="160.8" y1="34" x2="160.8" y2="166" stroke="#e0662f" stroke-width="1.5" stroke-dasharray="3,2"/>
+<line x1="34" y1="166" x2="350" y2="166" stroke="#888888"/>
+<text x="34.0" y="179" text-anchor="middle" fill="#888888">20</text>
+<text x="69.1" y="179" text-anchor="middle" fill="#888888">30</text>
+<text x="104.2" y="179" text-anchor="middle" fill="#888888">40</text>
+<text x="139.3" y="179" text-anchor="middle" fill="#888888">50</text>
+<text x="174.4" y="179" text-anchor="middle" fill="#888888">60</text>
+<text x="209.6" y="179" text-anchor="middle" fill="#888888">70</text>
+<text x="244.7" y="179" text-anchor="middle" fill="#888888">80</text>
+<text x="279.8" y="179" text-anchor="middle" fill="#888888">90</text>
+<text x="314.9" y="179" text-anchor="middle" fill="#888888">100</text>
+<text x="350.0" y="179" text-anchor="middle" fill="#888888">110</text>
+<text x="180.0" y="196" text-anchor="middle" fill="#888888">ms</text>
+<text x="30" y="38" text-anchor="end" fill="#888888">33</text>
+<text x="30" y="166" text-anchor="end" fill="#888888">0</text>
+</svg>
