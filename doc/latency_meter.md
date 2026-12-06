@@ -65,6 +65,7 @@ The LED current is only a few mA. If calibration fails because the dark and brig
 - Put a paper diffuser over the LED close to the lens so it fills most of the camera view.
 - Press the sensor against the screen in the middle of the LED image and block ambient light around it.
 - Always use the same screen position: display scanout adds up to one refresh period from top to bottom.
+- Enable GS statistics and check Wifi Load with the LED on and off. A dark, noisy image can saturate the link (Wifi Load near 100%), and the full WiFi queue then adds latency that depends on how long the LED was on or off.
 
 ## Usage
 
@@ -84,10 +85,11 @@ Command | Action
 `p`     | Pause / resume
 `m`     | ADC monitor (for aiming the LED and sensor)
 `l`     | Toggle the LED (while paused or in ADC monitor)
+`t`     | Print the raw sensor waveform (200 ms, 0.1 ms steps) after one LED on and one LED off
 
 Self-test: hold the sensor directly in front of the LED. The result is the instrument's own latency and should be well below 1 ms.
 
 ## Results
 
 - **on->bright** is the glass-to-glass latency.
-- **off->dark** is larger. The sensor is logarithmic, so the detection level is near the start of the dark-to-bright transition and near the end of the bright-to-dark one.
+- **off->dark** is the time of the last bright PWM pulse of the screen. A clearly larger value than on->bright means the WiFi queue was fuller at the LED off moment (see Setup).

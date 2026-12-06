@@ -4,9 +4,9 @@
 
 Stage | Adds
 ----- | ----
-Camera exposure | Up to the exposure time; longer in dark scenes
 Sensor readout and JPEG encoding | About one camera frame period. The air unit starts sending before the frame is complete
 WiFi transmission and FEC | A few ms. FEC waits for a full block of packets
+WiFi output queue | 0 to ~15 ms. Grows when frames are larger than the link can carry (GS stats: Wifi Load near 100%)
 JPEG decoding on the GS | A few ms, depends on the platform and resolution
 Waiting for display refresh | 0 to 1 refresh period (16.7 ms at 60 Hz)
 OS compositor buffering | 0 to 2 refresh periods (Android, desktop compositors)
@@ -17,22 +17,113 @@ Camera frames and display refreshes are not synchronized, so the latency varies 
 
 ## Measurements
 
-### Android phone GS
+### Samsung Galaxy S20 FE GS, RAW Broadcast
 
-Measured with the [Latency Measurement Tool](/doc/latency_meter.md), LED on -> screen bright, 100 trials:
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Sensor in the middle of the screen.
 
-min 44.8 ms, **median 66.9 ms**, mean 68.3 ms, max 115.3 ms
+Measured with the [Latency Measurement Tool](/doc/latency_meter.md), LED on -> screen bright:
 
-```mermaid
-xychart-beta
-    title "Glass-to-glass latency, 100 trials"
-    x-axis "ms" ["40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100", "105", "110", "115"]
-    y-axis "Trials" 0 --> 25
-    bar [1, 2, 6, 17, 15, 20, 13, 12, 4, 4, 4, 1, 0, 0, 0, 1]
-```
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+1280x720 30 fps | 169    | 42.5 ms | **58.0 ms** | 59.7 ms | 92.4 ms
+800x456 30 fps  | 161    | 38.3 ms | **60.5 ms** | 61.5 ms | 97.7 ms
+800x456 50 fps (Higher FPS Modes) | 161 | 33.3 ms | **45.2 ms** | 46.0 ms | 67.4 ms
 
-### Raspberry Pi Zero 2W GS
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/s20fe_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/s20fe_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/s20fe_800x456_50.svg) | |
 
-Older measurement with a 60 Hz TV: 90–110 ms across all resolutions at 30 and 50 fps.
+### Radxa ZERO 3W GS, RAW Broadcast
 
-![alt text](/doc/images/latency.jpg "latency")
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen.
+
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+1280x720 30 fps | 163 | 50.4 ms | **71.4 ms** | 72.1 ms | 116.1 ms
+800x456 30 fps  | 161 | 47.0 ms | **74.0 ms** | 72.7 ms | 97.3 ms
+800x456 50 fps (Higher FPS Modes) | 169 | 38.2 ms | **57.4 ms** | 57.3 ms | 86.5 ms
+
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/radxa_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/radxa_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/radxa_800x456_50.svg) | |
+
+### Radxa ZERO 3W GS + Skyzone 03X, RAW Broadcast
+
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Radxa HDMI output 1280x720 60 Hz to Skyzone 03X goggles, sensor on the lens.
+
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+1280x720 30 fps | 160 | 43.4 ms | **64.1 ms** | 68.2 ms | 184.1 ms
+800x456 30 fps  | 160 | 42.7 ms | **59.8 ms** | 59.7 ms | 91.7 ms
+800x456 50 fps (Higher FPS Modes) | 273 | 33.4 ms | **47.7 ms** | 47.8 ms | 61.2 ms
+
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/radxa_skyzone_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/radxa_skyzone_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/radxa_skyzone_800x456_50.svg) | |
+
+### Oculus Go GS, RAW Broadcast
+
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Display refresh rate 60 Hz, sensor on the lens.
+
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+1280x720 30 fps | 162 | 43.6 ms | **68.1 ms** | 67.3 ms | 116.7 ms
+800x456 30 fps  | 161 | 41.8 ms | **68.6 ms** | 68.3 ms | 95.4 ms
+800x456 50 fps (Higher FPS Modes) | 168 | 40.5 ms | **58.7 ms** | 59.5 ms | 111.0 ms
+
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/go_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/go_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/go_800x456_50.svg) | |
+
+### Oculus Quest 2 GS, RAW Broadcast
+
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Sensor on the lens.
+
+Display refresh rate | Mode | Trials | min | **median** | mean | max
+-------------------- | ---- | ------ | --- | ---------- | ---- | ---
+120 Hz | 1280x720 30 fps | 169 | 30.0 ms | **53.3 ms** | 55.2 ms | 193.0 ms
+120 Hz | 800x456 30 fps  | 166 | 23.7 ms | **49.1 ms** | 50.1 ms | 91.5 ms
+120 Hz | 800x456 50 fps (Higher FPS Modes) | 268 | 23.2 ms | **40.0 ms** | 40.3 ms | 78.7 ms
+60 Hz  | 1280x720 30 fps | 162 | 40.4 ms | **62.3 ms** | 64.5 ms | 174.6 ms
+60 Hz  | 800x456 30 fps  | 167 | 38.5 ms | **63.5 ms** | 62.4 ms | 104.7 ms
+60 Hz  | 800x456 50 fps (Higher FPS Modes) | 288 | 32.6 ms | **50.8 ms** | 50.9 ms | 86.1 ms
+
+| | |
+|---|---|
+| ![120 Hz 1280x720 30 fps](/doc/images/latency/quest2_1280x720_30.svg) | ![60 Hz 1280x720 30 fps](/doc/images/latency/quest2_60hz_1280x720_30.svg) |
+| ![120 Hz 800x456 30 fps](/doc/images/latency/quest2_800x456_30.svg) | ![60 Hz 800x456 30 fps](/doc/images/latency/quest2_60hz_800x456_30.svg) |
+| ![120 Hz 800x456 50 fps](/doc/images/latency/quest2_800x456_50.svg) | ![60 Hz 800x456 50 fps](/doc/images/latency/quest2_60hz_800x456_50.svg) |
+
+### Sony Xperia XA2 Ultra GS, RAW Broadcast
+
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Display refresh rate 60 Hz, GS pipeline RGB888, sensor in the middle of the screen.
+
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+1280x720 30 fps | 152 | 58.3 ms | **82.9 ms** | 82.5 ms | 108.5 ms
+800x456 30 fps  | 153 | 53.0 ms | **80.8 ms** | 80.7 ms | 143.7 ms
+800x456 50 fps (Higher FPS Modes) | 260 | 43.5 ms | **64.3 ms** | 64.8 ms | 95.3 ms
+
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/xa2u_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/xa2u_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/xa2u_800x456_50.svg) | |
+
+### Samsung Galaxy S20 FE GS, APFPV
+
+Air unit: ESP32-C5 + OV5640, APFPV mode, WiFi rate Auto, FEC Weak (6/8). Sensor in the middle of the screen.
+
+Mode | Trials | min | **median** | mean | max
+---- | ------ | --- | ---------- | ---- | ---
+1280x720 30 fps | 170 | 37.3 ms | **54.5 ms** | 55.1 ms | 75.1 ms
+800x456 30 fps  | 166 | 38.5 ms | **55.2 ms** | 56.0 ms | 80.9 ms
+800x456 50 fps (Higher FPS Modes) | 175 | 30.0 ms | **45.5 ms** | 45.4 ms | 59.6 ms
+
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/s20fe_apfpv_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/s20fe_apfpv_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/s20fe_apfpv_800x456_50.svg) | |
