@@ -29,7 +29,7 @@ In web interface mode, SD Card is mounted as USB Mass-Storage Device on ESP32-S3
 
 # Web Interface Usage
 
-Connect to the **esp32vtx** access point (no password).  
+Connect to the **esp32cam-fpv-config** access point (no password).  
 Then open:
 
 **http://192.168.4.1**

@@ -63,14 +63,18 @@ OPENCV_BUILD="${BUILD_ROOT}/opencv"
 OPENCV_INSTALL="${BUILD_ROOT}/opencv-install"
 WRAPPER_BUILD="${BUILD_ROOT}/wrapper"
 
-OPENCV_TAG=""
-if OPENCV_TAG="$(git -C "${OPENCV_SOURCE}" describe --tags --exact-match 2>/dev/null)"; then
-    :
-elif [[ -f "${WRAPPER_ROOT}/OPENCV_VERSION.txt" ]]; then
-    OPENCV_TAG="$(sed -n 's/^OpenCV tag:[[:space:]]*//p' "${WRAPPER_ROOT}/OPENCV_VERSION.txt" | head -n 1)"
-fi
+# Verify the pinned OpenCV by commit, not by tag: CI checks the submodule out shallow without tags,
+# and fetching the tag from github.com/opencv failed intermittently (git exit 128), breaking CI.
+# Windows checkouts can copy this metadata with CRLF; strip CR before comparing.
+OPENCV_VERSION_FILE="${WRAPPER_ROOT}/OPENCV_VERSION.txt"
+OPENCV_TAG="$(sed -n 's/^OpenCV tag:[[:space:]]*//p' "${OPENCV_VERSION_FILE}" | tr -d '\r' | head -n 1)"
+OPENCV_COMMIT="$(sed -n 's/^OpenCV commit:[[:space:]]*//p' "${OPENCV_VERSION_FILE}" | tr -d '\r' | head -n 1)"
 if [[ "${OPENCV_TAG}" != "${EXPECTED_OPENCV_TAG}" ]]; then
-    echo "OpenCV source must be pinned to tag ${EXPECTED_OPENCV_TAG}, but found '${OPENCV_TAG}'." >&2
+    echo "${OPENCV_VERSION_FILE} must pin OpenCV tag ${EXPECTED_OPENCV_TAG}, but found '${OPENCV_TAG}'." >&2
+    exit 1
+fi
+if [[ -e "${OPENCV_SOURCE}/.git" ]] && OPENCV_SOURCE_COMMIT="$(git -C "${OPENCV_SOURCE}" rev-parse HEAD)" && [[ "${OPENCV_SOURCE_COMMIT}" != "${OPENCV_COMMIT}" ]]; then
+    echo "OpenCV source must be at ${OPENCV_TAG} commit ${OPENCV_COMMIT}, but found '${OPENCV_SOURCE_COMMIT}'." >&2
     exit 1
 fi
 

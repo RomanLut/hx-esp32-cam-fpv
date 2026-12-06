@@ -53,12 +53,16 @@ Open source digital FPV system based on esp32cam https://romanlut.github.io/hx-e
 - [x] optimized rendering on Radxa and RPI
 - [x] proper ov3660 support on GS
 - [x] **Release v0.6.4**
+- [x] Stabilise existing features
+- [x] **Release v0.6.5**
 - [x] Oculus Go GS
+- [x] improve latency
+- [x] measure latency properly
+- [x] **Release v0.7.5**
 - [ ] color grading on GS ?
 - [ ] tune image stabilization
-- [ ] adjust esp32c5 air unit recording
-- [ ] measure latency properly
-- [ ] study which components introduce latency
+- [ ] improve esp32c5 air unit recording
+- [ ] air unit fpv sync to GS fps to decrease latency
 - [ ] Camera OSD elements position configuration
 - [ ] telemetry logging
 - [ ] telemetry sharing on RPI Bluetooth for Android Telemetry Viewer https://github.com/RomanLut/android-taranis-smartport-telemetry
@@ -66,6 +70,7 @@ Open source digital FPV system based on esp32cam https://romanlut.github.io/hx-e
 - [ ] digital pan, zoom
 - [ ] lost frames inpainting using neural network ?
 - [ ] JPEG artefacts removal using neural network?
+
 
 
 ## Features:
@@ -93,8 +98,8 @@ See a list of all supported sensor/boards combinations below.
 - **Raspberry Pi Zero 2W** ... **Raspberry Pi 4B** with **rtl8812au** or **AR9271** wifi card(s)* 
 - **Runcam WiFiLink VRX** - 5.8GHz only (experimental)
 - **Android Phone or Tablet with rtl8812au USB adapter**
-- **Oculus Quest 2/3 rtl8812au USB adapter**
-- **Oculus Go with rtl8812au USB adapter** (dedicated FPV goggles from a $30–40 used headset)
+- **Oculus Quest 2/3 rtl88** USB adapter**
+- **Oculus Go with rtl881** USB adapter** (dedicated FPV goggles from a $30–40 used headset)
 - GS Software also can be run on x86_64 notebook on Ubuntu or Fedora Linux
 
 # Recommended hardware
