@@ -22,6 +22,9 @@ public:
     // True when the video decoder can deblock and dither on the CPU
     // (PostprocessingState::cpu_postprocessing).
     virtual bool supportsCpuPostprocessing() const { return false; }
+    // True when "Postprocessing on" should default to the GPU artifact pass even though
+    // CPU postprocessing is supported (used when gs.ini has no postprocessing_location).
+    virtual bool prefersGpuPostprocessingByDefault() const { return false; }
     virtual void setVsync(bool enabled) = 0;
     virtual void exitApp() = 0;
     virtual bool supportsGPIOKeys() const { return true; }

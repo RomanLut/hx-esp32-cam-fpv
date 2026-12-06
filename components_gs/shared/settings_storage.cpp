@@ -3,6 +3,7 @@
 #include "core/osd_menu_common.h"
 #include "core/transport_kind.h"
 #include "gs_runtime_core.h"
+#include "gs_runtime_platform_services.h"
 #include "gs_shared_state.h"
 #include "wifi_channels.h"
 
@@ -244,7 +245,10 @@ void SettingsStorage::loadGroundStationConfig()
     }
 
     {
-        s_postprocessingState.postprocessing_location = 1;
+        // Default: CPU threads, except where the platform prefers the GPU pass (Raspberry Pi).
+        const bool gpu_default = s_RuntimePlatformServices != nullptr &&
+            s_RuntimePlatformServices->prefersGpuPostprocessingByDefault();
+        s_postprocessingState.postprocessing_location = gpu_default ? 0 : 1;
         std::string& temp = (*this)["gs"]["postprocessing_location"];
         if (!temp.empty())
         {

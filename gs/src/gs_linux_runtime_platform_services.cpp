@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ifaddrs.h>
 #include <net/if.h>
 
@@ -134,6 +135,24 @@ std::string LinuxRuntimePlatformServices::getDisplayModeSummary() const
 bool LinuxRuntimePlatformServices::supportsCustomScreenAspectModes() const
 {
     return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Raspberry Pi boards (VideoCore GPU) default to GPU postprocessing. On the Pi Zero 2W the
+// Cortex-A53 CPU deblock/dither threads could not keep up with 800x456@50 (only ~25 of 50
+// fps displayed, glass-to-glass median 126 ms vs 81 ms with the GPU pass).
+bool LinuxRuntimePlatformServices::prefersGpuPostprocessingByDefault() const
+{
+    FILE* model_file = std::fopen("/proc/device-tree/model", "r");
+    if (model_file == nullptr)
+    {
+        return false;
+    }
+    char model[128] = {};
+    std::fread(model, 1, sizeof(model) - 1, model_file);
+    std::fclose(model_file);
+    return std::strstr(model, "Raspberry Pi") != nullptr;
 }
 
 //===================================================================================

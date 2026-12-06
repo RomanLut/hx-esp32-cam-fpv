@@ -71,7 +71,8 @@ struct PostprocessingState
     bool jpeg_deblocking_enabled = true;
     // Where deblocking / dithering run on platforms where
     // IRuntimePlatformServices::supportsCpuPostprocessing(): 0 GPU artifact pass, 1 CPU
-    // threads following the decoder.
+    // threads following the decoder. Settings loading defaults it to 0 where
+    // IRuntimePlatformServices::prefersGpuPostprocessingByDefault() (Raspberry Pi).
     uint8_t postprocessing_location = 1;
     uint8_t adaptive_dithering_level = 2; // 0 off, 1 low, 2 medium, 3 high
     PipelineMode pipeline_mode = PipelineMode::RGB888;

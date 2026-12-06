@@ -13,7 +13,10 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#include <drm/drm.h>
+// libdrm-dev's copy of the DRM UAPI header. <drm/drm.h> comes from the kernel headers
+// package, which Raspbian Buster's linux-libc-dev does not ship; libdrm-dev is a listed
+// dependency on every Linux GS target.
+#include <libdrm/drm.h>
 #include <SDL2/SDL.h>
 
 #include "Log.h"

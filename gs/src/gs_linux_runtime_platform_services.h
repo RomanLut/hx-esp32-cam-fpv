@@ -13,6 +13,7 @@ public:
     std::string getDisplayModeSummary() const override;
     bool supportsCustomScreenAspectModes() const override;
     bool supportsCpuPostprocessing() const override { return true; }
+    bool prefersGpuPostprocessingByDefault() const override;
     void setVsync(bool enabled) override;
     void exitApp() override;
     void restartGPIOButtons() override;
