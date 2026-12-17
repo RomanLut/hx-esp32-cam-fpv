@@ -14,6 +14,7 @@
 #include "HalmacJaguar3MacInit.h"
 #include "PhyTableLoaderJaguar3.h"
 
+class InitTimer; /* src/InitTimer.h — stage timer for the bring-up */
 namespace jaguar3 {
 
 /* HalJaguar3 — Jaguar3 chip bring-up: power sequencing, queue/page/LLT init, BB /
@@ -79,6 +80,25 @@ public:
    * stability probe there would flag healthy units. Returns false on 8822E. */
   bool probe_efuse_map(uint8_t *map, size_t len);
 
+  /* Staged bring-up probes (examples/pcieprobe): the power sequence and the
+   * pre-firmware EFUSE logical-map decode that rtw_hal_init runs, exposed one
+   * layer at a time so a new transport can be validated bottom-up. Pre-DLFW
+   * only — rtw_hal_init remains the one bring-up path for a session. */
+  void probe_power_on() { power_on(); }
+  void probe_efuse_logical_map(uint8_t *map, size_t len) {
+    read_efuse_logical_map(map, len);
+  }
+
+  /* Per-unit MAC at logical EFUSE offset 0x157 (USB) / 0x120 (PCIe) on this
+   * generation (why the MAC is the identity key at all:
+   * IRadio::GetPermanentMacAddress).
+   *
+   * On 8822E this is served from the value captured during rtw_hal_init: the
+   * OTP is not reliably readable after TX/coex bring-up by design, the same
+   * reason _efuse_cache exists. On 8822C the map is read on demand, one
+   * attempt. false when unprogrammed (all-0xFF) or unread (all-0x00). */
+  bool perm_mac(uint8_t out[6]);
+
   /* Outcome of the fw download run by the last rtw_hal_init — forwarded from
    * the DLFW state machine's real hardware boundaries (checksum-ready bits vs
    * the 0xC078 boot handshake; see HalmacJaguar3Fw::boot_status). */
@@ -90,7 +110,7 @@ private:
   void power_off();           /* card-disable PWR_SEQ — reset from active state */
   void power_on();            /* card-enable PWR_SEQ */
   void init_rfk();            /* RF-calibration init (0x1B00 cal_init block) */
-  void apply_bb_rf_agc_tables(); /* phydm BB/AGC/RF tables via PhyTableLoader */
+  void apply_bb_rf_agc_tables(::InitTimer *timer = nullptr); /* phydm BB/AGC/RF tables via PhyTableLoader; stage checkpoints when given */
   void bf_init();                /* rtl8822c_phy_bf_init: BF/MU + NDPA sounding */
   void config_phydm_parameter_init(); /* POST_SETTING: 3-wire + OFDM/CCK block */
   void enable_tx_path();         /* OFDM/CCK TX block + AGC/path enable (on-air TX) */
@@ -99,6 +119,9 @@ private:
   void monitor_rx_cfg();
 
 public:
+  /* The monitor RX filter maps (control map per rx.drop_ctrl); also used to
+   * re-open them after a TX-only InitWrite. */
+  void write_rx_filter_maps();
   /* Enable the BB/RF RX path (port of phydm config_trx_mode RX half:
    * set_rf_mode_table + config_cck/ofdm_rx_path + bb_reset + igi_toggle, all
    * BB_PATH_AB). The IGI toggle is mandatory — it forces the BB to emit the
@@ -119,6 +142,11 @@ public:
    * rfe_type 21..24; without them the TX PA is not enabled (TX dark) even when
    * RX works. No-op for 8822C. Call after the channel is tuned. */
   void config_rfe(uint8_t channel);
+
+  /* Resolved efuse RFE type (8822E; 0/0xff already folded to the rfe-21
+   * default in rtw_hal_init). The eFEM pin-mux gate keys on this, like the
+   * kernel's _efem_pinmux_config (rfe 21..24). */
+  uint8_t rfe_type() const { return _phy_ctx.rfe_type; }
 
   /* 8822E channel-finalize TX writes the shared (8822c-derived) set_channel_bwmode
    * omits: the band-specific OFDM Tx backoff / Tx scaling (5 GHz 0x818/0x81c) and
@@ -162,6 +190,12 @@ public:
    * rtw_fw_send_h2c_command): 8-byte command, round-robin across 4 boxes. */
   void send_h2c_raw(uint32_t msg, uint32_t msg_ext);
 
+  /* Load a beacon into the page-0 beacon rsvd-page for TBTT auto-TX
+   * (experimental — see RtlJaguar3Device::StartBeacon). */
+  bool download_beacon_page(const uint8_t *buf, uint32_t size) {
+    return _fw.download_rsvd_page(_fw.rsvd_boundary(), buf, size);
+  }
+
   /* WL_PHY_INFO heartbeat (H2C 0x58, port of rtw_fw_update_wl_phy_info). The
    * firmware's idle detection relies on the host reporting WL PHY activity every
    * ~2 s; without it the FW powers the RF down after ~30 s. Call periodically
@@ -183,9 +217,12 @@ public:
 
 private:
 
-  /* Decode the packed extended-header EFUSE into a logical map up to (the block
-   * holding) offset `upto`. Backs read_efuse_rfe_type + read_efuse_txpwr_base. */
-  void read_efuse_logical_map(uint8_t *map, size_t len, uint16_t upto);
+  /* Decode the packed extended-header EFUSE into a logical map. Backs
+   * read_efuse_rfe_type + read_efuse_txpwr_base. Walks the whole programmed
+   * area — sections are NOT ordered by logical base, so stopping once a
+   * requested offset is passed would drop later sections that backfill lower
+   * offsets (see the .cpp for the measured case). */
+  void read_efuse_logical_map(uint8_t *map, size_t len);
 
   /* One-shot decode of the logical EFUSE into _efuse_cache during rtw_hal_init,
    * where OTP access is reliable. RFE + per-channel TX-power base are then served
@@ -194,6 +231,23 @@ private:
   void cache_efuse_8822e();
   uint8_t _efuse_cache[0x100];
   bool _efuse_cache_valid = false;
+
+  /* EFUSE MAC (see perm_mac). Logical 0x157 sits past _efuse_cache, so the
+   * 8822E capture decodes into a larger local buffer and copies both out —
+   * one OTP walk, and _efuse_cache keeps its size so the health probe's
+   * compare surface is unchanged. kMacLogicalOff sizes that buffer (the
+   * larger of the two interface layouts); mac_logical_off() is where the
+   * MAC actually sits: the EFUSE's per-interface section starts at 0x100
+   * and the PCIe layout (rtw8822ce_efuse) puts the MAC first, the USB one
+   * (rtw8822cu_efuse) after its descriptor fields. */
+  static constexpr uint16_t kMacLogicalOff = 0x0157;
+  uint16_t mac_logical_off() const {
+    return _device.is_usb() ? kMacLogicalOff : 0x0120;
+  }
+  static bool mac_programmed(const uint8_t m[6]);
+  uint8_t _perm_mac[6] = {};
+  bool _perm_mac_valid = false;
+  bool _perm_mac_probed = false; /* 8822C on-demand walk: one attempt only */
 
   RtlAdapter _device;
   devourer::DeviceConfig _cfg; /* skip_iqk + calibration forward */

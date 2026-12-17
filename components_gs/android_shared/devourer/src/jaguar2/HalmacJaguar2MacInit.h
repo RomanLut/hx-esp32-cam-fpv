@@ -58,9 +58,11 @@ public:
    * the buffer-descriptor ring the transport programs pre-power-on. */
   void init_usb_cfg();
 
-  /* PCIe interface-PHY config (rtw_pci_phy_cfg's 8821C gen1 MDIO write).
-   * PCIe backend only; run once before the first power-on. */
-  void pcie_phy_cfg();
+  /* PCIe interface-PHY config (rtw_pci_phy_cfg): the die's gen1/gen2 MDIO
+   * tables, each row gated on the chip cut (0=A; SYS_CFG1 is readable on the
+   * unpowered MAC, so this runs before the first power-on). Returns false
+   * when any applicable row timed out. PCIe only. */
+  bool pcie_phy_cfg(uint8_t cut);
 
   /* halmac send_general_info_88xx: hand the booted firmware its PHY/RF
    * identity — two 32-byte H2C packets on the H2C queue (qsel 0x13):
@@ -74,7 +76,23 @@ public:
   bool send_fw_general_info(uint8_t rfe_type, bool r2t2r, uint8_t cut_ver,
                             uint8_t package_type);
 
+  /* Runtime H2C-packet transport for the firmware register IO-offload
+   * (HalmacCfgParam cfg_param trigger): send a 32-byte FW_OFFLOAD packet on the
+   * H2C queue and hand out the next rolling sequence number. Shares the queue +
+   * seq counter with send_fw_general_info (same H2C stream). */
+  bool h2c_pkt(const uint8_t pkt[32]) { return send_h2c_pkt(pkt); }
+  uint8_t next_h2c_seq() { return _h2c_seq++; }
+  /* Block until the firmware has drained the H2C queue (HEAD == READ_ADDR),
+   * i.e. the last trigger was consumed — so the extra-info page is reusable. */
+  void wait_h2c_drained(uint32_t timeout_ms = 20);
+  /* Reserved H2C-extra-info page (absolute TX-FIFO page) that holds the
+   * cfg_param command buffer, and its LOC (page offset from the rsvd boundary)
+   * for the CFG_PARAM trigger. Valid after init_trx_cfg(). */
+  uint16_t cfg_param_page() const;
+  uint16_t cfg_param_loc() const;
+
 private:
+  bool mdio_write(uint8_t addr, uint16_t data, bool g1); /* REG_MDIO_V1 window */
   bool priority_queue_cfg();
   void init_h2c();
   /* One 32-byte halmac H2C packet -> H2C queue (48-byte txdesc, qsel 0x13). */

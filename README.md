@@ -201,7 +201,7 @@ When switching between firmware types, make sure to fully erase the flash before
 The Air Unit mode can be changed either from the GS menu or from the [camera web interface](/doc/web_interface.md)
 
 > [!NOTE]
-> **Raw Broadcast** mode works only with compatible **RTL88XX** wifi card.
+> **Raw Broadcast** mode works only with a compatible USB wifi card (see [Radxa/RPI/Linux](#radxarpilinux-supported-network-cards) and [Android/Oculus](#androidoculus-questoculus-go-supported-network-cards) lists).
 
 > [!NOTE]
 > If the mode is changed from APFPV to Raw Broadcast using the GS menu, reconnecting to the Air Unit without an RTL8812AU adapter will no longer be possible. In this case, you must either reflash the Air Unit firmware or switch the mode back using the camera web interface.
@@ -276,6 +276,7 @@ Tested cards:
 | RTL8812AU | + | + |
 | RTL8821AU | + | + |
 | RTL8822BU | ? | + |
+| RTL8812BU | ? | + |
 | RTL8812EU | ? | + |
 
 The support of untested cards are not mature in devourer. There are bugs. Please use tested cards.
@@ -286,14 +287,77 @@ Untested cards:
 |--------------|:------:|:------:|
 | RTL8811AU | + | + |
 | RTL8814AU | + | + |
-| RTL8812BU | ? | + |
 | RTL8811CU | ? | + |
 | RTL8821CU | ? | + |
 | RTL8812CU | ? | + |
 | RTL8822CU | ? | + |
 | RTL8822EU | ? | + |
+| RTL8731BU / RTL8733BU | ? | ? |
+| RTL8852BU / RTL8832BU (Wi-Fi 6) | ? | ? |
+| RTL8852CU / RTL8832CU (Wi-Fi 6) | ? | ? |
+| MT7612U / MT7662U (MediaTek) | ? | ? |
 
 ? The chipset itself (e.g. RTL8822BU, RTL8812BU, RTL8821CU) supports both 2.4 GHz and 5 GHz, but the finished hardware may not implement both bands.
+
+<details>
+<summary>Adapter models (USB IDs recognized by the Android/Oculus apps)</summary>
+
+Only adapters marked **Tested** were checked with the apps. Other models are listed because their USB ID is in the apps' supported list.
+
+| Adapter | Chipset | USB ID | Tested |
+|---------|---------|:------:|:------:|
+| TP-Link Archer T3U Plus | RTL8812BU | 2357:0138 | + |
+| TP-Link Archer T3U | RTL8812BU | 2357:012D | - |
+| TP-Link Archer T4U V3 | RTL8812BU | 2357:0115 | - |
+| ASUS USB-AC55 B1 | RTL8812BU / RTL8822BU | 0B05:1841 | - |
+| ASUS USB-AC58 rev A1 | RTL8812BU / RTL8822BU | 0B05:19AA | - |
+| D-Link DWA-181 | RTL8812BU / RTL8822BU | 2001:331E | - |
+| D-Link DWA-182 D1 | RTL8812BU / RTL8822BU | 2001:331C | - |
+| D-Link DWA-183 D | RTL8812BU / RTL8822BU | 2001:331F | - |
+| D-Link DWA-T185 rev. A1 | RTL8812BU / RTL8822BU | 2001:3322 | - |
+| Edimax EW-7822ULC | RTL8812BU / RTL8822BU | 7392:B822 | - |
+| Edimax EW-7822UTC | RTL8812BU / RTL8822BU | 7392:C822 | - |
+| Edimax EW-7822UAD | RTL8812BU / RTL8822BU | 7392:F822 | - |
+| Linksys WUSB6400M | RTL8812BU / RTL8822BU | 13B1:0043 | - |
+| Linksys WUSB3600 v2 | RTL8812BU / RTL8822BU | 13B1:0045 | - |
+| Netgear A6150 | RTL8812BU / RTL8822BU | 0846:9055 | - |
+| Hawking HW12ACU | RTL8812BU / RTL8822BU | 0E66:0025 | - |
+| TRENDnet TEW-808UBM | RTL8812BU / RTL8822BU | 20F4:808A | - |
+| TRENDnet TEW-805UBH | RTL8812BU / RTL8822BU | 20F4:805A | - |
+| ELECOM WDB-867DU3S | RTL8812BU / RTL8822BU | 056E:4011 | - |
+| Mercusys MA30H | RTL8812BU / RTL8822BU | 2C4E:0107 | - |
+| Mercusys MA30N | RTL8812BU / RTL8822BU | 2C4E:010A | - |
+| BUFFALO WI-U2-866DM | RTL8812BU / RTL8822BU | 0411:03D1 | - |
+| BUFFALO WI-U3-866DHP | RTL8812BU / RTL8822BU | 0411:03D0 | - |
+| COMFAST CF-811AC | RTL8811CU / RTL8821CU | 0BDA:C811 | - |
+| LB-LINK WDN1300H | RTL8812CU | 0BDA:C812 | - |
+| ZyXEL NWD7605 | RTL8852BU / RTL8832BU | 0586:3428 | - |
+| ASUS USB-AX55 Nano | RTL8852BU / RTL8832BU | 0B05:1A62 | - |
+| MSI AX1800 | RTL8852BU / RTL8832BU | 0DB0:6931 | - |
+| MSI AX1800 Nano | RTL8852BU / RTL8832BU | 0DB0:F0C8 | - |
+| D-Link AX18U | RTL8852BU / RTL8832BU | 2001:3327 | - |
+| COMFAST CF-943AX | RTL8852BU / RTL8832BU | 3574:6121 | - |
+| TP-Link Archer TX20U | RTL8852BU / RTL8832BU | 35BC:0100 | - |
+| TP-Link Archer TX20U Nano | RTL8852BU / RTL8832BU | 35BC:0108 | - |
+| EDIMAX EW-7822UMX | RTL8852BU / RTL8832BU | 7392:6822 | - |
+| MSI AXE5400 | RTL8852CU / RTL8832CU | 0DB0:991D | - |
+| Mercusys MA86XH | RTL8852CU / RTL8832CU | 2C4E:0127 | - |
+| TP-Link Archer TXE70UH | RTL8852CU / RTL8832CU | 35B2:0502 | - |
+| TP-Link Archer TX50UH V1 | RTL8852CU / RTL8832CU | 35BC:0101 | - |
+| TP-Link Archer TXE70UH(EU) V1 | RTL8852CU / RTL8832CU | 35BC:0102 | - |
+| ASUS USB-AC54 | MT7612U | 0B05:1833 | - |
+| ASUS USB-AC55 | MT7612U | 0B05:17EB | - |
+| ASUS USB-N53 B1 | MT7612U | 0B05:180B | - |
+| Alfa AWUS036ACM / Aukey USBAC1200 | MT7612U | 0E8D:7612 | - |
+| AVM FRITZ!WLAN AC860 | MT7612U | 057C:8503 | - |
+| Edimax EW-7722UAC | MT7612U | 7392:B711 | - |
+| ELECOM WDC-867SU3S | MT7612U | 056E:400A | - |
+| Mercury UD13 | MT7612U | 2C4E:0103 | - |
+| Netgear WNDA3100v3 | MT7612U | 0846:9014 | - |
+| Netgear A6210 | MT7612U | 0846:9053 | - |
+| TP-Link TL-WDN6200 | MT7612U | 2357:0137 | - |
+
+</details>
 
 ----
 

@@ -15,8 +15,11 @@
 #include "gs_shared_state.h"
 #include "structures.h"
 #include "wifi_channels.h"
+#include "devourer/src/AdapterCaps.h"
 #include "devourer/src/RxPacket.h"
 #include "devourer/src/SelectedChannel.h"
+#include "devourer/src/UsbDeviceLock.h"
+#include "devourer/src/UsbOpen.h"
 #include "devourer/src/ieee80211_radiotap.h"
 
 namespace
@@ -29,55 +32,28 @@ constexpr size_t kAndroidRawAdapterCount = 2;
 // so this must not be a hardcoded /data/user/0/<package>/files path.
 std::mutex s_usbLockDirectoryMutex;
 std::string s_usbLockDirectory;
+// Directory holding mt7662.bin and mt7662_rom_patch.bin. Unlike the Realtek firmware,
+// which devourer compiles in, the MT7612U firmware is loaded from files at bring-up;
+// Kotlin copies it from the APK assets into the app files dir and sets this path.
+std::string s_mt7612uFirmwareDirectory;
 
 //===================================================================================
 //===================================================================================
-// Finds the vendor Wi-Fi interface of a composite RTL USB device.
-int findRtlWifiInterface(libusb_device_handle* usbHandle)
+// Converts one devourer RX RSSI byte to dBm for the given chip family.
+// Jaguar1 reports the 11AC PHY-status gain_trsw byte {TRSW bit 7, gain[6:0]}; the
+// vendor 11AC parser (phydm jaguar series) converts it as (gain_trsw & 0x7F) - 110.
+// The (gain & 0x3F) * 2 - 110 formula the GS used before is the 11N path_agc one:
+// on RTL8812AU it showed ~-84 dBm where the same C5 link read ~-33 dBm on RTL8812BU
+// (Quest, Dec 2026). Every other family reports a PWDB-style byte devourer biases by
+// 110 (dBm = raw - 110; the MediaTek backends add the bias to true dBm). Masking bit 7
+// only matters for Jaguar1, where it is the TRSW flag rather than signal level.
+int rxRssiDbm(devourer::ChipGeneration generation, uint8_t raw)
 {
-    libusb_config_descriptor* config = nullptr;
-    if (usbHandle == nullptr ||
-        libusb_get_active_config_descriptor(libusb_get_device(usbHandle), &config) != LIBUSB_SUCCESS)
+    if (generation == devourer::ChipGeneration::Jaguar1)
     {
-        return 0;
+        return static_cast<int>(raw & 0x7F) - 110;
     }
-
-    int interfaceNumber = 0;
-    for (uint8_t interfaceIndex = 0; interfaceIndex < config->bNumInterfaces; interfaceIndex++)
-    {
-        const libusb_interface& interface = config->interface[interfaceIndex];
-        for (int altIndex = 0; altIndex < interface.num_altsetting; altIndex++)
-        {
-            const libusb_interface_descriptor& descriptor = interface.altsetting[altIndex];
-            bool hasBulkIn = false;
-            bool hasBulkOut = false;
-            for (uint8_t endpointIndex = 0; endpointIndex < descriptor.bNumEndpoints; endpointIndex++)
-            {
-                const libusb_endpoint_descriptor& endpoint = descriptor.endpoint[endpointIndex];
-                if ((endpoint.bmAttributes & LIBUSB_TRANSFER_TYPE_MASK) != LIBUSB_TRANSFER_TYPE_BULK)
-                {
-                    continue;
-                }
-                if ((endpoint.bEndpointAddress & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_IN)
-                {
-                    hasBulkIn = true;
-                }
-                else
-                {
-                    hasBulkOut = true;
-                }
-            }
-            if (descriptor.bInterfaceClass == LIBUSB_CLASS_VENDOR_SPEC && hasBulkIn && hasBulkOut)
-            {
-                interfaceNumber = descriptor.bInterfaceNumber;
-                libusb_free_config_descriptor(config);
-                return interfaceNumber;
-            }
-        }
-    }
-
-    libusb_free_config_descriptor(config);
-    return interfaceNumber;
+    return static_cast<int>(raw) - 110;
 }
 
 //===================================================================================
@@ -183,6 +159,8 @@ bool AndroidRawBroadcastTransport::init(const gs::core::RXDescriptor& rx_descrip
         m_rx_descriptor.interfaces.push_back(rawUsbAdapterLabel(index));
     }
     m_devourer_logger = std::make_shared<Logger>();
+    // Devourer's logger defaults to Debug, which floods logcat from the RX/DIG threads.
+    m_devourer_logger->set_level(Logger::Level::Info);
     m_wifi_driver = std::make_unique<WiFiDriver>(m_devourer_logger);
     //Validates and reports the coding parameters itself.
     if (!m_tx_fec_encoder.init(m_tx_descriptor.coding_k, m_tx_descriptor.coding_n))
@@ -571,9 +549,38 @@ void AndroidRawBroadcastTransport::setUsbLockDirectory(const std::string& direct
 
 //===================================================================================
 //===================================================================================
-// Starts one Android RTL adapter from an already-open USB file descriptor.
-// reset_before_init resets the adapter to its power-on state first (see below); the
-// caller passes false for a node that just re-enumerated because of that reset.
+// Sets the directory devourer loads the MT7612U firmware files from.
+void AndroidRawBroadcastTransport::setMt7612uFirmwareDirectory(const std::string& directory)
+{
+    std::lock_guard<std::mutex> lock(s_usbLockDirectoryMutex);
+    s_mt7612uFirmwareDirectory = directory;
+}
+
+//===================================================================================
+//===================================================================================
+// Builds the devourer config shared by the Android raw-broadcast and Wi-Fi scan transports.
+devourer::DeviceConfig AndroidRawBroadcastTransport::makeDeviceConfig()
+{
+    devourer::DeviceConfig device_config = {};
+    // RTL8812EU needs the TX-oriented bring-up to keep its RX path alive while
+    // the GS also sends control packets.
+    device_config.rx.enable_with_tx = true;
+    std::lock_guard<std::mutex> lock(s_usbLockDirectoryMutex);
+    // Devourer's default lock directory is /tmp, which an Android app cannot write.
+    device_config.usb.lock_dir = s_usbLockDirectory;
+    if (!s_mt7612uFirmwareDirectory.empty())
+    {
+        device_config.mt7612u.firmware_dir = s_mt7612uFirmwareDirectory;
+    }
+    return device_config;
+}
+
+//===================================================================================
+//===================================================================================
+// Starts one Android USB Wi-Fi adapter from an already-open USB file descriptor.
+// reset_before_init lets devourer reset the adapter to its power-on state first, on
+// the chips where devourer allows a reset (see below); the caller passes false for a
+// node that just re-enumerated because of that reset.
 // Devourer reports USB I/O failures by throwing (std::ios_base::failure from rtw_read),
 // so device creation is guarded here: this runs on a Kotlin coroutine thread through
 // JNI and an escaping exception would abort the whole GS process.
@@ -621,6 +628,7 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
         {
             libusb_release_interface(adapter->usb_handle, adapter->usb_interface_number);
         }
+        adapter->usb_lock.reset();
         if (adapter->libusb_context != nullptr)
         {
             libusb_exit(adapter->libusb_context);
@@ -646,91 +654,74 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
         return UsbAdapterStartResult::Failed;
     }
 
-    adapter->usb_interface_number = findRtlWifiInterface(adapter->usb_handle);
-    LOGI("Using RTL USB interface {}", adapter->usb_interface_number);
+    const devourer::DeviceConfig device_config = makeDeviceConfig();
+    // Composite adapters (RTL8821AU, RTL8822BU) expose Bluetooth on the first
+    // interfaces; devourer picks the vendor bulk IN+OUT interface.
+    adapter->usb_interface_number = devourer::find_wifi_interface(adapter->usb_handle);
+    LOGI("Using USB interface {}", adapter->usb_interface_number);
 
-    if (libusb_kernel_driver_active(adapter->usb_handle, adapter->usb_interface_number) == 1)
+    // Devourer's open path: take the per-adapter lock file, detach a kernel driver,
+    // claim, then reset the adapter to its power-on state before firmware download
+    // and re-claim (the reset clears the claim). The reset rules are devourer's and
+    // per chip: Kestrel (RTL8852BU/CU) and MT76x0U skip it, because a reset on running
+    // Kestrel firmware drops the chip to ROM and can re-enumerate it as the dead ZeroCD
+    // disk id 0bda:1a2b. Some Android USB stacks reject a userspace reset; devourer then
+    // keeps the claimed handle, which still works with the adapter's power-on path.
+    //
+    // LIBUSB_ERROR_NOT_FOUND means the reset happened and the kernel re-enumerated the
+    // device (a warm RTL8812AU on the Oculus Go comes back as a new /dev/bus/usb node).
+    // The handle and fd now point at a gone device, and using them made devourer's
+    // rtw_read throw and abort the app. The re-enumerated node is in power-on state, so
+    // Kotlin opens it next with reset_before_init = false.
+    if (!reset_before_init)
     {
-        libusb_detach_kernel_driver(adapter->usb_handle, adapter->usb_interface_number);
+        LOGI("Adapter fd={} opened without reset (fresh node after re-enumeration)", fd);
     }
-
-    if (libusb_claim_interface(adapter->usb_handle, adapter->usb_interface_number) < 0)
+    const int claim_result = devourer::claim_interface_then_reset(adapter->usb_handle,
+                                                                  adapter->usb_interface_number,
+                                                                  m_devourer_logger,
+                                                                  reset_before_init,
+                                                                  adapter->usb_lock,
+                                                                  device_config.usb.lock_dir,
+                                                                  adapter->libusb_context);
+    if (claim_result == LIBUSB_ERROR_NOT_FOUND && reset_before_init)
     {
-        LOGE("libusb_claim_interface failed on interface {}", adapter->usb_interface_number);
+        LOGI("Adapter fd={} re-enumerated after reset; waiting for its new device node", fd);
+        release_usb(false);
+        return UsbAdapterStartResult::ReEnumerating;
+    }
+    if (claim_result != 0)
+    {
+        LOGE("Claiming USB interface {} failed rc={}", adapter->usb_interface_number, claim_result);
         release_usb(false);
         return UsbAdapterStartResult::Failed;
     }
 
-    // Match the Linux rtl88x2bu probe path: reset the adapter after exclusive
-    // ownership is established, then re-claim because reset clears the claim.
-    // A reset returns a warm adapter to its power-on state before firmware
-    // download. Some Android USB stacks reject a userspace reset; retain the
-    // claimed handle in that case so those devices can still use their existing
-    // power-on path.
-    //
-    // LIBUSB_ERROR_NOT_FOUND is different: the reset happened, but the kernel then
-    // re-enumerated the device (a warm RTL8812AU on the Oculus Go comes back as a new
-    // /dev/bus/usb node). The handle and fd now point at a gone device, and using them
-    // made devourer's rtw_read throw and abort the app. The re-enumerated node is in
-    // power-on state, so Kotlin opens it next with reset_before_init = false.
-    if (reset_before_init)
-    {
-        const int reset_result = libusb_reset_device(adapter->usb_handle);
-        if (reset_result == LIBUSB_SUCCESS)
-        {
-            if (libusb_claim_interface(adapter->usb_handle, adapter->usb_interface_number) < 0)
-            {
-                LOGE("libusb_claim_interface failed after adapter reset");
-                release_usb(false);
-                return UsbAdapterStartResult::Failed;
-            }
-        }
-        else if (reset_result == LIBUSB_ERROR_NOT_FOUND)
-        {
-            LOGI("RTL adapter fd={} re-enumerated after reset; waiting for its new device node", fd);
-            release_usb(false);
-            return UsbAdapterStartResult::ReEnumerating;
-        }
-        else
-        {
-            LOGW("libusb_reset_device skipped rc={}", reset_result);
-        }
-    }
-    else
-    {
-        LOGI("RTL adapter fd={} opened without reset (fresh node after re-enumeration)", fd);
-    }
-
-    devourer::DeviceConfig device_config = {};
-    // RTL8812EU needs the TX-oriented bring-up to keep its RX path alive while
-    // the GS also sends control packets.
-    device_config.rx.enable_with_tx = true;
-    {
-        std::lock_guard<std::mutex> lock(s_usbLockDirectoryMutex);
-        device_config.usb.lock_dir = s_usbLockDirectory;
-    }
-    std::unique_ptr<IRtlDevice> created_device;
+    std::unique_ptr<IRadio> created_device;
     try
     {
-        created_device = m_wifi_driver->CreateRtlDevice(adapter->usb_handle,
-                                                        adapter->libusb_context,
-                                                        nullptr,
-                                                        device_config);
+        // The lock taken above is handed over, so CreateRadio does not re-acquire it.
+        created_device = m_wifi_driver->CreateRadio(adapter->usb_handle,
+                                                    adapter->libusb_context,
+                                                    adapter->usb_lock,
+                                                    device_config);
     }
     catch (const std::exception& e)
     {
-        LOGE("CreateRtlDevice threw on fd={}: {}", fd, e.what());
+        LOGE("CreateRadio threw on fd={}: {}", fd, e.what());
     }
     if (!created_device)
     {
-        LOGE("CreateRtlDevice failed");
+        LOGE("CreateRadio failed");
         release_usb(true);
         return UsbAdapterStartResult::Failed;
     }
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        adapter->device = std::shared_ptr<IRtlDevice>(created_device.release());
+        adapter->device = std::shared_ptr<IRadio>(created_device.release());
+        // GetAdapterCaps is static (resolved at construction) and safe before Init.
+        adapter->generation = adapter->device->GetAdapterCaps().generation;
         if (m_tx_power > 0)
         {
             try
@@ -765,9 +756,10 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
         return UsbAdapterStartResult::Failed;
     }
 
-    LOGI("Started RTL adapter {} fd={} channel={}",
+    LOGI("Started adapter {} fd={} chip={} channel={}",
          adapter->index,
          fd,
+         devourer::generation_name(adapter->generation),
          s_groundstation_config.wifi_channel);
 
     adapter->rx_thread = std::make_unique<std::thread>([this, adapter]()
@@ -785,20 +777,20 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
                 // before MAC-signature and transport validation discard traffic.
                 s_runtimeCore.raw_capture_packets_seen.fetch_add(1, std::memory_order_relaxed);
 
-                // RTL8812AU gain_trsw formula (from RTL driver): dBm = (gain & 0x3F) * 2 - 110.
-                // Derived from Jaguar1; used as a best-effort approximation on Jaguar2/3
-                // adapters too until a per-generation RSSI-to-dBm conversion is validated
-                // on that hardware.
-                const int dbm0 = (static_cast<int>(packet.RxAtrib.rssi[0] & 0x3F)) * 2 - 110;
-                const int dbm1 = (static_cast<int>(packet.RxAtrib.rssi[1] & 0x3F)) * 2 - 110;
+                // Best of the first two chains; an absent chain reads raw 0 (-110 dBm).
+                const int dbm0 = rxRssiDbm(adapter->generation, packet.RxAtrib.rssi[0]);
+                const int dbm1 = rxRssiDbm(adapter->generation, packet.RxAtrib.rssi[1]);
                 const int input_dbm = std::max(dbm0, dbm1);
-                queueReceivedPacket(adapter, packet.Data.data(), packet.Data.size(), input_dbm);
+                queueReceivedPacket(adapter,
+                                    packet.Data.data(),
+                                    packet.Data.size(),
+                                    packet.RxAtrib.fcs_present,
+                                    input_dbm);
             };
 
-            const devourer::AdapterCaps adapter_caps = adapter->device->GetAdapterCaps();
             const SelectedChannel initial_channel =
                 makeSelectedChannel(s_groundstation_config.wifi_channel);
-            if (adapter_caps.generation == devourer::ChipGeneration::Jaguar3)
+            if (adapter->generation == devourer::ChipGeneration::Jaguar3)
             {
                 // Jaguar3/RTL8812EU requires the TX-oriented bring-up with RX enabled,
                 // followed by a separate RX loop. Jaguar1/2 must retain their RX-first
@@ -976,6 +968,7 @@ void AndroidRawBroadcastTransport::stopUsbAdapterLocked(const std::shared_ptr<Us
         libusb_release_interface(adapter->usb_handle, adapter->usb_interface_number);
         adapter->usb_handle = nullptr;
     }
+    adapter->usb_lock.reset();
     if (adapter->libusb_context != nullptr)
     {
         libusb_exit(adapter->libusb_context);
@@ -1213,15 +1206,18 @@ bool AndroidRawBroadcastTransport::sendRawPacketWithFailover(const std::vector<u
 //===================================================================================
 //===================================================================================
 // Filters one raw-broadcast packet and forwards it to the sole runtime FEC decoder.
+// fcs_present is devourer's per-frame Packet::RxAtrib.fcs_present: whether the frame
+// still ends in the four-byte 802.11 FCS that must be stripped before the payload.
 void AndroidRawBroadcastTransport::queueReceivedPacket(const std::shared_ptr<UsbAdapter>& adapter,
                                                        const uint8_t* data,
                                                        size_t size,
+                                                       bool fcs_present,
                                                        int input_dbm)
 {
     static std::atomic<uint32_t> s_rx_seen_count = {0};
     static std::atomic<uint32_t> s_rx_pass_count = {0};
 
-    constexpr size_t fcs_length = 4;
+    const size_t fcs_length = fcs_present ? 4 : 0;
     if (data == nullptr || size < WLAN_IEEE_HEADER_SIZE + sizeof(Packet_Header) + fcs_length)
     {
         return;
@@ -1253,9 +1249,11 @@ void AndroidRawBroadcastTransport::queueReceivedPacket(const std::shared_ptr<Usb
     }
 
     const uint8_t* transport_packet = data + WLAN_IEEE_HEADER_SIZE;
-    // Devourer returns the complete 802.11 frame for every supported Realtek
-    // generation. Its monitor RCR appends the four-byte FCS, so remove it once
-    // at this WFB boundary before PacketFilter validates the transport payload.
+    // Devourer returns the complete 802.11 frame. Every Realtek generation keeps the
+    // four-byte FCS (the monitor RCR appends it), but the MediaTek MT7612U backend
+    // delivers none, so strip it only when devourer flags it for this frame. Cutting
+    // four bytes unconditionally truncates every MT7612U payload and PacketFilter
+    // then rejects it.
     const size_t transport_size = size - WLAN_IEEE_HEADER_SIZE - fcs_length;
 
     const PacketFilter::PacketFilterResult filter_result =

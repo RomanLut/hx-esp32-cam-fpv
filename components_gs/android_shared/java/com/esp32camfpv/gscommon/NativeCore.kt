@@ -233,6 +233,7 @@ object NativeCore {
 
     external fun startRawBroadcastUsb(handle: Long, fd: Int, resetBeforeInit: Boolean): Int
     external fun setUsbLockDirectory(path: String)
+    external fun setMt7612uFirmwareDirectory(path: String)
     external fun stopRawBroadcastUsb(handle: Long)
     external fun isRawBroadcastUsbRunning(handle: Long): Boolean
     external fun getRawBroadcastUsbAdapterCount(handle: Long): Int

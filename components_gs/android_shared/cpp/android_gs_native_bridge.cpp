@@ -1812,6 +1812,17 @@ Java_com_esp32camfpv_gscommon_NativeCore_setUsbLockDirectory(JNIEnv* env,
     AndroidRawBroadcastTransport::setUsbLockDirectory(fromJString(env, path));
 }
 
+//===================================================================================
+//===================================================================================
+// Sets the directory holding the MT7612U firmware files copied out of the APK assets.
+extern "C" JNIEXPORT void JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_setMt7612uFirmwareDirectory(JNIEnv* env,
+                                                                      jobject /* thiz */,
+                                                                      jstring path)
+{
+    AndroidRawBroadcastTransport::setMt7612uFirmwareDirectory(fromJString(env, path));
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_esp32camfpv_gscommon_NativeCore_stopRawBroadcastUsb(JNIEnv* /* env */,
                                                               jobject /* thiz */,

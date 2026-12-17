@@ -1,6 +1,6 @@
 # Oculus Go Ground Station
 
-[Native VrApi Oculus Go GS application](https://romanlut.github.io/hx-esp32-cam-fpv/oculus-go.html) supports **RAW Broadcast mode** with an **RTL8812AU/RTL8821AU/RTL8822BU/RTL8812EU** USB adapter, and **APFPV mode** using the built-in **Oculus Go** Wi-Fi.
+[Native VrApi Oculus Go GS application](https://romanlut.github.io/hx-esp32-cam-fpv/oculus-go.html) supports **RAW Broadcast mode** with a USB Wi-Fi adapter (tested: **RTL8812AU/RTL8821AU/RTL8822BU/RTL8812BU/RTL8812EU**; see [supported USB adapters](/README.md#androidoculus-questoculus-go-supported-network-cards)), and **APFPV mode** using the built-in **Oculus Go** Wi-Fi.
 
 A used **Oculus Go** currently sells for about $30–40, and Meta has published official instructions for unlocking and rooting it. A cheap, self-contained headset with good lenses, a sharp 2560×1440 screen and full control over its software makes the Go ideal for building dedicated FPV goggles.
 
@@ -9,7 +9,7 @@ The headset can be configured to wake straight into the video: put it on, press 
 The GS menu is controlled with the **Oculus Go controller** (see [Controls](#controls)).
 
 > [!NOTE]
-> **Raw Broadcast** mode works only with an **RTL8812AU/RTL8821AU/RTL8822BU/RTL8812EU** USB adapter. The Go's built-in Wi-Fi (Qualcomm QCA6174) cannot receive raw Wi-Fi packets: its monitor mode cannot be tuned to a channel and has no packet injection.
+> **Raw Broadcast** mode works only with one of the [supported USB adapters](/README.md#androidoculus-questoculus-go-supported-network-cards). The Go's built-in Wi-Fi (Qualcomm QCA6174) cannot receive raw Wi-Fi packets: its monitor mode cannot be tuned to a channel and has no packet injection.
 
 > [!WARNING]
 > Connect the Wi-Fi adapter through a **powered USB OTG hub**. The Go's built-in USB power chip cannot supply enough current for an RTL8812AU-class adapter: it overheats, and the Oculus Go then refuses to turn on for a while.

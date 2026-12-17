@@ -9,7 +9,9 @@
 
 #include "Log.h"
 #include "gs_shared_state.h"
+#include "android_raw_broadcast_transport.h"
 #include "devourer/src/SelectedChannel.h"
+#include "devourer/src/UsbOpen.h"
 
 namespace
 {
@@ -42,6 +44,8 @@ bool AndroidWifiScanTransport::init(const gs::core::RXDescriptor& rx_descriptor,
                                     const gs::core::TXDescriptor& tx_descriptor)
 {
     m_devourer_logger = std::make_shared<Logger>();
+    // Devourer's logger defaults to Debug, which floods logcat from the RX/DIG threads.
+    m_devourer_logger->set_level(Logger::Level::Info);
     m_wifi_driver     = std::make_unique<WiFiDriver>(m_devourer_logger);
 
     return GSWifiScanTransport::init(rx_descriptor, tx_descriptor);
@@ -90,8 +94,8 @@ std::string AndroidWifiScanTransport::getTransportMessage() const
 
 //===================================================================================
 //===================================================================================
-// Opens the RTL8812AU device on the given USB file descriptor and starts the
-// receive thread.  The receive callback simply increments the packet counter.
+// Opens the USB Wi-Fi adapter (any devourer-supported chip) on the given file
+// descriptor and starts the receive thread, which accumulates per-frame airtime.
 bool AndroidWifiScanTransport::startUsbAdapter(int fd)
 {
     if (fd < 0)
@@ -121,14 +125,22 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
         return false;
     }
 
-    if (libusb_kernel_driver_active(m_usb_handle, 0) == 1)
+    // Devourer's open path without the reset: lock file, kernel-driver detach and claim
+    // of the vendor bulk interface (not interface 0, which is Bluetooth on composite
+    // adapters such as the RTL8821AU and RTL8822BU).
+    const devourer::DeviceConfig device_config = AndroidRawBroadcastTransport::makeDeviceConfig();
+    m_usb_interface_number = devourer::find_wifi_interface(m_usb_handle);
+    const int claim_result = devourer::claim_interface_then_reset(m_usb_handle,
+                                                                  m_usb_interface_number,
+                                                                  m_devourer_logger,
+                                                                  false,
+                                                                  m_usb_lock,
+                                                                  device_config.usb.lock_dir,
+                                                                  m_libusb_context);
+    if (claim_result != 0)
     {
-        libusb_detach_kernel_driver(m_usb_handle, 0);
-    }
-
-    if (libusb_claim_interface(m_usb_handle, 0) < 0)
-    {
-        LOGE("libusb_claim_interface failed");
+        LOGE("Claiming USB interface {} failed rc={}", m_usb_interface_number, claim_result);
+        m_usb_lock.reset();
         libusb_exit(m_libusb_context);
         m_libusb_context = nullptr;
         m_usb_handle     = nullptr;
@@ -137,19 +149,25 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
 
     // Devourer reports USB I/O failures by throwing (rtw_read); this runs on a Kotlin
     // coroutine thread through JNI, where an escaping exception aborts the GS process.
-    std::unique_ptr<IRtlDevice> created_device;
+    std::unique_ptr<IRadio> created_device;
     try
     {
-        created_device = m_wifi_driver->CreateRtlDevice(m_usb_handle, m_libusb_context);
+        // Same lock directory and MT7612U firmware location as the raw transport;
+        // devourer's defaults (/tmp, /lib/firmware) do not exist for an Android app.
+        created_device = m_wifi_driver->CreateRadio(m_usb_handle,
+                                                    m_libusb_context,
+                                                    m_usb_lock,
+                                                    device_config);
     }
     catch (const std::exception& e)
     {
-        LOGE("CreateRtlDevice threw on fd={}: {}", fd, e.what());
+        LOGE("CreateRadio threw on fd={}: {}", fd, e.what());
     }
     if (!created_device)
     {
-        LOGE("CreateRtlDevice failed");
-        libusb_release_interface(m_usb_handle, 0);
+        LOGE("CreateRadio failed");
+        libusb_release_interface(m_usb_handle, m_usb_interface_number);
+        m_usb_lock.reset();
         libusb_exit(m_libusb_context);
         m_libusb_context = nullptr;
         m_usb_handle     = nullptr;
@@ -158,7 +176,7 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_device        = std::shared_ptr<IRtlDevice>(created_device.release());
+        m_device        = std::shared_ptr<IRadio>(created_device.release());
         m_device_should_stop.store(false);
         m_active_usb_fd = fd;
     }
@@ -172,7 +190,7 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
     {
         while (true)
         {
-            std::shared_ptr<IRtlDevice> dev;
+            std::shared_ptr<IRadio> dev;
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 dev = m_device;
@@ -194,7 +212,7 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
     // Receive thread: accumulate airtime from every received frame.
     m_rx_thread = std::make_unique<std::thread>([this]()
     {
-        std::shared_ptr<IRtlDevice> dev;
+        std::shared_ptr<IRadio> dev;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             dev = m_device;
@@ -313,7 +331,7 @@ void AndroidWifiScanTransport::channelSwitchLoop()
 
         if (wanted != 0 && wanted != appliedChannel)
         {
-            std::shared_ptr<IRtlDevice> dev;
+            std::shared_ptr<IRadio> dev;
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 dev = m_device;
@@ -369,7 +387,7 @@ void AndroidWifiScanTransport::stopUsbAdapter()
         }
     }
 
-    std::shared_ptr<IRtlDevice> dev;
+    std::shared_ptr<IRadio> dev;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         dev = m_device;
@@ -418,9 +436,10 @@ void AndroidWifiScanTransport::stopUsbAdapter()
 
     if (m_usb_handle != nullptr)
     {
-        libusb_release_interface(m_usb_handle, 0);
+        libusb_release_interface(m_usb_handle, m_usb_interface_number);
         m_usb_handle = nullptr;
     }
+    m_usb_lock.reset();
     if (m_libusb_context != nullptr)
     {
         libusb_exit(m_libusb_context);

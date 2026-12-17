@@ -102,5 +102,5 @@ and any other paths the shared renderer supports.
 See [`app/src/main/cpp/third_party/`](app/src/main/cpp/third_party/):
 
 - `openxr/` — Khronos OpenXR loader headers.
-- `devourer/{src,hal}` — RTL8812AU driver (raw broadcast / Wi-Fi scan).
+- `devourer/{src,hal}` — userspace USB Wi-Fi driver for Realtek and MediaTek MT7612U adapters (raw broadcast / Wi-Fi scan); see `devourer/VENDORED.md`.
 - `include/libusb.h` + `prebuilt/arm64-v8a/libusb1.0.so` — USB host access.

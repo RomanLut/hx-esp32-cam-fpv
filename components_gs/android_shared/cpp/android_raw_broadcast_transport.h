@@ -12,7 +12,9 @@
 
 #include "core/transport_base.h"
 #include "core/tx_fec_block_encoder.h"
-#include "devourer/src/IRtlDevice.h"
+#include "devourer/src/DeviceConfig.h"
+#include "devourer/src/IRadio.h"
+#include "devourer/src/UsbDeviceLock.h"
 #include "devourer/src/WiFiDriver.h"
 #include "devourer/src/logger.h"
 
@@ -21,11 +23,12 @@ struct libusb_device_handle;
 
 //===================================================================================
 //===================================================================================
-// Implements the Android raw-broadcast transport using up to two RTL USB adapters.
-// Devourer's IRtlDevice interface is chip-family-agnostic: the same code below
-// drives Jaguar1 (RTL8812AU/8811AU/8821AU/8814AU), Jaguar2 (RTL8822BU/8811CU/
-// 8821CU) and Jaguar3 (RTL8812CU/8822CU/8812EU/8822EU) adapters, since the actual
-// chip family is detected from hardware at WiFiDriver::CreateRtlDevice() time.
+// Implements the Android raw-broadcast transport using up to two USB Wi-Fi adapters.
+// Devourer's IRadio interface is chip-family-agnostic: the same code below drives
+// Realtek Jaguar1 (RTL8812AU/8811AU/8821AU/8814AU), Jaguar2 (RTL8822BU/8812BU/8811CU/
+// 8821CU), Jaguar3 (RTL8812CU/8822CU/8812EU/8822EU), RTL8731BU/8733BU, Kestrel
+// (RTL8852BU/8832BU/8852CU/8832CU) and MediaTek MT7612U/MT7662U adapters; the chip
+// family is detected from the hardware at WiFiDriver::CreateRadio() time.
 class AndroidRawBroadcastTransport final : public gs::core::TransportBase
 {
 public:
@@ -69,6 +72,10 @@ public:
 
     UsbAdapterStartResult startUsbAdapter(int fd, bool reset_before_init);
     static void setUsbLockDirectory(const std::string& directory);
+    static void setMt7612uFirmwareDirectory(const std::string& directory);
+    // Builds the devourer construction-time config shared by every Android transport
+    // that opens a USB Wi-Fi adapter (lock files and MT7612U firmware location).
+    static devourer::DeviceConfig makeDeviceConfig();
     void stopUsbAdapter();
     bool isUsbAdapterRunning() const;
     size_t activeUsbAdapterCount() const;
@@ -89,8 +96,11 @@ private:
     // Owns the driver, libusb handles, and receive counters for one Android RTL adapter.
     struct UsbAdapter
     {
-        std::shared_ptr<IRtlDevice> device;
-        // IRtlDevice has no should_stop getter (only the StopRxLoop() setter), so
+        std::shared_ptr<IRadio> device;
+        // Chip family reported by the device, read once before its RX loop starts;
+        // it selects the RX RSSI-to-dBm conversion.
+        devourer::ChipGeneration generation = devourer::ChipGeneration::Unknown;
+        // IRadio has no should_stop getter (only the StopRxLoop() setter), so
         // the adapter tracks its own stop flag alongside calling StopRxLoop(). Once set,
         // this lifecycle flag must never be cleared; recovery creates a new UsbAdapter.
         std::atomic<bool> should_stop = {false};
@@ -105,6 +115,8 @@ private:
         std::atomic<int> applied_tx_power = {-1};
         libusb_context* libusb_context = nullptr;
         libusb_device_handle* usb_handle = nullptr;
+        // Devourer's exclusive per-adapter lock file, held from claim until teardown.
+        std::shared_ptr<devourer::UsbDeviceLock> usb_lock;
         int usb_interface_number = 0;
         int fd = -1;
         size_t index = 0;
@@ -123,6 +135,7 @@ private:
     void queueReceivedPacket(const std::shared_ptr<UsbAdapter>& adapter,
                              const uint8_t* data,
                              size_t size,
+                             bool fcs_present,
                              int input_dbm);
     void stopUsbAdapterLocked(const std::shared_ptr<UsbAdapter>& adapter);
     std::shared_ptr<UsbAdapter> txAdapterLocked(const UsbAdapter* excluded_adapter = nullptr) const;

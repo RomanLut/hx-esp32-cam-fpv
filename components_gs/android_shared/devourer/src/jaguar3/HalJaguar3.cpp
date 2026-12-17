@@ -1,5 +1,8 @@
 #include "HalJaguar3.h"
+#include "RxFilter.h"
+#include "InitTimer.h"
 #include <cstdlib>
+#include <cstring>
 
 #include <chrono>
 #include <stdexcept>
@@ -40,12 +43,17 @@ void retry_cal(Logger_t &logger, const char *what, F &&step, int tries = 3) {
  * write. */
 void write_bb(RtlAdapter &dev, uint32_t addr, uint32_t data) {
   switch (addr) {
-  case 0xfe: std::this_thread::sleep_for(std::chrono::milliseconds(50)); return;
-  case 0xfd: std::this_thread::sleep_for(std::chrono::milliseconds(5)); return;
-  case 0xfc: std::this_thread::sleep_for(std::chrono::milliseconds(1)); return;
-  case 0xfb: std::this_thread::sleep_for(std::chrono::microseconds(50)); return;
-  case 0xfa: std::this_thread::sleep_for(std::chrono::microseconds(5)); return;
-  case 0xf9: std::this_thread::sleep_for(std::chrono::microseconds(1)); return;
+  /* The table delays exist to let the preceding writes settle, so every
+   * one of them drains the pipelined-write queue before sleeping — a
+   * settle measured from a write that is still queued is no settle. The
+   * drain is free when the queue is empty and bounded by its depth when
+   * not. */
+  case 0xfe: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::milliseconds(50)); return;
+  case 0xfd: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); return;
+  case 0xfc: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); return;
+  case 0xfb: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(50)); return;
+  case 0xfa: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(5)); return;
+  case 0xf9: dev.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(1)); return;
   default: dev.phy_set_bb_reg(static_cast<uint16_t>(addr), MASKDWORD, data);
   }
 }
@@ -86,11 +94,29 @@ void HalJaguar3::run_iqk(SelectedChannel channel) {
  * Every step is ported from vendor source. */
 void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
   ChannelWidth_t bw = channel.ChannelWidth;
+  /* The transfer counter is a USB notion (xfers is emitted only when a
+   * counter is attached); a PCIe transport gets none, and its timer omits
+   * the field instead of reporting 0. */
+  InitTimer timer(_logger, "j3hal",
+                  _device.is_usb() ? InitTimer::XferCounter{[this] { return _device.ctrl_xfers(); }}
+                                   : InitTimer::XferCounter{},
+                  [this] { _device.flush_writes(); });
 
+  /* rtw88 order: rtw_hci_setup precedes rtw_mac_power_on — on PCIe this
+   * programs the TRX buffer-descriptor ring registers (the DLFW rsvd-page
+   * path needs the BCN ring live), and the power sequence resets the TRX
+   * DMA, so it belongs right before it. No-op on USB. */
+  _device.hci_setup();
+  if (!_device.is_usb())
+    _macinit.pcie_link_cfg(); /* rtw_pci_link_cfg: before the first power-on */
   _macinit.pre_init_system_cfg();
+  timer.stage("pre_init_system_cfg");
   power_on();                 /* mac_power_switch(on) — card_en_flow */
+  timer.stage("power_on");
   read_chip_version();        /* needs MAC alive; supplies cut for system_cfg */
+  timer.stage("chip_version");
   cache_efuse_8822e();        /* one-shot OTP decode while access is reliable */
+  timer.stage("efuse_cache");
   if (_variant == ChipVariant::C8822E && _efuse_cache_valid)
     /* Efuse thermal baseline (0xd0/0xd1) + channel for pwr_track thermal tracking. */
     _cal->set_pwr_track_ctx(_efuse_cache[0xd0], _efuse_cache[0xd1],
@@ -108,31 +134,50 @@ void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
       (_phy_ctx.rfe_type == 0 || _phy_ctx.rfe_type == 0xff))
     _phy_ctx.rfe_type = 21;
   _logger->info("Jaguar3: rfe_type=0x{:02x}", _phy_ctx.rfe_type);
+  timer.stage("efuse_rfe");
+  if (!_device.is_usb())
+    _macinit.pcie_intf_cfg(_ver.cut, _phy_ctx.rfe_type);
   _macinit.init_system_cfg(bw, _ver.cut);
+  timer.stage("init_system_cfg");
 
   if (!_fw.download_default_firmware()) {
     _logger->error("Jaguar3: firmware download FAILED (structured)");
     return;
   }
   _logger->info("Jaguar3: firmware booted (structured)");
+  timer.stage("dlfw");
 
   if (!_macinit.init_mac_cfg(bw)) {
     _logger->error("Jaguar3: init_mac_cfg FAILED (structured)");
     return;
   }
-  _macinit.init_usb_cfg();         /* USB RX-DMA mode — RX delivery to bulk-IN */
+  timer.stage("init_mac_cfg");
+  /* Propagate the queue-init reserved-page boundary to the FW downloader — it
+   * was 0 during the pre-queue-init FW stage, so a beacon rsvd-page download
+   * would otherwise target page 0 instead of the real boundary. */
+  _fw.set_rsvd_boundary(_macinit.rsvd_boundary());
+  if (_device.is_usb())
+    _macinit.init_usb_cfg();       /* USB RX-DMA mode — RX delivery to bulk-IN;
+                                    * PCIe RX is the BD ring, no RX-DMA agg cfg */
   _macinit.enable_bb_rf(true);     /* set_hw_value(EN_BB_RF) */
-  apply_bb_rf_agc_tables();        /* init_phy: BB + AGC + RF tables */
+  timer.stage("usb_cfg_bbrf");
+  apply_bb_rf_agc_tables(&timer);  /* init_phy: BB + AGC + RF tables */
   config_pa_bias_8822e();          /* kfree: efuse PA-bias trim -> RF 0x60 */
+  timer.stage("pa_bias");
   config_phydm_parameter_init();   /* POST_SETTING: 3-wire + OFDM/CCK block + bb-reset */
+  timer.stage("phydm_param_init");
   init_rfk();                      /* RF cal_init (0x1B00); IQK runs via run_iqk */
+  timer.stage("rfk_init");
   /* halrf DACK — DAC cal before IQK. Retry-wrapped: its status-poll loops issue
    * tens of thousands of USB reads and an intermittent glitch was aborting
    * bring-up (rtw_read iostream error, seen on 8822EU). */
   retry_cal(_logger, "DACK", [this] { _cal->dac_calibrate(); });
+  timer.stage("dack");
   bf_init();                       /* rtl8822c_phy_bf_init (rtl8822c_halinit.c) */
   monitor_rx_cfg();                /* devourer monitor-mode RX enable */
   enable_tx_path();                /* enable OFDM/CCK TX block (gates on-air TX) */
+  timer.stage("bf_rx_tx_cfg");
+  timer.total();
   _logger->info("Jaguar3: bring-up complete");
 }
 
@@ -258,15 +303,21 @@ void HalJaguar3::config_channel_8822e(uint8_t channel) {
     _device.phy_set_bb_reg(0x81c, 0x001fc000, 0x4); /* Tx scaling */
   }
 
-  /* phydm_config_tx_path_8822e (BB_PATH_AB): OFDM + CCK TX antenna routing. The
-   * phy_reg table leaves 0x820 at its default (0x11111111 = path-A-only on [7:0]);
-   * the vendor runtime overrides it to the AB mapping. Without this the OFDM TX
-   * path is not routed to both antennas — on this module the 5 GHz output collapses
-   * (the antenna for 5 GHz is not on the default path) while 2 GHz still works.
-   *   OFDM 0x820[7:0]=0x33 (AB 2ss/1ss) + 0x1e2c[15:0]=0x0404
+  /* phydm_config_tx_path_8822e: OFDM + CCK TX antenna routing. The phy_reg
+   * table leaves 0x820 at its default (0x11111111 = 2ss/1ss both path-A on
+   * [7:0]); the vendor runtime overrides it. Kernel semantics
+   * (rtw_hal_runtime_trx_path_decision): 2SS rates drive both chains, 1SS
+   * rates (every HT MCS / legacy OFDM frame) drive ONE selected path — a
+   * 1ss-on-both mapping (0x33/0x0404) sums two chains and interacts with
+   * the DPDT pin-mux write in RtlJaguar3Device::InitWrite (MCS0 TX stalls,
+   * MCS7 delivery collapses). At 5 GHz 1SS selects path B: bench
+   * head-to-head on the BL-M8812EU2 it delivers ~2.5x the MCS7 frames of
+   * 1ss-A at ~3 dB better EVM. At 2.4 GHz 0x31 is the kernel's default
+   * (unvalidated on-air here — see docs/8822e-quirks.md, 2.4 GHz TX).
+   *   OFDM 0x820[7:0]=0x31/0x32 (2ss AB, 1ss A@2G / B@5G) + 0x1e2c=0x0400
    *   CCK  0x1a04[31:28]=0xc (AB) */
-  _device.phy_set_bb_reg(0x820, 0xff, 0x33);
-  _device.phy_set_bb_reg(0x1e2c, 0xffff, 0x0404);
+  _device.phy_set_bb_reg(0x820, 0xff, is_2g ? 0x31 : 0x32);
+  _device.phy_set_bb_reg(0x1e2c, 0xffff, 0x0400);
   _device.phy_set_bb_reg(0x1a04, 0xf0000000, 0xc);
 
   /* phydm_tx_triangular_shap_cfg_8822e: CFR + triangular TX shaping (both bands). */
@@ -450,32 +501,54 @@ void HalJaguar3::rtw_hal_deinit() {
 }
 
 /* Monitor-mode RX configuration (devourer-specific; the vendor driver has no
- * pure-monitor path). Accept all frames incl. CRC/ICV errors, append PHY status
- * drvinfo (so parse_rx_8822c's drvinfo_size is consistent), all RX filter maps
- * open. RCR bits: AAP/APM/AM/AB/ACF/AICV/ACRC32 + APP_PHYSTS. */
+ * pure-monitor path). Accept all frames, append PHY status drvinfo (so
+ * parse_rx_8822c's drvinfo_size is consistent), filter maps per
+ * write_rx_filter_maps.
+ * RCR base 0xF410400F = AAP/APM/AM/AB + HTC_LOC_CTRL + PKTCTL_DLEN + VHT_DACK
+ * + APP_FCS/APP_MIC/APP_ICV/APP_PHYSTS (halmac_bit_8822c.h). ACRC32 (BIT8)
+ * and AICV (BIT9) are NOT in the base — the WMAC drops FCS/ICV-failed frames
+ * — and are added only under rx.keep_corrupted, same as Jaguar1/2 and the
+ * RTL8733B. */
 void HalJaguar3::monitor_rx_cfg() {
   constexpr uint16_t REG_RCR_8822C = 0x0608;
-  constexpr uint16_t REG_RXFLTMAP0_8822C = 0x06A0;
-  constexpr uint16_t REG_RXFLTMAP1_8822C = 0x06A2;
-  constexpr uint16_t REG_RXFLTMAP2_8822C = 0x06A4;
   constexpr uint16_t REG_RX_DRVINFO_SZ_8822C = 0x060F;
-  /* Enable the full MAC: CR = TRX-DMA | PROTOCOL_EN | SCHEDULE_EN | MACTXEN |
-   * MACRXEN(+ENSWBCN). init_mac_cfg only set CR=0x0F (DMA enable); without
-   * MACRXEN (BIT7) the MAC RX engine never runs — the structured-path RX gap. */
+  /* CR = 0x06FF. The low byte (TRX-DMA | PROTOCOL | SCHEDULE | MACTX | MACRX)
+   * is already set: init_mac_cfg wrote halmac MAC_TRX_ENABLE, which must be
+   * on before the LLT init (see MacInit). This adds bits 9 and 10 (ENSEC and
+   * CALTMR_EN in hal/hal_com_reg.h, halmac's MAC_SEC_EN / 32K_CAL_TMR_EN);
+   * bit 8, ENSWBCN, stays clear. Unchanged by the TX-ring fix. */
   _device.rtw_write16(0x0100, 0x06FF);
-  /* accept-all + keep FCS/ICV-error frames + append phy-status (BIT28).
+  /* accept-all + append phy-status (BIT28 is inside the leading 0xF nibble).
    * BIT0 (AAP) is what makes monitor mode promiscuous for unicast: without it
    * the WMAC passes only broadcast/multicast/physical-match (APM|AM|AB) up,
    * silently dropping unicast frames addressed to third parties — e.g. NDPA
    * control frames and VHT beamforming reports, which is why the beamformee
    * (whose arm programs the self-MAC to the NDPA RA) saw sounding frames while
    * a plain monitor did not. */
-  _device.rtw_write32(REG_RCR_8822C, 0xF410400F | (1u << 28));
+  uint32_t rcr = 0xF410400F;
+  /* DEVOURER_RX_KEEP_CORRUPTED: also pass FCS/ICV-failed frames (ACRC32 BIT8,
+   * AICV BIT9). The vendor 8822E driver clears both in init_misc and on every
+   * opmode change except monitor; the RX descriptor's crc_err/icv_err bits
+   * (parse_rx_8822c) mark the frames so a FEC consumer can salvage them.
+   * Verified on one 8812EU unit: with the bits set, FCS-failed frames reach
+   * the host; without them the count is zero regardless of channel
+   * conditions. */
+  if (_cfg.rx.keep_corrupted)
+    rcr |= (1u << 8) | (1u << 9);
+  rcr = devourer::monitor_rcr(rcr, _cfg.rx);
+  _device.rtw_write32(REG_RCR_8822C, rcr);
   _device.rtw_write8(REG_RX_DRVINFO_SZ_8822C, 0x04);
-  _device.rtw_write16(REG_RXFLTMAP0_8822C, 0xFFFF);
-  _device.rtw_write16(REG_RXFLTMAP1_8822C, 0xFFFF);
-  _device.rtw_write16(REG_RXFLTMAP2_8822C, 0xFFFF);
-  _logger->info("Jaguar3: monitor RX config applied (accept-all + phystatus)");
+  write_rx_filter_maps();
+  _logger->info("Jaguar3: monitor RX config applied (RCR=0x{:08x}, RXFLTMAP1=0x{:04x})",
+                rcr, devourer::monitor_ctrl_map(_cfg.rx));
+}
+
+/* The monitor RX filter maps: management and data open, control open unless
+ * rx.drop_ctrl. Also the re-open after a TX-only InitWrite closed them. */
+void HalJaguar3::write_rx_filter_maps() {
+  _device.rtw_write16(0x06A0 /* REG_RXFLTMAP0 */, 0xFFFF);
+  _device.rtw_write16(0x06A2 /* REG_RXFLTMAP1 */, devourer::monitor_ctrl_map(_cfg.rx));
+  _device.rtw_write16(0x06A4 /* REG_RXFLTMAP2 */, 0xFFFF);
 }
 
 /* Port of rtl8822c_ops.c read_chip_version(). REG_SYS_CFG1_8822C=0x00F0:
@@ -518,6 +591,7 @@ void HalJaguar3::efuse_pwr_cut_8822e(bool on) {
   if (on) {
     _device.rtw_write8(PMC, static_cast<uint8_t>(_device.rtw_read8(PMC) | kWrMsk));
     _device.rtw_write16(SYS_ISO, static_cast<uint16_t>(_device.rtw_read16(SYS_ISO) | kPwcS));
+    _device.flush_writes();
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     _device.rtw_write16(SYS_ISO, static_cast<uint16_t>(_device.rtw_read16(SYS_ISO) | kPwcB));
     _device.rtw_write16(SYS_ISO, static_cast<uint16_t>(_device.rtw_read16(SYS_ISO) & ~kEbCore));
@@ -530,6 +604,7 @@ void HalJaguar3::efuse_pwr_cut_8822e(bool on) {
     _device.rtw_write32(EFC1, _device.rtw_read32(EFC1) & ~kBurst);
     _device.rtw_write16(SYS_ISO, static_cast<uint16_t>(_device.rtw_read16(SYS_ISO) | kEbCore));
     _device.rtw_write16(SYS_ISO, static_cast<uint16_t>(_device.rtw_read16(SYS_ISO) & ~kPwcB));
+    _device.flush_writes();
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     _device.rtw_write16(SYS_ISO, static_cast<uint16_t>(_device.rtw_read16(SYS_ISO) & ~kPwcS));
     _device.rtw_write8(PMC, static_cast<uint8_t>(_device.rtw_read8(PMC) & ~kWrMsk));
@@ -553,6 +628,7 @@ uint8_t HalJaguar3::efuse_phys_read_8822e(uint16_t addr) {
   uint32_t v = _device.rtw_read32(EFC);
   v = (v & ~(kAddr | kData | kRdy)) | ((static_cast<uint32_t>(addr) & 0x7ff) << 16);
   _device.rtw_write32(EFC, v);
+  _device.flush_writes(); /* the 50 µs settle counts from the trigger landing */
   for (int i = 0; i < 1000; ++i) {
     std::this_thread::sleep_for(std::chrono::microseconds(50));
     uint32_t t = _device.rtw_read32(EFC);
@@ -591,12 +667,6 @@ void HalJaguar3::config_pa_bias_8822e() {
                 pg2a & 0xf, pg2b & 0xf, pg5a & 0xf, pg5b & 0xf);
 }
 
-/* Decode the packed (extended-header) EFUSE into a logical map, up to (and
- * including the block holding) logical offset `upto`. Shared by read_efuse_rfe_type
- * and read_efuse_txpwr_base_8822e. `map` must be zero-init'd by the caller (this
- * fills 0xFF for gaps). Standard Realtek section format: header (or header+ext)
- * gives a logical block offset + 4-bit word-enable; each enabled 2-byte word
- * follows. */
 bool HalJaguar3::probe_efuse_map(uint8_t *map, size_t len) {
   /* 8822E OTP reads are not reliable after TX/coex bring-up (by design — see
    * cache_efuse_8822e); probing there would flag healthy units. 8822C only. */
@@ -604,11 +674,31 @@ bool HalJaguar3::probe_efuse_map(uint8_t *map, size_t len) {
     return false;
   if (map == nullptr || len != sizeof(_efuse_cache))
     return false;
-  read_efuse_logical_map(map, len, 0xFA);
+  read_efuse_logical_map(map, len);
   return true;
 }
 
-void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len, uint16_t upto) {
+/* Decode the packed (extended-header) EFUSE into a logical map. Shared by
+ * read_efuse_rfe_type and read_efuse_txpwr_base_8822e. `map` must be zero-init'd
+ * by the caller (this fills 0xFF for gaps). Standard Realtek section format:
+ * header (or header+ext) gives a logical block offset + 4-bit word-enable; each
+ * enabled 2-byte word follows.
+ *
+ * The walk decodes the whole programmed area. Sections are not in ascending base
+ * order, so it must not stop at any requested offset — measured on an RTL8822CU,
+ * the third section on the chip jumps to base 0x100:
+ *
+ *   phys 0x00  hdr=0x00         -> base 0x000
+ *   phys 0x09  hdr=0x10         -> base 0x008
+ *   phys 0x12  hdr=0x0F ext=48  -> base 0x100
+ *   phys 0x2C  hdr=0x4F ext=5D  -> base 0x150
+ *
+ * A walk bounded by the byte the caller asked for ends after those first three
+ * sections for anything below 0x100 — including EEPROM_RFE_OPTION at logical
+ * 0xCA — and returns a map that is 0xFF almost everywhere. On that adapter it
+ * made read_efuse_rfe_type() return 0 while the kernel driver reads 0x03 from
+ * the same chip, i.e. BB/RFE config chosen from an unprogrammed default. */
+void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len) {
   constexpr uint16_t kPhysMax = 1024; /* EFUSE_REAL_CONTENT_LEN_8822C */
   for (size_t i = 0; i < len; ++i) map[i] = 0xFF;
 
@@ -621,6 +711,15 @@ void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len, uint16_t upto)
   if (eu)
     efuse_pwr_cut_8822e(true);
   auto rd = [this, eu](uint16_t a) -> uint8_t {
+    /* A section straddling the end of the physical area would otherwise run
+     * `phys` past kPhysMax: the loop head checks it once per section, but a
+     * header + ext + four data words advance it up to ten more bytes. That
+     * matters because efuse_OneByteRead masks the address to 10 bits, so a
+     * read at 1024 aliases to 0 and would silently decode the START of the
+     * EFUSE into whatever logical base the truncated section named. 0xFF is
+     * what both walks already treat as end-of-map / skip. */
+    if (a >= kPhysMax)
+      return 0xFF;
     if (eu)
       return efuse_phys_read_8822e(a);
     uint8_t d = 0xFF;
@@ -694,18 +793,61 @@ void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len, uint16_t upto)
           map[idx] = d;
       }
     }
-    if (base > upto + 8)
-      break; /* past the byte we need */
   }
+}
+
+/* Unprogrammed EFUSE reads back all-0xFF; an all-zero result means the map was
+ * never populated. Neither is an identity. (Same rule EepromManager applies on
+ * Jaguar1.) */
+bool HalJaguar3::mac_programmed(const uint8_t m[6]) {
+  bool all_ff = true, all_zero = true;
+  for (int i = 0; i < 6; ++i) {
+    if (m[i] != 0xFF) all_ff = false;
+    if (m[i] != 0x00) all_zero = false;
+  }
+  return !all_ff && !all_zero;
 }
 
 void HalJaguar3::cache_efuse_8822e() {
   if (_variant != ChipVariant::C8822E)
     return;
-  read_efuse_logical_map(_efuse_cache, sizeof(_efuse_cache), 0xFA);
+  /* One walk, decoded far enough to reach the MAC, then split: the low 0x100
+   * is the existing cache, and the 6 bytes at 0x157 are the per-unit identity.
+   * Done here rather than on demand because the 8822E OTP is not reliably
+   * readable after TX/coex bring-up — the same constraint this cache exists
+   * for. */
+  uint8_t map[kMacLogicalOff + 0x10] = {};
+  read_efuse_logical_map(map, sizeof(map));
+  std::memcpy(_efuse_cache, map, sizeof(_efuse_cache));
   _efuse_cache_valid = true;
+  std::memcpy(_perm_mac, map + mac_logical_off(), sizeof(_perm_mac));
+  _perm_mac_valid = mac_programmed(_perm_mac);
   _logger->info("Jaguar3(8822e): efuse decoded (0x22={:x} 0x4c={:x} 0xca={:x})",
                 _efuse_cache[0x22], _efuse_cache[0x4c], _efuse_cache[0xca]);
+  if (_perm_mac_valid)
+    _logger->info("Jaguar3(8822e): efuse MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                  _perm_mac[0], _perm_mac[1], _perm_mac[2], _perm_mac[3],
+                  _perm_mac[4], _perm_mac[5]);
+}
+
+bool HalJaguar3::perm_mac(uint8_t out[6]) {
+  if (out == nullptr)
+    return false;
+  if (!_perm_mac_valid && !_perm_mac_probed && _variant == ChipVariant::C8822C) {
+    /* 8822C OTP stays readable post-bring-up (it is why probe_efuse_map is
+     * 8822C-only), so decode on demand and keep the result — including a
+     * negative one: the map walk is real register I/O under the device lock,
+     * and an unprogrammed EFUSE stays unprogrammed, so one attempt is enough. */
+    _perm_mac_probed = true;
+    uint8_t map[kMacLogicalOff + 0x10] = {};
+    read_efuse_logical_map(map, sizeof(map));
+    std::memcpy(_perm_mac, map + mac_logical_off(), sizeof(_perm_mac));
+    _perm_mac_valid = mac_programmed(_perm_mac);
+  }
+  if (!_perm_mac_valid)
+    return false;
+  std::memcpy(out, _perm_mac, sizeof(_perm_mac));
+  return true;
 }
 
 uint8_t HalJaguar3::read_efuse_rfe_type() {
@@ -715,7 +857,7 @@ uint8_t HalJaguar3::read_efuse_rfe_type() {
     rfe = _efuse_cache[kRfeLogicalOff];
   } else {
     uint8_t map[0x100 + 0x40]; /* enough to cover block holding 0xCA */
-    read_efuse_logical_map(map, sizeof(map), kRfeLogicalOff);
+    read_efuse_logical_map(map, sizeof(map));
     rfe = map[kRfeLogicalOff];
   }
   return (rfe == 0xFF) ? 0 : rfe;
@@ -752,7 +894,7 @@ void HalJaguar3::read_efuse_txpwr_base_8822e(uint8_t channel, uint8_t &base_a,
   if (_efuse_cache_valid) {
     map = _efuse_cache; /* decoded early where OTP access is reliable */
   } else {
-    read_efuse_logical_map(local, sizeof(local), k5gB + 14);
+    read_efuse_logical_map(local, sizeof(local));
     map = local;
   }
   int g = chnl_group_5g(channel);
@@ -833,48 +975,125 @@ const PwrCfg kPwrOff8822cUsb[] = {
     {0x0005, PC_WRITE, static_cast<uint8_t>(B(3) | B(4)), B(3)},
     {0, PC_END, 0, 0},
 };
+
+#if defined(DEVOURER_HAVE_PCIE)
+/* RTL8822CE power sequences: the same halmac card_en/card_dis flows keeping
+ * the PCI- and ALL-interface rows (rtw88 rtw8822c.c v6.12 agrees row for
+ * row). The PCI-only enable rows gate the PCIe reference clock / power
+ * domain (0x75[0] toggled around the 0x06[1] poll, 0x74[5], 0x71[4], the
+ * 0x62/0x61 bit dance); the USB-only 0x00[5], 0x4A and 0xFF1A rows are
+ * absent — 0xFExx is the USB register page and does not exist over MMIO. */
+const PwrCfg kPwrOn8822cPcie[] = {
+    /* --- card-disable -> card-emulation --- */
+    {0x002E, PC_WRITE, B(2), B(2)},
+    {0x002D, PC_WRITE, B(0), 0},
+    {0x007F, PC_WRITE, B(7), 0},
+    {0x0005, PC_WRITE, static_cast<uint8_t>(B(3) | B(4) | B(7)), 0},
+    /* --- card-emulation -> active --- */
+    {0x0005, PC_WRITE, static_cast<uint8_t>(B(4) | B(3) | B(2)), 0},
+    {0x0075, PC_WRITE, B(0), B(0)},
+    {0x0006, PC_POLL, B(1), B(1)},
+    {0x0075, PC_WRITE, B(0), 0},
+    {0x002E, PC_WRITE, B(3), 0},
+    {0x0006, PC_WRITE, B(0), B(0)},
+    {0x0005, PC_WRITE, static_cast<uint8_t>(B(4) | B(3)), 0},
+    {0x1018, PC_WRITE, B(2), B(2)},
+    {0x0005, PC_WRITE, B(0), B(0)},
+    {0x0005, PC_POLL, B(0), 0},
+    {0x0074, PC_WRITE, B(5), B(5)},
+    {0x0071, PC_WRITE, B(4), 0},
+    {0x0062, PC_WRITE, static_cast<uint8_t>(B(7) | B(6) | B(5)),
+     static_cast<uint8_t>(B(7) | B(6) | B(5))},
+    {0x0061, PC_WRITE, static_cast<uint8_t>(B(7) | B(6) | B(5)), 0},
+    {0x001F, PC_WRITE, static_cast<uint8_t>(B(7) | B(6)), B(7)},
+    {0x00EF, PC_WRITE, static_cast<uint8_t>(B(7) | B(6)), B(7)},
+    {0x1045, PC_WRITE, B(4), B(4)},
+    {0x0010, PC_WRITE, B(2), B(2)},
+    {0x1064, PC_WRITE, B(1), B(1)},
+    {0, PC_END, 0, 0},
+};
+
+const PwrCfg kPwrOff8822cPcie[] = {
+    /* --- active -> card-emulation --- */
+    {0x0093, PC_WRITE, B(3), 0},
+    {0x001F, PC_WRITE, 0xFF, 0},
+    {0x00EF, PC_WRITE, 0xFF, 0},
+    {0x1045, PC_WRITE, B(4), 0},
+    {0x0049, PC_WRITE, B(1), 0},
+    {0x0006, PC_WRITE, B(0), B(0)},
+    {0x0002, PC_WRITE, B(1), 0},
+    {0x0005, PC_WRITE, B(1), B(1)},
+    {0x0005, PC_POLL, B(1), 0},
+    /* --- card-emulation -> card-disable --- */
+    {0x0067, PC_WRITE, B(5), 0},
+    {0x0081, PC_WRITE, static_cast<uint8_t>(B(7) | B(6)), 0},
+    {0x0090, PC_WRITE, B(1), 0},
+    {0x0092, PC_WRITE, 0xFF, 0x20},
+    {0x0093, PC_WRITE, 0xFF, 0x04},
+    {0x0005, PC_WRITE, B(2), B(2)},
+    {0, PC_END, 0, 0},
+};
+#endif /* DEVOURER_HAVE_PCIE */
+
+/* Runs one PwrCfg table. A POLL step that times out on the PCIe backend is
+ * retried once after toggling BIT_PFM_WOWL (REG_SYS_PW_CTRL 0x04[3])
+ * set -> clear — rtw88's rtw_pwr_cmd_polling PCIe quirk. poll_fatal=false
+ * makes the polls best-effort (the power-off run on a possibly-cold chip). */
+void run_pwr_seq(RtlAdapter &dev, const PwrCfg *seq, uint32_t poll_max,
+                 bool poll_fatal) {
+  auto poll_once = [&](const PwrCfg *p) -> bool {
+    uint32_t cnt = poll_max;
+    while ((dev.rtw_read8(p->off) & p->msk) != (p->val & p->msk)) {
+      if (--cnt == 0)
+        return false;
+      std::this_thread::sleep_for(std::chrono::microseconds(10));
+    }
+    return true;
+  };
+  for (const PwrCfg *p = seq; p->cmd != PC_END; ++p) {
+    if (p->cmd == PC_WRITE) {
+      uint8_t v = dev.rtw_read8(p->off);
+      v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
+      dev.rtw_write8(p->off, v);
+    } else { /* PC_POLL */
+      bool ok = poll_once(p);
+      if (!ok && !dev.is_usb()) {
+        uint8_t v = dev.rtw_read8(0x0004);
+        dev.rtw_write8(0x0004, static_cast<uint8_t>(v | (1u << 3)));
+        dev.rtw_write8(0x0004, static_cast<uint8_t>(v & ~(1u << 3)));
+        ok = poll_once(p);
+      }
+      if (!ok && poll_fatal)
+        throw std::runtime_error(
+            "Jaguar3: power-on poll timeout (chip not responding)");
+    }
+  }
+}
 } /* namespace */
 
 void HalJaguar3::power_off() {
-  for (const PwrCfg *p = kPwrOff8822cUsb; p->cmd != PC_END; ++p) {
-    if (p->cmd == PC_WRITE) {
-      uint8_t v = _device.rtw_read8(p->off);
-      v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
-      _device.rtw_write8(p->off, v);
-    } else { /* PC_POLL — best-effort, don't wedge a cold chip */
-      uint32_t cnt = 2000;
-      while ((_device.rtw_read8(p->off) & p->msk) != (p->val & p->msk)) {
-        if (--cnt == 0)
-          break;
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-      }
-    }
-  }
+  const PwrCfg *seq = kPwrOff8822cUsb;
+#if defined(DEVOURER_HAVE_PCIE)
+  if (!_device.is_usb())
+    seq = kPwrOff8822cPcie; /* only the 8822CE exists on PCIe */
+#endif
+  run_pwr_seq(_device, seq, /*poll_max=*/2000, /*poll_fatal=*/false);
   _logger->info("Jaguar3: power-off (card-disable) sequence applied");
 }
 
 void HalJaguar3::power_on() {
   /* Reset the MAC from any prior state (e.g. kernel-left active) first. */
   power_off();
-  for (const PwrCfg *p = kPwrOn8822cUsb; p->cmd != PC_END; ++p) {
-    if (p->cmd == PC_WRITE) {
-      uint8_t v = _device.rtw_read8(p->off);
-      v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
-      _device.rtw_write8(p->off, v);
-    } else { /* PC_POLL */
-      uint32_t cnt = 5000;
-      while ((_device.rtw_read8(p->off) & p->msk) != (p->val & p->msk)) {
-        if (--cnt == 0)
-          throw std::runtime_error(
-              "Jaguar3: power-on poll timeout (chip not responding)");
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-      }
-    }
-  }
+  const PwrCfg *seq = kPwrOn8822cUsb;
+#if defined(DEVOURER_HAVE_PCIE)
+  if (!_device.is_usb())
+    seq = kPwrOn8822cPcie;
+#endif
+  run_pwr_seq(_device, seq, /*poll_max=*/5000, /*poll_fatal=*/true);
   _logger->info("Jaguar3: power-on sequence complete (card active)");
 }
 
-void HalJaguar3::apply_bb_rf_agc_tables() {
+void HalJaguar3::apply_bb_rf_agc_tables(InitTimer *timer) {
   /* BB + AGC baseline via the validated halbb walker (src/jaguar3/
    * PhyTableLoaderJaguar3). _phy_ctx must be populated from the chip-version +
    * EFUSE read (done earlier in rtw_hal_init) before the tables are walked. */
@@ -885,8 +1104,10 @@ void HalJaguar3::apply_bb_rf_agc_tables() {
   const auto agc_tab = _tables->agc_tab();
   _logger->info("Jaguar3: applying BB phy_reg table ({} words)", phy_reg.len);
   PhyTableLoaderJaguar3::Load(phy_reg.data, phy_reg.len, _phy_ctx, bb);
+  if (timer) timer->stage("table_phy_reg");
   _logger->info("Jaguar3: applying AGC table ({} words)", agc_tab.len);
   PhyTableLoaderJaguar3::Load(agc_tab.data, agc_tab.len, _phy_ctx, bb);
+  if (timer) timer->stage("table_agc");
 
   /* RF radio tables. On 8822C an RF register write is a direct BB write to a
    * per-path window: BB[base + (rf_addr&0xff)*4], 20-bit mask, base 0x3c00
@@ -896,12 +1117,31 @@ void HalJaguar3::apply_bb_rf_agc_tables() {
   auto rf_writer = [this](uint16_t base) {
     return [this, base](uint32_t addr, uint32_t data) {
       switch (addr) {
-      case 0xffe: std::this_thread::sleep_for(std::chrono::milliseconds(50)); return;
-      case 0xfe:  std::this_thread::sleep_for(std::chrono::microseconds(100)); return;
-      case 0xffff: std::this_thread::sleep_for(std::chrono::microseconds(1)); return;
+      case 0xffe: _device.flush_writes(); std::this_thread::sleep_for(std::chrono::milliseconds(50)); return;
+      case 0xfe:  _device.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(100)); return;
+      case 0xffff: _device.flush_writes(); std::this_thread::sleep_for(std::chrono::microseconds(1)); return;
+      case 0x0:
+        /* RF reg 0x0 (mode register) can't be written through the direct
+         * window — it silently no-ops (hardware-observed on the 8822e). The
+         * kernel's table load routes it through config_phydm_write_rf_reg,
+         * i.e. the legacy FON write port 0x1808 (A) / 0x4108 (B), addr in
+         * [27:20] (0 here), data in [19:0]. The radio tables DO carry reg-0
+         * entries (0x00010000 / 0x0003001F), so this branch is load-bearing. */
+        _device.rtw_write32(base == 0x4c00 ? 0x4108 : 0x1808, data & RFREG_MASK);
+        return;
       default:
-        _device.phy_set_bb_reg(static_cast<uint16_t>(base + ((addr & 0xff) << 2)),
-                               RFREG_MASK, data);
+        /* Plain 20-bit write, not the vendor's read-modify-write under
+         * MASK20BITS: the direct window's bits [31:20] are not storage --
+         * every one of the 512 window words (both paths) poked with those
+         * bits set reads back 0, on one 8812CU and one 8812EU
+         * (tests/j3_rf_window_readback.sh) -- so an RMW there writes
+         * exactly `data`, and preserving those bits was a no-op that cost a
+         * synchronous read per entry: about half the RF table stage (~80 ms
+         * on the one 8812EU + ssc338q host measured; x86 bench figures in
+         * src/jaguar3/CLAUDE.md). Write-only also pipelines
+         * (ITransport::write_batch_begin). */
+        _device.rtw_write32(static_cast<uint16_t>(base + ((addr & 0xff) << 2)),
+                            data & RFREG_MASK);
       }
     };
   };
@@ -917,6 +1157,7 @@ void HalJaguar3::apply_bb_rf_agc_tables() {
   _device.phy_set_bb_reg(0x1c90, 1u << 8, 1);
   _device.phy_set_bb_reg(0x1830, 1u << 29, 1);
   _device.phy_set_bb_reg(0x4130, 1u << 29, 1);
+  if (timer) timer->stage("table_rf_ab");
   _logger->info("Jaguar3: BB/AGC/RF tables applied");
 }
 

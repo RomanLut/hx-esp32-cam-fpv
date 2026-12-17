@@ -1,5 +1,7 @@
 #include "FrameParser.h"
 
+#include "RxParseAbort.h" /* rx.parse_abort — abandoned-aggregate event */
+
 #define CONFIG_USB_RX_AGGREGATION 1
 
 #define RXDESC_SIZE 24
@@ -98,6 +100,9 @@ static rx_pkt_attrib rtl8812_query_rx_desc_status(uint8_t *pdesc) {
   pattrib.seq_num = GET_RX_STATUS_DESC_SEQ_8812(pdesc);
   pattrib.frag_num = GET_RX_STATUS_DESC_FRAG_8812(pdesc);
   /* fragmentation number */
+  /* A-MPDU marker (dword1[15]): this MPDU arrived inside an aggregated PPDU.
+   * The 8812-series rx-desc has no PPDU counter (that is halmac-only). */
+  pattrib.paggr = GET_RX_STATUS_DESC_PAGGR_8812(pdesc) != 0;
 
   if (GET_RX_STATUS_DESC_RPT_SEL_8812(pdesc)) {
     pattrib.pkt_rpt_type = RX_PACKET_TYPE::C2H_PACKET;
@@ -179,6 +184,11 @@ std::vector<Packet> FrameParser::recvbuf2recvframe(std::span<uint8_t> ptr) {
           "RX Warning!,pkt_len <= 0 or pkt_offset > transfer_len; pkt_len: "
           "{}, pkt_offset: {}, transfer_len: {}",
           pattrib.pkt_len, pkt_offset, pbuf.size());
+      devourer::emit_rx_parse_abort(
+          _logger->events(), pbuf.data(), pbuf.size(),
+          static_cast<long long>(pbuf.data() - ptr.data()),
+          static_cast<long long>(ptr.size()), pattrib.pkt_len,
+          pattrib.drvinfo_sz, pattrib.shift_sz, _parse_aborts);
       break;
     }
 
@@ -218,13 +228,18 @@ std::vector<Packet> FrameParser::recvbuf2recvframe(std::span<uint8_t> ptr) {
 
       struct _phy_status_rpt_8812 driver_data = {};
       /* Only read the PHY-status report when the descriptor says one is
-       * present and it fits the remaining buffer. The kernel gates this
-       * on pattrib->physt (usb_ops_linux.c:179); drvinfo_sz >= the report
-       * size is the equivalent condition with the fields we carry —
-       * without it, frames with drvinfo_sz==0 had payload bytes decoded
-       * as RSSI/EVM/SNR, and a frame ending near the buffer tail
-       * over-read the transfer buffer. */
-      if (pattrib.drvinfo_sz >= sizeof(driver_data) &&
+       * present and it fits the remaining buffer. pattrib.physt (DW0 bit 26)
+       * is the per-frame fact — the same gate the kernel uses
+       * (usb_ops_linux.c:179 passes pbuf+RXDESC_OFFSET only when it is set).
+       * The size check alone is NOT equivalent: REG_RX_DRVINFO_SZ is a global
+       * register (_InitDriverInfoSize_8812A writes 4 = 32 bytes), so the
+       * drvinfo space is reserved on EVERY frame while the PHY writes a report
+       * only where the bit is set. On all-but-one subframe of an A-MPDU the
+       * area therefore holds bytes left by an earlier frame, and copying them
+       * decodes stale RSSI/SNR/EVM/CFO — including the per-chain values the
+       * 8814AU spatial-diversity work reads. The size check still guards the
+       * tail over-read it was added for. */
+      if (pattrib.physt && pattrib.drvinfo_sz >= sizeof(driver_data) &&
           pbuf.size() >= RXDESC_SIZE + sizeof(driver_data)) {
         memcpy(static_cast<void *>(&driver_data), pbuf.data() + RXDESC_SIZE,
                sizeof(driver_data));

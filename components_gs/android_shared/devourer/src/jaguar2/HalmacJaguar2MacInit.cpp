@@ -198,7 +198,15 @@ constexpr uint8_t  WLAN_FAST_EDCA_BK_TH = 0x06;
 constexpr uint16_t WLAN_BAR_RETRY_LIMIT = 0x01;
 constexpr uint16_t WLAN_RA_TRY_RATE_AGG_LIMIT = 0x08;
 
-constexpr uint8_t MAC_TRX_ENABLE = 0x0F; /* HCI_TXDMA|HCI_RXDMA|TXDMA|RXDMA */
+/* halmac MAC_TRX_ENABLE (8822B and 8821C alike): HCI_TXDMA | HCI_RXDMA | TXDMA
+ * | RXDMA | PROTOCOL | SCHEDULE | MACTX | MACRX - all eight, before the LLT
+ * init. With only the DMA bits (0x0F) the TX page allocator never terminates
+ * the data ring at rsvd_boundary: a sustained load runs into the reserved
+ * region, overwrites the beacon page and latches a TX-DMA fault. Measured on
+ * an 8812BU. The same defect and fix as Jaguar3, where the bit
+ * that matters (PROTOCOL_EN, with the DMA bits) was measured on an 8812CU -
+ * see src/jaguar3/CLAUDE.md; not bisected on Jaguar2. */
+constexpr uint8_t MAC_TRX_ENABLE = 0xFF;
 constexpr uint8_t BIT_FWEN = 0x80;
 constexpr uint8_t BIT_AUTO_INIT_LLT_V1 = 0x01;
 constexpr uint8_t BLK_DESC_NUM = 0x3;
@@ -234,8 +242,12 @@ constexpr FifoParams fifo_params(ChipVariant v, bool is_usb = true) {
   if (v == ChipVariant::C8821C)
     return is_usb ? FifoParams{65536, 16384, 0, 16, 16, 16, 0, 1}
                   : FifoParams{65536, 16384, 0, 16, 16, 16, 14, 1};
+  /* 8822B PCIe (RTL8822BE): rtw88 page_table_8822b[1] = 64/64/64/64/1 — the
+   * extra queue the PCIe queue map puts MGQ on gets 64 pages, vs 0 on the
+   * 3-bulkout USB table. */
   return FifoParams{TX_FIFO_SIZE, RX_FIFO_SIZE, RSVD_PG_CSIBUF_NUM,
-                    PG_HQ, PG_NQ, PG_LQ, PG_EXQ, PG_GAP};
+                    PG_HQ, PG_NQ, PG_LQ,
+                    static_cast<uint16_t>(is_usb ? PG_EXQ : 64), PG_GAP};
 }
 
 } /* namespace */
@@ -438,6 +450,28 @@ bool HalmacJaguar2MacInit::send_h2c_pkt(const uint8_t pkt[32]) {
       _device.first_bulk_out_ep(), frame, static_cast<int>(sizeof(frame)),
       1000);
   return got == static_cast<int>(sizeof(frame));
+}
+
+uint16_t HalmacJaguar2MacInit::cfg_param_page() const {
+  /* The rsvd pages stack up from the boundary: DRV(16) at the bottom, then the
+   * H2C-extra-info block — so the cfg_param buffer page is boundary + DRV_NUM. */
+  return static_cast<uint16_t>(_rsvd_boundary + RSVD_PG_DRV_NUM);
+}
+
+uint16_t HalmacJaguar2MacInit::cfg_param_loc() const { return RSVD_PG_DRV_NUM; }
+
+void HalmacJaguar2MacInit::wait_h2c_drained(uint32_t timeout_ms) {
+  /* HEAD advances as packets enter the H2C queue, READ_ADDR as the FW consumes
+   * them (get_h2c_buf_free_space_88xx). Equal pointers = the trigger was read;
+   * a short settle then covers the on-chip register replay before the caller
+   * overwrites the extra-info page for the next batch. */
+  for (uint32_t i = 0; i < timeout_ms; ++i) {
+    const uint32_t head = _device.rtw_read32(REG_H2C_HEAD) & 0x3ffff;
+    const uint32_t rd = _device.rtw_read32(REG_H2C_READ_ADDR) & 0x3ffff;
+    if (head == rd)
+      break;
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+  }
 }
 
 bool HalmacJaguar2MacInit::send_fw_general_info(uint8_t rfe_type, bool r2t2r,
@@ -684,35 +718,83 @@ void HalmacJaguar2MacInit::init_usb_cfg() {
   _device.rtw_write8(REG_TXDMA_PQ_MAP, agg_enable);
   _device.rtw_write8(kRxdmaAggPgTh + 3, dma_usb_agg);
   const uint8_t ss = (_device.rtw_read8(REG_SYS_CFG2 + 3) == 0x20);
+  /* Agg page threshold 0x03 (4 KB pages -> ≤12 KB aggregates), down from the
+   * halmac default 0x05 (20 KB): the RX ring posts 16 KB URBs (MediaTek
+   * Android hosts can't complete larger bulk-IN reads — OpenIPC/PixelPilot#6,
+   * DeviceConfig::Rx::urb_bytes) and an aggregate must never span two URBs or
+   * the next_offset walk breaks. Mirrors floppyhammer's Jaguar1 fix (#19). */
   _device.rtw_write16(kRxdmaAggPgTh,
-                      static_cast<uint16_t>(0x05 | ((ss ? 0x0A : 0x20) << 8)));
+                      static_cast<uint16_t>(0x03 | ((ss ? 0x0A : 0x20) << 8)));
   _logger->info("Jaguar2: init_usb_cfg (RXDMA_MODE=0x{:02x}, RX-agg EN)", v);
 }
 
-/* PCIe interface-PHY config (rtw_pci_phy_cfg): the 8821C gen1 intf table is a
- * single MDIO write {addr 0x09, val 0x6380} (gen2 is empty), issued through
- * the REG_MDIO_V1 (0x3F4) / REG_PCIE_MIX_CFG (0x3F8) window — normal MAC
- * registers, so plain rtw_read/write works. ASPM/CLKREQ tuning is skipped for
- * bring-up (power saving only; the transport already clears ASPM in LNKCTL). */
-void HalmacJaguar2MacInit::pcie_phy_cfg() {
+/* PCIe interface-PHY config (rtw_pci_phy_cfg): per-die MDIO tables issued
+ * through the REG_MDIO_V1 (0x3F4) / REG_PCIE_MIX_CFG (0x3F8) window — normal
+ * MAC registers, so plain rtw_read/write works. The 8821C gen1 table is one
+ * cut-independent write {0x09, 0x6380} (gen2 empty); the 8822B carries ten
+ * gen1 + ten gen2 writes, all gated to cut C (rtw8822b.c
+ * pcie_gen1/gen2_param_8822b), so on any other cut nothing is written.
+ * ASPM/CLKREQ tuning is skipped for bring-up (power saving only; the
+ * transport already clears ASPM in LNKCTL). */
+namespace {
+struct MdioPara { uint8_t addr; uint16_t val; uint8_t cut_mask; };
+constexpr uint8_t kCutAll = 0xFF;
+constexpr uint8_t kCutC = 1u << 2;
+constexpr MdioPara kMdioGen1_8821c[] = {{0x09, 0x6380, kCutAll}};
+constexpr MdioPara kMdioGen1_8822b[] = {
+    {0x01, 0xA841, kCutC}, {0x02, 0x60C6, kCutC}, {0x08, 0x3596, kCutC},
+    {0x09, 0x321C, kCutC}, {0x0A, 0x9623, kCutC}, {0x20, 0x94FF, kCutC},
+    {0x21, 0xFFCF, kCutC}, {0x26, 0xC006, kCutC}, {0x29, 0xFF0E, kCutC},
+    {0x2A, 0x1840, kCutC}};
+constexpr MdioPara kMdioGen2_8822b[] = {
+    {0x01, 0xA841, kCutC}, {0x02, 0x60C6, kCutC}, {0x08, 0x3597, kCutC},
+    {0x09, 0x321C, kCutC}, {0x0A, 0x9623, kCutC}, {0x20, 0x94FF, kCutC},
+    {0x21, 0xFFCF, kCutC}, {0x26, 0xC006, kCutC}, {0x29, 0xFF0E, kCutC},
+    {0x2A, 0x3040, kCutC}};
+} /* namespace */
+
+bool HalmacJaguar2MacInit::mdio_write(uint8_t addr, uint16_t data, bool g1) {
   constexpr uint16_t REG_MDIO_V1 = 0x03F4;
   constexpr uint16_t REG_PCIE_MIX_CFG = 0x03F8;
-  const uint8_t addr = 0x09;
-  const uint16_t data = 0x6380;
   _device.rtw_write16(REG_MDIO_V1, data);
-  /* page = (addr < 32 ? 0 : 1) + G1 page offset (0). */
+  /* page = (addr < 32 ? 0 : 1) + the generation's page offset (G1 0, G2 2). */
+  uint8_t page = static_cast<uint8_t>((addr < 32 ? 0 : 1) + (g1 ? 0 : 2));
   _device.rtw_write8(REG_PCIE_MIX_CFG, addr & 0x1F);
-  _device.rtw_write8(REG_PCIE_MIX_CFG + 3, 0);
+  _device.rtw_write8(REG_PCIE_MIX_CFG + 3, page);
   _device.rtw_write32(REG_PCIE_MIX_CFG,
                       _device.rtw_read32(REG_PCIE_MIX_CFG) | (1u << 5));
   for (int i = 0; i < 20; i++) {
-    if ((_device.rtw_read32(REG_PCIE_MIX_CFG) & (1u << 5)) == 0) {
-      _logger->info("Jaguar2: PCIe MDIO gen1 cfg applied (0x09=0x6380)");
-      return;
-    }
+    if ((_device.rtw_read32(REG_PCIE_MIX_CFG) & (1u << 5)) == 0)
+      return true;
     std::this_thread::sleep_for(std::chrono::microseconds(10));
   }
-  _logger->warn("Jaguar2: PCIe MDIO write did not complete (non-fatal)");
+  _logger->warn("Jaguar2: PCIe MDIO write 0x{:02x} did not complete (non-fatal)",
+                addr);
+  return false;
+}
+
+bool HalmacJaguar2MacInit::pcie_phy_cfg(uint8_t cut) {
+  const uint8_t cut_bit = static_cast<uint8_t>(1u << (cut & 7));
+  int done = 0, failed = 0;
+  auto walk = [&](const MdioPara *t, size_t n, bool g1) {
+    for (size_t i = 0; i < n; i++) {
+      if (!(t[i].cut_mask & cut_bit))
+        continue;
+      if (mdio_write(t[i].addr, t[i].val, g1))
+        ++done;
+      else
+        ++failed;
+    }
+  };
+  if (_variant == ChipVariant::C8821C) {
+    walk(kMdioGen1_8821c, 1, true);
+  } else {
+    walk(kMdioGen1_8822b, sizeof(kMdioGen1_8822b) / sizeof(MdioPara), true);
+    walk(kMdioGen2_8822b, sizeof(kMdioGen2_8822b) / sizeof(MdioPara), false);
+  }
+  _logger->info("Jaguar2: PCIe MDIO cfg (cut={}): {} rows written, {} timed out",
+                static_cast<int>(cut), done, failed);
+  return failed == 0;
 }
 
 } /* namespace jaguar2 */

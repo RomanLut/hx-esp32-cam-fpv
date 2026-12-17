@@ -660,6 +660,70 @@ bool HalModule::rtl8812au_hal_init(uint8_t init_channel) {
   return true;
 }
 
+void HalModule::rtw_hal_deinit() {
+  _logger->info("Jaguar1: clean de-init (stop TRX + card-disable)");
+  /* Stop the phydm watchdog FIRST, before any of the writes below. Its
+   * thread does periodic BB reads/writes (FA counters, DIG on 0xc50/0xe50,
+   * the EDCCA thresholds), and everything after this point is tearing the
+   * chip down underneath it — MAC engines off, RX FIFO off, then the
+   * card-disable power sequence. Left running it races register access
+   * against power-off, which is the teardown-ordering hazard this driver
+   * takes seriously everywhere else. Stop() is idempotent (it
+   * compare-exchanges _running), so the destructor's own Stop() after this
+   * is a no-op, and a chip torn down twice is still safe. Null whenever
+   * tuning.phydm_watchdog did not build one, which is the default. */
+  if (_phydmWatchdog)
+    _phydmWatchdog->Stop();
+  /* Halt the MAC engines before pulling power out from under them, so the
+   * sequence isn't racing DMA that is still moving frames. Mirrors
+   * HalJaguar3::rtw_hal_deinit. */
+  _device.rtw_write16(REG_CR, 0x0000); /* clear MACTXEN/MACRXEN */
+  _device.rtw_write32(REG_RCR, 0x00000000); /* drop all RX — stop FIFO fill */
+  PowerOff();
+}
+
+bool HalModule::PowerOff() {
+  /* Same three-way dispatch as InitPowerOn — the ACT->CARDEMU->PDN sequence is
+   * as silicon-specific as the enable one. These tables have been carried in
+   * hal/Hal88*PwrSeq.c since the port began with nothing calling them. */
+  WLAN_PWR_CFG *disable_flow;
+  switch (_eepromManager->version_id.ICType) {
+#if defined(DEVOURER_HAVE_8814)
+  case CHIP_8814A:
+    disable_flow = rtl8814A_card_disable_flow;
+    break;
+#endif
+  case CHIP_8821:
+    disable_flow = rtl8821A_card_disable_flow;
+    break;
+  default:
+    disable_flow = rtl8812_card_disable_flow;
+    break;
+  }
+  const bool ok = HalPwrSeqCmdParsing(disable_flow);
+  if (!ok) {
+    _logger->warn("PowerOff: card-disable flow did not complete");
+  }
+  /* Read back the state the sequence is supposed to have produced, rather than
+   * trusting its return value. The only polling step is the MAC-off wait in
+   * ACT->CARDEMU, so a sequence can "succeed" while the chip sits somewhere
+   * unintended — and a power-down that silently does nothing would make this
+   * whole teardown path inert. 0x0005 should show WL-suspend (BIT3) set and the
+   * MAC-off bit (BIT1) clear; REG_CR should read back with the MAC engines
+   * gone. Logged, not asserted: the next session's init already logs the same
+   * two registers, so the pair brackets the power state across a teardown. */
+  const uint8_t pwr_after = _device.rtw_read8(REG_SYS_CLKR + 1);
+  const uint16_t cr_after = _device.rtw_read16(REG_CR);
+  _logger->info("PowerOff: card-disable applied — 0x0005=0x{:02X} "
+                "REG_CR 0x100=0x{:04X} (seq {})",
+                pwr_after, cr_after, ok ? "ok" : "INCOMPLETE");
+  /* Either way the chip is no longer in the state InitPowerOn's early-out
+   * assumes, so clear the latch — otherwise a re-init on this same HalModule
+   * would skip the power-on sequence and bring up a half-powered chip. */
+  _macPwrCtrlOn = false;
+  return ok;
+}
+
 bool HalModule::InitPowerOn() {
   if (_macPwrCtrlOn) {
     return true;
@@ -1777,6 +1841,18 @@ void HalModule::usb_AggSettingTxUpdate_8812A() {
     _device.rtw_write32(REG_TDECTRL, value32);
     _device.rtw_write8(REG_TDECTRL + 3, kUsbTxAggDescNum << 1);
     return;
+  }
+  /* DEVOURER_TX_USB_AGG: run the kernel's default UsbTxAggMode=1 path (vendor
+   * usb_AggSettingTxUpdate_8812A) so the TXDMA accepts the multi-block
+   * bulk-OUT transfers send_packets builds. Gated on the knob — a no-knob
+   * bring-up stays byte-identical (_usbTxAggMode defaults false). Block-desc
+   * count per chip: 8812A/8811A = 1 (the vendor "OQT overflow" clamp),
+   * 8821A = 6 (kernel default). Must match the descs_per_bulk the URB packer
+   * plans with (RtlJaguarDevice::send_packets). */
+  if (_cfg.tx.usb_agg_max > 0) {
+    _usbTxAggMode = true;
+    _usbTxAggDescNum =
+        _eepromManager->version_id.ICType == CHIP_8821 ? 6 : 1;
   }
   if (_usbTxAggMode) {
     uint32_t value32 = _device.rtw_read32(REG_TDECTRL);

@@ -60,6 +60,9 @@ def usesCompose = pluginManager.hasPlugin('org.jetbrains.kotlin.plugin.compose')
 
 android {
     compileSdk = 34
+    // NDK 28 (libc++ 19): devourer uses C++20 std::jthread / std::stop_token, which the
+    // AGP 8.5 default NDK 26 (libc++ 17) does not ship at all. See gs_android_native.cmake.
+    ndkVersion = '28.2.13676358'
 
     defaultConfig {
         targetSdk = 34
@@ -103,9 +106,12 @@ android {
 
     sourceSets {
         main {
+            // components_gs/android_shared/assets carries the MT7612U firmware that devourer
+            // loads from a directory at runtime; GsActivityBase copies it to filesDir.
             assets.srcDirs(
                 file('src/main/assets'),
-                new File(gsRepoRoot, 'assets_gs')
+                new File(gsRepoRoot, 'assets_gs'),
+                new File(gsRepoRoot, 'components_gs/android_shared/assets')
             )
             java.srcDirs(
                 file('src/main/java'),

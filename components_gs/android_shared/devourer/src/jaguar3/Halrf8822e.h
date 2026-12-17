@@ -52,8 +52,8 @@ private:
   void mac_write8(uint16_t addr, uint8_t val) { _device.rtw_write8(addr, val); }
   uint32_t rf_read(uint8_t path, uint16_t addr, uint32_t mask);
   void rf_write(uint8_t path, uint16_t addr, uint32_t mask, uint32_t val);
-  static void delay_us(uint32_t us);
-  static void delay_ms(uint32_t ms);
+  void delay_us(uint32_t us); /* drains pipelined writes first */
+  void delay_ms(uint32_t ms); /* drains pipelined writes first */
 
   /* --- DAC calibration (port of halrf_dac_cal_8822e / halrf_8822e.c) ---
    * 8822e DACK uses the AFE S0/S1 banks (0x3800/0x3900) rather than 8822c's BB
@@ -241,6 +241,11 @@ private:
   uint8_t _therm_avg_idx[2] = {0, 0};
   uint8_t _therm_avg_cnt[2] = {0, 0};
   int _last_swing[2] = {0x7fff, 0x7fff}; /* log-on-change sentinel */
+  /* LCK (synthesizer re-lock) thermal baseline — halrf_lck_track_8822e:
+   * re-run AACK+RTK when the averaged thermal drifts >= 4 units from this
+   * base (VCO temperature coefficient); -1 = capture on first tick. */
+  int _lck_base[2] = {-1, -1};
+  void lck_trigger(); /* phy_lc_calibrate_8822e: AACK + RTK, path A (SYN) */
 
   RtlAdapter _device;
   Logger_t _logger;

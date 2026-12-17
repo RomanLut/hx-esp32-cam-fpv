@@ -29,7 +29,7 @@ device facts (Oculus Go, codename pacific):
   monitor mode only via `insmod wlan.ko con_mode=4`, nl80211 channel set returns EOPNOTSUPP, and the
   driver's `setMonChan` private ioctl panics the kernel — never call it; the CAF packet-injection patch
   exists only for SDIO/USB (HL) builds of the driver
-- Raw Broadcast therefore always uses a USB RTL adapter through devourer
+- Raw Broadcast therefore always uses a USB Wi-Fi adapter (Realtek or MediaTek MT7612U) through devourer
 - the adapter must be connected through a powered USB OTG hub: the Go's built-in USB power chip cannot supply enough current, overheats, and the headset then refuses to turn on for a while; when testing, never power an adapter directly from the Go
 
 VrApi rules:

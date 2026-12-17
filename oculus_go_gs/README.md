@@ -93,7 +93,7 @@ tried and dropped: they did not trigger reliably on the Go touchpad.
 
 - Native: [`gs_android_native.cmake`](../components_gs/android_shared/cmake/gs_android_native.cmake)
   holds the common source list, include dirs, defines and libraries (including the
-  devourer RTL driver and libusb);
+  devourer USB Wi-Fi driver and libusb);
   [`app/src/main/cpp/CMakeLists.txt`](app/src/main/cpp/CMakeLists.txt) adds only the
   offscreen backend, the VrApi runtime + compositor bridge, the VrApi headers and loader,
   `GS_HEADSET=1` and GLESv3.

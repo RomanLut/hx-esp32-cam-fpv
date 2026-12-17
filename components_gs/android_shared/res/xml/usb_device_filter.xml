@@ -59,10 +59,45 @@
     <usb-device vendor-id="14371" product-id="25161" /> <!-- 0x3823:0x6249 -->
     <usb-device vendor-id="9047" product-id="286" /> <!-- 0x2357:0x011E -->
     <usb-device vendor-id="9047" product-id="288" /> <!-- 0x2357:0x0120 -->
+    <usb-device vendor-id="3034" product-id="47121" /> <!-- 0x0BDA:0xB811 -->
+    <usb-device vendor-id="8436" product-id="32843" /> <!-- 0x20F4:0x804B -->
+    <usb-device vendor-id="29586" product-id="46609" /> <!-- 0x7392:0xB611 -->
     <!-- Jaguar2: RTL8822BU / RTL8811CU / RTL8821CU -->
     <usb-device vendor-id="3034" product-id="47122" /> <!-- 0x0BDA:0xB812 -->
     <usb-device vendor-id="3034" product-id="47148" /> <!-- 0x0BDA:0xB82C -->
     <usb-device vendor-id="9047" product-id="301" /> <!-- 0x2357:0x012D (TP-Link Archer T3U) -->
+    <usb-device vendor-id="3034" product-id="8450" /> <!-- 0x0BDA:0x2102 (CCNC) -->
+    <usb-device vendor-id="29586" product-id="47138" /> <!-- 0x7392:0xB822 (Edimax EW-7822ULC) -->
+    <usb-device vendor-id="29586" product-id="51234" /> <!-- 0x7392:0xC822 (Edimax EW-7822UTC) -->
+    <usb-device vendor-id="29586" product-id="55330" /> <!-- 0x7392:0xD822 (Edimax) -->
+    <usb-device vendor-id="29586" product-id="59426" /> <!-- 0x7392:0xE822 (Edimax) -->
+    <usb-device vendor-id="29586" product-id="63522" /> <!-- 0x7392:0xF822 (Edimax EW-7822UAD) -->
+    <usb-device vendor-id="3034" product-id="47130" /> <!-- 0x0BDA:0xB81A (Default ID) -->
+    <usb-device vendor-id="2821" product-id="6209" /> <!-- 0x0B05:0x1841 (ASUS AC1300 USB-AC55 B1) -->
+    <usb-device vendor-id="2821" product-id="6220" /> <!-- 0x0B05:0x184C (ASUS U2) -->
+    <usb-device vendor-id="2821" product-id="6570" /> <!-- 0x0B05:0x19AA (ASUS - USB-AC58 rev A1) -->
+    <usb-device vendor-id="2821" product-id="6256" /> <!-- 0x0B05:0x1870 (ASUS) -->
+    <usb-device vendor-id="2821" product-id="6260" /> <!-- 0x0B05:0x1874 (ASUS) -->
+    <usb-device vendor-id="8193" product-id="13086" /> <!-- 0x2001:0x331E (Dlink - DWA-181) -->
+    <usb-device vendor-id="8193" product-id="13084" /> <!-- 0x2001:0x331C (Dlink - DWA-182 - D1) -->
+    <usb-device vendor-id="8193" product-id="13087" /> <!-- 0x2001:0x331F (Dlink - DWA-183 D Ver) -->
+    <usb-device vendor-id="5041" product-id="67" /> <!-- 0x13B1:0x0043 (Linksys WUSB6400M) -->
+    <usb-device vendor-id="5041" product-id="69" /> <!-- 0x13B1:0x0045 (Linksys WUSB3600 v2) -->
+    <usb-device vendor-id="9047" product-id="312" /> <!-- 0x2357:0x0138 (TP-Link Archer T3U Plus v1) -->
+    <usb-device vendor-id="9047" product-id="302" /> <!-- 0x2357:0x012E (TP-LINK) -->
+    <usb-device vendor-id="9047" product-id="278" /> <!-- 0x2357:0x0116 (TP-LINK) -->
+    <usb-device vendor-id="9047" product-id="279" /> <!-- 0x2357:0x0117 (TP-LINK) -->
+    <usb-device vendor-id="2118" product-id="36949" /> <!-- 0x0846:0x9055 (Netgear A6150) -->
+    <usb-device vendor-id="3686" product-id="37" /> <!-- 0x0E66:0x0025 (Hawking HW12ACU) -->
+    <usb-device vendor-id="1226" product-id="34306" /> <!-- 0x04CA:0x8602 (LiteOn) -->
+    <usb-device vendor-id="8436" product-id="32906" /> <!-- 0x20F4:0x808A (TRENDnet TEW-808UBM) -->
+    <usb-device vendor-id="8436" product-id="32858" /> <!-- 0x20F4:0x805A (TRENDnet TEW-805UBH) -->
+    <usb-device vendor-id="1390" product-id="16401" /> <!-- 0x056E:0x4011 (ELECOM WDB-867DU3S) -->
+    <usb-device vendor-id="11342" product-id="263" /> <!-- 0x2C4E:0x0107 (Mercusys MA30H) -->
+    <usb-device vendor-id="11342" product-id="266" /> <!-- 0x2C4E:0x010A (Mercusys MA30N) -->
+    <usb-device vendor-id="8193" product-id="13090" /> <!-- 0x2001:0x3322 (D-Link DWA-T185 rev. A1) -->
+    <usb-device vendor-id="1041" product-id="977" /> <!-- 0x0411:0x03D1 (BUFFALO WI-U2-866DM) -->
+    <usb-device vendor-id="1041" product-id="976" /> <!-- 0x0411:0x03D0 (BUFFALO WI-U3-866DHP) -->
     <usb-device vendor-id="3034" product-id="51217" /> <!-- 0x0BDA:0xC811 (COMFAST CF-811AC) -->
     <!-- Jaguar3: RTL8812CU / RTL8822CU / RTL8812EU / RTL8822EU -->
     <usb-device vendor-id="3034" product-id="51218" /> <!-- 0x0BDA:0xC812 (LB-LINK WDN1300H) -->
@@ -71,6 +106,51 @@
     <usb-device vendor-id="3034" product-id="43034" /> <!-- 0x0BDA:0xA81A (LB-LINK BL-M8812EU2) -->
     <usb-device vendor-id="3034" product-id="59426" /> <!-- 0x0BDA:0xE822 -->
     <usb-device vendor-id="3034" product-id="43050" /> <!-- 0x0BDA:0xA82A -->
+    <!-- RTL8731BU / RTL8733BU -->
+    <usb-device vendor-id="3034" product-id="63275" /> <!-- 0x0BDA:0xF72B -->
+    <usb-device vendor-id="3034" product-id="46899" /> <!-- 0x0BDA:0xB733 -->
+    <!-- Kestrel (Wi-Fi 6): RTL8852BU / RTL8832BU -->
+    <usb-device vendor-id="3034" product-id="47154" /> <!-- 0x0BDA:0xB832 -->
+    <usb-device vendor-id="3034" product-id="47162" /> <!-- 0x0BDA:0xB83A -->
+    <usb-device vendor-id="3034" product-id="47186" /> <!-- 0x0BDA:0xB852 -->
+    <usb-device vendor-id="3034" product-id="47194" /> <!-- 0x0BDA:0xB85A -->
+    <usb-device vendor-id="3034" product-id="43099" /> <!-- 0x0BDA:0xA85B -->
+    <usb-device vendor-id="1414" product-id="13352" /> <!-- 0x0586:0x3428 (ZyXEL NWD7605) -->
+    <usb-device vendor-id="2821" product-id="6754" /> <!-- 0x0B05:0x1A62 (ASUS USB-AX55 Nano) -->
+    <usb-device vendor-id="3504" product-id="26929" /> <!-- 0x0DB0:0x6931 (MSI AX1800) -->
+    <usb-device vendor-id="3504" product-id="61640" /> <!-- 0x0DB0:0xF0C8 (MSI AX1800 Nano) -->
+    <usb-device vendor-id="8193" product-id="13095" /> <!-- 0x2001:0x3327 (D-Link AX18U) -->
+    <usb-device vendor-id="13684" product-id="24865" /> <!-- 0x3574:0x6121 (COMFAST CF-943AX) -->
+    <usb-device vendor-id="13684" product-id="25121" /> <!-- 0x3574:0x6221 (COMFAST 8832BU) -->
+    <usb-device vendor-id="13684" product-id="25153" /> <!-- 0x3574:0x6241 (COMFAST 8852BU) -->
+    <usb-device vendor-id="13756" product-id="256" /> <!-- 0x35BC:0x0100 (TP-Link Archer TX20U) -->
+    <usb-device vendor-id="13756" product-id="264" /> <!-- 0x35BC:0x0108 (TP-Link Archer TX20U Nano) -->
+    <usb-device vendor-id="29586" product-id="26658" /> <!-- 0x7392:0x6822 (EDIMAX EW-7822UMX) -->
+    <!-- Kestrel (Wi-Fi 6): RTL8852CU / RTL8832CU -->
+    <usb-device vendor-id="3034" product-id="51290" /> <!-- 0x0BDA:0xC85A -->
+    <usb-device vendor-id="3034" product-id="51250" /> <!-- 0x0BDA:0xC832 -->
+    <usb-device vendor-id="3034" product-id="51293" /> <!-- 0x0BDA:0xC85D -->
+    <usb-device vendor-id="3504" product-id="39197" /> <!-- 0x0DB0:0x991D (MSI AXE5400) -->
+    <usb-device vendor-id="11342" product-id="295" /> <!-- 0x2C4E:0x0127 (Mercusys MA86XH) -->
+    <usb-device vendor-id="13684" product-id="25169" /> <!-- 0x3574:0x6251 (Sihai Lianzong) -->
+    <usb-device vendor-id="13746" product-id="1282" /> <!-- 0x35B2:0x0502 (TP-Link Archer TXE70UH) -->
+    <usb-device vendor-id="13756" product-id="257" /> <!-- 0x35BC:0x0101 (TP-Link Archer TX50UH V1) -->
+    <usb-device vendor-id="13756" product-id="258" /> <!-- 0x35BC:0x0102 (TP-Link Archer TXE70UH(EU) V1) -->
+    <!-- MediaTek MT7612U / MT7662U (the Xbox One adapter ids are deliberately absent) -->
+    <usb-device vendor-id="2821" product-id="6195" /> <!-- 0x0B05:0x1833 (ASUS USB-AC54) -->
+    <usb-device vendor-id="2821" product-id="6123" /> <!-- 0x0B05:0x17EB (ASUS USB-AC55) -->
+    <usb-device vendor-id="2821" product-id="6155" /> <!-- 0x0B05:0x180B (ASUS USB-N53 B1) -->
+    <usb-device vendor-id="3725" product-id="30226" /> <!-- 0x0E8D:0x7612 (Alfa AWUS036ACM) -->
+    <usb-device vendor-id="1404" product-id="34051" /> <!-- 0x057C:0x8503 (AVM FRITZ!WLAN AC860) -->
+    <usb-device vendor-id="29586" product-id="46865" /> <!-- 0x7392:0xB711 (Edimax EW-7722UAC) -->
+    <usb-device vendor-id="1390" product-id="16394" /> <!-- 0x056E:0x400A (ELECOM WDC-867SU3S) -->
+    <usb-device vendor-id="3725" product-id="30258" /> <!-- 0x0E8D:0x7632 (HC-M7662BU1) -->
+    <usb-device vendor-id="1137" product-id="8486" /> <!-- 0x0471:0x2126 (LiteOn WN4516R) -->
+    <usb-device vendor-id="1137" product-id="30208" /> <!-- 0x0471:0x7600 (LiteOn WN4519R) -->
+    <usb-device vendor-id="11342" product-id="259" /> <!-- 0x2C4E:0x0103 (Mercury UD13) -->
+    <usb-device vendor-id="2118" product-id="36884" /> <!-- 0x0846:0x9014 (Netgear WNDA3100v3) -->
+    <usb-device vendor-id="2118" product-id="36947" /> <!-- 0x0846:0x9053 (Netgear A6210) -->
+    <usb-device vendor-id="9047" product-id="311" /> <!-- 0x2357:0x0137 (TP-Link TL-WDN6200) -->
     <!-- USB-UART adapters for RC / telemetry (SerialTelemetryUsbController). Listing them
          here lets "Use by default for this USB device" make Android 7 re-grant the UART
          permission on every attach, like the RTL adapters, instead of needing a permission

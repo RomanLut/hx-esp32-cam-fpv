@@ -6,8 +6,9 @@
 #include <thread>
 
 #include "gs_wifi_scan_transport.h"
-#include "devourer/src/IRtlDevice.h"
+#include "devourer/src/IRadio.h"
 #include "devourer/src/RxPacket.h"
+#include "devourer/src/UsbDeviceLock.h"
 #include "devourer/src/WiFiDriver.h"
 #include "devourer/src/logger.h"
 
@@ -18,8 +19,8 @@ struct libusb_device_handle;
 //===================================================================================
 // Android implementation of the WiFi channel scan transport.
 //
-// Uses the RTL8812AU userspace driver (Devourer) to count raw 802.11 packets in
-// monitor mode.  A packet callback is registered on the device; the callback
+// Uses the devourer userspace Wi-Fi driver (any chip it supports) to count raw
+// 802.11 packets in monitor mode.  A packet callback is registered on the device; the callback
 // simply increments an atomic counter that consumeReceivedPacketCount() reads and
 // resets each second.  Channel switching uses SetMonitorChannel() on the device.
 //
@@ -38,7 +39,7 @@ public:
     void deactivate() override;
     std::string getTransportMessage() const override;
 
-    // Open the RTL8812AU device on the given USB file descriptor.
+    // Open the USB Wi-Fi adapter on the given USB file descriptor.
     bool startUsbAdapter(int fd);
     void stopUsbAdapter();
     bool isUsbAdapterRunning() const;
@@ -54,8 +55,8 @@ private:
     Clock::time_point           m_activate_time   = Clock::time_point::min();
     mutable std::mutex          m_mutex;
     std::mutex                  m_stop_mutex;
-    std::shared_ptr<IRtlDevice> m_device;
-    // IRtlDevice has no should_stop getter (only StopRxLoop()), so this transport
+    std::shared_ptr<IRadio> m_device;
+    // IRadio has no should_stop getter (only StopRxLoop()), so this transport
     // tracks its own stop flag alongside calling StopRxLoop() on the device.
     std::atomic<bool>           m_device_should_stop = {false};
     std::unique_ptr<WiFiDriver> m_wifi_driver;
@@ -65,6 +66,9 @@ private:
     std::unique_ptr<std::thread> m_rx_thread;
     libusb_context*             m_libusb_context  = nullptr;
     libusb_device_handle*       m_usb_handle      = nullptr;
+    int                         m_usb_interface_number = 0;
+    // Devourer's exclusive per-adapter lock file, held from claim until teardown.
+    std::shared_ptr<devourer::UsbDeviceLock> m_usb_lock;
     int                         m_active_usb_fd   = -1;
     std::atomic<int>            m_nextChannel     = {0};
     Clock::time_point           m_channel_switch_ready_time = Clock::time_point::max();

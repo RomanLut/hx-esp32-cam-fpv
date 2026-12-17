@@ -43,6 +43,10 @@ struct RxQuality {
   int rssi_max_dbm = 0;  /* window peak — the strength signal (see LinkHealth) */
   double snr_mean_db = 0.0;
   double snr_min_db = 0.0;
+  /* false when no frame in the window carried SNR (a CCK-only or non-type1
+   * phy-status window); snr_mean_db / snr_min_db are 0 then, and are a mean
+   * over the reporting frames only otherwise — not over every decoded frame. */
+  bool snr_valid = false;
   double evm_mean_db = 0.0; /* 0 when evm_valid is false */
   bool evm_valid = false;
 
@@ -51,12 +55,26 @@ struct RxQuality {
   double noise_floor_dbm = 0.0;
   bool nf_valid = false;
 
+  /* Active/frame-free ABSOLUTE noise floor (dBm) — the companion to the passive
+   * floor above: the vendor idle-noise monitor, measured with no wanted signal
+   * (site survey / channel selection). Present only when the caller opted in
+   * (DEVOURER_RX_NOISE_FLOOR) and the generation supports it (Jaguar2 live,
+   * Jaguar1 8812A/8821A RX-idle CAL; false elsewhere). */
+  int8_t abs_noise_floor_dbm = 0;
+  bool abs_nf_valid = false;
+
   /* Frame-free energy (from GetRxEnergy — GetRxQuality subsumes it). */
   bool energy_valid = false;
   uint32_t fa_ofdm = 0;
   uint32_t cca_ofdm = 0;
   bool igi_valid = false;
   int igi = 0;
+
+  /* The vendor-neutral reduction of the same read (see ChannelBusy in
+   * RxSense.h). Carried here so a controller polling GetRxQuality() on any
+   * backend gets the portable reading without a second call that would steal
+   * the delta. Invalid on a family with no busy-airtime counter. */
+  devourer::ChannelBusy busy{};
 
   /* Fused verdict (classify_link_health). */
   LinkVerdict verdict = LinkVerdict::NoSignal;
@@ -76,6 +94,7 @@ struct RxQualitySnapshot {
   int rssi_max_raw = 0;
   int snr_mean_raw = 0;
   int snr_min_raw = 0;
+  bool snr_valid = false; /* false when no frame in the window carried SNR */
   int evm_mean_raw = 0;
   bool evm_valid = false;
   double nf_mean_dbm = 0.0;
@@ -91,7 +110,10 @@ public:
   /* Raw path-A values straight off rx_pkt_attrib. A frame with no phy-status
    * power (rssi_raw <= 0) is not a quality sample and is skipped. SNR/EVM are
    * folded only when present (raw != 0 — CCK / non-type1 phy-status leaves them
-   * 0), so a mixed stream doesn't bias those means toward zero. */
+   * 0), so a mixed stream doesn't bias those means toward zero; snr_min_raw
+   * likewise ignores the absent ones rather than pinning itself to 0. Each
+   * carries its own sample count, so the window means are over the frames that
+   * actually reported the metric. */
   void add(int rssi_raw, int snr_raw, int evm_raw) {
     if (rssi_raw <= 0)
       return;
@@ -100,9 +122,12 @@ public:
     rssi_sum_ += rssi_raw;
     if (rssi_raw > rssi_max_)
       rssi_max_ = rssi_raw;
-    snr_sum_ += snr_raw;
-    if (snr_raw < snr_min_)
-      snr_min_ = snr_raw;
+    if (snr_raw != 0) {
+      snr_sum_ += snr_raw;
+      ++snr_n_;
+      if (snr_raw < snr_min_)
+        snr_min_ = snr_raw;
+    }
     if (evm_raw != 0) {
       evm_sum_ += evm_raw;
       ++evm_n_;
@@ -122,8 +147,11 @@ public:
     if (n_) {
       s.rssi_mean_raw = rssi_sum_ / static_cast<int>(n_);
       s.rssi_max_raw = rssi_max_;
-      s.snr_mean_raw = snr_sum_ / static_cast<int>(n_);
+    }
+    if (snr_n_) {
+      s.snr_mean_raw = snr_sum_ / static_cast<int>(snr_n_);
       s.snr_min_raw = snr_min_;
+      s.snr_valid = true;
     }
     if (evm_n_) {
       s.evm_mean_raw = evm_sum_ / static_cast<int>(evm_n_);
@@ -137,6 +165,7 @@ public:
     rssi_sum_ = 0;
     rssi_max_ = -128;
     snr_sum_ = 0;
+    snr_n_ = 0;
     snr_min_ = 127;
     evm_sum_ = 0;
     evm_n_ = 0;
@@ -150,6 +179,7 @@ private:
   uint32_t n_ = 0;
   int32_t rssi_sum_ = 0, rssi_max_ = -128;
   int32_t snr_sum_ = 0, snr_min_ = 127;
+  uint32_t snr_n_ = 0;
   int32_t evm_sum_ = 0;
   uint32_t evm_n_ = 0;
   double nf_sum_ = 0.0;
@@ -170,15 +200,24 @@ inline RxQuality build_rx_quality(const RxQualitySnapshot &s, const RxEnergy &e,
   q.rssi_max_dbm = s.rssi_max_raw - 110;
   q.snr_mean_db = s.snr_mean_raw / 2.0;
   q.snr_min_db = s.snr_min_raw / 2.0;
+  q.snr_valid = s.snr_valid;
   q.evm_valid = s.evm_valid;
   q.evm_mean_db = s.evm_mean_raw / 2.0;
   q.noise_floor_dbm = s.nf_mean_dbm;
   q.nf_valid = s.nf_valid;
+  q.abs_noise_floor_dbm = e.abs_noise_floor_dbm; /* active floor rides RxEnergy */
+  q.abs_nf_valid = e.valid_noise_floor;
   q.energy_valid = e.valid_fa;
   q.fa_ofdm = e.fa_ofdm;
   q.cca_ofdm = e.cca_ofdm;
   q.igi_valid = e.valid_igi;
   q.igi = e.igi;
+  /* One representation, filled from the same RxEnergy the caller already
+   * paid for. Deliberately NOT fed into LinkHealthInput below: whether CLM
+   * earns a place in a scoring law is a policy decision with its own
+   * validation, and routing it through classify_link_health would change
+   * every backend's verdict as a side effect of an interface change. */
+  q.busy = devourer::busy_from_rx_energy(e);
 
   LinkHealthInput in;
   in.frames = s.frames;
@@ -191,8 +230,8 @@ inline RxQuality build_rx_quality(const RxQualitySnapshot &s, const RxEnergy &e,
   in.cca_ofdm = e.cca_ofdm;
   in.igi_valid = e.valid_igi;
   in.igi = e.igi;
-  in.igi_min = 0x1c;
-  in.igi_max = 0x7f;
+  in.igi_min = th.igi_min;
+  in.igi_max = th.igi_max;
   LinkHealthVerdict h = classify_link_health(in, th);
   q.verdict = h.verdict;
   q.label = h.label;
@@ -222,6 +261,15 @@ struct ActiveRxPaths {
   uint8_t active_mask = 0;      /* bit i set = chain i active */
   int rssi_mean_dbm[4] = {0, 0, 0, 0}; /* per-chain window mean (raw - 110) */
   bool chain_sampled[4] = {false, false, false, false}; /* had any sample */
+  /* Per-chain window-mean SNR / EVM (dB), sampled only when the frame's
+   * phy-status carried a nonzero value for that chain (CCK and non-type1
+   * phy-status leave them 0, so a mixed stream doesn't bias toward zero —
+   * the RxQualityAccumulator convention, per chain). EVM follows the
+   * phy-status sign: negative, more negative = cleaner constellation. */
+  double snr_mean_db[4] = {0, 0, 0, 0};
+  bool snr_sampled[4] = {false, false, false, false};
+  double evm_mean_db[4] = {0, 0, 0, 0};
+  bool evm_sampled[4] = {false, false, false, false};
 };
 
 /* Classify which of `n_chains` are active: a chain is active if it was sampled
@@ -251,18 +299,22 @@ inline uint8_t classify_active_paths(const int *rssi_mean_dbm,
   return count;
 }
 
-/* Thread-safe per-chain RSSI accumulator — the ActiveRxPaths analogue of
- * RxQualityAccumulator. The device feeds add() the full rssi[0..3] tuple for
+/* Thread-safe per-chain RSSI/SNR/EVM accumulator — the ActiveRxPaths analogue
+ * of RxQualityAccumulator. The device feeds add() the full [0..3] tuples for
  * every decoded frame; snapshot() drains the window (delta semantics) and
  * classifies. `margin_db` default 20 dB: a chain more than 20 dB below the
  * strongest is a disconnected/masked antenna, not thermal spread across
  * connected chains. */
 class RxPathActivityAccumulator {
 public:
-  /* Feed the per-chain RSSI (raw devourer units) of one decoded frame; only the
-   * first `n_chains` are considered. A chain reading <= 0 (no phy-status power)
-   * is not a sample for that chain. */
-  void add(const uint8_t *rssi_raw, uint8_t n_chains) {
+  /* Feed the per-chain RSSI / SNR / EVM (raw devourer units: rssi = dBm+110,
+   * snr/evm = half-dB) of one decoded frame; only the first `n_chains` are
+   * considered. A chain reading 0 on a metric (no phy-status value) is not a
+   * sample for that chain+metric — RSSI gates the frame count, SNR/EVM are
+   * folded independently so CCK frames don't zero-bias their means. `snr_raw`
+   * / `evm_raw` may be null (RSSI-only callers). */
+  void add(const uint8_t *rssi_raw, const int8_t *snr_raw,
+           const int8_t *evm_raw, uint8_t n_chains) {
     std::lock_guard<std::mutex> lk(mu_);
     if (n_chains > 4)
       n_chains = 4;
@@ -274,6 +326,18 @@ public:
       sum_[i] += rssi_raw[i];
       ++cnt_[i];
       any = true;
+      if (snr_raw && snr_raw[i] != 0) {
+        snr_sum_[i] += snr_raw[i];
+        ++snr_cnt_[i];
+      }
+      /* -128 is the phy-status no-stream rail (a 1SS frame has no stream-2
+       * EVM; the 11ac reports pin the byte at -128) — a sentinel, not a
+       * measurement (on-air: J1/J2/J3 all rail chain 1 at -128 under 1SS
+       * traffic while chain-1 RSSI/SNR stay live). */
+      if (evm_raw && evm_raw[i] != 0 && evm_raw[i] != -128) {
+        evm_sum_[i] += evm_raw[i];
+        ++evm_cnt_[i];
+      }
     }
     if (any)
       ++frames_;
@@ -291,6 +355,14 @@ public:
             static_cast<int>(sum_[i] / cnt_[i]) - 110;
         s.chain_sampled[i] = true;
       }
+      if (snr_cnt_[i]) {
+        s.snr_mean_db[i] = snr_sum_[i] / (2.0 * snr_cnt_[i]);
+        s.snr_sampled[i] = true;
+      }
+      if (evm_cnt_[i]) {
+        s.evm_mean_db[i] = evm_sum_[i] / (2.0 * evm_cnt_[i]);
+        s.evm_sampled[i] = true;
+      }
     }
     s.n_active = classify_active_paths(s.rssi_mean_dbm, s.chain_sampled,
                                        s.n_chains, margin_db, &s.active_mask);
@@ -299,6 +371,10 @@ public:
     for (uint8_t i = 0; i < 4; i++) {
       sum_[i] = 0;
       cnt_[i] = 0;
+      snr_sum_[i] = 0;
+      snr_cnt_[i] = 0;
+      evm_sum_[i] = 0;
+      evm_cnt_[i] = 0;
     }
     return s;
   }
@@ -309,6 +385,10 @@ private:
   uint8_t n_chains_ = 0;
   uint64_t sum_[4] = {0, 0, 0, 0};
   uint32_t cnt_[4] = {0, 0, 0, 0};
+  int64_t snr_sum_[4] = {0, 0, 0, 0};
+  uint32_t snr_cnt_[4] = {0, 0, 0, 0};
+  int64_t evm_sum_[4] = {0, 0, 0, 0};
+  uint32_t evm_cnt_[4] = {0, 0, 0, 0};
 };
 
 } // namespace devourer

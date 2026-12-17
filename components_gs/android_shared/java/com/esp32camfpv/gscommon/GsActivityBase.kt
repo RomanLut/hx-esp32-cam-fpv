@@ -82,7 +82,44 @@ abstract class GsActivityBase : ComponentActivity()
         NativeCore.setAssetManager(assets)
         NativeCore.setSettingsPath(filesDir.resolve("gs.ini").absolutePath)
         NativeCore.setUsbLockDirectory(filesDir.absolutePath)
+        installMt7612uFirmware()?.let { NativeCore.setMt7612uFirmwareDirectory(it.absolutePath) }
         NativeCore.setRecordingsPath(Environment.getExternalStorageDirectory().absolutePath)
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Copies the MT7612U firmware (mt7662.bin, mt7662_rom_patch.bin) from the APK assets
+    // into filesDir and returns that directory, or null when the copy failed. Devourer
+    // compiles the Realtek firmware in, but loads the MediaTek firmware from files at
+    // bring-up, and native code cannot read APK assets by path. Each file is written to a
+    // temporary name and renamed, so an interrupted copy never leaves a truncated image
+    // that the chip would reject at the next adapter start.
+    private fun installMt7612uFirmware(): java.io.File?
+    {
+        val assetDir = "mt7612u_firmware"
+        val targetDir = filesDir.resolve(assetDir)
+        return try
+        {
+            targetDir.mkdirs()
+            for (name in listOf("mt7662.bin", "mt7662_rom_patch.bin"))
+            {
+                val target = targetDir.resolve(name)
+                val temp = targetDir.resolve("$name.tmp")
+                assets.open("$assetDir/$name").use { input ->
+                    temp.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (!temp.renameTo(target))
+                {
+                    throw java.io.IOException("rename failed for $target")
+                }
+            }
+            targetDir
+        }
+        catch (e: Exception)
+        {
+            android.util.Log.e("GsActivityBase", "MT7612U firmware install failed", e)
+            null
+        }
     }
 
     //===================================================================================

@@ -41,6 +41,44 @@ set(CMAKE_CXX_FLAGS_DEBUG "-O2 -g")
 # libjpeg-turbo (static, Neon) for the native JPEG decoder; shared with the Linux GS.
 include(${CMAKE_CURRENT_LIST_DIR}/../../libjpeg_turbo/gs_libjpeg_turbo.cmake)
 
+# libusb: the prebuilt shared library shared by every Android GS app. Devourer's own
+# CMakeLists locates libusb through pkg-config, which the NDK does not have; it links
+# PkgConfig::libusb, so that name is defined here first (devourer/VENDORED.md).
+add_library(libusb_prebuilt SHARED IMPORTED)
+set_target_properties(libusb_prebuilt PROPERTIES
+    IMPORTED_LOCATION ${GS_ANDROID_SHARED_DIR}/third_party/prebuilt/${ANDROID_ABI}/libusb1.0.so
+    INTERFACE_INCLUDE_DIRECTORIES ${GS_ANDROID_SHARED_DIR}/third_party/include
+)
+add_library(PkgConfig::libusb INTERFACE IMPORTED)
+set_target_properties(PkgConfig::libusb PROPERTIES INTERFACE_LINK_LIBRARIES libusb_prebuilt)
+
+# Devourer (OpenIPC userspace Realtek/MediaTek Wi-Fi driver), built by its own vendored
+# CMakeLists as a static library, so the source list and DEVOURER_HAVE_* defines follow
+# upstream on every resync. DEVOURER_LIBRARY_ONLY stops it before the examples/tests,
+# which are not vendored. Chip families: every USB family upstream supports except the
+# receive-only MT76x0U; PCIe is Linux/vfio only.
+set(BUILD_SHARED_LIBS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(DEVOURER_LIBRARY_ONLY ON CACHE BOOL "" FORCE)
+set(DEVOURER_JAGUAR1 ON CACHE BOOL "" FORCE)
+set(DEVOURER_8814 ON CACHE BOOL "" FORCE)
+set(DEVOURER_JAGUAR2_8822B ON CACHE BOOL "" FORCE)
+set(DEVOURER_JAGUAR2_8821C ON CACHE BOOL "" FORCE)
+set(DEVOURER_JAGUAR3_8822C ON CACHE BOOL "" FORCE)
+set(DEVOURER_JAGUAR3_8822E ON CACHE BOOL "" FORCE)
+set(DEVOURER_8733B ON CACHE BOOL "" FORCE)
+set(DEVOURER_KESTREL_8852B ON CACHE BOOL "" FORCE)
+set(DEVOURER_KESTREL_8852C ON CACHE BOOL "" FORCE)
+set(DEVOURER_MT7612U ON CACHE BOOL "" FORCE)
+set(DEVOURER_MT76X0U OFF CACHE BOOL "" FORCE)
+set(DEVOURER_PCIE OFF CACHE BOOL "" FORCE)
+add_subdirectory(${ANDROID_SHARED_DEVOURER_DIR} ${CMAKE_BINARY_DIR}/devourer EXCLUDE_FROM_ALL)
+# Devourer uses std::jthread / std::stop_token. The NDK 28 libc++ (19) still keeps
+# stop_token, and with it jthread, behind its experimental-library switch; without the
+# flag the headers compile them out and the build fails with "no type named jthread".
+target_compile_options(devourer PRIVATE -fexperimental-library)
+target_link_options(devourer INTERFACE -fexperimental-library)
+
 # Creates the android_gs_core shared library from the common GS sources plus the
 # app-specific backend, sources, include dirs, definitions and libraries.
 function(gs_add_android_native_library)
@@ -53,7 +91,6 @@ function(gs_add_android_native_library)
     set(CG ${GS_COMPONENTS_GS_DIR})
     set(CC ${GS_COMPONENTS_COMMON_DIR})
     set(AS ${GS_ANDROID_SHARED_CPP_DIR})
-    set(DV ${ANDROID_SHARED_DEVOURER_DIR})
 
     add_library(android_gs_core SHARED
         ${GS_APP_SOURCES}
@@ -132,86 +169,6 @@ function(gs_add_android_native_library)
         ${CC}/util.cpp
         ${CC}/wifi_channels.cpp
         ${CC}/hx_mavlink_parser.cpp
-        # --- devourer core (generation-agnostic) ---
-        ${DV}/src/Event.h
-        ${DV}/src/ParsedRadioPacket.cpp
-        ${DV}/src/Radiotap.c
-        ${DV}/src/RadiotapBuilder.cpp
-        ${DV}/src/RtlAdapter.cpp
-        ${DV}/src/UsbTransport.cpp
-        ${DV}/src/UsbDeviceLock.cpp
-        ${DV}/src/UsbOpen.cpp
-        ${DV}/src/TxMode.cpp
-        ${DV}/src/TxPower.cpp
-        ${DV}/src/LinkHealth.cpp
-        ${DV}/src/SignalStop.cpp
-        ${DV}/src/WiFiDriver.cpp
-        ${DV}/src/PhyTableLoader.cpp
-
-        # --- Jaguar1: RTL8812AU / 8811AU / 8821AU / 8814AU ---
-        ${DV}/hal/Hal8812PwrSeq.c
-        ${DV}/hal/Hal8821APwrSeq.c
-        ${DV}/hal/Hal8812a_TxPwrTrack.cpp
-        ${DV}/hal/hal8812a_fw.c
-        ${DV}/hal/hal8821a_fw.c
-        ${DV}/src/jaguar1/RtlJaguarDevice.cpp
-        ${DV}/src/jaguar1/HalModule.cpp
-        ${DV}/src/jaguar1/RadioManagementModule.cpp
-        ${DV}/src/jaguar1/EepromManager.cpp
-        ${DV}/src/jaguar1/FirmwareManager.cpp
-        ${DV}/src/jaguar1/Iqk8812a.cpp
-        ${DV}/src/jaguar1/PhydmWatchdog.cpp
-        ${DV}/src/jaguar1/PowerTracking8812a.cpp
-        ${DV}/src/jaguar1/FrameParser.cpp
-        ${DV}/src/jaguar1/BbDbgportReader.cpp
-
-        # RTL8814AU (4T4R)
-        ${DV}/hal/Hal8814PwrSeq.c
-        ${DV}/hal/hal8814a_fw.c
-        ${DV}/hal/phydm/rtl8814a/Hal8814_PhyTables.c
-        ${DV}/src/jaguar1/Iqk8814a.cpp
-
-        # --- Jaguar2: RTL8822BU / RTL8811CU / RTL8821CU ---
-        ${DV}/src/jaguar2/RtlJaguar2Device.cpp
-        ${DV}/src/jaguar2/HalJaguar2.cpp
-        ${DV}/src/jaguar2/HalmacJaguar2Fw.cpp
-        ${DV}/src/jaguar2/HalmacJaguar2MacInit.cpp
-        ${DV}/src/jaguar2/Phy8822bTables.cpp
-        ${DV}/src/jaguar2/Halrf8822b.cpp
-        ${DV}/hal/hal8822b_fw.c
-        ${DV}/hal/phydm/rtl8822b/Hal8822b_PhyTables.c
-        ${DV}/src/jaguar2/Phy8821cTables.cpp
-        ${DV}/src/jaguar2/Halrf8821c.cpp
-        ${DV}/hal/hal8821c_fw.c
-        ${DV}/hal/phydm/rtl8821c/Hal8821c_PhyTables.c
-
-        # --- Jaguar3: RTL8812CU / RTL8822CU / RTL8812EU / RTL8822EU ---
-        ${DV}/src/jaguar3/RtlJaguar3Device.cpp
-        ${DV}/src/jaguar3/HalJaguar3.cpp
-        ${DV}/src/jaguar3/HalmacJaguar3Fw.cpp
-        ${DV}/src/jaguar3/HalmacJaguar3MacInit.cpp
-        ${DV}/src/jaguar3/RadioManagementJaguar3.cpp
-        ${DV}/src/jaguar3/PhyTableLoaderJaguar3.cpp
-        ${DV}/src/jaguar3/Phy8822cTables.cpp
-        ${DV}/src/jaguar3/Halrf8822c.cpp
-        ${DV}/hal/hal8822c_fw.c
-        ${DV}/hal/phydm/rtl8822c/Hal8822c_PhyTables.c
-        ${DV}/hal/phydm/rtl8822c/Hal8822c_IqkNctl.c
-        ${DV}/src/jaguar3/Phy8822eTables.cpp
-        ${DV}/src/jaguar3/Halrf8822e.cpp
-        ${DV}/hal/hal8822e_fw.c
-        ${DV}/hal/phydm/rtl8822e/Hal8822e_PhyTables.c
-    )
-
-    target_compile_definitions(android_gs_core PRIVATE
-        DEVOURER_HAVE_JAGUAR1=1
-        DEVOURER_HAVE_8814=1
-        DEVOURER_HAVE_JAGUAR2=1
-        DEVOURER_HAVE_JAGUAR2_8822B=1
-        DEVOURER_HAVE_JAGUAR2_8821C=1
-        DEVOURER_HAVE_JAGUAR3=1
-        DEVOURER_HAVE_JAGUAR3_8822C=1
-        DEVOURER_HAVE_JAGUAR3_8822E=1
     )
 
     set_source_files_properties(
@@ -228,22 +185,10 @@ function(gs_add_android_native_library)
         ${CG}/shared
         ${GS_ANDROID_SHARED_DIR}
         ${AS}
-        ${DV}/src
-        ${DV}/hal
-        ${DV}/hal/phydm/rtl8814a
-        ${DV}/hal/phydm/rtl8821c
-        ${DV}/hal/phydm/rtl8822b
-        ${DV}/hal/phydm/rtl8822c
-        ${DV}/hal/phydm/rtl8822e
         ${CG}/utils
         ${CG}/imgui
         ${CG}/imgui/backends
         ${CC}
-    )
-
-    add_library(libusb_prebuilt SHARED IMPORTED)
-    set_target_properties(libusb_prebuilt PROPERTIES
-        IMPORTED_LOCATION ${GS_ANDROID_SHARED_DIR}/third_party/prebuilt/${ANDROID_ABI}/libusb1.0.so
     )
 
     add_library(opencv_wrapper_prebuilt SHARED IMPORTED)
@@ -266,6 +211,7 @@ function(gs_add_android_native_library)
         ${egl-lib}
         ${gles-lib}
         ${GS_APP_LIBS}
+        devourer
         libusb_prebuilt
         opencv_wrapper_prebuilt
         gs_libjpeg_turbo

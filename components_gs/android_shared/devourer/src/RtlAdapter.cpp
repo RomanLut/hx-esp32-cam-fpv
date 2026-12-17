@@ -21,12 +21,14 @@ RtlAdapter::RtlAdapter(libusb_device_handle *dev_handle, Logger_t logger,
                        std::shared_ptr<devourer::UsbDeviceLock> usb_lock,
                        const devourer::DeviceConfig &cfg)
     : _transport{std::make_shared<devourer::UsbTransport>(
-          dev_handle, logger, ctx, std::move(usb_lock))},
+          dev_handle, logger, ctx, std::move(usb_lock), cfg.usb.rx_zerocopy,
+          cfg.rx.rx_mode, cfg.rx.pool_spare, cfg.rx.ring_ms.value_or(0),
+          cfg.rx.pool_exhaust, cfg.tx.no_cancel_multipkt)},
       _logger{std::move(logger)} {
   init_from_transport(cfg);
 }
 
-RtlAdapter::RtlAdapter(std::shared_ptr<devourer::IRtlTransport> transport,
+RtlAdapter::RtlAdapter(std::shared_ptr<devourer::ITransport> transport,
                        Logger_t logger, const devourer::DeviceConfig &cfg)
     : _transport{std::move(transport)}, _logger{std::move(logger)} {
   init_from_transport(cfg);
@@ -88,8 +90,11 @@ bool RtlAdapter::send_packet(uint8_t *packet, size_t length) {
   /* TX endpoint selection (USB semantics; the PCIe transport ignores it):
    * DeviceConfig tx.ep override > first discovered OUT endpoint > historic
    * 8812AU default (0x02). */
-  const uint8_t tx_ep = _tx_ep_override ? *_tx_ep_override
-                                        : first_bulk_out_ep();
+  return send_packet_ep(first_bulk_out_ep(), packet, length);
+}
+
+bool RtlAdapter::send_packet_ep(uint8_t ep, uint8_t *packet, size_t length) {
+  const uint8_t tx_ep = _tx_ep_override ? *_tx_ep_override : ep;
   return _transport->tx_async(tx_ep, packet, length, _tx_timeout_ms);
 }
 
