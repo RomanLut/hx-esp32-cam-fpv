@@ -5,7 +5,6 @@ import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import android.view.SurfaceHolder
-import android.view.SurfaceView
 import com.esp32camfpv.gscommon.AndroidGsDeviceId
 import com.esp32camfpv.gscommon.GsActivityBase
 import com.esp32camfpv.gscommon.GsNativeStateSync
@@ -57,9 +56,11 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
         configureNativeCore()
         startService(Intent(this, KeepAliveService::class.java))
 
-        val surfaceView = SurfaceView(this)
+        val surfaceView = GoVolumeKeySurfaceView(this, ::onVolumePress)
         surfaceView.holder.addCallback(this)
         setContentView(surfaceView)
+        // Focus is required for the pre-IME volume key path (see GoVolumeKeySurfaceView).
+        surfaceView.requestFocus()
 
         if (!vrApiStarted)
         {
@@ -137,13 +138,39 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
 
     //===================================================================================
     //===================================================================================
+    // Maps a completed headset volume press to a GS menu key by how long it was held:
+    //   short (< 0.5 s): Vol+ -> Up,    Vol- -> Down
+    //   0.5 s .. 3 s:    Vol+ -> Right, Vol- -> Left
+    //   >= 3 s:          Vol+ -> R,     Vol- -> G
+    private fun onVolumePress(keyCode: Int, heldMs: Long)
+    {
+        val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        val gsKey = when
+        {
+            heldMs >= 3000 -> if (up) KeyEvent.KEYCODE_R else KeyEvent.KEYCODE_G
+            heldMs >= 500 -> if (up) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+            else -> if (up) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+        }
+        Log.i(TAG, "volume key $keyCode held ${heldMs} ms -> GS key $gsKey")
+        sendGsKey(gsKey)
+    }
+
+    //===================================================================================
+    //===================================================================================
     // Drops Android's Back key. The Go controller's Back button is read through VrApi
     // (vrapi_go_runtime.cpp maps it to Escape = menu back); the shared phone mapping would
     // turn an Android KEYCODE_BACK into LeftArrow, which adjustable menu rows consume as
     // "decrease" instead of going back, and unconsumed Back would finish the activity.
+    // Also drops volume keys: real presses are taken by GoVolumeKeySurfaceView before
+    // they get here; a volume key reaching this point is VrApi's synthetic click
+    // (InputHooks re-injects one on release when it saw the real press, e.g. while the
+    // view had no focus) and must not be handled a second time.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean
     {
-        if (event.keyCode == KeyEvent.KEYCODE_BACK)
+        val keyCode = event.keyCode
+        if (keyCode == KeyEvent.KEYCODE_BACK
+            || keyCode == KeyEvent.KEYCODE_VOLUME_UP
+            || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
         {
             return true
         }

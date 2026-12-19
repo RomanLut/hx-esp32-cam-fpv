@@ -1332,7 +1332,9 @@ void GoVrApiRuntime::handleRepeat(bool current, KeyRepeat& repeat, ImGuiKey key)
 //                                   split along its diagonals, auto-repeat while held
 //   Back (short press)           -> Escape (menu back: always leaves the current menu,
 //                                   unlike LeftArrow, which adjustable rows consume)
-// Home and volume are system buttons and never reach the app.
+// Home is a system button and never reaches the app. The headset volume buttons are not
+// part of the VrApi controller state; they are handled in Kotlin by
+// GoVolumeKeySurfaceView / MainActivity.onVolumePress.
 // Swipe gestures were tried and dropped: on the Go touchpad they did not trigger
 // reliably enough for menu navigation.
 void GoVrApiRuntime::syncControllerInputs()

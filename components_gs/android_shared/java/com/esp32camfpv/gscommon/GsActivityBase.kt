@@ -248,20 +248,33 @@ abstract class GsActivityBase : ComponentActivity()
     // only serves attached keyboards and other Android input devices there.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean
     {
-        val nativeHandle = inputNativeHandle
-        if (nativeHandle != 0L && event.action == KeyEvent.ACTION_DOWN)
+        if (event.action == KeyEvent.ACTION_DOWN)
         {
             applyImmersiveFullscreen()
-            if (NativeCore.handleKey(nativeHandle, event.keyCode))
+            if (sendGsKey(event.keyCode))
             {
-                if (NativeCore.consumeExitRequested(nativeHandle))
-                {
-                    exitFromRuntimeMenu()
-                }
                 return true
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Sends one key press (Android key code) to the native GS menu and handles an exit
+    // requested by it. Returns false when there is no native handle or the key is unmapped.
+    protected fun sendGsKey(keyCode: Int): Boolean
+    {
+        val nativeHandle = inputNativeHandle
+        if (nativeHandle == 0L || !NativeCore.handleKey(nativeHandle, keyCode))
+        {
+            return false
+        }
+        if (NativeCore.consumeExitRequested(nativeHandle))
+        {
+            exitFromRuntimeMenu()
+        }
+        return true
     }
 
     //===================================================================================

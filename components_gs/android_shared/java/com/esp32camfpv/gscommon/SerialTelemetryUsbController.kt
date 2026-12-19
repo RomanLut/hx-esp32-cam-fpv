@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
@@ -40,6 +41,12 @@ import kotlinx.coroutines.sync.withLock
 //
 // requestVrFocusRecovery is a no-op on the phone build; the Quest build uses it to
 // reclaim VR input after the system permission dialog has taken focus away.
+//
+// The same telemetry UART slot can instead be served by BleTelemetryLink (an hx_espnow_rc
+// transmitter in BLEMAVLINK mode) when the user selects BleTelemetryLink.UART_IDENTIFIER.
+// "Auto" never uses BLE: a continuous BLE scan shares the 2.4 GHz radio with built-in
+// Wi-Fi (APFPV) and would start on every GS that has no USB UART plugged in.
+// Only one of USB and BLE is open at a time, so native sees a single serial port.
 class SerialTelemetryUsbController(
     private val activity: ComponentActivity,
     private val requestVrFocusRecovery: (String) -> Unit = {}
@@ -71,6 +78,25 @@ class SerialTelemetryUsbController(
     private var activeSerialPort: UsbSerialPort? = null
     private var activeIoManager: SerialInputOutputManager? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    private val bleLink = BleTelemetryLink(activity, object : BleTelemetryLink.Listener
+    {
+        override fun onBleLinkOpened()
+        {
+            NativeCore.serialTelemetryOnOpen()
+        }
+
+        override fun onBleLinkBytes(data: ByteArray)
+        {
+            NativeCore.serialTelemetryOnBytes(data, data.size)
+        }
+
+        override fun onBleLinkClosed()
+        {
+            NativeCore.serialTelemetryOnClose()
+        }
+    })
+    private var blePermissionRequested = false
 
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
         when (event)
@@ -189,6 +215,7 @@ class SerialTelemetryUsbController(
         activity.lifecycleScope.launch(Dispatchers.Main) {
             syncMutex.withLock { teardownActive() }
         }
+        bleLink.setEnabled(false)
         if (receiverRegistered) {
             activity.unregisterReceiver(receiver)
             receiverRegistered = false
@@ -225,16 +252,30 @@ class SerialTelemetryUsbController(
                 clearPermissionRequest()
                 permissionDeniedDeviceNames.clear()
                 lastPermissionSelection = selection
+                blePermissionRequested = false
             }
             if (selection == "none") {
                 clearPermissionRequest()
                 permissionDeniedDeviceNames.clear()
+                bleLink.setEnabled(false)
                 if (activeDeviceName != null) {
                     Log.i(LOG_TAG, "Adapter closed (telemetry UART set to None)")
                     teardownActive()
                 }
                 return
             }
+            if (selection == BleTelemetryLink.UART_IDENTIFIER) {
+                clearPermissionRequest()
+                if (activeDeviceName != null) {
+                    Log.i(LOG_TAG, "Adapter closed (telemetry UART set to Bluetooth)")
+                    teardownActive()
+                }
+                requestBlePermissionsOnce()
+                bleLink.setEnabled(true)
+                return
+            }
+            // A USB selection: close BLE first so native never sees two open ports.
+            bleLink.setEnabled(false)
 
             val target = findSupportedDevice(selection)
             if (target == null) {
@@ -423,8 +464,8 @@ class SerialTelemetryUsbController(
     }
 
     private fun publishUartList() {
-        val list = listSerialDevices()
-            .map { deviceIdentifier(it) }
+        val usbList = listSerialDevices().map { deviceIdentifier(it) }
+        val list = (if (bleLink.isSupported()) usbList + BleTelemetryLink.UART_IDENTIFIER else usbList)
             .toTypedArray()
         try {
             NativeCore.publishTelemetryUarts(list)
@@ -451,9 +492,29 @@ class SerialTelemetryUsbController(
         }
     }
 
+    //===================================================================================
+    //===================================================================================
+    // Asks once per selection for the runtime permissions BLE needs. On Android 12+ these
+    // are the Bluetooth permissions; before that, location (already granted for APFPV on
+    // most installs). The link stays idle until they are granted.
+    private fun requestBlePermissionsOnce()
+    {
+        if (blePermissionRequested || bleLink.hasPermissions())
+        {
+            return
+        }
+        blePermissionRequested = true
+        Log.i(LOG_TAG, "Requesting Bluetooth permissions for the HXRC link")
+        ActivityCompat.requestPermissions(activity, bleLink.requiredPermissions(), BLE_PERMISSION_REQUEST_CODE)
+    }
+
     // Called from NativeCore (JNI thread) to push outbound telemetry bytes.
     private fun writeBytesFromNative(data: ByteArray) {
-        val port = activeSerialPort ?: return
+        val port = activeSerialPort
+        if (port == null) {
+            bleLink.write(data)
+            return
+        }
         try {
             port.write(data, WRITE_TIMEOUT_MS)
         } catch (t: Throwable) {
@@ -466,5 +527,6 @@ class SerialTelemetryUsbController(
         const val PERMISSION_OWNER = "serial-telemetry"
         const val WRITE_TIMEOUT_MS = 100
         const val SYNC_PERIOD_MS = 3_000L
+        const val BLE_PERMISSION_REQUEST_CODE = 0x4252
     }
 }

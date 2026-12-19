@@ -102,9 +102,22 @@ adb reboot
 | Trigger | Open menu / select (Enter) |
 | Touchpad click, top / bottom / left / right part | Up / Down / Left / Right (auto-repeat while held) |
 | Back button | Menu back |
-| Home, volume | System buttons, not used by the GS |
+| Home | System button, not used by the GS |
 
 The touchpad is split along its diagonals into four click zones. Swipes are not used.
+
+The volume buttons on the headset also control the GS. They do not change the sound volume while the GS is running. The action depends on how long you hold the button and happens when you release it:
+
+| Headset button | Short press (under 0.5 s) | Hold 0.5–3 s | Hold 3 s or longer |
+|---|---|---|---|
+| Volume + | Up | Right | Air unit recording on/off (R) |
+| Volume − | Down | Left | GS recording on/off (G) |
+
+Holding **Volume +** for 5 seconds in any app, including Oculus Home, opens the GS. This shortcut has to be switched on over adb, and again after every install or update of the GS, because an update switches it off:
+```
+adb shell settings put secure enabled_accessibility_services com.esp32camfpv.gogs/com.esp32camfpv.gogs.GsLaunchShortcutService
+adb shell settings put secure accessibility_enabled 1
+```
 
 # VR Settings
 

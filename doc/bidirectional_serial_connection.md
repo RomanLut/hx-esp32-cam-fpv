@@ -18,6 +18,12 @@ Example setup with https://github.com/RomanLut/hx_espnow_rc TX/RX modules:
 
 By default, on **Radxa** or **Runcam VRX**, stream is sent using **USB serial** if present, otherwise **UART3**. Port can be selected in **GS Settings->Wifi Settings** menu.
 
+### Bluetooth RC on Android / Oculus GS
+
+On **Android**, **Oculus Go** and **Oculus Quest** GS, the https://github.com/RomanLut/hx_espnow_rc DIY controller or external module can connect directly to the built-in Bluetooth of the GS, without the ESP32-S3 USB receiver and without pairing. Use the `BLEMAVLINK` transmitter mode (https://github.com/RomanLut/hx_espnow_rc/blob/main/doc/mode_ble_mavlink.md) and select **Telemetry UART -> Bluetooth HXRC** in the GS menu. The link carries Mavlink 2 RC to the GS (50 packets/sec) and the telemetry stream back to the transmitter. **Auto** never selects Bluetooth.
+
+*Note: in APFPV mode the built-in Wi-Fi and Bluetooth share one radio on most devices.*
+
 ### MAVLink link-status injection
 
 The link-status settings are available under ```Camera Settings -> RC```.
