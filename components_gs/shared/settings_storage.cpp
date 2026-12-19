@@ -325,6 +325,11 @@ void SettingsStorage::loadGroundStationConfig()
     }
 
     {
+        std::string& temp = (*this)["gs"]["ble_telemetry_share"];
+        s_groundstation_config.bleTelemetryShare = std::atoi(temp.c_str()) != 0;
+    }
+
+    {
         std::string& temp = (*this)["gs"]["image_stabilization_enabled"];
         if (!temp.empty()) s_imageStabilizationState.enabled = std::atoi(temp.c_str()) != 0;
     }
@@ -461,6 +466,7 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["apfpv_interface"] = s_groundstation_config.apfpvInterface;
     (*this)["gs"]["telemetry_uart"] = s_groundstation_config.telemetryUart;
     (*this)["gs"]["hxrc_ble_key"] = std::to_string((int)s_groundstation_config.hxrcBleKey);
+    (*this)["gs"]["ble_telemetry_share"] = std::to_string(s_groundstation_config.bleTelemetryShare ? 1 : 0);
     (*this)["gs"]["transport_kind"] = std::to_string(gs::core::transportKindToInt(s_groundstation_config.transportKind));
     (*this)["gs"]["apfpv_camera_id"] = std::to_string(s_groundstation_config.apfpvPreferredCameraId);
     (*this)["gs"]["gpio_keys_layout"] = std::to_string((int)s_groundstation_config.GPIOKeysLayout);

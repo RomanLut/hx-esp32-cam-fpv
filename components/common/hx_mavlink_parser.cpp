@@ -207,3 +207,14 @@ bool HXMavlinkParser::setRCChannelValue(uint8_t channelIndex, uint16_t value)
     return true;
 }
 
+//===================================================================================
+//===================================================================================
+// Returns the CRC_EXTRA seed of a message id. The table has 0 for ids it does not define.
+int HXMavlinkParser::getCrcExtra(int msgId)
+{
+    if ( msgId < 0 || msgId >= (int)sizeof(HX_MAVLINK_MESSAGE_CRCS) || HX_MAVLINK_MESSAGE_CRCS[msgId] == 0 )
+    {
+        return -1;
+    }
+    return HX_MAVLINK_MESSAGE_CRCS[msgId];
+}

@@ -1327,9 +1327,10 @@ Java_com_esp32camfpv_gscommon_NativeCore_createHandle(JNIEnv* /* env */,
                             handle->raw_transport_packet_queue_mutex);
                         handle->raw_transport_packet_queue.clear();
                     }
-                    // Drain incoming serial telemetry (USB-UART) and forward to
-                    // the air side. Mirrors the Linux GS runtime loop.
-                    if (g_serialTelemetry->isOpen())
+                    // Drain incoming serial telemetry (USB-UART or HXRC BLE, merged with
+                    // the BLE telemetry share client's packets) and forward it to the air
+                    // side. Mirrors the Linux GS runtime loop.
+                    if (g_serialTelemetry->hasInput())
                     {
                         s_runtimeCore.session.processIncomingTelemetry(
                             s_runtimeCore.gs_device_id,

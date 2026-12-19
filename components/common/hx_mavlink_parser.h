@@ -172,6 +172,9 @@ public:
     int getMessageId();
     bool setRCChannelValue(uint8_t channelIndex, uint16_t value);
 
+    // CRC_EXTRA seed of a MAVLink message id, or -1 when the table does not know the id.
+    static int getCrcExtra(int msgId);
+
     template<typename t>
     const t* getMsg()
     {

@@ -3,6 +3,7 @@
 #include "ISerialTelemetry.h"
 #include "flight_osd.h"
 #include "frame_packets_debug.h"
+#include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_state.h"
 #include "gs_shared_state.h"
@@ -427,10 +428,15 @@ void GsSessionCore::appendTelemetryBytes(size_t bytes)
 
 //===================================================================================
 //===================================================================================
-// Writes outbound telemetry payload to serial and records the byte count.
+// Writes the air-to-GS telemetry payload to the BLE telemetry share and the serial port.
 void GsSessionCore::dispatchOutboundTelemetry(const uint8_t* payload, size_t payload_size)
 {
-    if (payload == nullptr || payload_size == 0 || !g_serialTelemetry->isOpen())
+    if (payload == nullptr || payload_size == 0)
+    {
+        return;
+    }
+    shareOutboundTelemetry(payload, payload_size);
+    if (!g_serialTelemetry->isOpen())
     {
         return;
     }
@@ -446,7 +452,7 @@ void GsSessionCore::processIncomingTelemetry(uint16_t gs_device_id,
                                              std::mutex& gs_stats_mutex,
                                              GSStats& gs_stats)
 {
-    if (!g_serialTelemetry->isOpen())
+    if (!g_serialTelemetry->hasInput())
     {
         return;
     }

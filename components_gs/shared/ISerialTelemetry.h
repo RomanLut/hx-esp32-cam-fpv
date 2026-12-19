@@ -17,6 +17,10 @@ public:
 
     virtual bool isOpen() const = 0;
 
+    // True when read() can deliver uplink bytes. Usually the same as isOpen(); Android
+    // also reads while only the BLE telemetry share client is connected.
+    virtual bool hasInput() const { return isOpen(); }
+
     // Non-blocking read. Returns number of bytes read, or -1 on error.
     virtual int read(uint8_t* buf, size_t max_bytes) = 0;
 

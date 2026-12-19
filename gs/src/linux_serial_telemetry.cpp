@@ -270,3 +270,18 @@ void applySelectedTelemetryUart()
         }
     }
 }
+
+//===================================================================================
+//===================================================================================
+// The BLE telemetry share is Android-only; the Linux GS menu hides it.
+bool isBleTelemetryShareSupported()
+{
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
+// Linux has no BLE telemetry share; outbound telemetry goes to the UART only.
+void shareOutboundTelemetry(const uint8_t* /*data*/, size_t /*size*/)
+{
+}

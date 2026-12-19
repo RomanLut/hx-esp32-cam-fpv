@@ -19,6 +19,10 @@
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- BLE telemetry share (BleTelemetryShare): the GS advertises as "HXGS" and serves
+         a phone telemetry app; Android 12+ needs BLUETOOTH_ADVERTISE, older versions
+         BLUETOOTH_ADMIN (declared above). -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

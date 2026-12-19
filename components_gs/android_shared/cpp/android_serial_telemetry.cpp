@@ -2,6 +2,7 @@
 
 #include <jni.h>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include "android_gs_jni_names.h"
@@ -33,71 +34,30 @@ std::vector<std::string> copyAndroidTelemetryUartList()
 namespace
 {
 
-// JNI handles for calling NativeCore.serialTelemetryWrite([B) from C++.
-// Resolved once during JNI_OnLoad. Cannot be resolved lazily from an
-// AttachCurrentThread'ed thread: that env uses the system class loader and
-// FindClass(ANDROID_GS_NATIVE_CORE_CLASS) returns null.
+// JNI handles for calling NativeCore.serialTelemetryWrite([B) and
+// NativeCore.bleTelemetryShareWrite([B) from C++. Resolved once during JNI_OnLoad.
+// Cannot be resolved lazily from an AttachCurrentThread'ed thread: that env uses the
+// system class loader and FindClass(ANDROID_GS_NATIVE_CORE_CLASS) returns null.
 jclass g_native_core_class = nullptr;
 jmethodID g_write_method = nullptr;
+jmethodID g_share_write_method = nullptr;
 
-}  // namespace
+// BLE support published by BleTelemetryShare (Kotlin) on every sync.
+std::atomic<bool> g_share_supported{false};
+// True while the share client subscribed to notifications; gates the JNI call made for
+// every air-to-GS telemetry payload.
+std::atomic<bool> g_share_notifying{false};
 
-void initSerialTelemetryJniRefs(JNIEnv* env)
+//===================================================================================
+//===================================================================================
+// Calls a static NativeCore method taking one byte[] from any native thread, attaching
+// the thread to the JVM for the duration of the call when needed.
+void callNativeCoreBytesMethod(jmethodID method, const uint8_t* data, size_t size)
 {
-    if (env == nullptr || g_native_core_class != nullptr)
+    if (g_native_core_class == nullptr || method == nullptr)
     {
         return;
     }
-    jclass local = env->FindClass(ANDROID_GS_NATIVE_CORE_CLASS);
-    if (local == nullptr)
-    {
-        if (env->ExceptionCheck())
-        {
-            env->ExceptionClear();
-        }
-        return;
-    }
-    g_native_core_class = static_cast<jclass>(env->NewGlobalRef(local));
-    env->DeleteLocalRef(local);
-    g_write_method = env->GetStaticMethodID(g_native_core_class, "serialTelemetryWrite", "([B)V");
-}
-
-bool AndroidSerialTelemetry::init(const std::string& /*port_name*/)
-{
-    // The Java controller is the source of truth for whether the port is open.
-    // Consumers only check isOpen() before reading/writing.
-    return true;
-}
-
-bool AndroidSerialTelemetry::isOpen() const
-{
-    return m_open.load(std::memory_order_acquire);
-}
-
-int AndroidSerialTelemetry::read(uint8_t* buf, size_t max_bytes)
-{
-    if (buf == nullptr || max_bytes == 0)
-    {
-        return 0;
-    }
-    std::lock_guard<std::mutex> lock(m_rx_mutex);
-    if (m_rx_buffer.empty())
-    {
-        return 0;
-    }
-    const size_t n = std::min(max_bytes, m_rx_buffer.size());
-    std::memcpy(buf, m_rx_buffer.data(), n);
-    m_rx_buffer.erase(m_rx_buffer.begin(), m_rx_buffer.begin() + n);
-    return static_cast<int>(n);
-}
-
-void AndroidSerialTelemetry::write(const uint8_t* data, size_t size)
-{
-    if (data == nullptr || size == 0 || !isOpen())
-    {
-        return;
-    }
-
     JavaVM* vm = androidGetJavaVm();
     if (vm == nullptr)
     {
@@ -120,20 +80,16 @@ void AndroidSerialTelemetry::write(const uint8_t* data, size_t size)
         return;
     }
 
-    if (g_native_core_class != nullptr && g_write_method != nullptr)
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(size));
+    if (arr != nullptr)
     {
-        jbyteArray arr = env->NewByteArray(static_cast<jsize>(size));
-        if (arr != nullptr)
-        {
-            env->SetByteArrayRegion(
-                arr, 0, static_cast<jsize>(size), reinterpret_cast<const jbyte*>(data));
-            env->CallStaticVoidMethod(g_native_core_class, g_write_method, arr);
-            env->DeleteLocalRef(arr);
-        }
-        if (env->ExceptionCheck())
-        {
-            env->ExceptionClear();
-        }
+        env->SetByteArrayRegion(arr, 0, static_cast<jsize>(size), reinterpret_cast<const jbyte*>(data));
+        env->CallStaticVoidMethod(g_native_core_class, method, arr);
+        env->DeleteLocalRef(arr);
+    }
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
     }
 
     if (didAttach)
@@ -142,25 +98,134 @@ void AndroidSerialTelemetry::write(const uint8_t* data, size_t size)
     }
 }
 
+}  // namespace
+
+//===================================================================================
+//===================================================================================
+// Resolves the NativeCore class and its byte-sink methods; called from JNI_OnLoad.
+void initSerialTelemetryJniRefs(JNIEnv* env)
+{
+    if (env == nullptr || g_native_core_class != nullptr)
+    {
+        return;
+    }
+    jclass local = env->FindClass(ANDROID_GS_NATIVE_CORE_CLASS);
+    if (local == nullptr)
+    {
+        if (env->ExceptionCheck())
+        {
+            env->ExceptionClear();
+        }
+        return;
+    }
+    g_native_core_class = static_cast<jclass>(env->NewGlobalRef(local));
+    env->DeleteLocalRef(local);
+    g_write_method = env->GetStaticMethodID(g_native_core_class, "serialTelemetryWrite", "([B)V");
+    g_share_write_method = env->GetStaticMethodID(g_native_core_class, "bleTelemetryShareWrite", "([B)V");
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The Java controller is the source of truth for whether the port is open.
+bool AndroidSerialTelemetry::init(const std::string& /*port_name*/)
+{
+    // Consumers only check isOpen() before reading/writing.
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// True while the Java side has a USB UART or the HXRC BLE link open.
+bool AndroidSerialTelemetry::isOpen() const
+{
+    return m_open.load(std::memory_order_acquire);
+}
+
+//===================================================================================
+//===================================================================================
+// Uplink bytes can come from the telemetry UART and from the BLE share client.
+bool AndroidSerialTelemetry::hasInput() const
+{
+    return m_open.load(std::memory_order_acquire) || m_share_open.load(std::memory_order_acquire);
+}
+
+//===================================================================================
+//===================================================================================
+// Drains merged uplink bytes. Queued share packets are released here too, so they go
+// out when the UART stream stalls inside a packet or no UART is open at all.
+int AndroidSerialTelemetry::read(uint8_t* buf, size_t max_bytes)
+{
+    if (buf == nullptr || max_bytes == 0)
+    {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(m_rx_mutex);
+    m_merger.flush(m_rx_buffer, MavlinkStreamMerger::Clock::now());
+    if (m_rx_buffer.empty())
+    {
+        return 0;
+    }
+    const size_t n = std::min(max_bytes, m_rx_buffer.size());
+    std::memcpy(buf, m_rx_buffer.data(), n);
+    m_rx_buffer.erase(m_rx_buffer.begin(), m_rx_buffer.begin() + n);
+    return static_cast<int>(n);
+}
+
+//===================================================================================
+//===================================================================================
+// Forwards outbound telemetry bytes to the open Java port.
+void AndroidSerialTelemetry::write(const uint8_t* data, size_t size)
+{
+    if (data == nullptr || size == 0 || !isOpen())
+    {
+        return;
+    }
+    callNativeCoreBytesMethod(g_write_method, data, size);
+}
+
+//===================================================================================
+//===================================================================================
+// The Java side opened a telemetry UART.
 void AndroidSerialTelemetry::onJavaOpened()
 {
     {
         std::lock_guard<std::mutex> lock(m_rx_mutex);
-        m_rx_buffer.clear();
+        // Leftover bytes are stale only when nobody was reading; while the share client
+        // is connected the buffer is drained continuously and may hold its packets.
+        if (!m_share_open.load(std::memory_order_acquire))
+        {
+            m_rx_buffer.clear();
+        }
         m_rx_buffer.reserve(kRxRingCapacity);
+        m_merger.resetPrimary();
     }
     m_open.store(true, std::memory_order_release);
     LOGI("AndroidSerialTelemetry: port opened");
 }
 
+//===================================================================================
+//===================================================================================
+// The Java side closed the telemetry UART.
 void AndroidSerialTelemetry::onJavaClosed()
 {
     m_open.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(m_rx_mutex);
-    m_rx_buffer.clear();
+    if (!m_share_open.load(std::memory_order_acquire))
+    {
+        m_rx_buffer.clear();
+    }
+    m_merger.resetPrimary();
     LOGI("AndroidSerialTelemetry: port closed");
 }
 
+//===================================================================================
+//===================================================================================
+// Bytes from the telemetry UART: passed through at once, share packets inserted at
+// the packet borders found in them.
 void AndroidSerialTelemetry::onJavaBytesReceived(const uint8_t* data, size_t size)
 {
     if (data == nullptr || size == 0)
@@ -168,20 +233,62 @@ void AndroidSerialTelemetry::onJavaBytesReceived(const uint8_t* data, size_t siz
         return;
     }
     std::lock_guard<std::mutex> lock(m_rx_mutex);
-    // Drop oldest bytes if the consumer can't keep up — telemetry is best-effort.
-    if (m_rx_buffer.size() + size > kRxRingCapacity)
+    m_merger.pushPrimary(data, size, m_rx_buffer, MavlinkStreamMerger::Clock::now());
+    trimRxOverflowLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// A phone connected to the BLE telemetry share.
+void AndroidSerialTelemetry::onShareClientOpened()
+{
     {
-        const size_t overflow = (m_rx_buffer.size() + size) - kRxRingCapacity;
-        if (overflow >= m_rx_buffer.size())
+        std::lock_guard<std::mutex> lock(m_rx_mutex);
+        m_merger.resetSecondary();
+        if (!m_open.load(std::memory_order_acquire))
         {
             m_rx_buffer.clear();
         }
-        else
-        {
-            m_rx_buffer.erase(m_rx_buffer.begin(), m_rx_buffer.begin() + overflow);
-        }
     }
-    m_rx_buffer.insert(m_rx_buffer.end(), data, data + size);
+    m_share_open.store(true, std::memory_order_release);
+    LOGI("AndroidSerialTelemetry: BLE share client connected");
+}
+
+//===================================================================================
+//===================================================================================
+// The phone disconnected from the BLE telemetry share; its partial packet is dropped.
+void AndroidSerialTelemetry::onShareClientClosed()
+{
+    m_share_open.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(m_rx_mutex);
+    m_merger.resetSecondary();
+    LOGI("AndroidSerialTelemetry: BLE share client disconnected");
+}
+
+//===================================================================================
+//===================================================================================
+// Bytes the phone wrote: reassembled into MAVLink packets and merged into the uplink.
+void AndroidSerialTelemetry::onShareBytesReceived(const uint8_t* data, size_t size)
+{
+    if (data == nullptr || size == 0)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_rx_mutex);
+    m_merger.pushSecondary(data, size, m_rx_buffer, MavlinkStreamMerger::Clock::now());
+    trimRxOverflowLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// Drops the oldest bytes if the consumer can't keep up; telemetry is best-effort.
+void AndroidSerialTelemetry::trimRxOverflowLocked()
+{
+    if (m_rx_buffer.size() > kRxRingCapacity)
+    {
+        const size_t overflow = m_rx_buffer.size() - kRxRingCapacity;
+        m_rx_buffer.erase(m_rx_buffer.begin(), m_rx_buffer.begin() + overflow);
+    }
 }
 
 //===================================================================================
@@ -246,4 +353,71 @@ extern "C" JNIEXPORT jint JNICALL
 ANDROID_GS_JNI(getHxrcBleKey)(JNIEnv* /* env */, jclass /* clazz */)
 {
     return static_cast<jint>(s_groundstation_config.hxrcBleKey);
+}
+
+//===================================================================================
+//===================================================================================
+// Offered in the menu when Kotlin reported a BLE adapter (published on every sync).
+bool isBleTelemetryShareSupported()
+{
+    return g_share_supported.load(std::memory_order_acquire);
+}
+
+//===================================================================================
+//===================================================================================
+// Hands air-to-GS telemetry to BleTelemetryShare while the phone is subscribed.
+void shareOutboundTelemetry(const uint8_t* data, size_t size)
+{
+    if (data == nullptr || size == 0 || !g_share_notifying.load(std::memory_order_acquire))
+    {
+        return;
+    }
+    callNativeCoreBytesMethod(g_share_write_method, data, size);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+ANDROID_GS_JNI(getBleTelemetryShare)(JNIEnv* /* env */, jclass /* clazz */)
+{
+    return s_groundstation_config.bleTelemetryShare ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+ANDROID_GS_JNI(bleTelemetryShareOnSupported)(JNIEnv* /* env */, jclass /* clazz */, jboolean supported)
+{
+    g_share_supported.store(supported == JNI_TRUE, std::memory_order_release);
+}
+
+extern "C" JNIEXPORT void JNICALL
+ANDROID_GS_JNI(bleTelemetryShareOnNotifying)(JNIEnv* /* env */, jclass /* clazz */, jboolean notifying)
+{
+    g_share_notifying.store(notifying == JNI_TRUE, std::memory_order_release);
+}
+
+extern "C" JNIEXPORT void JNICALL
+ANDROID_GS_JNI(bleTelemetryShareOnClientOpen)(JNIEnv* /* env */, jclass /* clazz */)
+{
+    g_androidSerialTelemetry.onShareClientOpened();
+}
+
+extern "C" JNIEXPORT void JNICALL
+ANDROID_GS_JNI(bleTelemetryShareOnClientClose)(JNIEnv* /* env */, jclass /* clazz */)
+{
+    g_androidSerialTelemetry.onShareClientClosed();
+}
+
+extern "C" JNIEXPORT void JNICALL
+ANDROID_GS_JNI(bleTelemetryShareOnBytes)(JNIEnv* env, jclass /* clazz */, jbyteArray data, jint length)
+{
+    if (data == nullptr || length <= 0)
+    {
+        return;
+    }
+    const jsize n = std::min<jsize>(env->GetArrayLength(data), length);
+    jbyte* ptr = env->GetByteArrayElements(data, nullptr);
+    if (ptr == nullptr)
+    {
+        return;
+    }
+    g_androidSerialTelemetry.onShareBytesReceived(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(n));
+    env->ReleaseByteArrayElements(data, ptr, JNI_ABORT);
 }

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "core/transport.h"
@@ -48,3 +50,12 @@ std::string getTelemetryUartDisplayLabel(const std::string& identifier);
 // Notifies the platform layer that the telemetry UART selection changed so it
 // can close any open port that no longer matches and probe for the new one.
 void applySelectedTelemetryUart();
+
+// BLE telemetry share (s_groundstation_config.bleTelemetryShare): the GS advertises as
+// "HXGS" and serves a phone app the air-to-GS telemetry; MAVLink packets the phone writes
+// are merged into the uplink. Only Android implements it; Linux reports it unsupported.
+bool isBleTelemetryShareSupported();
+
+// Forwards air-to-GS telemetry bytes to the phone connected to the share, if it subscribed.
+// Called for every outbound telemetry payload, also when no telemetry UART is open.
+void shareOutboundTelemetry(const uint8_t* data, size_t size);

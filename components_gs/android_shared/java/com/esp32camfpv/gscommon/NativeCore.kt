@@ -268,6 +268,32 @@ object NativeCore {
     @JvmStatic external fun getTelemetryUartSelection(): String
     @JvmStatic external fun getHxrcBleKey(): Int
 
+    // BLE telemetry share (BleTelemetryShare): GS setting, BLE support for the menu, and the
+    // phone client's uplink bytes, which native merges with the telemetry UART stream.
+    @JvmStatic external fun getBleTelemetryShare(): Boolean
+    @JvmStatic external fun bleTelemetryShareOnSupported(supported: Boolean)
+    @JvmStatic external fun bleTelemetryShareOnNotifying(notifying: Boolean)
+    @JvmStatic external fun bleTelemetryShareOnClientOpen()
+    @JvmStatic external fun bleTelemetryShareOnClientClose()
+    @JvmStatic external fun bleTelemetryShareOnBytes(data: ByteArray, length: Int)
+
+    @Volatile private var bleTelemetryShareWriter: ((ByteArray) -> Unit)? = null
+
+    fun setBleTelemetryShareWriter(writer: ((ByteArray) -> Unit)?) {
+        bleTelemetryShareWriter = writer
+    }
+
+    // Called from C++ via JNI on the session thread with air-to-GS telemetry while the
+    // share client is subscribed.
+    @JvmStatic
+    fun bleTelemetryShareWrite(data: ByteArray) {
+        try {
+            bleTelemetryShareWriter?.invoke(data)
+        } catch (t: Throwable) {
+            Log.w(LOG_TAG, "bleTelemetryShareWrite failed", t)
+        }
+    }
+
     @Volatile private var serialTelemetryWriter: ((ByteArray) -> Unit)? = null
 
     fun setSerialTelemetryWriter(writer: ((ByteArray) -> Unit)?) {

@@ -103,6 +103,7 @@ function(gs_add_android_native_library)
         ${AS}/android_recordings_storage.cpp
         ${AS}/android_runtime_platform_services.cpp
         ${AS}/android_serial_telemetry.cpp
+        ${AS}/mavlink_stream_merger.cpp
         ${AS}/android_transport_manager.cpp
         ${AS}/android_wifi_scan_transport.cpp
         ${AS}/android_gs_native_bridge.cpp

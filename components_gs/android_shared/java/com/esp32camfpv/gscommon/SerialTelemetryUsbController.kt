@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
@@ -47,6 +48,10 @@ import kotlinx.coroutines.sync.withLock
 // "Auto" never uses BLE: a continuous BLE scan shares the 2.4 GHz radio with built-in
 // Wi-Fi (APFPV) and would start on every GS that has no USB UART plugged in.
 // Only one of USB and BLE is open at a time, so native sees a single serial port.
+//
+// The controller also drives BleTelemetryShare (GS setting "BLE Telemetry Share"): the GS
+// advertises as "HXGS" so a phone app can read the air telemetry and send MAVLink to the
+// air unit; native merges the phone's packets with this UART's stream.
 class SerialTelemetryUsbController(
     private val activity: ComponentActivity,
     private val requestVrFocusRecovery: (String) -> Unit = {}
@@ -97,6 +102,10 @@ class SerialTelemetryUsbController(
         }
     })
     private var blePermissionRequested = false
+
+    private val bleShare = BleTelemetryShare(activity)
+    private var lastBleShareEnabled: Boolean? = null
+    private var bleSharePermissionRequested = false
 
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
         when (event)
@@ -192,6 +201,7 @@ class SerialTelemetryUsbController(
         }
 
         NativeCore.setSerialTelemetryWriter(::writeBytesFromNative)
+        NativeCore.setBleTelemetryShareWriter(bleShare::write)
 
         if (syncJob != null) return
         syncJob = activity.lifecycleScope.launch(Dispatchers.Main) {
@@ -216,6 +226,9 @@ class SerialTelemetryUsbController(
             syncMutex.withLock { teardownActive() }
         }
         bleLink.setEnabled(false)
+        // Restores the Bluetooth adapter name the share changed to "HXGS".
+        bleShare.setEnabled(false)
+        NativeCore.setBleTelemetryShareWriter(null)
         if (receiverRegistered) {
             activity.unregisterReceiver(receiver)
             receiverRegistered = false
@@ -254,6 +267,16 @@ class SerialTelemetryUsbController(
                 lastPermissionSelection = selection
                 blePermissionRequested = false
             }
+            val bleShareEnabled = try { NativeCore.getBleTelemetryShare() } catch (_: Throwable) { false }
+            if (bleShareEnabled != lastBleShareEnabled) {
+                lastBleShareEnabled = bleShareEnabled
+                bleSharePermissionRequested = false
+            }
+            requestBluetoothPermissionsOnce(
+                linkWanted = selection == BleTelemetryLink.UART_IDENTIFIER,
+                shareWanted = bleShareEnabled
+            )
+            bleShare.setEnabled(bleShareEnabled)
             if (selection == "none") {
                 clearPermissionRequest()
                 permissionDeniedDeviceNames.clear()
@@ -270,7 +293,6 @@ class SerialTelemetryUsbController(
                     Log.i(LOG_TAG, "Adapter closed (telemetry UART set to Bluetooth)")
                     teardownActive()
                 }
-                requestBlePermissionsOnce()
                 val bleKey = try { NativeCore.getHxrcBleKey() } catch (_: Throwable) { 0 }
                 bleLink.setEnabled(true, bleKey)
                 return
@@ -495,18 +517,37 @@ class SerialTelemetryUsbController(
 
     //===================================================================================
     //===================================================================================
-    // Asks once per selection for the runtime permissions BLE needs. On Android 12+ these
-    // are the Bluetooth permissions; before that, location (already granted for APFPV on
-    // most installs). The link stays idle until they are granted.
-    private fun requestBlePermissionsOnce()
+    // Asks once per setting change for the runtime permissions of the BLE features in use,
+    // in one request: a second requestPermissions() while the first dialog is open is
+    // dropped by the system. The HXRC link needs scan/connect (location before Android 12,
+    // already granted for APFPV on most installs), the share advertise/connect. Each stays
+    // idle until its permissions are granted.
+    private fun requestBluetoothPermissionsOnce(linkWanted: Boolean, shareWanted: Boolean)
     {
-        if (blePermissionRequested || bleLink.hasPermissions())
+        val missing = LinkedHashSet<String>()
+        if (linkWanted && !blePermissionRequested)
+        {
+            missing.addAll(bleLink.requiredPermissions())
+        }
+        if (shareWanted && !bleSharePermissionRequested)
+        {
+            missing.addAll(bleShare.requiredPermissions())
+        }
+        missing.removeAll { activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty())
         {
             return
         }
-        blePermissionRequested = true
-        Log.i(LOG_TAG, "Requesting Bluetooth permissions for the HXRC link")
-        ActivityCompat.requestPermissions(activity, bleLink.requiredPermissions(), BLE_PERMISSION_REQUEST_CODE)
+        if (linkWanted)
+        {
+            blePermissionRequested = true
+        }
+        if (shareWanted)
+        {
+            bleSharePermissionRequested = true
+        }
+        Log.i(LOG_TAG, "Requesting Bluetooth permissions: $missing")
+        ActivityCompat.requestPermissions(activity, missing.toTypedArray(), BLE_PERMISSION_REQUEST_CODE)
     }
 
     // Called from NativeCore (JNI thread) to push outbound telemetry bytes.

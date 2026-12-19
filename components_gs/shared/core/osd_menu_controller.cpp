@@ -3420,6 +3420,19 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
         item_index++;
     }
 
+    if ( isBleTelemetryShareSupported() )
+    {
+        // The GS advertises as "HXGS" for phone telemetry apps; see BleTelemetryShare.kt.
+        char buf[64];
+        snprintf(buf, sizeof(buf), "BLE Telemetry Share: %s##bts", gs_config.bleTelemetryShare ? "On" : "Off");
+        if ( this->drawMenuItem( buf, item_index) )
+        {
+            gs_config.bleTelemetryShare = !gs_config.bleTelemetryShare;
+            s_settingsStorage.saveGroundStationConfig();
+        }
+        item_index++;
+    }
+
     drawLargeGapIfTallScreen();
 
     const auto transport_status_lines = s_transport != nullptr

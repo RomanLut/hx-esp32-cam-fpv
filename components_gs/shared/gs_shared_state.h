@@ -117,6 +117,9 @@ struct TGroundstationConfig
     // Key of the hx_espnow_rc transmitter in BLEMAVLINK mode ("ble_key" in its profile),
     // used when telemetryUart is kHxrcBleTelemetryUart. 0...gs::menu::kMaxHxrcBleKey.
     uint8_t hxrcBleKey = 0;
+    // Android: share air telemetry with a phone app over BLE (the GS advertises as "HXGS")
+    // and merge the MAVLink packets the phone writes into the uplink to the air unit.
+    bool bleTelemetryShare = false;
     gs::core::TransportKind transportKind = gs::core::TransportKind::RawBroadcast;
     uint16_t deviceId;
     uint16_t apfpvPreferredCameraId = 0;
