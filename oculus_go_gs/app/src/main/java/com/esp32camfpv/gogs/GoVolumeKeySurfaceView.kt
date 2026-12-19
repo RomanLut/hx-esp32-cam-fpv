@@ -20,7 +20,7 @@ import android.view.SurfaceView
 // shorter actions first.
 //
 // A release is only reported when this view also received the matching press: when the
-// GS is brought to front while a volume button is held (the Vol+ 5 s launch shortcut,
+// GS is brought to front while a volume button is held (the Vol- 5 s launch shortcut,
 // GsLaunchShortcutService), the press went to the previous app and only the release
 // arrives here, still carrying the original downTime. Without the check that release
 // was taken as a 5.6 s hold and toggled air recording (R).

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="gs_launch_shortcut_label">esp32-cam-fpv Go launch shortcut</string>
-    <string name="gs_launch_shortcut_description">Hold the headset Volume + button for 5 seconds to open the esp32-cam-fpv ground station from any app. Only the Volume + key is watched; no screen content is read.</string>
+    <string name="gs_launch_shortcut_description">Hold the headset Volume − button for 5 seconds to open the esp32-cam-fpv ground station from any app. Only the Volume − key is watched; no screen content is read.</string>
 </resources>

@@ -139,7 +139,7 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
     //===================================================================================
     //===================================================================================
     // Maps a completed headset volume press to a GS menu key by how long it was held:
-    //   short (< 0.5 s): Vol+ -> Up,    Vol- -> Down
+    //   short (< 0.5 s): Vol+ -> Down,  Vol- -> Up
     //   0.5 s .. 3 s:    Vol+ -> Right, Vol- -> Left
     //   >= 3 s:          Vol+ -> R,     Vol- -> G
     private fun onVolumePress(keyCode: Int, heldMs: Long)
@@ -149,7 +149,7 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
         {
             heldMs >= 3000 -> if (up) KeyEvent.KEYCODE_R else KeyEvent.KEYCODE_G
             heldMs >= 500 -> if (up) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-            else -> if (up) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+            else -> if (up) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP
         }
         Log.i(TAG, "volume key $keyCode held ${heldMs} ms -> GS key $gsKey")
         sendGsKey(gsKey)

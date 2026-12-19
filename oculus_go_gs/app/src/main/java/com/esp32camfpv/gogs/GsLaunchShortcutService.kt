@@ -12,7 +12,7 @@ import android.view.accessibility.AccessibilityEvent
 
 //===================================================================================
 //===================================================================================
-// System-wide shortcut: holding the headset Vol+ button for 5 s launches the GS from
+// System-wide shortcut: holding the headset Vol- button for 5 s launches the GS from
 // any app, Oculus Home or the system UI.
 //
 // An accessibility service with key event filtering sees hardware keys in the input
@@ -48,10 +48,10 @@ class GsLaunchShortcutService : AccessibilityService()
 
     //===================================================================================
     //===================================================================================
-    // Starts or cancels the 5 s Vol+ hold timer; never consumes the key.
+    // Starts or cancels the 5 s Vol- hold timer; never consumes the key.
     override fun onKeyEvent(event: KeyEvent): Boolean
     {
-        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_UP)
+        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN)
         {
             return false
         }
@@ -77,10 +77,10 @@ class GsLaunchShortcutService : AccessibilityService()
         holdPending = false
         if (isGsInForeground())
         {
-            Log.i(TAG, "Vol+ held 5 s: GS already in front")
+            Log.i(TAG, "Vol- held 5 s: GS already in front")
             return
         }
-        Log.i(TAG, "Vol+ held 5 s: launching GS")
+        Log.i(TAG, "Vol- held 5 s: launching GS")
         val intent = Intent(this, MainActivity::class.java)
             .setAction(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)

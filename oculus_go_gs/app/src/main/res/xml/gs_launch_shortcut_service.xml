@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- GsLaunchShortcutService: key filtering only (Vol+ held 5 s launches the GS).
+<!-- GsLaunchShortcutService: key filtering only (Vol- held 5 s launches the GS).
      No accessibility event types are requested: the service does not read screen content. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeAnnouncement"

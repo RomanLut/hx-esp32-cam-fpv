@@ -104,7 +104,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Vol+ held 5 s anywhere launches the GS (see GsLaunchShortcutService). Own
+        <!-- Vol- held 5 s anywhere launches the GS (see GsLaunchShortcutService). Own
              process: exiting the GS kills the GS process, the shortcut must survive it.
              Enabled once over adb (doc/ground_station_oculus_go.md). -->
         <service

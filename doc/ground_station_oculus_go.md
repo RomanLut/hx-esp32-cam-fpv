@@ -110,10 +110,10 @@ The volume buttons on the headset also control the GS. They do not change the so
 
 | Headset button | Short press (under 0.5 s) | Hold 0.5–3 s | Hold 3 s or longer |
 |---|---|---|---|
-| Volume + | Up | Right | Air unit recording on/off (R) |
-| Volume − | Down | Left | GS recording on/off (G) |
+| Volume + | Down | Right | Air unit recording on/off (R) |
+| Volume − | Up | Left | GS recording on/off (G) |
 
-Holding **Volume +** for 5 seconds in any app, including Oculus Home, opens the GS. This shortcut has to be switched on over adb, and again after every install or update of the GS, because an update switches it off:
+Holding **Volume −** for 5 seconds in any app, including Oculus Home, opens the GS. This shortcut has to be switched on over adb, and again after every install or update of the GS, because an update switches it off:
 ```
 adb shell settings put secure enabled_accessibility_services com.esp32camfpv.gogs/com.esp32camfpv.gogs.GsLaunchShortcutService
 adb shell settings put secure accessibility_enabled 1
