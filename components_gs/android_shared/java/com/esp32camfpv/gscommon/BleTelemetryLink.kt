@@ -36,6 +36,13 @@ import java.util.UUID
 // for high connection priority (11.25-15 ms interval) so 50 Hz RC frames are not delayed
 // by the 30-50 ms default interval.
 //
+// Key and lock: the transmitter advertises its key and the id of the GS it is locked to.
+// The link connects only to a transmitter with the selected key that is not locked to
+// another GS, writes the key and this GS's device id to the auth characteristic before it
+// subscribes, and the transmitter disconnects it if either does not match. After the first
+// link opens, this GS connects only to that transmitter until the app restarts or the key
+// changes, and the transmitter accepts only this GS until it is powered off.
+//
 // Android allows one outstanding GATT operation per connection, so outbound bytes are
 // queued and sent by writeNextChunkLocked() one write at a time, each completion
 // (onCharacteristicWrite) starting the next one.
@@ -58,6 +65,12 @@ class BleTelemetryLink(
     private val lock = Object()
 
     private var enabled = false
+    private var key = 0
+    // Address of the transmitter this GS is locked to; null until the first link opens.
+    // ESP32 advertises with its public address, which does not change.
+    private var lockedTxAddress: String? = null
+    private val gsDeviceId: Int by lazy { AndroidGsDeviceId.fromContext(appContext) }
+    private var txCharacteristic: BluetoothGattCharacteristic? = null
     private var scanning = false
     private var scanStartedAtMs = 0L
     private var lastScanStartMs = 0L
@@ -111,11 +124,21 @@ class BleTelemetryLink(
     //===================================================================================
     //===================================================================================
     // Enables or disables the link; called on every periodic sync, so enabling also
-    // re-checks Bluetooth state and restarts a long-running scan.
-    fun setEnabled(value: Boolean)
+    // re-checks Bluetooth state and restarts a long-running scan. newKey is the key of the
+    // transmitter to connect to; a negative value keeps the current key. Changing the key
+    // drops the current link and the lock, so another transmitter can be used.
+    fun setEnabled(value: Boolean, newKey: Int = -1)
     {
         synchronized(lock)
         {
+            if (newKey >= 0 && newKey != key)
+            {
+                Log.i(LOG_TAG, "HXRC key changed $key -> $newKey, transmitter lock released")
+                key = newKey
+                lockedTxAddress = null
+                stopScanLocked()
+                closeGattLocked()
+            }
             if (!value)
             {
                 if (enabled)
@@ -238,6 +261,7 @@ class BleTelemetryLink(
         val g = gatt ?: return
         gatt = null
         rxCharacteristic = null
+        txCharacteristic = null
         try
         {
             g.disconnect()
@@ -319,14 +343,78 @@ class BleTelemetryLink(
         }
     }
 
+    //===================================================================================
+    //===================================================================================
+    // True when the advertised transmitter uses the selected key and is not locked to
+    // another GS, and this GS is not locked to another transmitter.
+    private fun acceptsAdvertisementLocked(result: ScanResult): Boolean
+    {
+        val address = result.device?.address ?: return false
+        val locked = lockedTxAddress
+        if (locked != null && locked != address)
+        {
+            return false
+        }
+        // Manufacturer data without the company id: version, key LE, locked GS id LE.
+        val data = result.scanRecord?.getManufacturerSpecificData(MANUFACTURER_ID) ?: return false
+        if (data.size < ADV_DATA_SIZE || (data[0].toInt() and 0xff) != PROTOCOL_VERSION)
+        {
+            return false
+        }
+        val txKey = (data[1].toInt() and 0xff) or ((data[2].toInt() and 0xff) shl 8)
+        val txLockedGsId = (data[3].toInt() and 0xff) or ((data[4].toInt() and 0xff) shl 8)
+        return txKey == key && (txLockedGsId == 0 || txLockedGsId == gsDeviceId)
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Writes the key and this GS's device id; notifications are enabled when it succeeds.
+    private fun writeAuthLocked(g: BluetoothGatt, auth: BluetoothGattCharacteristic): Boolean
+    {
+        val id = gsDeviceId
+        auth.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        @Suppress("DEPRECATION")
+        auth.value = byteArrayOf(
+            PROTOCOL_VERSION.toByte(),
+            (key and 0xff).toByte(), ((key shr 8) and 0xff).toByte(),
+            (id and 0xff).toByte(), ((id shr 8) and 0xff).toByte()
+        )
+        @Suppress("DEPRECATION")
+        return g.writeCharacteristic(auth)
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Subscribes to RC notifications after the transmitter has accepted the GS.
+    private fun enableNotificationsLocked(g: BluetoothGatt)
+    {
+        val tx = txCharacteristic
+        val cccd = tx?.getDescriptor(CCCD_UUID)
+        if (tx == null || cccd == null)
+        {
+            closeGattLocked()
+            return
+        }
+        g.setCharacteristicNotification(tx, true)
+        @Suppress("DEPRECATION")
+        cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        @Suppress("DEPRECATION")
+        if (!g.writeDescriptor(cccd))
+        {
+            Log.w(LOG_TAG, "CCCD write failed")
+            closeGattLocked()
+        }
+    }
+
     private val scanCallback = object : ScanCallback()
     {
         override fun onScanResult(callbackType: Int, result: ScanResult?)
         {
-            val device = result?.device ?: return
+            val scanResult = result ?: return
+            val device = scanResult.device ?: return
             synchronized(lock)
             {
-                if (!enabled || gatt != null)
+                if (!enabled || gatt != null || !acceptsAdvertisementLocked(scanResult))
                 {
                     return
                 }
@@ -411,21 +499,19 @@ class BleTelemetryLink(
                 val service = g.getService(SERVICE_UUID)
                 val tx = service?.getCharacteristic(TX_UUID)
                 val rx = service?.getCharacteristic(RX_UUID)
+                val auth = service?.getCharacteristic(AUTH_UUID)
                 val cccd = tx?.getDescriptor(CCCD_UUID)
-                if (status != BluetoothGatt.GATT_SUCCESS || tx == null || rx == null || cccd == null)
+                if (status != BluetoothGatt.GATT_SUCCESS || tx == null || rx == null || auth == null || cccd == null)
                 {
                     Log.w(LOG_TAG, "HXRC service not found (status=$status)")
                     closeGattLocked()
                     return
                 }
                 rxCharacteristic = rx
-                g.setCharacteristicNotification(tx, true)
-                @Suppress("DEPRECATION")
-                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                @Suppress("DEPRECATION")
-                if (!g.writeDescriptor(cccd))
+                txCharacteristic = tx
+                if (!writeAuthLocked(g, auth))
                 {
-                    Log.w(LOG_TAG, "CCCD write failed")
+                    Log.w(LOG_TAG, "Auth write failed")
                     closeGattLocked()
                 }
             }
@@ -446,7 +532,12 @@ class BleTelemetryLink(
                     return
                 }
                 open = true
-                Log.i(LOG_TAG, "HXRC link open, MTU $mtu")
+                if (lockedTxAddress == null)
+                {
+                    lockedTxAddress = g.device.address
+                    Log.i(LOG_TAG, "Locked to HXRC transmitter ${g.device.address}")
+                }
+                Log.i(LOG_TAG, "HXRC link open, MTU $mtu, key $key, GS id $gsDeviceId")
                 listener.onBleLinkOpened()
             }
         }
@@ -480,6 +571,19 @@ class BleTelemetryLink(
             {
                 if (g !== gatt)
                 {
+                    return
+                }
+                if (characteristic.uuid == AUTH_UUID)
+                {
+                    // A transmitter with another key, or locked to another GS, disconnects
+                    // instead of answering.
+                    if (status != BluetoothGatt.GATT_SUCCESS)
+                    {
+                        Log.w(LOG_TAG, "HXRC transmitter rejected the GS: $status")
+                        closeGattLocked()
+                        return
+                    }
+                    enableNotificationsLocked(g)
                     return
                 }
                 writeInFlight = false
@@ -517,6 +621,12 @@ class BleTelemetryLink(
         private val SERVICE_UUID: UUID = UUID.fromString("48585243-0001-4b5a-9a3e-6d1f2a7b0e51")
         private val TX_UUID: UUID = UUID.fromString("48585243-0002-4b5a-9a3e-6d1f2a7b0e51")
         private val RX_UUID: UUID = UUID.fromString("48585243-0003-4b5a-9a3e-6d1f2a7b0e51")
+        private val AUTH_UUID: UUID = UUID.fromString("48585243-0004-4b5a-9a3e-6d1f2a7b0e51")
+
+        // Must match HXRC_BLE_PROTOCOL_VERSION and the advertising data in modeBLEMavlink.h.
+        private const val PROTOCOL_VERSION = 1
+        private const val MANUFACTURER_ID = 0xFFFF
+        private const val ADV_DATA_SIZE = 5
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         private const val DEFAULT_MTU = 23

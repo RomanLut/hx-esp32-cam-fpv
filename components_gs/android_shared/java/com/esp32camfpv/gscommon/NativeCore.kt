@@ -266,6 +266,7 @@ object NativeCore {
     @JvmStatic external fun serialTelemetryOnBytes(data: ByteArray, length: Int)
     @JvmStatic external fun publishTelemetryUarts(uarts: Array<String>)
     @JvmStatic external fun getTelemetryUartSelection(): String
+    @JvmStatic external fun getHxrcBleKey(): Int
 
     @Volatile private var serialTelemetryWriter: ((ByteArray) -> Unit)? = null
 

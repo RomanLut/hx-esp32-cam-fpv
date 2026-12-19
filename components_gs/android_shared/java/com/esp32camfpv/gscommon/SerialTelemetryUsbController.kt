@@ -271,7 +271,8 @@ class SerialTelemetryUsbController(
                     teardownActive()
                 }
                 requestBlePermissionsOnce()
-                bleLink.setEnabled(true)
+                val bleKey = try { NativeCore.getHxrcBleKey() } catch (_: Throwable) { 0 }
+                bleLink.setEnabled(true, bleKey)
                 return
             }
             // A USB selection: close BLE first so native never sees two open ports.

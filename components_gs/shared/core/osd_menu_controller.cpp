@@ -926,6 +926,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::GSTxInterface: this->drawGSTxInterfaceMenu(config); break;
         case OSDMenuId::GSApfpvInterface: this->drawGSApfpvInterfaceMenu(config); break;
         case OSDMenuId::GSTelemetryUart: this->drawGSTelemetryUartMenu(config); break;
+        case OSDMenuId::GSHxrcBleKey: this->drawGSHxrcBleKeyMenu(config); break;
         case OSDMenuId::Image: this->drawImageSettingsMenu(config); break;
         case OSDMenuId::CameraRC: this->drawCameraRCMenu(config); break;
         case OSDMenuId::CameraStopCH: this->drawCameraStopCHMenu(config); break;
@@ -2175,6 +2176,39 @@ void OSDMenuController::drawGSTelemetryUartMenu(Ground2Air_Config_Packet& /*conf
     }
 }
 
+//===================================================================================
+//===================================================================================
+// Draws the key selection menu of the BLE link to an hx_espnow_rc transmitter.
+// The transmitter accepts the GS only when the key matches "ble_key" in its profile.
+void OSDMenuController::drawGSHxrcBleKeyMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    auto& gs_config = s_groundstation_config;
+    this->drawMenuTitle( "Telemetry UART -> HXRC BLE Key" );
+    drawSpacing();
+
+    bool bExit = false;
+
+    for ( int i = 0; i <= gs::menu::kMaxHxrcBleKey; i++ )
+    {
+        char buf[24];
+        snprintf(buf, sizeof(buf), "%d##hxk%d", i, i);
+        if ( this->drawMenuItem( buf, i, true) )
+        {
+            if ( gs_config.hxrcBleKey != i )
+            {
+                gs_config.hxrcBleKey = static_cast<uint8_t>(i);
+                s_settingsStorage.saveGroundStationConfig();
+            }
+            bExit = true;
+        }
+    }
+
+    if ( bExit || this->exitKeyPressed() )
+    {
+        this->goBack();
+    }
+}
+
 
 //===================================================================================
 //===================================================================================
@@ -3371,6 +3405,17 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
                 }
             }
             this->goForward( OSDMenuId::GSTelemetryUart, preselect );
+        }
+        item_index++;
+    }
+
+    if ( gs_config.telemetryUart == gs::menu::kHxrcBleTelemetryUart )
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "HXRC BLE Key: %d##hxk", (int)gs_config.hxrcBleKey);
+        if ( this->drawMenuItem( buf, item_index) )
+        {
+            this->goForward( OSDMenuId::GSHxrcBleKey, gs_config.hxrcBleKey );
         }
         item_index++;
     }

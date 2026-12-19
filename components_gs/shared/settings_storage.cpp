@@ -318,6 +318,13 @@ void SettingsStorage::loadGroundStationConfig()
     }
 
     {
+        std::string& temp = (*this)["gs"]["hxrc_ble_key"];
+        const int key = std::atoi(temp.c_str());
+        s_groundstation_config.hxrcBleKey =
+            (key >= 0 && key <= gs::menu::kMaxHxrcBleKey) ? static_cast<uint8_t>(key) : 0;
+    }
+
+    {
         std::string& temp = (*this)["gs"]["image_stabilization_enabled"];
         if (!temp.empty()) s_imageStabilizationState.enabled = std::atoi(temp.c_str()) != 0;
     }
@@ -453,6 +460,7 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["tx_interface"] = s_groundstation_config.txInterface;
     (*this)["gs"]["apfpv_interface"] = s_groundstation_config.apfpvInterface;
     (*this)["gs"]["telemetry_uart"] = s_groundstation_config.telemetryUart;
+    (*this)["gs"]["hxrc_ble_key"] = std::to_string((int)s_groundstation_config.hxrcBleKey);
     (*this)["gs"]["transport_kind"] = std::to_string(gs::core::transportKindToInt(s_groundstation_config.transportKind));
     (*this)["gs"]["apfpv_camera_id"] = std::to_string(s_groundstation_config.apfpvPreferredCameraId);
     (*this)["gs"]["gpio_keys_layout"] = std::to_string((int)s_groundstation_config.GPIOKeysLayout);

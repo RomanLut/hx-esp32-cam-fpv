@@ -114,6 +114,9 @@ struct TGroundstationConfig
     //   "auto" = let the platform pick (current default behavior)
     //   else   = platform-specific identifier (Linux: /dev/tty* path; Android: "productName (VID:PID)")
     std::string telemetryUart = "auto";
+    // Key of the hx_espnow_rc transmitter in BLEMAVLINK mode ("ble_key" in its profile),
+    // used when telemetryUart is kHxrcBleTelemetryUart. 0...gs::menu::kMaxHxrcBleKey.
+    uint8_t hxrcBleKey = 0;
     gs::core::TransportKind transportKind = gs::core::TransportKind::RawBroadcast;
     uint16_t deviceId;
     uint16_t apfpvPreferredCameraId = 0;

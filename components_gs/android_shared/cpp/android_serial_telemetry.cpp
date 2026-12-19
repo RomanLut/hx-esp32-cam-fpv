@@ -241,3 +241,9 @@ ANDROID_GS_JNI(getTelemetryUartSelection)(JNIEnv* env, jclass /* clazz */)
 {
     return env->NewStringUTF(s_groundstation_config.telemetryUart.c_str());
 }
+
+extern "C" JNIEXPORT jint JNICALL
+ANDROID_GS_JNI(getHxrcBleKey)(JNIEnv* /* env */, jclass /* clazz */)
+{
+    return static_cast<jint>(s_groundstation_config.hxrcBleKey);
+}

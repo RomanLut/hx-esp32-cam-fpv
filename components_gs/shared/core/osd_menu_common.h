@@ -43,6 +43,7 @@ enum class OSDMenuId
     GSTxInterface,
     GSApfpvInterface,
     GSTelemetryUart,
+    GSHxrcBleKey,
     Image,
     CameraRC,
     CameraStopCH,
@@ -60,6 +61,12 @@ namespace gs::menu
 constexpr int kMinTxPower = 5;
 constexpr int kDefaultTxPower = 45;
 constexpr int kMaxTxPower = 63;
+
+// Telemetry UART identifier of the BLE link to an hx_espnow_rc transmitter
+// (BleTelemetryLink.UART_IDENTIFIER on Android).
+constexpr const char* kHxrcBleTelemetryUart = "Bluetooth HXRC";
+// Must match HXRC_BLE_KEY_MAX in hx_espnow_rc modeBLEMavlink.h.
+constexpr int kMaxHxrcBleKey = 99;
 
 std::string getResolutionSummary(const Ground2Air_Config_Packet& config, bool is_ov5640, bool is_ov3660, bool is_esp32);
 const char* getResolutionOptionLabel(const Ground2Air_Config_Packet& config, bool is_ov5640, bool is_ov3660, bool is_esp32, int menu_index, bool aspect_variant);
