@@ -211,6 +211,11 @@ static bool s_mavlink_rc_received = false;
 static uint8_t s_mavlink_radio_status_sequence = 0;
 static uint8_t s_mavlink_radio_status_link_quality = 0;
 static uint8_t s_mavlink_radio_status_rssi_dbm_magnitude = 0;
+
+// Ground-to-air telemetry is forwarded to the UART in one of two ways (see
+// handle_ground2air_data_packet()); this is the way used for the last radio packet, kept
+// to start the parser clean when the settings change it.
+static bool s_mavlink_filtering = false;
 #endif
 /////////////////////////////////////////////////////////////////////////
 
@@ -2020,6 +2025,22 @@ static void init_camera();
 #ifdef UART_MAVLINK
 //===================================================================================
 //===================================================================================
+// Writes the packets collected in mavlinkParserIn's output region to the UART in one
+// piece and empties the region. The caller has checked the UART room for every packet.
+static bool mavlink_write_parser_output()
+{
+    const int length = mavlinkParserIn.getOutputLength();
+    bool ok = true;
+    if ( length > 0 )
+    {
+        ok = uart_write_bytes(UART_MAVLINK, mavlinkParserIn.getOutputBytes(), length) == length;
+    }
+    mavlinkParserIn.clearOutput();
+    return ok;
+}
+
+//===================================================================================
+//===================================================================================
 // Writes one RADIO_STATUS frame and schedules the next event after a successful send.
 static bool send_mavlink_radio_status(size_t uart_free_size)
 {
@@ -2061,7 +2082,8 @@ static bool send_mavlink_radio_status(size_t uart_free_size)
 
 //===================================================================================
 //===================================================================================
-// Sends a due RADIO_STATUS after input silence when injection is enabled and MAVLink is forwarded unchanged.
+// Sends a due RADIO_STATUS after input silence when its injection is enabled and MAVLink
+// to MSP RC conversion is off.
 static void send_mavlink_radio_status_if_idle()
 {
     uint32_t now = millis();
@@ -2085,6 +2107,8 @@ static void send_mavlink_radio_status_if_idle()
     {
         size_t free_size = 0;
         ESP_ERROR_CHECK(uart_get_tx_buffer_free_size(UART_MAVLINK, &free_size));
+        // RADIO_STATUS injection means only whole packets are written to the UART (see
+        // handle_ground2air_data_packet()), so the frame cannot land inside another packet.
         if (free_size >= MAVLINK_RADIO_STATUS_FRAME_SIZE)
         {
             send_mavlink_radio_status(free_size);
@@ -2097,7 +2121,26 @@ static void send_mavlink_radio_status_if_idle()
 
 //===========================================================================================
 //===========================================================================================
-// Parses ground-to-air MAVLink for local RC actions and forwards it to UART when available.
+// Forwards ground-to-air telemetry to the UART and takes RC commands from it.
+//
+// Two ways, chosen by the settings:
+// - Nothing is injected or converted (no CH16 RSSI, no RADIO_STATUS, no MAVLink to MSP
+//   RC): the bytes go to the UART unchanged, whatever protocol they are. They are parsed
+//   only if a camera stop channel is set, to read that channel.
+// - Otherwise the stream is MAVLink (1 or 2) and only whole packets with a valid checksum
+//   are written, RC_CHANNELS_OVERRIDE with CH16 replaced when that is enabled. Bytes that
+//   are not part of a valid packet (after a lost radio packet, noise, or a message id
+//   the parser has no CRC_EXTRA for) are dropped instead of being sent on to the flight
+//   controller. A packet may span any number of radio packets and arrive at any speed;
+//   only packet boundaries and checksums decide, there is no timer.
+//   A packet normally goes out with the radio packet that brings its last byte. It is
+//   found later when a false start (a start byte value inside lost-sync data) covered
+//   its head: then it goes out when the false start is rejected, except RC, which is
+//   dropped when it is old by then. A packet that does not fit the UART room is dropped.
+//   CH16 cannot be replaced in a signed packet, in a MAVLink 2 packet trimmed below CH16
+//   or in a MAVLink 1 packet (8 channels): those go out unchanged.
+// No extra buffer is used: the packets of one radio packet are collected in the parser's
+// own buffer (HXMavlinkParser output region) and written in one piece.
 __attribute__((optimize("Os")))
 IRAM_ATTR static void handle_ground2air_data_packet(Ground2Air_Data_Packet& src)
 {
@@ -2105,109 +2148,181 @@ IRAM_ATTR static void handle_ground2air_data_packet(Ground2Air_Data_Packet& src)
          ( src.gsDeviceId != s_connected_gs_device_id ) ||
          ( src.airDeviceId != s_air_device_id ) ) return;
 
+    // A packet without telemetry bytes is not input (a negative size would also break the
+    // unsigned UART room arithmetic below).
+    const int s = static_cast<int>(src.size) - static_cast<int>(sizeof(Ground2Air_Header));
+    if ( s <= 0 ) return;
+
     xSemaphoreTake(s_serial_mux, portMAX_DELAY);
 
-    int s = src.size - sizeof(Ground2Air_Header);
     s_stats.in_telemetry_data += s;
 #ifdef UART_MAVLINK
     s_mavlink_last_input_ms = millis();
 #endif
     const bool mavlink2MspRcEnabled = s_ground2air_config_packet2.misc.mavlink2mspRC != 0;
+    const uint8_t* payload = ((uint8_t*)&src) + sizeof(Ground2Air_Header);
 
-    uint8_t* dPtr = ((uint8_t*)&src) + sizeof(Ground2Air_Header);
 #ifdef UART_MAVLINK
-    int radio_status_insert_offset = -1;
     int rc_packet_count = 0;
+    const bool injectRssiCh16 = s_ground2air_config_packet2.misc.mavlinkInjectRssiCh16 != 0;
     const bool radio_status_due =
         s_ground2air_config_packet2.misc.mavlinkInjectRadioStatus != 0 &&
         !mavlink2MspRcEnabled &&
         static_cast<int32_t>(s_mavlink_last_input_ms - s_mavlink_radio_status_next_send_ms) >= 0;
-#endif
-    for ( int i = 0; i < s; i++ )
+
+    const bool filtering = injectRssiCh16 ||
+        s_ground2air_config_packet2.misc.mavlinkInjectRadioStatus != 0 ||
+        mavlink2MspRcEnabled;
+    if ( filtering != s_mavlink_filtering )
     {
-        mavlinkParserIn.processByte(*dPtr++);
-        if ( mavlinkParserIn.gotPacket())
-        {
-#ifdef UART_MAVLINK
-            if ( radio_status_due && radio_status_insert_offset < 0 )
-            {
-                radio_status_insert_offset = i + 1;
-            }
+        // The settings changed the way: a packet begun in the other way is not continued.
+        s_mavlink_filtering = filtering;
+        mavlinkParserIn.reset();
+    }
+
+    // UART room, asked once before anything is written, as it always was; every packet
+    // that goes out takes its size from it. A packet that does not fit is dropped whole,
+    // the others still go out. uart_write_bytes() can still block for a short time
+    // although the room was checked: the driver's free size (IDF 5.3 and 5.5) does not
+    // describe exactly what its no-split ring buffer can take. That is a driver limitation
+    // the original code had as well; no margin constant is invented here.
+    // The TX buffer (UART_TX_BUFFER_SIZE_MAVLINK) is sized so that the longest MAVLink
+    // packet fits an empty buffer; a shorter buffer could never forward such a packet.
+    size_t uartRoom = 0;
+    ESP_ERROR_CHECK( uart_get_tx_buffer_free_size(UART_MAVLINK, &uartRoom) );
+    bool writeOk = true;
+    const bool parsing = filtering || s_ground2air_config_packet2.misc.cameraStopChannel != 0;
+#else
+    const bool parsing = mavlink2MspRcEnabled || s_ground2air_config_packet2.misc.cameraStopChannel != 0;
 #endif
 
-            if ( mavlinkParserIn.getMessageId() == HX_MAXLINK_RC_CHANNELS_OVERRIDE )
-            {
-#ifdef UART_MAVLINK
-                rc_packet_count++;
-                s_mavlink_last_rc_received_ms = s_mavlink_last_input_ms;
-                s_mavlink_rc_received = true;
+    if ( !parsing )
+    {
+        // not used now; starts clean when a setting turns parsing on
+        mavlinkParserIn.reset();
+        // no camera stop channel is set (that would turn parsing on)
+        s_camera_stopped_requested = false;
+    }
 
-                if (s_ground2air_config_packet2.misc.mavlinkInjectRssiCh16 != 0)
+    for ( int i = 0; parsing && i < s; i++ )
+    {
+#ifdef UART_MAVLINK
+        if ( filtering && mavlinkParserIn.getRoom() == 0 )
+        {
+            // The collected packets and a long unfinished packet fill the parser's buffer:
+            // the collected ones are written now (their UART room is already taken).
+            if ( !mavlink_write_parser_output() )
+            {
+                writeOk = false;
+            }
+        }
+#endif
+        mavlinkParserIn.processByte(payload[i]);
+
+        // After a rejected false start the parser parses buffered bytes again and can find
+        // more than one packet behind this byte; all of them are handled before the next byte.
+        for (;;)
+        {
+            if ( mavlinkParserIn.gotPacket())
+            {
+                const bool isRcPacket = mavlinkParserIn.getMessageId() == HX_MAXLINK_RC_CHANNELS_OVERRIDE;
+                // A packet found late, behind a rejected false start, is an RC command
+                // only if its last byte arrived with this radio packet. Otherwise it is
+                // old (a long false start can be rejected any time later, MAVLink may
+                // arrive at any speed): it must not act as a new command, refresh the RC
+                // link state or be sent to the flight controller. This is decided by the
+                // position of the packet in the input, not by a timer.
+                const bool arrivedNow = mavlinkParserIn.getUnparsedLength() <= i;
+
+                if ( isRcPacket && arrivedNow )
                 {
-                    const uint16_t rssiChannelValue = static_cast<uint16_t>(
-                        1000 + static_cast<uint16_t>(s_mavlink_radio_status_link_quality) * 10);
-                    const int mavlinkPacketLength = mavlinkParserIn.getPacketLength();
-                    const int mavlinkPacketOffset = i + 1 - mavlinkPacketLength;
-                    if (mavlinkPacketOffset >= 0 &&
-                        mavlinkParserIn.setRCChannelValue(16, rssiChannelValue))
+#ifdef UART_MAVLINK
+                    s_mavlink_last_rc_received_ms = s_mavlink_last_input_ms;
+                    s_mavlink_rc_received = true;
+
+                    if (injectRssiCh16)
                     {
-                        memcpy(((uint8_t*)&src) + sizeof(Ground2Air_Header) + mavlinkPacketOffset,
-                               mavlinkParserIn.getPacketBuffer(),
-                               mavlinkPacketLength);
+                        // Replaced in the parser's copy, which is what is written to the
+                        // UART and what the local RC use below (MSP RC) reads. Not possible
+                        // for a signed packet, one trimmed below CH16 or a MAVLink 1 packet
+                        // (8 channels); those go unchanged.
+                        const uint16_t rssiChannelValue = static_cast<uint16_t>(
+                            1000 + static_cast<uint16_t>(s_mavlink_radio_status_link_quality) * 10);
+                        mavlinkParserIn.setRCChannelValue(16, rssiChannelValue);
                     }
-                }
 #endif
 
 #ifdef UART_MSP_OSD
-                if (mavlink2MspRcEnabled)
-                {
-                    const HXMAVLinkRCChannelsOverride* msg = mavlinkParserIn.getMsg<HXMAVLinkRCChannelsOverride>();
-                    //LOG("%d %d %d %d\n", msg->chan1_raw, msg->chan2_raw, msg->chan3_raw, msg->chan4_raw);
-                    uint16_t ch[MSP_RC_CHANNELS_COUNT];
-                    for ( int i = 0; i < MSP_RC_CHANNELS_COUNT; i++ )
+                    if ( mavlink2MspRcEnabled )
                     {
-                        ch[i] = msg->getChannelValue( i + 1 );
+                        uint16_t ch[MSP_RC_CHANNELS_COUNT];
+                        for ( int k = 0; k < MSP_RC_CHANNELS_COUNT; k++ )
+                        {
+                            ch[k] = mavlinkParserIn.getRCChannelValue( k + 1 );
+                        }
+                        g_msp.setRCChannels(ch);
                     }
-                    g_msp.setRCChannels(ch);
-                }
 #endif                
 
-                if ( s_ground2air_config_packet2.misc.cameraStopChannel != 0 )
-                {
-                    const HXMAVLinkRCChannelsOverride* msg = mavlinkParserIn.getMsg<HXMAVLinkRCChannelsOverride>();
-                    s_camera_stopped_requested = msg->getChannelValue( s_ground2air_config_packet2.misc.cameraStopChannel ) > 1700;
+                    if ( s_ground2air_config_packet2.misc.cameraStopChannel != 0 )
+                    {
+                        s_camera_stopped_requested =
+                            mavlinkParserIn.getRCChannelValue( s_ground2air_config_packet2.misc.cameraStopChannel ) > 1700;
+                    }
+                    else
+                    {
+                        s_camera_stopped_requested = false;
+                    }
+                }
 
-                    //LOG("%d %d %d %d\n", msg->chan1_raw, msg->chan2_raw, msg->chan3_raw, msg->chan4_raw);
-                    //LOG("%d %d %d %d %d\n", msg->chan9_raw, msg->chan10_raw, msg->chan11_raw, msg->chan12_raw, mavlinkParserIn.getPacketLength());
-                }
-                else
+#ifdef UART_MAVLINK
+                if ( !filtering )
                 {
-                    s_camera_stopped_requested = false;
+                    // bytes go out unchanged with the payload; counted for the RC statistics
+                    if ( isRcPacket && arrivedNow )
+                    {
+                        rc_packet_count++;
+                    }
                 }
+                else if ( !isRcPacket || arrivedNow )
+                {
+                    const size_t packetLength = static_cast<size_t>(mavlinkParserIn.getPacketLength());
+                    if ( packetLength <= uartRoom )
+                    {
+                        uartRoom -= packetLength;
+                        if ( isRcPacket )
+                        {
+                            rc_packet_count++;
+                        }
+                        mavlinkParserIn.movePacketToOutput();
+                    }
+                }
+#endif
             }
+
+            if ( !mavlinkParserIn.hasUnparsedBytes() )
+            {
+                break;
+            }
+            mavlinkParserIn.continueParsing();
         }
     }
 
 #ifdef UART_MAVLINK
-    size_t freeSize = 0;
-    ESP_ERROR_CHECK( uart_get_tx_buffer_free_size(UART_MAVLINK, &freeSize) );
-
-    uint8_t* payload = ((uint8_t*)&src) + sizeof(Ground2Air_Header);
-    bool mavlink_payload_queued = false;
-    if ( radio_status_insert_offset >= 0 && freeSize >= s + MAVLINK_RADIO_STATUS_FRAME_SIZE )
+    bool mavlink_payload_queued;
+    if ( filtering )
     {
-        const int first_part_written = uart_write_bytes(UART_MAVLINK, payload, radio_status_insert_offset);
-        send_mavlink_radio_status(freeSize - s);
-        const int second_part_size = s - radio_status_insert_offset;
-        const int second_part_written = uart_write_bytes(UART_MAVLINK,
-            payload + radio_status_insert_offset,
-            second_part_size);
-        mavlink_payload_queued = first_part_written == radio_status_insert_offset &&
-            second_part_written == second_part_size;
+        mavlink_payload_queued = mavlink_write_parser_output() && writeOk;
+        // The UART holds whole packets only, so RADIO_STATUS can follow them directly.
+        if ( radio_status_due && uartRoom >= MAVLINK_RADIO_STATUS_FRAME_SIZE )
+        {
+            send_mavlink_radio_status(uartRoom);
+        }
     }
-    else if ( freeSize >= s )
+    else
     {
-        mavlink_payload_queued = uart_write_bytes(UART_MAVLINK, payload, s) == s;
+        mavlink_payload_queued = uartRoom >= static_cast<size_t>(s) &&
+            uart_write_bytes(UART_MAVLINK, payload, s) == s;
     }
 
     if (!mavlink2MspRcEnabled && mavlink_payload_queued)

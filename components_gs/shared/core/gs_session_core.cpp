@@ -460,6 +460,8 @@ void GsSessionCore::processIncomingTelemetry(uint16_t gs_device_id,
     const int frb = static_cast<int>(telemetryFreeBytes());
     uint8_t* payload_write_ptr = telemetryPayloadWritePtr();
     int n = g_serialTelemetry->read(payload_write_ptr, frb);
+    // bytes of earlier reads that are still in the radio packet being filled (not sent yet)
+    const int buffered_before = static_cast<int>(GROUND2AIR_DATA_MAX_PAYLOAD_SIZE) - frb;
 
     bool gotRCPacket = false;
 
@@ -469,51 +471,68 @@ void GsSessionCore::processIncomingTelemetry(uint16_t gs_device_id,
         for (int i = 0; i < n; i++)
         {
             m_mavlink_parser_in.processByte(*dPtr++);
-            if (m_mavlink_parser_in.gotPacket() &&
-                m_mavlink_parser_in.getMessageId() == HX_MAXLINK_RC_CHANNELS_OVERRIDE)
+
+            // After a false start the parser parses buffered bytes again and can find
+            // several packets behind one input byte; all of them are handled here.
+            // A packet found that way is RC input only if its last byte is in the radio
+            // packet being filled (bytes read now or by earlier reads, not sent yet): the
+            // air unit applies the same rule to that radio packet. An older one was
+            // already sent on and is not new input.
+            for (;;)
             {
-                gotRCPacket = true;
-                const int stabilization_channel = s_imageStabilizationState.rc_channel;
-                if (stabilization_channel >= 1 && stabilization_channel <= 18)
+                if (m_mavlink_parser_in.gotPacket() &&
+                    m_mavlink_parser_in.getMessageId() == HX_MAXLINK_RC_CHANNELS_OVERRIDE &&
+                    m_mavlink_parser_in.getUnparsedLength() <= i + buffered_before)
                 {
-                    const auto* rc_msg = m_mavlink_parser_in.getMsg<HXMAVLinkRCChannelsOverride>();
-                    const bool stabilization_enabled = rc_msg->getChannelValue(stabilization_channel) > 1700;
-                    // RC packets can arrive at high rate, so only the in-memory enable state is changed here.
-                    if (s_imageStabilizationState.enabled != stabilization_enabled)
+                    gotRCPacket = true;
+                    const int stabilization_channel = s_imageStabilizationState.rc_channel;
+                    if (stabilization_channel >= 1 && stabilization_channel <= 18)
                     {
-                        s_imageStabilizationState.enabled = stabilization_enabled;
-                        gs::stabilization::reset();
+                        const bool stabilization_enabled =
+                            m_mavlink_parser_in.getRCChannelValue(stabilization_channel) > 1700;
+                        // RC packets can arrive at high rate, so only the in-memory enable state is changed here.
+                        if (s_imageStabilizationState.enabled != stabilization_enabled)
+                        {
+                            s_imageStabilizationState.enabled = stabilization_enabled;
+                            gs::stabilization::reset();
+                        }
+                    }
+
+                    const Clock::time_point now = Clock::now();
+                    int rc_period_ms = -1;
+                    {
+                        std::lock_guard<std::mutex> state_lock(m_state_mutex);
+                        if (m_has_received_rc_packet)
+                        {
+                            rc_period_ms = static_cast<int>(
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    now - m_last_rc_command_tp).count());
+                        }
+                        else
+                        {
+                            m_first_rc_command_tp = now;
+                        }
+                        m_last_rc_command_tp = now;
+                        m_has_received_rc_packet = true;
+                        m_rc_packet_times.push_back(now);
+                        const Clock::time_point oldest_allowed = now - std::chrono::seconds(1);
+                        while (!m_rc_packet_times.empty() && m_rc_packet_times.front() <= oldest_allowed)
+                        {
+                            m_rc_packet_times.pop_front();
+                        }
+                    }
+                    if (rc_period_ms >= 0)
+                    {
+                        std::lock_guard<std::mutex> stats_lock(gs_stats_mutex);
+                        gs_stats.RCPeriodMax = std::max(gs_stats.RCPeriodMax, rc_period_ms);
                     }
                 }
 
-                const Clock::time_point now = Clock::now();
-                int rc_period_ms = -1;
+                if (!m_mavlink_parser_in.hasUnparsedBytes())
                 {
-                    std::lock_guard<std::mutex> state_lock(m_state_mutex);
-                    if (m_has_received_rc_packet)
-                    {
-                        rc_period_ms = static_cast<int>(
-                            std::chrono::duration_cast<std::chrono::milliseconds>(
-                                now - m_last_rc_command_tp).count());
-                    }
-                    else
-                    {
-                        m_first_rc_command_tp = now;
-                    }
-                    m_last_rc_command_tp = now;
-                    m_has_received_rc_packet = true;
-                    m_rc_packet_times.push_back(now);
-                    const Clock::time_point oldest_allowed = now - std::chrono::seconds(1);
-                    while (!m_rc_packet_times.empty() && m_rc_packet_times.front() <= oldest_allowed)
-                    {
-                        m_rc_packet_times.pop_front();
-                    }
+                    break;
                 }
-                if (rc_period_ms >= 0)
-                {
-                    std::lock_guard<std::mutex> stats_lock(gs_stats_mutex);
-                    gs_stats.RCPeriodMax = std::max(gs_stats.RCPeriodMax, rc_period_ms);
-                }
+                m_mavlink_parser_in.continueParsing();
             }
         }
 

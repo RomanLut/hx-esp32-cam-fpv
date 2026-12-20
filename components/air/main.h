@@ -10,7 +10,12 @@
 #define UART_TX_BUFFER_SIZE_MSP_OSD      256
 
 #define UART_RX_BUFFER_SIZE_MAVLINK      512
-#define UART_TX_BUFFER_SIZE_MAVLINK      256
+// With MAVLink filtering a packet is written only if it fits the free TX room as a whole.
+// The longest MAVLink packet is 280 bytes (MAVLink 2 with signature), and the IDF 5.5
+// driver reports 28 bytes less than the buffer size when it is empty, so 308 is the
+// minimum. 384 lets the longest packet pass with an RC frame (50 bytes) and a
+// RADIO_STATUS (21 bytes) still queued.
+#define UART_TX_BUFFER_SIZE_MAVLINK      384
 
 #define MAVLINK_BAUDRATE_SETTING         1
 #define DEFAULT_MAVLINK_BAUDRATE         115200
