@@ -265,12 +265,13 @@ object NativeCore {
     @JvmStatic external fun serialTelemetryOnClose()
     @JvmStatic external fun serialTelemetryOnBytes(data: ByteArray, length: Int)
     @JvmStatic external fun publishTelemetryUarts(uarts: Array<String>)
-    @JvmStatic external fun getTelemetryUartSelection(): String
-    @JvmStatic external fun getHxrcBleKey(): Int
+    // { telemetry UART selection, HXRC BLE key, BLE telemetry share mode
+    // (BleTelemetryShare.MODE_*) } as decimal strings after the selection; one snapshot,
+    // published by native whenever the menu changes one of them.
+    @JvmStatic external fun getTelemetryLinkConfig(): Array<String>?
 
-    // BLE telemetry share (BleTelemetryShare): GS setting, BLE support for the menu, and the
-    // phone client's uplink bytes, which native merges with the telemetry UART stream.
-    @JvmStatic external fun getBleTelemetryShare(): Boolean
+    // BLE telemetry share (BleTelemetryShare): BLE support for the menu, and the phone
+    // client's uplink bytes, which native merges with the telemetry UART stream.
     @JvmStatic external fun bleTelemetryShareOnSupported(supported: Boolean)
     @JvmStatic external fun bleTelemetryShareOnNotifying(notifying: Boolean)
     @JvmStatic external fun bleTelemetryShareOnClientOpen()

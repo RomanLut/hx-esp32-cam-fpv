@@ -169,6 +169,7 @@ void loadSharedSettings(uint16_t gs_device_id)
     s_settingsStorage.loadGroundStationConfig();
     s_settingsStorage.loadGround2AirConfig();
     setApfpvPreferredCameraId(s_groundstation_config.apfpvPreferredCameraId);
+    publishTelemetryLinkConfig();
 }
 
 void commitGround2AirConfig(const Ground2Air_Config_Packet& config)

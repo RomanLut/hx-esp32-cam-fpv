@@ -49,9 +49,10 @@ import kotlinx.coroutines.sync.withLock
 // Wi-Fi (APFPV) and would start on every GS that has no USB UART plugged in.
 // Only one of USB and BLE is open at a time, so native sees a single serial port.
 //
-// The controller also drives BleTelemetryShare (GS setting "BLE Telemetry Share"): the GS
-// advertises as "HXGS" so a phone app can read the air telemetry and send MAVLink to the
-// air unit; native merges the phone's packets with this UART's stream.
+// The controller also drives BleTelemetryShare (GS setting "BLE Telemetry Share": Off,
+// Read-only, On): the GS advertises as "HXGS" so a phone app can read the air telemetry
+// and, when On, send MAVLink to the air unit; native merges the phone's packets with this
+// UART's stream.
 class SerialTelemetryUsbController(
     private val activity: ComponentActivity,
     private val requestVrFocusRecovery: (String) -> Unit = {}
@@ -104,7 +105,7 @@ class SerialTelemetryUsbController(
     private var blePermissionRequested = false
 
     private val bleShare = BleTelemetryShare(activity)
-    private var lastBleShareEnabled: Boolean? = null
+    private var lastBleShareMode: Int? = null
     private var bleSharePermissionRequested = false
 
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
@@ -227,13 +228,20 @@ class SerialTelemetryUsbController(
         }
         bleLink.setEnabled(false)
         // Restores the Bluetooth adapter name the share changed to "HXGS".
-        bleShare.setEnabled(false)
+        bleShare.setMode(BleTelemetryShare.MODE_OFF)
         NativeCore.setBleTelemetryShareWriter(null)
         if (receiverRegistered) {
             activity.unregisterReceiver(receiver)
             receiverRegistered = false
         }
         NativeCore.setSerialTelemetryWriter(null)
+    }
+
+    // Undoes what the controller changed outside the process: the Bluetooth adapter name
+    // the BLE telemetry share set to "HXGS". For exits that kill the process without
+    // onDestroy (and so without stop()); the next sync, if any, re-applies the setting.
+    fun releaseSystemWideState() {
+        bleShare.setMode(BleTelemetryShare.MODE_OFF)
     }
 
     private suspend fun syncNowSafely(allowPermissionRequest: Boolean = true)
@@ -260,23 +268,27 @@ class SerialTelemetryUsbController(
             // menu list reflects the latest state even when "None" is selected.
             publishUartList()
 
-            val selection = try { NativeCore.getTelemetryUartSelection() } catch (_: Throwable) { "auto" }
+            val linkConfig = try { NativeCore.getTelemetryLinkConfig() } catch (_: Throwable) { null }
+            val selection = linkConfig?.getOrNull(0) ?: "auto"
+            val bleKey = linkConfig?.getOrNull(1)?.toIntOrNull() ?: 0
+            val bleShareMode = linkConfig?.getOrNull(2)?.toIntOrNull() ?: BleTelemetryShare.MODE_OFF
             if (selection != lastPermissionSelection) {
                 clearPermissionRequest()
                 permissionDeniedDeviceNames.clear()
                 lastPermissionSelection = selection
                 blePermissionRequested = false
             }
-            val bleShareEnabled = try { NativeCore.getBleTelemetryShare() } catch (_: Throwable) { false }
-            if (bleShareEnabled != lastBleShareEnabled) {
-                lastBleShareEnabled = bleShareEnabled
+            if (bleShareMode != lastBleShareMode) {
+                // Asked again after the user changes the setting, also between the two
+                // enabled modes.
+                lastBleShareMode = bleShareMode
                 bleSharePermissionRequested = false
             }
             requestBluetoothPermissionsOnce(
                 linkWanted = selection == BleTelemetryLink.UART_IDENTIFIER,
-                shareWanted = bleShareEnabled
+                shareWanted = bleShareMode != BleTelemetryShare.MODE_OFF
             )
-            bleShare.setEnabled(bleShareEnabled)
+            bleShare.setMode(bleShareMode)
             if (selection == "none") {
                 clearPermissionRequest()
                 permissionDeniedDeviceNames.clear()
@@ -293,7 +305,6 @@ class SerialTelemetryUsbController(
                     Log.i(LOG_TAG, "Adapter closed (telemetry UART set to Bluetooth)")
                     teardownActive()
                 }
-                val bleKey = try { NativeCore.getHxrcBleKey() } catch (_: Throwable) { 0 }
                 bleLink.setEnabled(true, bleKey)
                 return
             }

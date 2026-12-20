@@ -205,6 +205,18 @@ abstract class GsActivityBase : ComponentActivity()
 
     //===================================================================================
     //===================================================================================
+    // Undoes GS changes that outlive the process (the Bluetooth adapter name the BLE
+    // telemetry share sets). Call before Process.killProcess() on exits that skip onDestroy.
+    protected fun releaseSystemWideState()
+    {
+        if (::serialTelemetryUsbController.isInitialized)
+        {
+            serialTelemetryUsbController.releaseSystemWideState()
+        }
+    }
+
+    //===================================================================================
+    //===================================================================================
     // Releases activity-owned GS resources; call from onDestroy before super.onDestroy().
     protected fun teardownGsActivity()
     {

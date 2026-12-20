@@ -51,9 +51,17 @@ std::string getTelemetryUartDisplayLabel(const std::string& identifier);
 // can close any open port that no longer matches and probe for the new one.
 void applySelectedTelemetryUart();
 
+// Publishes telemetryUart, hxrcBleKey and bleTelemetryShare of s_groundstation_config to
+// the platform layer after they are loaded or changed. Android: copied, under a mutex of
+// its own, into the snapshot the Kotlin controller reads every sync from the main thread,
+// because s_groundstation_config is written by the render thread under the menu mutex,
+// which the controller cannot take. Linux reads the config on its own threads: no-op.
+void publishTelemetryLinkConfig();
+
 // BLE telemetry share (s_groundstation_config.bleTelemetryShare): the GS advertises as
-// "HXGS" and serves a phone app the air-to-GS telemetry; MAVLink packets the phone writes
-// are merged into the uplink. Only Android implements it; Linux reports it unsupported.
+// "HXGS" and serves a phone app the air-to-GS telemetry; in On mode MAVLink packets the
+// phone writes are merged into the uplink. Only Android implements it; Linux reports it
+// unsupported.
 bool isBleTelemetryShareSupported();
 
 // Forwards air-to-GS telemetry bytes to the phone connected to the share, if it subscribed.

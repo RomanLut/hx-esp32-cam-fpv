@@ -24,6 +24,15 @@ enum class ScreenAspectRatio : int
     ASPECT16X10 = 5
 };
 
+// GS setting "BLE Telemetry Share" (TGroundstationConfig::bleTelemetryShare), stored as
+// "ble_telemetry_share". On keeps value 1 of the former on/off setting.
+enum class BleTelemetryShareMode : int
+{
+    Off = 0,
+    On = 1,
+    ReadOnly = 2
+};
+
 //===================================================================================
 //===================================================================================
 // Holds the air-synchronized lens correction state used for GS preview and rendering.
@@ -117,9 +126,10 @@ struct TGroundstationConfig
     // Key of the hx_espnow_rc transmitter in BLEMAVLINK mode ("ble_key" in its profile),
     // used when telemetryUart is kHxrcBleTelemetryUart. 0...gs::menu::kMaxHxrcBleKey.
     uint8_t hxrcBleKey = 0;
-    // Android: share air telemetry with a phone app over BLE (the GS advertises as "HXGS")
-    // and merge the MAVLink packets the phone writes into the uplink to the air unit.
-    bool bleTelemetryShare = false;
+    // Android: share air telemetry with a phone app over BLE (the GS advertises as "HXGS").
+    // In On mode the MAVLink packets the phone writes are merged into the uplink to the
+    // air unit; ReadOnly refuses them, so a phone that connects cannot send commands.
+    BleTelemetryShareMode bleTelemetryShare = BleTelemetryShareMode::Off;
     gs::core::TransportKind transportKind = gs::core::TransportKind::RawBroadcast;
     uint16_t deviceId;
     uint16_t apfpvPreferredCameraId = 0;

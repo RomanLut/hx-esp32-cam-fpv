@@ -273,6 +273,13 @@ void applySelectedTelemetryUart()
 
 //===================================================================================
 //===================================================================================
+// Linux reads the telemetry link settings directly; nothing to publish.
+void publishTelemetryLinkConfig()
+{
+}
+
+//===================================================================================
+//===================================================================================
 // The BLE telemetry share is Android-only; the Linux GS menu hides it.
 bool isBleTelemetryShareSupported()
 {

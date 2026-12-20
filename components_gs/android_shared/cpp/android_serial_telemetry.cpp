@@ -17,6 +17,13 @@ namespace
 {
 std::mutex g_uart_list_mutex;
 std::vector<std::string> g_uart_list;
+
+// Snapshot of the telemetry link settings for the Kotlin controller; see
+// publishTelemetryLinkConfig().
+std::mutex g_link_config_mutex;
+std::string g_link_config_uart = "auto";
+int g_link_config_hxrc_key = 0;
+int g_link_config_share_mode = static_cast<int>(BleTelemetryShareMode::Off);
 }  // namespace
 
 void publishAndroidTelemetryUartList(const std::vector<std::string>& uarts)
@@ -242,32 +249,33 @@ void AndroidSerialTelemetry::onJavaBytesReceived(const uint8_t* data, size_t siz
 // A phone connected to the BLE telemetry share.
 void AndroidSerialTelemetry::onShareClientOpened()
 {
+    std::lock_guard<std::mutex> lock(m_rx_mutex);
+    m_merger.resetSecondary();
+    if (!m_open.load(std::memory_order_acquire))
     {
-        std::lock_guard<std::mutex> lock(m_rx_mutex);
-        m_merger.resetSecondary();
-        if (!m_open.load(std::memory_order_acquire))
-        {
-            m_rx_buffer.clear();
-        }
+        m_rx_buffer.clear();
     }
     m_share_open.store(true, std::memory_order_release);
-    LOGI("AndroidSerialTelemetry: BLE share client connected");
+    LOGI("AndroidSerialTelemetry: BLE share client uplink open");
 }
 
 //===================================================================================
 //===================================================================================
-// The phone disconnected from the BLE telemetry share; its partial packet is dropped.
+// The phone disconnected from the BLE telemetry share, or the share became read-only;
+// its partial packet is dropped.
 void AndroidSerialTelemetry::onShareClientClosed()
 {
-    m_share_open.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(m_rx_mutex);
+    m_share_open.store(false, std::memory_order_release);
     m_merger.resetSecondary();
-    LOGI("AndroidSerialTelemetry: BLE share client disconnected");
+    LOGI("AndroidSerialTelemetry: BLE share client uplink closed");
 }
 
 //===================================================================================
 //===================================================================================
 // Bytes the phone wrote: reassembled into MAVLink packets and merged into the uplink.
+// m_share_open is set and cleared under m_rx_mutex, so bytes of a client whose close was
+// already reported can never reach the merger.
 void AndroidSerialTelemetry::onShareBytesReceived(const uint8_t* data, size_t size)
 {
     if (data == nullptr || size == 0)
@@ -275,6 +283,10 @@ void AndroidSerialTelemetry::onShareBytesReceived(const uint8_t* data, size_t si
         return;
     }
     std::lock_guard<std::mutex> lock(m_rx_mutex);
+    if (!m_share_open.load(std::memory_order_acquire))
+    {
+        return;
+    }
     m_merger.pushSecondary(data, size, m_rx_buffer, MavlinkStreamMerger::Clock::now());
     trimRxOverflowLocked();
 }
@@ -343,16 +355,58 @@ ANDROID_GS_JNI(publishTelemetryUarts)(JNIEnv* env, jclass /* clazz */, jobjectAr
     publishAndroidTelemetryUartList(out);
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-ANDROID_GS_JNI(getTelemetryUartSelection)(JNIEnv* env, jclass /* clazz */)
+//===================================================================================
+//===================================================================================
+// Copies the telemetry link settings into the snapshot getTelemetryLinkConfig() returns.
+// Called after settings load and from the menu (render thread, menu mutex held) after
+// each change.
+void publishTelemetryLinkConfig()
 {
-    return env->NewStringUTF(s_groundstation_config.telemetryUart.c_str());
+    std::lock_guard<std::mutex> lock(g_link_config_mutex);
+    g_link_config_uart = s_groundstation_config.telemetryUart;
+    g_link_config_hxrc_key = static_cast<int>(s_groundstation_config.hxrcBleKey);
+    g_link_config_share_mode = static_cast<int>(s_groundstation_config.bleTelemetryShare);
 }
 
-extern "C" JNIEXPORT jint JNICALL
-ANDROID_GS_JNI(getHxrcBleKey)(JNIEnv* /* env */, jclass /* clazz */)
+//===================================================================================
+//===================================================================================
+// Returns { telemetry UART selection, HXRC BLE key, BLE telemetry share mode } as one
+// consistent snapshot; see NativeCore.getTelemetryLinkConfig().
+extern "C" JNIEXPORT jobjectArray JNICALL
+ANDROID_GS_JNI(getTelemetryLinkConfig)(JNIEnv* env, jclass /* clazz */)
 {
-    return static_cast<jint>(s_groundstation_config.hxrcBleKey);
+    std::string uart;
+    int key = 0;
+    int share_mode = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_link_config_mutex);
+        uart = g_link_config_uart;
+        key = g_link_config_hxrc_key;
+        share_mode = g_link_config_share_mode;
+    }
+    jclass string_class = env->FindClass("java/lang/String");
+    if (string_class == nullptr)
+    {
+        return nullptr;
+    }
+    jobjectArray result = env->NewObjectArray(3, string_class, nullptr);
+    env->DeleteLocalRef(string_class);
+    if (result == nullptr)
+    {
+        return nullptr;
+    }
+    const std::string values[3] = { uart, std::to_string(key), std::to_string(share_mode) };
+    for (jsize i = 0; i < 3; i++)
+    {
+        jstring s = env->NewStringUTF(values[i].c_str());
+        if (s == nullptr)
+        {
+            return nullptr;
+        }
+        env->SetObjectArrayElement(result, i, s);
+        env->DeleteLocalRef(s);
+    }
+    return result;
 }
 
 //===================================================================================
@@ -373,12 +427,6 @@ void shareOutboundTelemetry(const uint8_t* data, size_t size)
         return;
     }
     callNativeCoreBytesMethod(g_share_write_method, data, size);
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-ANDROID_GS_JNI(getBleTelemetryShare)(JNIEnv* /* env */, jclass /* clazz */)
-{
-    return s_groundstation_config.bleTelemetryShare ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL

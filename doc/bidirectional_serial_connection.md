@@ -26,7 +26,12 @@ On **Android**, **Oculus Go** and **Oculus Quest** GS, the https://github.com/Ro
 
 ### Telemetry on a phone over Bluetooth (HXGS)
 
-On **Android**, **Oculus Go** and **Oculus Quest** GS, the GS can share the telemetry link with a phone over Bluetooth LE, without pairing. Turn on **GS Settings -> Wifi Settings -> BLE Telemetry Share**. The GS then advertises as **HXGS**. On Android 12 and later, the GS asks for the **Nearby devices** permission the first time.
+On **Android**, **Oculus Go** and **Oculus Quest** GS, the GS can share the telemetry link with a phone over Bluetooth LE, without pairing. Set **GS Settings -> Wifi Settings -> BLE Telemetry Share** to **Read-only** or **On**. The GS then advertises as **HXGS**.
+
+- **Read-only**: the phone only receives telemetry. The GS refuses what the phone writes, so a phone that connects cannot send commands to the aircraft.
+- **On**: the phone also sends MAVLink to the air unit, see below.
+
+There is no pairing, so any phone in range can connect while nobody else is connected. Use **On** only when the phone has to send commands. On Android 12 and later, the GS asks for the **Nearby devices** permission the first time.
 
 On the phone, open a telemetry app in Bluetooth LE mode and select **HXGS**, for example https://github.com/CrazyDude1994/android-taranis-smartport-telemetry. The phone receives the telemetry stream from the air unit (the flight controller's MAVLink). Generic BLE serial apps also work, because the GS uses the standard Nordic UART Service:
 
@@ -36,11 +41,11 @@ On the phone, open a telemetry app in Bluetooth LE mode and select **HXGS**, for
 | TX, notify: air unit -> phone | `6e400003-b5a3-f393-e0a9-e50e24dcca9e` |
 | RX, write: phone -> air unit | `6e400002-b5a3-f393-e0a9-e50e24dcca9e` |
 
-The link works in both directions. MAVLink packets (v1 or v2) that the phone writes are sent to the air unit together with the RC packets from the Telemetry UART (**Bluetooth HXRC** or a USB UART). The GS decodes both streams and inserts each phone packet between two whole RC packets, so neither stream is corrupted and RC latency does not change. Phone packets are reassembled across BLE writes and checked against the MAVLink checksum. Bytes that are not MAVLink are dropped, because they cannot be merged into the RC stream. The share also works without any Telemetry UART.
+With **On**, the link works in both directions. MAVLink packets (v1 or v2) that the phone writes are sent to the air unit together with the RC packets from the Telemetry UART (**Bluetooth HXRC** or a USB UART). The GS decodes both streams and inserts each phone packet between two whole RC packets, so neither stream is corrupted and RC latency does not change. Phone packets are reassembled across BLE writes and checked against the MAVLink checksum. Bytes that are not MAVLink are dropped, because they cannot be merged into the RC stream. The share also works without any Telemetry UART.
 
 Notes:
 
-- Android advertises the device's Bluetooth name, so while the share is on, the GS renames the headset or phone to **HXGS** for all of Bluetooth. The original name is restored when the share is turned off or the GS app is closed. If the app is killed, it is restored on the next start.
+- Android advertises the device's Bluetooth name, so while the share is on, the GS renames the headset or phone to **HXGS** for all of Bluetooth. The original name is restored when the share is turned off or the GS app is closed or exits from its menu. If the app is killed, it is restored on the next start.
 - On the Oculus Go, a system service (the Oculus phone-companion service) comes before HXGS and also has notify characteristics. An app that sends its subscribe requests without waiting for each to complete only gets the Oculus service, so it receives nothing from HXGS. The telemetry app needs the fix that queues these requests (after `hx1.6.3`).
 - One phone at a time. The GS stops advertising while a phone is connected and starts again when it disconnects.
 - Measured on the Oculus Go: 4 KB/s downlink with no loss, which is more than a typical MAVLink telemetry stream, while the HXRC transmitter link keeps its 50 RC packets/sec.

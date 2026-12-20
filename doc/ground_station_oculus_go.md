@@ -97,7 +97,7 @@ adb reboot
 
 ## Bluetooth RC and telemetry on a phone
 
-The Go's built-in Bluetooth can replace the USB receiver for RC: set **Telemetry UART -> Bluetooth HXRC**, see [Bluetooth RC on Android / Oculus GS](/doc/bidirectional_serial_connection.md#bluetooth-rc-on-android--oculus-gs). With **BLE Telemetry Share** on, the Go also advertises as **HXGS**, so a telemetry app on a phone can show the flight controller's telemetry and send MAVLink back to the aircraft, see [Telemetry on a phone over Bluetooth (HXGS)](/doc/bidirectional_serial_connection.md#telemetry-on-a-phone-over-bluetooth-hxgs). Both work at the same time.
+The Go's built-in Bluetooth can replace the USB receiver for RC: set **Telemetry UART -> Bluetooth HXRC**, see [Bluetooth RC on Android / Oculus GS](/doc/bidirectional_serial_connection.md#bluetooth-rc-on-android--oculus-gs). With **BLE Telemetry Share** set to **Read-only** or **On**, the Go also advertises as **HXGS**, so a telemetry app on a phone can show the flight controller's telemetry and, with **On**, send MAVLink back to the aircraft, see [Telemetry on a phone over Bluetooth (HXGS)](/doc/bidirectional_serial_connection.md#telemetry-on-a-phone-over-bluetooth-hxgs). Both work at the same time.
 
 # Controls
 

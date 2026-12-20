@@ -35,10 +35,13 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
 
     //===================================================================================
     //===================================================================================
-    // Stops the keep-alive service, finishes the task and kills the process.
+    // Stops the keep-alive service, restores system-wide state (Bluetooth name), finishes
+    // the task and kills the process.
     override fun exitFromRuntimeMenu()
     {
         stopService(Intent(this, KeepAliveService::class.java))
+        // onDestroy, which would restore it, does not run before the kill below.
+        releaseSystemWideState()
         finishAndRemoveTask()
         // Kill the process so the next launch starts fresh: the renderer's EGL share-group
         // bridge (headset_compositor_bridge) keeps process-global state that does not

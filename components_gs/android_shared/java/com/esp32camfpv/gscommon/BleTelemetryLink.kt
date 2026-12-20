@@ -368,6 +368,20 @@ class BleTelemetryLink(
 
     //===================================================================================
     //===================================================================================
+    // Starts service discovery. A refused request gets no onServicesDiscovered callback,
+    // and setEnabled() does not rescan while `gatt` is set, so the connection is closed
+    // here; the next periodic sync scans again.
+    private fun discoverServicesLocked(g: BluetoothGatt)
+    {
+        if (!g.discoverServices())
+        {
+            Log.w(LOG_TAG, "discoverServices failed")
+            closeGattLocked()
+        }
+    }
+
+    //===================================================================================
+    //===================================================================================
     // Writes the key and this GS's device id; notifications are enabled when it succeeds.
     private fun writeAuthLocked(g: BluetoothGatt, auth: BluetoothGattCharacteristic): Boolean
     {
@@ -395,7 +409,14 @@ class BleTelemetryLink(
             closeGattLocked()
             return
         }
-        g.setCharacteristicNotification(tx, true)
+        if (!g.setCharacteristicNotification(tx, true))
+        {
+            // Without the local registration the CCCD write would still succeed and the
+            // link would open without ever delivering RC frames.
+            Log.w(LOG_TAG, "setCharacteristicNotification failed")
+            closeGattLocked()
+            return
+        }
         @Suppress("DEPRECATION")
         cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         @Suppress("DEPRECATION")
@@ -453,7 +474,7 @@ class BleTelemetryLink(
                     g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                     if (!g.requestMtu(REQUESTED_MTU))
                     {
-                        g.discoverServices()
+                        discoverServicesLocked(g)
                     }
                 }
                 else
@@ -484,7 +505,7 @@ class BleTelemetryLink(
                     mtu = newMtu
                 }
                 Log.i(LOG_TAG, "MTU $newMtu status=$status")
-                g.discoverServices()
+                discoverServicesLocked(g)
             }
         }
 

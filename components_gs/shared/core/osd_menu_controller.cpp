@@ -2168,6 +2168,7 @@ void OSDMenuController::drawGSTelemetryUartMenu(Ground2Air_Config_Packet& /*conf
     {
         s_settingsStorage.saveGroundStationConfig();
         applySelectedTelemetryUart();
+        publishTelemetryLinkConfig();
     }
 
     if ( saveAndExit || this->exitKeyPressed())
@@ -2198,6 +2199,7 @@ void OSDMenuController::drawGSHxrcBleKeyMenu(Ground2Air_Config_Packet& /*config*
             {
                 gs_config.hxrcBleKey = static_cast<uint8_t>(i);
                 s_settingsStorage.saveGroundStationConfig();
+                publishTelemetryLinkConfig();
             }
             bExit = true;
         }
@@ -3423,12 +3425,27 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
     if ( isBleTelemetryShareSupported() )
     {
         // The GS advertises as "HXGS" for phone telemetry apps; see BleTelemetryShare.kt.
+        // Off -> Read-only -> On: Read-only serves the telemetry but refuses the phone's
+        // writes, On also merges the phone's MAVLink packets into the uplink.
+        const char* mode_text = "Off";
+        BleTelemetryShareMode next_mode = BleTelemetryShareMode::ReadOnly;
+        if ( gs_config.bleTelemetryShare == BleTelemetryShareMode::ReadOnly )
+        {
+            mode_text = "Read-only";
+            next_mode = BleTelemetryShareMode::On;
+        }
+        else if ( gs_config.bleTelemetryShare == BleTelemetryShareMode::On )
+        {
+            mode_text = "On";
+            next_mode = BleTelemetryShareMode::Off;
+        }
         char buf[64];
-        snprintf(buf, sizeof(buf), "BLE Telemetry Share: %s##bts", gs_config.bleTelemetryShare ? "On" : "Off");
+        snprintf(buf, sizeof(buf), "BLE Telemetry Share: %s##bts", mode_text);
         if ( this->drawMenuItem( buf, item_index) )
         {
-            gs_config.bleTelemetryShare = !gs_config.bleTelemetryShare;
+            gs_config.bleTelemetryShare = next_mode;
             s_settingsStorage.saveGroundStationConfig();
+            publishTelemetryLinkConfig();
         }
         item_index++;
     }

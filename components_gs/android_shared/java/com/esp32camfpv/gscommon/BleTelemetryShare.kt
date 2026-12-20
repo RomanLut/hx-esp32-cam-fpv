@@ -35,14 +35,25 @@ import java.util.UUID
 //
 // The GS advertises as "HXGS" with the Nordic UART Service, the de-facto standard BLE
 // serial service: notifications on the TX characteristic carry the air-to-GS telemetry
-// (the flight controller's MAVLink stream), and MAVLink packets the phone writes to the
-// RX characteristic go to the air unit, merged with the RC frames at packet borders by
-// MavlinkStreamMerger (native). No characteristic requires encryption, so no bonding.
+// (the flight controller's MAVLink stream). In MODE_ON, MAVLink packets the phone writes
+// to the RX characteristic go to the air unit, merged with the RC frames at packet borders
+// by MavlinkStreamMerger (native); MODE_READ_ONLY refuses RX writes, so a phone that
+// connects (there is no pairing) cannot send commands to the aircraft. No characteristic
+// requires encryption, so no bonding.
 //
 // Android advertises the Bluetooth adapter name; there is no separate advertised name.
 // While the share is enabled the adapter is renamed to "HXGS", system-wide. The original
-// name is kept in SharedPreferences and restored when the share is disabled or the GS
-// activity is destroyed, and on the next sync after a crash.
+// name is kept in SharedPreferences and restored when the share is disabled, the GS
+// activity is destroyed or the GS exits (the headset exit kills the process without
+// onDestroy, so it restores first), and on the next sync after a crash. The saved name is
+// dropped only once the adapter no longer reports "HXGS": setName() completes
+// asynchronously, and a restore issued before a pending rename to "HXGS" completes would
+// otherwise be lost.
+//
+// Native learns about the client (uplink open, notifications on) through
+// syncNativeLocked(), always called under `lock` with the state change it reports, so a
+// callback on a binder thread can never report a client that the main thread already
+// closed.
 //
 // BluetoothGattServer receives connection events for every LE connection of the device,
 // including the GS's own client link to the HXRC transmitter (BleTelemetryLink). A
@@ -62,10 +73,17 @@ class BleTelemetryShare(context: Context)
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Object()
 
-    private var enabled = false
+    private var mode = MODE_OFF
+    private val enabled: Boolean
+        get() = mode != MODE_OFF
     private var status = STATUS_OFF
     private var receiverRegistered = false
     private var lastSetNameMs = 0L
+    // setName("HXGS") was issued and the adapter does not report the name yet.
+    private var renamePending = false
+    // What native was last told; see syncNativeLocked().
+    private var nativeUplinkOpen = false
+    private var nativeNotifying = false
     private var server: BluetoothGattServer? = null
     private var serviceAdded = false
     private var txCharacteristic: BluetoothGattCharacteristic? = null
@@ -120,41 +138,39 @@ class BleTelemetryShare(context: Context)
 
     //===================================================================================
     //===================================================================================
-    // Enables or disables the share; called on every periodic sync and on Bluetooth
-    // state and name broadcasts, so each call moves one step towards the wanted state:
-    // adapter named "HXGS", GATT server with its service added, advertising (or a client
-    // connected). Disabling closes everything and restores the adapter name.
-    fun setEnabled(value: Boolean)
+    // Sets the share mode (MODE_*); called on every periodic sync and on Bluetooth state
+    // and name broadcasts, so each call moves one step towards the wanted state: adapter
+    // named "HXGS", GATT server with its service added, advertising (or a client
+    // connected). MODE_OFF closes everything and restores the adapter name. Switching
+    // between MODE_ON and MODE_READ_ONLY keeps a connected client and only opens or
+    // closes its uplink.
+    fun setMode(newMode: Int)
     {
-        var closedClient = false
         synchronized(lock)
         {
-            if (!value)
+            val wanted = if (newMode == MODE_ON || newMode == MODE_READ_ONLY) newMode else MODE_OFF
+            if (wanted != mode)
             {
-                if (enabled)
+                Log.i(LOG_TAG, "BLE telemetry share mode $mode -> $wanted")
+                mode = wanted
+                if (mode != MODE_ON)
                 {
-                    Log.i(LOG_TAG, "BLE telemetry share disabled")
+                    preparedWrite = null
                 }
-                enabled = false
-                closedClient = stopLocked()
+            }
+            if (mode == MODE_OFF)
+            {
+                stopLocked()
                 restoreAdapterNameLocked()
                 unregisterReceiverLocked()
                 publishLocked(STATUS_OFF)
             }
             else
             {
-                if (!enabled)
-                {
-                    Log.i(LOG_TAG, "BLE telemetry share enabled")
-                }
-                enabled = true
                 registerReceiverLocked()
-                closedClient = startStepLocked()
+                startStepLocked()
             }
-        }
-        if (closedClient)
-        {
-            notifyClientClosed()
+            syncNativeLocked()
         }
     }
 
@@ -183,62 +199,62 @@ class BleTelemetryShare(context: Context)
 
     //===================================================================================
     //===================================================================================
-    // One step of bringing the share up. Returns true when a client connection was
-    // closed, so the caller reports it to native outside the lock.
-    private fun startStepLocked(): Boolean
+    // One step of bringing the share up. The caller reports a released client to native
+    // with syncNativeLocked().
+    private fun startStepLocked()
     {
         val adapter = bluetoothManager?.adapter
         if (adapter == null)
         {
             publishLocked(STATUS_UNSUPPORTED)
-            return false
+            return
         }
         if (!hasPermissions())
         {
-            val closed = stopLocked()
+            stopLocked()
             publishLocked(STATUS_NO_PERMISSION)
-            return closed
+            return
         }
         if (!adapter.isEnabled)
         {
             // The GATT server does not survive Bluetooth being turned off.
-            val closed = stopLocked()
+            stopLocked()
             publishLocked(STATUS_BLUETOOTH_OFF)
-            return closed
+            return
         }
         if (!ensureAdapterNameLocked(adapter))
         {
-            return false
+            return
         }
         if (server == null && !openServerLocked())
         {
             publishLocked(STATUS_FAILED)
-            return false
+            return
         }
         if (!serviceAdded)
         {
             publishLocked(STATUS_STARTING)
-            return false
+            return
         }
         if (client == null && !advertising)
         {
             startAdvertisingLocked(adapter)
         }
         publishCurrentLocked()
-        return false
     }
 
     //===================================================================================
     //===================================================================================
     // Renames the adapter to "HXGS", remembering the original name. setName() completes
     // asynchronously: the share advertises only once getName() reports the new name
-    // (ACTION_LOCAL_NAME_CHANGED re-runs setEnabled), because advertising earlier would
+    // (ACTION_LOCAL_NAME_CHANGED re-runs setMode), because advertising earlier would
     // carry the old name.
     private fun ensureAdapterNameLocked(adapter: BluetoothAdapter): Boolean
     {
         val name = adapter.name
         if (name == DEVICE_NAME)
         {
+            renamePending = false
             return true
         }
         if (!prefs.contains(KEY_ORIGINAL_NAME) && name != null)
@@ -256,6 +272,7 @@ class BleTelemetryShare(context: Context)
                 publishLocked(STATUS_FAILED)
                 return false
             }
+            renamePending = true
         }
         publishLocked(STATUS_STARTING)
         return false
@@ -263,18 +280,26 @@ class BleTelemetryShare(context: Context)
 
     //===================================================================================
     //===================================================================================
-    // Restores the adapter name saved by ensureAdapterNameLocked(). The saved name is kept
-    // until the restore succeeds (Bluetooth off or no permission), so a later sync retries.
+    // Restores the adapter name saved by ensureAdapterNameLocked(). Called on every sync
+    // while the share is off: the restore is issued while the adapter reports "HXGS" or our
+    // rename to it is still pending (Bluetooth applies setName() calls in order, so the
+    // restore wins), and the saved name is dropped only on a later call that finds the
+    // adapter renamed. Bluetooth off or no permission keeps it for a later sync too.
     private fun restoreAdapterNameLocked()
     {
         lastSetNameMs = 0L
-        val original = prefs.getString(KEY_ORIGINAL_NAME, null) ?: return
+        val original = prefs.getString(KEY_ORIGINAL_NAME, null)
+        if (original == null)
+        {
+            renamePending = false
+            return
+        }
         val adapter = bluetoothManager?.adapter ?: return
         if (!hasPermissions() || !adapter.isEnabled)
         {
             return
         }
-        if (adapter.name == DEVICE_NAME)
+        if (adapter.name == DEVICE_NAME || renamePending)
         {
             Log.i(LOG_TAG, "Restoring Bluetooth adapter name '$original'")
             if (!adapter.setName(original))
@@ -282,6 +307,8 @@ class BleTelemetryShare(context: Context)
                 Log.w(LOG_TAG, "Restoring the Bluetooth adapter name failed")
                 return
             }
+            renamePending = false
+            return
         }
         prefs.edit().remove(KEY_ORIGINAL_NAME).apply()
     }
@@ -478,8 +505,13 @@ class BleTelemetryShare(context: Context)
 
     //===================================================================================
     //===================================================================================
-    // Sends the next queued bytes, coalesced up to MTU-3, when no notification is in
-    // flight. A refused notification is put back and retried on the next write.
+    // Sends the next queued bytes, coalesced up to MTU-3 but at most 512 bytes, when no
+    // notification is in flight. A refused or throwing notification is put back whole
+    // (txQueuedBytes counts it until it is sent) and retried on the next write.
+    //
+    // 512 is the maximum attribute value length: BluetoothGattServer throws
+    // IllegalArgumentException for a longer value, and Android 14+ centrals negotiate
+    // MTU 517 whatever the app requested, so MTU-3 alone would give 514-byte chunks.
     private fun sendNextLocked()
     {
         val s = server ?: return
@@ -490,7 +522,7 @@ class BleTelemetryShare(context: Context)
             return
         }
 
-        val chunk = ByteArray(minOf(mtuOf(c) - ATT_HEADER_SIZE, txQueuedBytes))
+        val chunk = ByteArray(minOf(mtuOf(c) - ATT_HEADER_SIZE, MAX_ATTRIBUTE_VALUE_SIZE, txQueuedBytes))
         var filled = 0
         while (filled < chunk.size)
         {
@@ -504,16 +536,24 @@ class BleTelemetryShare(context: Context)
             }
         }
 
-        val sent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        val sent = try
         {
-            s.notifyCharacteristicChanged(c, tx, false, chunk) == BluetoothStatusCodes.SUCCESS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            {
+                s.notifyCharacteristicChanged(c, tx, false, chunk) == BluetoothStatusCodes.SUCCESS
+            }
+            else
+            {
+                @Suppress("DEPRECATION")
+                tx.value = chunk
+                @Suppress("DEPRECATION")
+                s.notifyCharacteristicChanged(c, tx, false)
+            }
         }
-        else
+        catch (t: Throwable)
         {
-            @Suppress("DEPRECATION")
-            tx.value = chunk
-            @Suppress("DEPRECATION")
-            s.notifyCharacteristicChanged(c, tx, false)
+            Log.w(LOG_TAG, "notifyCharacteristicChanged(${chunk.size} bytes) failed", t)
+            false
         }
         if (sent)
         {
@@ -564,11 +604,58 @@ class BleTelemetryShare(context: Context)
 
     //===================================================================================
     //===================================================================================
-    // Tells native that the client is gone (no more notifications, partial packet dropped).
-    private fun notifyClientClosed()
+    // Brings native in line with the client state: the uplink is open while a client is
+    // served in MODE_ON (closing it drops the client's partial packet), and outbound
+    // telemetry is handed over while the client is subscribed. Called under `lock` after
+    // every change, so native sees the transitions in the order they happened.
+    private fun syncNativeLocked()
     {
-        NativeCore.bleTelemetryShareOnNotifying(false)
-        NativeCore.bleTelemetryShareOnClientClose()
+        val uplinkWanted = mode == MODE_ON && client != null
+        val notifyingWanted = enabled && client != null && subscribed
+        try
+        {
+            if (notifyingWanted != nativeNotifying)
+            {
+                nativeNotifying = notifyingWanted
+                NativeCore.bleTelemetryShareOnNotifying(notifyingWanted)
+            }
+            if (uplinkWanted != nativeUplinkOpen)
+            {
+                nativeUplinkOpen = uplinkWanted
+                if (uplinkWanted)
+                {
+                    NativeCore.bleTelemetryShareOnClientOpen()
+                }
+                else
+                {
+                    NativeCore.bleTelemetryShareOnClientClose()
+                }
+            }
+        }
+        catch (t: Throwable)
+        {
+            Log.w(LOG_TAG, "Native share state update failed", t)
+        }
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Hands bytes the client wrote to the native merger. Under `lock`, so they cannot
+    // arrive after syncNativeLocked() reported the uplink closed.
+    private fun deliverLocked(data: ByteArray)
+    {
+        if (!nativeUplinkOpen)
+        {
+            return
+        }
+        try
+        {
+            NativeCore.bleTelemetryShareOnBytes(data, data.size)
+        }
+        catch (t: Throwable)
+        {
+            Log.w(LOG_TAG, "Native share bytes delivery failed", t)
+        }
     }
 
     //===================================================================================
@@ -620,10 +707,15 @@ class BleTelemetryShare(context: Context)
     {
         override fun onReceive(context: Context?, intent: Intent?)
         {
-            val stillEnabled = synchronized(lock) { enabled }
-            if (stillEnabled)
+            // Under one lock with the mode check, so a broadcast racing setMode(MODE_OFF)
+            // cannot bring the share back up.
+            synchronized(lock)
             {
-                setEnabled(true)
+                if (mode != MODE_OFF)
+                {
+                    startStepLocked()
+                    syncNativeLocked()
+                }
             }
         }
     }
@@ -686,6 +778,7 @@ class BleTelemetryShare(context: Context)
                 if (enabled)
                 {
                     startStepLocked()
+                    syncNativeLocked()
                 }
             }
         }
@@ -696,14 +789,14 @@ class BleTelemetryShare(context: Context)
             {
                 return
             }
-            var closed = false
             synchronized(lock)
             {
                 mtuByAddress.remove(device.address)
                 if (client?.address == device.address)
                 {
                     Log.i(LOG_TAG, "Share client ${device.address} disconnected, status=$status")
-                    closed = releaseClientLocked()
+                    releaseClientLocked()
+                    syncNativeLocked()
                 }
                 if (!enabled || client != null)
                 {
@@ -719,10 +812,6 @@ class BleTelemetryShare(context: Context)
                     startAdvertisingLocked(adapter)
                 }
                 publishCurrentLocked()
-            }
-            if (closed)
-            {
-                notifyClientClosed()
             }
         }
 
@@ -761,8 +850,6 @@ class BleTelemetryShare(context: Context)
             value: ByteArray?
         )
         {
-            var opened = false
-            var notifying: Boolean? = null
             var result = BluetoothGatt.GATT_SUCCESS
             synchronized(lock)
             {
@@ -770,10 +857,13 @@ class BleTelemetryShare(context: Context)
                 {
                     result = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
                 }
+                else if (!enabled)
+                {
+                    result = BluetoothGatt.GATT_FAILURE
+                }
                 else
                 {
                     val enable = value != null && value.isNotEmpty() && (value[0].toInt() and 0x03) != 0
-                    val wasClient = client != null
                     if (!acceptClientLocked(device))
                     {
                         // Only one phone is served; its uplink must stay one stream.
@@ -781,11 +871,9 @@ class BleTelemetryShare(context: Context)
                     }
                     else
                     {
-                        opened = !wasClient
                         if (subscribed != enable)
                         {
                             subscribed = enable
-                            notifying = enable
                             Log.i(LOG_TAG, "Share client ${device.address} notifications ${if (enable) "on" else "off"}")
                         }
                         if (!enable)
@@ -794,6 +882,7 @@ class BleTelemetryShare(context: Context)
                             txQueuedBytes = 0
                         }
                         publishCurrentLocked()
+                        syncNativeLocked()
                     }
                 }
             }
@@ -801,11 +890,6 @@ class BleTelemetryShare(context: Context)
             {
                 server?.sendResponse(device, requestId, result, offset, value)
             }
-            if (opened)
-            {
-                NativeCore.bleTelemetryShareOnClientOpen()
-            }
-            notifying?.let { NativeCore.bleTelemetryShareOnNotifying(it) }
         }
 
         override fun onCharacteristicReadRequest(
@@ -828,14 +912,13 @@ class BleTelemetryShare(context: Context)
             value: ByteArray?
         )
         {
-            var opened = false
-            var deliver: ByteArray? = null
             var result = BluetoothGatt.GATT_SUCCESS
             synchronized(lock)
             {
-                val wasClient = client != null
-                if (characteristic.uuid != RX_UUID)
+                if (characteristic.uuid != RX_UUID || mode != MODE_ON)
                 {
+                    // MODE_READ_ONLY: the phone's packets never reach the air unit. A write
+                    // without response gets no reply; its bytes are dropped all the same.
                     result = BluetoothGatt.GATT_WRITE_NOT_PERMITTED
                 }
                 else if (!acceptClientLocked(device))
@@ -844,11 +927,8 @@ class BleTelemetryShare(context: Context)
                 }
                 else
                 {
-                    opened = !wasClient
-                    if (opened)
-                    {
-                        publishCurrentLocked()
-                    }
+                    publishCurrentLocked()
+                    syncNativeLocked()
                     if (preparedWrite)
                     {
                         // Long write: parts arrive with their offsets, onExecuteWrite
@@ -867,7 +947,7 @@ class BleTelemetryShare(context: Context)
                     }
                     else if (value != null && value.isNotEmpty())
                     {
-                        deliver = value.copyOf()
+                        deliverLocked(value)
                     }
                 }
             }
@@ -875,29 +955,23 @@ class BleTelemetryShare(context: Context)
             {
                 server?.sendResponse(device, requestId, result, offset, value)
             }
-            if (opened)
-            {
-                NativeCore.bleTelemetryShareOnClientOpen()
-            }
-            deliver?.let { NativeCore.bleTelemetryShareOnBytes(it, it.size) }
         }
 
         override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean)
         {
-            var deliver: ByteArray? = null
             synchronized(lock)
             {
                 if (client?.address == device.address)
                 {
-                    if (execute)
-                    {
-                        deliver = preparedWrite?.toByteArray()
-                    }
+                    val bytes = preparedWrite?.toByteArray()
                     preparedWrite = null
+                    if (execute && bytes != null && bytes.isNotEmpty())
+                    {
+                        deliverLocked(bytes)
+                    }
                 }
             }
             server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-            deliver?.takeIf { it.isNotEmpty() }?.let { NativeCore.bleTelemetryShareOnBytes(it, it.size) }
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int)
@@ -921,6 +995,12 @@ class BleTelemetryShare(context: Context)
         // Advertised Bluetooth name while the share is enabled.
         const val DEVICE_NAME = "HXGS"
 
+        // Share modes, the values of the GS setting "ble_telemetry_share"
+        // (BleTelemetryShareMode in gs_shared_state.h).
+        const val MODE_OFF = 0
+        const val MODE_ON = 1
+        const val MODE_READ_ONLY = 2
+
         // Share states, logged as "Status <n>".
         const val STATUS_OFF = 0
         const val STATUS_BLUETOOTH_OFF = 1
@@ -942,6 +1022,7 @@ class BleTelemetryShare(context: Context)
 
         private const val DEFAULT_MTU = 23
         private const val ATT_HEADER_SIZE = 3
+        private const val MAX_ATTRIBUTE_VALUE_SIZE = 512
         private const val TX_QUEUE_LIMIT_BYTES = 8 * 1024
         private const val SET_NAME_RETRY_MS = 10_000L
     }
