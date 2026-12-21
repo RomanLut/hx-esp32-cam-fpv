@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace gs::openipc
 {
@@ -27,6 +29,22 @@ struct WfbFrameView
     uint32_t channel_id = 0;
     const uint8_t* payload = nullptr;
     size_t payload_size = 0;
+};
+
+//===================================================================================
+//===================================================================================
+// Latest valid downlink reading per USB adapter in one WFB-ng statistics interval.
+class WfbAdapterRssi
+{
+public:
+    void record(size_t adapter, int channel, int dbm);
+    std::string dualLabel(int channel) const;
+    bool weak(int channel) const;
+
+private:
+    int reading(size_t adapter, int channel) const;
+    std::array<int, 2> m_channel = {};
+    std::array<int, 2> m_dbm = {};
 };
 
 //===================================================================================

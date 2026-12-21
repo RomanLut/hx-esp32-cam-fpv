@@ -1328,6 +1328,44 @@ const TESTS = [
         },
     },
     {
+        name: 'apfpv-adapter',
+        description: 'Select each available APFPV station adapter and Auto, verify live video and the independent RAW TX setting',
+        firmware: 'apfpv',
+        run: async (s) =>
+        {
+            await s.setMode(OPENIPC);
+            await s.waitApfpvJoined();
+            const count = Steps.statsCount(await s.openIpcStats(), 'Adapters');
+            const raw = s.settingsValue('gs', 'tx_interface');
+            const slots = count >= 2 ? [1, 2, 0] : [1, 0];
+            for (const slot of slots)
+            {
+                const page = await s.gs.goto(...LINK_PAGE);
+                const previous = Gs.value(page, 'APFPV Adapter');
+                const menu = await s.gs.enter('APFPV Adapter');
+                assert(menu.visible && menu.title.includes('APFPV Adapter'), 'adapter menu did not open');
+                assert(previous && Gs.selectedLine(menu) === Gs.findLine(menu, previous), 'wrong adapter highlighted');
+                const label = slot ? 'RTL USB Adapter ' + slot : 'Auto';
+                await s.gs.enter(label);
+                await s.gs.waitFor('APFPV adapter setting', async () =>
+                {
+                    const link = await s.gs.menu();
+                    return link.visible && Gs.value(link, 'APFPV Adapter') === label;
+                }, 10000);
+                assert(s.settingsValue('openipc', 'apfpv_adapter') === String(slot), 'slot was not persisted');
+                assert(s.settingsValue('gs', 'tx_interface') === raw, 'RAW TX interface changed');
+                await s.gs.closeMenu();
+                await s.gs.waitFor('joined on ' + label, async () =>
+                {
+                    const stats = await s.openIpcStats();
+                    return Steps.statsCount(stats, 'Station adapter') === (slot || 1) && Steps.apfpvJoined(stats);
+                }, 45000);
+                await s.waitOpenIpcVideo();
+            }
+            return 'video on ' + slots.map((slot) => slot || 'Auto').join(' -> ');
+        },
+    },
+    {
         name: 'apfpv-link-status',
         description: 'Link page: SSID and join state; Statistics: GS/camera addresses, joined AP and channel, packets arrive without loss',
         firmware: 'apfpv',

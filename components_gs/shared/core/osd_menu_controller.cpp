@@ -959,6 +959,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::SearchRun: this->drawSearchRunMenu(config); break;
         case OSDMenuId::GSTxPower: this->drawGSTxPowerMenu(config); break;
         case OSDMenuId::GSTxInterface: this->drawGSTxInterfaceMenu(config); break;
+        case OSDMenuId::OpenIpcApfpvAdapter: this->drawOpenIpcApfpvAdapterMenu(); break;
         case OSDMenuId::GSApfpvInterface: this->drawGSApfpvInterfaceMenu(config); break;
         case OSDMenuId::GSTelemetry: this->drawGSTelemetryMenu(config); break;
         case OSDMenuId::GSTelemetryUart: this->drawGSTelemetryUartMenu(config); break;
@@ -4669,7 +4670,7 @@ void OSDMenuController::drawOpenIpcChannelMenu(Ground2Air_Config_Packet& /*confi
 //===================================================================================
 // OpenIPC link settings: TX adapter, adaptive link, uplink radio parameters, the link id
 // and a short link status (the counters are on the Statistics overlay). APFPV has no
-// wfb-ng uplink: only the station's TX power and the search scope.
+// wfb-ng uplink: its adapter carries both TX and RX.
 void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/)
 {
     auto& oc = s_openipcConfig;
@@ -4770,7 +4771,34 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
 
 //===================================================================================
 //===================================================================================
-// Rows of the Link menu in OpenIPC APFPV mode: the GS station's TX power, whether a lost
+// APFPV uses one USB slot for both directions, independently of the RAW TX interface.
+void OSDMenuController::drawOpenIpcApfpvAdapterMenu()
+{
+    this->drawMenuTitle("Link and Wifi Settings -> APFPV Adapter");
+    drawSpacing();
+    for (int slot = 0; slot <= OpenIpcConfig::kApfpvAdapterCount; ++slot)
+    {
+        const std::string label = OpenIpcConfig::apfpvAdapterLabel(slot);
+        if (this->drawMenuItem(label.c_str(), slot))
+        {
+            if (s_openipcConfig.apfpv_adapter != slot)
+            {
+                s_openipcConfig.apfpv_adapter = slot;
+                commitOpenIpcConfig();
+            }
+            this->goBack();
+            return;
+        }
+    }
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// APFPV link settings: the station adapter, its TX power, whether a lost
 // camera is looked for on every channel, the SSID and the join state.
 void OSDMenuController::drawOpenIpcApfpvLinkRows()
 {
@@ -4794,6 +4822,13 @@ void OSDMenuController::drawOpenIpcApfpvLinkRows()
     {
         oc.apfpv_full_scan = !oc.apfpv_full_scan;
         commitOpenIpcConfig();
+    }
+
+    const std::string adapter = OpenIpcConfig::apfpvAdapterLabel(oc.apfpv_adapter);
+    snprintf(buf, sizeof(buf), "APFPV Adapter: %s##openipc_apfpv_adapter", adapter.c_str());
+    if (this->drawMenuItem(buf, 2))
+    {
+        this->goForward(OSDMenuId::OpenIpcApfpvAdapter, oc.apfpv_adapter);
     }
 
     // Addresses, packets and the other counters are on the Statistics overlay.

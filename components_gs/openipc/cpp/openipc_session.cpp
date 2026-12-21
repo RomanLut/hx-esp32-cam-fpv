@@ -135,6 +135,7 @@ void OpenIpcSession::start(const Config& config, InjectFrame inject)
     m_access_units = 0;
     m_video_bytes_window = 0;
     m_frames_window = 0;
+    m_adapter_rssi = {};
     m_alink_reports = 0;
     m_telemetry_down_bytes = 0;
     m_telemetry_up_bytes = 0;
@@ -239,7 +240,8 @@ void OpenIpcSession::enqueueFrame(const uint8_t* frame,
                                   const uint8_t rssi_raw[2],
                                   const int8_t snr[2],
                                   int input_dbm,
-                                  int channel)
+                                  int channel,
+                                  size_t adapter_index)
 {
     {
         std::lock_guard<std::mutex> lock(m_queue_mutex);
@@ -257,6 +259,7 @@ void OpenIpcSession::enqueueFrame(const uint8_t* frame,
         item.snr[1] = snr[1];
         item.input_dbm = input_dbm;
         item.channel = channel;
+        item.adapter_index = adapter_index;
         m_queue.push_back(std::move(item));
     }
     m_queued_frames.fetch_add(1);
@@ -539,6 +542,12 @@ void OpenIpcSession::run()
             }
             const OpenIpcWfbLink::FrameResult result =
                 m_link->processFrame(frame.data.data(), frame.data.size(), frame.fcs_present, frame.rssi_raw, frame.snr);
+            // Count both copies of a downlink frame even when FEC needs only one.
+            // Zeroed PHY bytes mean the chip supplied no RSSI for this subframe.
+            if (result != OpenIpcWfbLink::FrameResult::NotOurs && (frame.rssi_raw[0] || frame.rssi_raw[1]))
+            {
+                m_adapter_rssi.record(frame.adapter_index, frame.channel, frame.input_dbm);
+            }
             authenticated = authenticated || result == OpenIpcWfbLink::FrameResult::Authenticated;
             if (watched_channel != 0 && frame.channel == watched_channel)
             {
@@ -757,6 +766,8 @@ void OpenIpcSession::periodicWork(std::chrono::steady_clock::time_point now)
     status.video_kbps = seconds > 0.0f ? static_cast<uint32_t>(m_video_bytes_window * 8 / 1000 / seconds) : 0;
     status.frames_per_second = seconds > 0.0f ? static_cast<uint32_t>(m_frames_window / seconds + 0.5f) : 0;
     status.rssi_dbm = camera_heard ? m_last_input_dbm.load() : 0;
+    status.adapter_rssi = m_adapter_rssi;
+    m_adapter_rssi = {};
     status.alink_reports = m_alink_reports;
     status.telemetry_down_bytes = m_telemetry_down_bytes;
     status.telemetry_up_bytes = m_telemetry_up_bytes;

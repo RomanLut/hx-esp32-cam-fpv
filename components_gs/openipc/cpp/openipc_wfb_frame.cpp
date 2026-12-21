@@ -38,6 +38,47 @@ void writeBe32(uint8_t* p, uint32_t value)
 
 //===================================================================================
 //===================================================================================
+// Keeps each radio's own reading. A frame received during a retune has channel zero.
+void WfbAdapterRssi::record(size_t adapter, int channel, int dbm)
+{
+    if (adapter < m_dbm.size() && channel > 0 && dbm < 0 && dbm >= -127)
+    {
+        m_channel[adapter] = channel;
+        m_dbm[adapter] = dbm;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// A previous channel's reading must not follow the search to another channel.
+int WfbAdapterRssi::reading(size_t adapter, int channel) const
+{
+    return adapter < m_dbm.size() && m_channel[adapter] == channel ? m_dbm[adapter] : 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Matches the ESP32 dual-adapter OSD order, leaving a silent slot unknown.
+std::string WfbAdapterRssi::dualLabel(int channel) const
+{
+    const int first = reading(0, channel);
+    const int second = reading(1, channel);
+    return "GS:" + (first ? std::to_string(first) : std::string("?")) + "/" +
+           (second ? std::to_string(second) : std::string("?"));
+}
+
+//===================================================================================
+//===================================================================================
+// Warn only if a reading is available and neither radio has a usable signal.
+bool WfbAdapterRssi::weak(int channel) const
+{
+    const int first = reading(0, channel);
+    const int second = reading(1, channel);
+    return (first || second) && (!first || first < -80) && (!second || second < -80);
+}
+
+//===================================================================================
+//===================================================================================
 // Locates the wfb-ng payload of a raw 802.11 frame.
 bool parseWfbFrame(const uint8_t* frame, size_t size, bool fcs_present, WfbFrameView& out)
 {

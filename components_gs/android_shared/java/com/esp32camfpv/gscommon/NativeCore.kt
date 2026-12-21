@@ -257,7 +257,7 @@ object NativeCore {
     // back under a new device name, which must be started with resetBeforeInit = false.
     const val RAW_USB_START_REENUMERATING = 2
 
-    external fun startRawBroadcastUsb(handle: Long, fd: Int, resetBeforeInit: Boolean): Int
+    external fun startRawBroadcastUsb(handle: Long, fd: Int, resetBeforeInit: Boolean, stationSlot: Int): Int
     external fun setUsbLockDirectory(path: String)
     external fun setMt7612uFirmwareDirectory(path: String)
     // OpenIPC wfb-ng ground key path (no effect in builds without OpenIPC).

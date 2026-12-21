@@ -24,7 +24,7 @@ namespace gs::openipc
 
 //===================================================================================
 //===================================================================================
-// "OpenIPC APFPV" transport mode: the first USB adapter joins the OpenIPC apfpv camera's
+// "OpenIPC APFPV" transport mode: the selected USB adapter joins the OpenIPC apfpv camera's
 // open Wi-Fi access point as a regular station (PixelPilot's StaLink on devourer), with a
 // static IP. The camera pushes its RTP video (and telemetry) there by UDP; StaLink hands
 // the datagrams to two loopback sockets of this transport, which feed the OpenIpcSession
@@ -34,7 +34,7 @@ namespace gs::openipc
 // the camera's video settings.
 //
 // The camera needs PixelPilot's tools/apfpv-open-static-cam.sh once (open network, no
-// DHCP). Further adapters stay idle: one association per access point.
+// DHCP). Other adapters stay idle: one association per access point.
 class OpenIpcApfpvTransport final : public OpenIpcTransportBase
 {
 public:
@@ -103,7 +103,8 @@ private:
     };
 
     // StationRunner: runs on an adapter's RX thread until the adapter stops.
-    void runStation(IRadio& device, devourer::ChipGeneration generation, const std::atomic<bool>& should_stop);
+    void runStation(int slot, IRadio& device, devourer::ChipGeneration generation, const std::atomic<bool>& should_stop);
+    std::string missingAdapterMessage() const;
     // Every frame the station's adapter receives (RX thread).
     void onStationRx(const Packet& packet);
     // Builds the station settings from s_openipcConfig (generates the MAC once).
@@ -128,6 +129,8 @@ private:
     // from. Held only briefly: StaLink calls (onRx, stop) run outside it.
     mutable std::mutex m_rx_mutex;
     std::shared_ptr<StaLink> m_station;
+    int m_requested_slot = 1;
+    int m_station_slot = 0;
     IRadio* m_station_device = nullptr;
     devourer::ChipGeneration m_station_generation = devourer::ChipGeneration::Unknown;
     std::unique_ptr<StaConfig> m_station_config;

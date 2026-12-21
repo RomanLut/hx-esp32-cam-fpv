@@ -69,6 +69,17 @@ struct OpenIpcConfig
 
     // OpenIPC APFPV mode: the camera's open access point. Defaults match the OpenIPC
     // apfpv firmware (camera 192.168.0.1, streams to 192.168.0.10:5600).
+    // Android reserves USB slots before radio initialization. Auto uses slot one.
+    static constexpr int kApfpvAdapterCount = 2;
+    int apfpv_adapter = 0;
+    static std::string apfpvAdapterLabel(int slot)
+    {
+        return slot == 0 ? "Auto" : "RTL USB Adapter " + std::to_string(slot);
+    }
+    int apfpvStationSlot() const
+    {
+        return apfpv_adapter == 0 ? 1 : apfpv_adapter;
+    }
     std::string apfpv_ssid = "OpenIPC";
     // Channel the camera's access point was last found on; the station starts there.
     int apfpv_channel = 165;

@@ -243,15 +243,22 @@ void AndroidRawBroadcastTransport::activate()
 void AndroidRawBroadcastTransport::deactivate()
 {
     m_active = false;
+    requestUsbAdapterStop();
+}
+
+//===================================================================================
+//===================================================================================
+// Signals a USB handoff without joining RX threads under the render lock. The Android
+// controller sees the stopped slots, joins them and opens the adapters in the active mode.
+void AndroidRawBroadcastTransport::requestUsbAdapterStop()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const std::shared_ptr<UsbAdapter>& adapter : m_usb_adapters)
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        for (const std::shared_ptr<UsbAdapter>& adapter : m_usb_adapters)
+        adapter->should_stop = true;
+        if (adapter->device)
         {
-            adapter->should_stop = true;
-            if (adapter->device)
-            {
-                adapter->device->StopRxLoop();
-            }
+            adapter->device->StopRxLoop();
         }
     }
 }
@@ -606,7 +613,8 @@ int AndroidRawBroadcastTransport::rssiDbm(devourer::ChipGeneration generation, u
 // JNI and an escaping exception would abort the whole GS process.
 AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport::startUsbAdapter(
     int fd,
-    bool reset_before_init)
+    bool reset_before_init,
+    int station_slot)
 {
     std::lock_guard<std::mutex> stop_lock(m_stop_mutex);
     if (fd < 0)
@@ -635,7 +643,11 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             return UsbAdapterStartResult::Failed;
         }
         adapter->fd = fd;
-        adapter->index = m_usb_adapters.size();
+        // APFPV reserves slots before USB reset. A replacement node may open out of order.
+        adapter->index = m_frame_mode.load() == FrameMode::OpenIpcStation &&
+                         station_slot >= 1 && station_slot <= static_cast<int>(kAndroidRawAdapterCount)
+                             ? static_cast<size_t>(station_slot - 1)
+                             : m_usb_adapters.size();
     }
 
     // Releases the libusb objects of an adapter that did not start. The fd itself is
@@ -815,7 +827,7 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
                 }
                 if (runner)
                 {
-                    runner(*adapter->device, adapter->generation, adapter->should_stop);
+                    runner(static_cast<int>(adapter->index + 1), *adapter->device, adapter->generation, adapter->should_stop);
                 }
                 return;
             }

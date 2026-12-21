@@ -195,6 +195,7 @@ private:
     void drawOpenIpcChannelMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcLinkMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcApfpvLinkRows();
+    void drawOpenIpcApfpvAdapterMenu();
     void drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcOsdMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcOsdElementsMenu(Ground2Air_Config_Packet& config);

@@ -41,7 +41,9 @@ Setup:
     mode.
   - `apfpv`: it runs the apfpv firmware's access point "OpenIPC", made open with
     static addresses by PixelPilot's `tools/apfpv-open-static-cam.sh`. The suite uses
-    the "OpenIPC APFPV" mode. `apfpv-camera-channel` moves the camera's access point to
+    the "OpenIPC APFPV" mode. `apfpv-adapter` checks video on each available USB
+    adapter and Auto. Attach two radios to test the handoff between slots.
+    `apfpv-camera-channel` moves the camera's access point to
     channel 157 (165 when it is on 157) and back.
 
   Tests written for the other firmware are skipped (`--list` shows each test's

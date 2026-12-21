@@ -97,6 +97,7 @@ class RawBroadcastUsbController(
     }
 
     private val reenumeratingAdapters = mutableListOf<ReenumeratingAdapter>()
+    private val stationSlots = mutableMapOf<String, Int>()
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -402,6 +403,36 @@ class RawBroadcastUsbController(
 
             // A bad second adapter must not tear down a healthy first adapter on every poll.
             // Preserve working connections and retry only devices missing from the native set.
+            // A warm Go radio can return under a new USB name and open last. Reserve
+            // APFPV slots before resetting either radio, then transfer each slot to
+            // the replacement node. RAW and WFB keep their native open order.
+            val apfpv = activeTransportKind == NativeCore.TRANSPORT_OPENIPC_APFPV
+            if (apfpv)
+            {
+                if (activeDeviceNames.isEmpty() && reenumeratingAdapters.isEmpty() &&
+                    stationSlots.keys != targetDeviceNames)
+                {
+                    stationSlots.clear()
+                }
+                stationSlots.keys.retainAll(targetDeviceNames + reenumeratingAdapters.map { it.resetDeviceName })
+                val ordered = permittedTargetDevices.sortedWith(compareBy({ it.vendorId }, { it.productId }, { it.deviceName }))
+                for (device in ordered)
+                {
+                    if (device.deviceName in stationSlots || reenumeratingAdapters.any { it.isReplacement(device) })
+                    {
+                        continue
+                    }
+                    val free = (1..MAX_RAW_BROADCAST_ADAPTERS).firstOrNull { it !in stationSlots.values }
+                    if (free != null)
+                    {
+                        stationSlots[device.deviceName] = free
+                    }
+                }
+            }
+            else
+            {
+                stationSlots.clear()
+            }
             val startedConnections = activeConnections.toMutableList()
             val startedDeviceNames = activeDeviceNames.toMutableSet()
             for (targetDevice in permittedTargetDevices.filter {
@@ -416,7 +447,17 @@ class RawBroadcastUsbController(
                 // A node that appeared after our own reset re-enumerated its adapter is
                 // already in power-on state; resetting it again would re-enumerate it again.
                 val reenumerated = reenumeratingAdapters.firstOrNull { it.isReplacement(targetDevice) }
-                reenumerated?.let { reenumeratingAdapters.remove(it) }
+                reenumerated?.let {
+                    reenumeratingAdapters.remove(it)
+                    stationSlots.remove(it.resetDeviceName)?.let { slot ->
+                        stationSlots[targetDevice.deviceName] = slot
+                    }
+                }
+                val stationSlot = stationSlots[targetDevice.deviceName] ?: 0
+                if (apfpv)
+                {
+                    Log.i(LOG_TAG, "APFPV slot $stationSlot USB ${targetDevice.vendorId}:${targetDevice.productId} ${targetDevice.deviceName}")
+                }
                 // Snapshot before the reset: the re-enumerated node can already be listed by
                 // the time the native call returns, and it must not count as pre-existing.
                 val deviceNamesBeforeStart = usbManager.deviceList.keys.toSet()
@@ -424,7 +465,8 @@ class RawBroadcastUsbController(
                     NativeCore.startRawBroadcastUsb(
                         handle,
                         connection.fileDescriptor,
-                        reenumerated == null
+                        reenumerated == null,
+                        stationSlot
                     )
                 }
                 if (startResult == NativeCore.RAW_USB_START_REENUMERATING) {

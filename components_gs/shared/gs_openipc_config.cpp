@@ -89,6 +89,10 @@ void sanitizeOpenIpcConfig(OpenIpcConfig& config)
     config.bandwidth_mhz = config.bandwidth_mhz >= 40 ? 40 : 20;
     config.tx_power = std::clamp(config.tx_power, 1, 63);
     config.tx_mcs = std::clamp(config.tx_mcs, 0, 7);
+    if (config.apfpv_adapter < 0 || config.apfpv_adapter > OpenIpcConfig::kApfpvAdapterCount)
+    {
+        config.apfpv_adapter = 0;
+    }
     config.apfpv_channel = std::clamp(config.apfpv_channel, 1, 177);
     config.apfpv_max_width_mhz = config.apfpv_max_width_mhz >= 80   ? 80
                                  : config.apfpv_max_width_mhz >= 40 ? 40

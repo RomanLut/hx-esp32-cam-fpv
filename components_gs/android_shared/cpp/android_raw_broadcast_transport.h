@@ -68,7 +68,8 @@ public:
     // thread instead of the monitor-mode bring-up. It brings the radio up, tunes it
     // itself and blocks in the RX loop until StopRxLoop() (should_stop is set first).
     // The channel worker leaves such an adapter alone.
-    using StationRunner = std::function<void(IRadio& device,
+    using StationRunner = std::function<void(int slot,
+                                             IRadio& device,
                                              devourer::ChipGeneration generation,
                                              const std::atomic<bool>& should_stop)>;
 
@@ -107,7 +108,7 @@ public:
         ReEnumerating = 2,
     };
 
-    UsbAdapterStartResult startUsbAdapter(int fd, bool reset_before_init);
+    UsbAdapterStartResult startUsbAdapter(int fd, bool reset_before_init, int station_slot);
     static void setUsbLockDirectory(const std::string& directory);
     static void setMt7612uFirmwareDirectory(const std::string& directory);
     // Builds the devourer construction-time config shared by every Android transport
@@ -115,6 +116,7 @@ public:
     static devourer::DeviceConfig makeDeviceConfig();
     // Converts one devourer RX RSSI byte (Packet::RxAtrib.rssi[]) to dBm for the chip family.
     static int rssiDbm(devourer::ChipGeneration generation, uint8_t raw);
+    void requestUsbAdapterStop();
     void stopUsbAdapter();
     bool isUsbAdapterRunning() const;
     size_t activeUsbAdapterCount() const;

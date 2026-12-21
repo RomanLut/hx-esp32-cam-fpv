@@ -5,6 +5,26 @@
 
 #include "gs_openipc_config.h"
 
+TEST(OpenIpcConfig, ApfpvStationSlot)
+{
+    OpenIpcConfig config;
+    CHECK_EQ(config.apfpv_adapter, 0);
+    CHECK_EQ(config.apfpvStationSlot(), 1);
+    for (const int slot : {1, 2})
+    {
+        config.apfpv_adapter = slot;
+        sanitizeOpenIpcConfig(config);
+        CHECK_EQ(config.apfpvStationSlot(), slot);
+    }
+    for (const int invalid : {-1, 3})
+    {
+        config.apfpv_adapter = invalid;
+        sanitizeOpenIpcConfig(config);
+        CHECK_EQ(config.apfpv_adapter, 0);
+        CHECK_EQ(config.apfpvStationSlot(), 1);
+    }
+}
+
 TEST(OpenIpcConfig, Defaults)
 {
     const OpenIpcConfig config;

@@ -27,6 +27,35 @@ std::vector<uint8_t> buildFrame(uint32_t channel_id, const std::vector<uint8_t>&
 
 }
 
+TEST(OpenIpcWfbFrame, DualRssiKeepsUsbOrderAndWarnsOnBestSignal)
+{
+    WfbAdapterRssi signal;
+    CHECK(signal.dualLabel(161) == "GS:?/?");
+    CHECK(!signal.weak(161));
+    signal.record(1, 161, -83);
+    CHECK(signal.dualLabel(161) == "GS:?/-83");
+    CHECK(signal.weak(161));
+    signal.record(0, 161, -80);
+    CHECK(!signal.weak(161));
+    signal.record(0, 161, -42);
+    signal.record(1, 161, -48);
+    CHECK(signal.dualLabel(161) == "GS:-42/-48");
+    CHECK(!signal.weak(161));
+}
+
+TEST(OpenIpcWfbFrame, DualRssiRejectsInvalidAndPreviousChannelReadings)
+{
+    WfbAdapterRssi signal;
+    signal.record(0, 161, -54);
+    signal.record(1, 165, -70);
+    signal.record(0, 0, -30);
+    signal.record(1, 161, 0);
+    signal.record(2, 161, -30);
+    CHECK(signal.dualLabel(161) == "GS:-54/?");
+    CHECK(signal.dualLabel(165) == "GS:?/-70");
+    CHECK(signal.dualLabel(157) == "GS:?/?");
+}
+
 TEST(OpenIpcWfbFrame, ChannelIdPacksLinkIdAndPort)
 {
     CHECK_EQ(makeChannelId(kDefaultLinkId, kVideoRadioPort), kDefaultLinkId << 8);

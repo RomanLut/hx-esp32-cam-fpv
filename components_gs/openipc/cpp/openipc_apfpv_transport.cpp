@@ -200,6 +200,7 @@ void OpenIpcApfpvTransport::activate()
     }
     {
         std::lock_guard<std::mutex> lock(m_rx_mutex);
+        m_requested_slot = s_openipcConfig.apfpvStationSlot();
         m_station_config = buildStationConfig(s_openipcConfig.apfpv_full_scan);
     }
     {
@@ -223,11 +224,12 @@ void OpenIpcApfpvTransport::activate()
     }
     m_command_thread = std::thread(&OpenIpcApfpvTransport::commandLoop, this);
     m_raw.setFrameMode(AndroidRawBroadcastTransport::FrameMode::OpenIpcStation);
-    m_raw.setStationRunner([this](IRadio& device,
+    m_raw.setStationRunner([this](int slot,
+                                  IRadio& device,
                                   devourer::ChipGeneration generation,
                                   const std::atomic<bool>& should_stop)
     {
-        runStation(device, generation, should_stop);
+        runStation(slot, device, generation, should_stop);
     });
     m_raw.activate();
 
@@ -289,14 +291,19 @@ bool OpenIpcApfpvTransport::requestImmediateReconnect()
 //===================================================================================
 //===================================================================================
 // Runs the station on the adapter's RX thread: bring-up, then the RX loop until the
-// adapter stops. Only the first adapter runs it.
-void OpenIpcApfpvTransport::runStation(IRadio& device,
+// adapter stops. Only the selected USB slot may claim the station MAC.
+void OpenIpcApfpvTransport::runStation(int slot,
+                                       IRadio& device,
                                        devourer::ChipGeneration generation,
                                        const std::atomic<bool>& should_stop)
 {
     std::unique_ptr<StaConfig> config;
     {
         std::lock_guard<std::mutex> lock(m_rx_mutex);
+        if (slot != m_requested_slot || should_stop.load())
+        {
+            return;
+        }
         if (m_station_device != nullptr)
         {
             // One association per access point; a second adapter would only fight the
@@ -309,12 +316,14 @@ void OpenIpcApfpvTransport::runStation(IRadio& device,
             return;
         }
         config = std::make_unique<StaConfig>(*m_station_config);
+        m_station_slot = slot;
         m_station_device = &device;
         m_station_generation = generation;
     }
 
     try
     {
+        LOGI("OpenIPC APFPV: station on RTL USB Adapter {}", slot);
         // The camera's AP is joined on its primary channel at 20 MHz first; the station
         // widens to the AP's width (up to the configured maximum) once it hears it.
         SelectedChannel channel = {};
@@ -365,6 +374,7 @@ void OpenIpcApfpvTransport::runStation(IRadio& device,
     {
         std::lock_guard<std::mutex> lock(m_rx_mutex);
         m_station_device = nullptr;
+        m_station_slot = 0;
     }
     m_station_exit_cv.notify_all();
 }
@@ -799,9 +809,9 @@ bool OpenIpcApfpvTransport::advanceMenuSearchOrConnect()
         return false;
     }
     m_searching = false;
-    if (m_raw.activeUsbAdapterCount() == 0)
+    if (const std::string missing = missingAdapterMessage(); !missing.empty())
     {
-        m_search_result = "Connect a WiFi adapter";
+        m_search_result = missing;
     }
     else
     {
@@ -894,6 +904,20 @@ int OpenIpcApfpvTransport::get_input_dBm() const
 
 //===================================================================================
 //===================================================================================
+// A pinned slot stays selected when absent. Never associate through a different radio.
+std::string OpenIpcApfpvTransport::missingAdapterMessage() const
+{
+    const size_t count = m_raw.activeUsbAdapterCount();
+    if (count == 0)
+    {
+        return "Connect a WiFi adapter";
+    }
+    const int slot = s_openipcConfig.apfpvStationSlot();
+    return count < static_cast<size_t>(slot) && !station() ? "Connect " + OpenIpcConfig::apfpvAdapterLabel(slot) : std::string{};
+}
+
+//===================================================================================
+//===================================================================================
 // Banner under the status chips: adapter, join progress or missing video.
 std::string OpenIpcApfpvTransport::getTransportMessage() const
 {
@@ -901,9 +925,9 @@ std::string OpenIpcApfpvTransport::getTransportMessage() const
     {
         return {};
     }
-    if (m_raw.activeUsbAdapterCount() == 0)
+    if (const std::string missing = missingAdapterMessage(); !missing.empty())
     {
-        return "Connect a WiFi adapter";
+        return missing;
     }
     if (m_connected_channel == 0)
     {
@@ -933,6 +957,20 @@ void OpenIpcApfpvTransport::applyConfig()
     }
     setTxPower(s_openipcConfig.tx_power);
     m_session.telemetry().setConfig(s_openipcConfig);
+    bool switch_adapter = false;
+    {
+        std::lock_guard<std::mutex> lock(m_rx_mutex);
+        const int slot = s_openipcConfig.apfpvStationSlot();
+        switch_adapter = slot != m_requested_slot;
+        m_requested_slot = slot;
+    }
+    if (switch_adapter)
+    {
+        // StopRxLoop is one-shot. The USB controller must release the old MAC and
+        // open fresh radios before the new slot starts its own RX loop.
+        m_raw.requestUsbAdapterStop();
+        return;
+    }
     restartStationIfChanged(m_searching || s_openipcConfig.apfpv_full_scan);
 }
 
@@ -951,7 +989,8 @@ std::string OpenIpcApfpvTransport::openIpcSearchProgress() const
 {
     if (m_station_status.empty())
     {
-        return m_raw.activeUsbAdapterCount() == 0 ? "Connect a WiFi adapter" : "Starting the station...";
+        const std::string missing = missingAdapterMessage();
+        return missing.empty() ? "Starting the station..." : missing;
     }
     const size_t end = m_station_status.find(" | ");
     return m_station_status.substr(0, end);
@@ -995,6 +1034,10 @@ std::vector<OpenIpcStatsRow> OpenIpcApfpvTransport::openIpcStatsRows() const
     rows.push_back({"Channel",
                     m_connected_channel != 0 ? std::to_string(m_connected_channel) : openIpcSearchProgress()});
     rows.push_back({"Adapters", std::to_string(m_raw.activeUsbAdapterCount())});
+    {
+        std::lock_guard<std::mutex> lock(m_rx_mutex);
+        rows.push_back({"Station adapter", m_station ? std::to_string(m_station_slot) : "-"});
+    }
     char text[64];
     std::snprintf(text, sizeof(text), "%d dBm", get_input_dBm());
     rows.push_back({"RSSI", text});

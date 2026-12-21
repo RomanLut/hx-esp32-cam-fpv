@@ -116,7 +116,8 @@ void OpenIpcWfbTransport::activate()
                                frame.rssi_raw,
                                frame.snr,
                                frame.input_dbm,
-                               frame.channel);
+                               frame.channel,
+                               frame.adapter_index);
     });
     m_raw.activate();
     m_raw.setTxPower(s_openipcConfig.tx_power);
@@ -534,16 +535,21 @@ std::vector<OpenIpcStatsRow> OpenIpcWfbTransport::openIpcStatsRows() const
 
 //===================================================================================
 //===================================================================================
-// Status chips for the top overlay.
+// Shows each receiving USB adapter in slot order when both are connected.
 std::vector<gs::imgui::ExternalLinkChip> OpenIpcWfbTransport::overlayChips() const
 {
     std::vector<gs::imgui::ExternalLinkChip> chips;
     char text[64];
     chips.push_back({"OpenIPC", false});
-    std::snprintf(text, sizeof(text), "CH%d", m_searching ? searchChannel() : s_openipcConfig.wifi_channel);
+    const int channel = m_searching ? searchChannel() : s_openipcConfig.wifi_channel;
+    std::snprintf(text, sizeof(text), "CH%d", channel);
     chips.push_back({text, false});
-    const int rssi = m_raw.get_input_dBm();
-    if (rssi != 0)
+    if (m_raw.activeUsbAdapterCount() == 2)
+    {
+        const WfbAdapterRssi& signal = m_status.adapter_rssi;
+        chips.push_back({signal.dualLabel(channel), signal.weak(channel)});
+    }
+    else if (const int rssi = m_raw.get_input_dBm(); rssi != 0)
     {
         std::snprintf(text, sizeof(text), "%ddBm", rssi);
         chips.push_back({text, rssi < -80});

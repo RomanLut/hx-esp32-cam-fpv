@@ -648,6 +648,7 @@ void SettingsStorage::loadOpenIpcConfig()
     readOpenIpcOsd(section, config);
     // Likewise the lens profile (loadOpenIpcCameraSettings()).
     readOpenIpcLens(section, config.lens_correction);
+    readIniInt(section, "apfpv_adapter", config.apfpv_adapter);
     readIniString(section, "apfpv_ssid", config.apfpv_ssid);
     readIniInt(section, "apfpv_channel", config.apfpv_channel);
     readIniInt(section, "apfpv_max_width_mhz", config.apfpv_max_width_mhz);
@@ -777,6 +778,7 @@ void SettingsStorage::saveOpenIpcConfig()
     section["tx_ldpc"] = std::to_string(config.tx_ldpc ? 1 : 0);
     // The OSD settings and the lens profile in s_openipcConfig are the current camera's:
     // they are saved by saveOpenIpcCameraOsd() and saveOpenIpcCameraLens(), not here.
+    section["apfpv_adapter"] = std::to_string(config.apfpv_adapter);
     section["apfpv_ssid"] = config.apfpv_ssid;
     section["apfpv_channel"] = std::to_string(config.apfpv_channel);
     section["apfpv_max_width_mhz"] = std::to_string(config.apfpv_max_width_mhz);

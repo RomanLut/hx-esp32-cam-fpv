@@ -42,6 +42,7 @@ enum class OSDMenuId
     GSTxPower,
     GSTxInterface,
     GSApfpvInterface,
+    OpenIpcApfpvAdapter,
     GSTelemetry,
     GSTelemetryUart,
     GSHxrcBleKey,

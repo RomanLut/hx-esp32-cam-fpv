@@ -1827,7 +1827,8 @@ Java_com_esp32camfpv_gscommon_NativeCore_startRawBroadcastUsb(JNIEnv* /* env */,
                                                                jobject /* thiz */,
                                                                jlong handle,
                                                                jint fd,
-                                                               jboolean resetBeforeInit)
+                                                               jboolean resetBeforeInit,
+                                                               jint stationSlot)
 {
     using StartResult = AndroidRawBroadcastTransport::UsbAdapterStartResult;
     NativeHandle* native_handle = fromJLong(handle);
@@ -1853,7 +1854,8 @@ Java_com_esp32camfpv_gscommon_NativeCore_startRawBroadcastUsb(JNIEnv* /* env */,
 
     return static_cast<jint>(native_handle->transport_manager.rawBroadcastTransport().startUsbAdapter(
         fd,
-        resetBeforeInit == JNI_TRUE));
+        resetBeforeInit == JNI_TRUE,
+        stationSlot));
 }
 
 extern "C" JNIEXPORT void JNICALL

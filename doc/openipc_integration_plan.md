@@ -56,11 +56,15 @@ The Linux GS is out of scope. No audio.
   transmits, all adapters receive; the same GS setting as in the esp32 RAW mode, "auto"
   is the first adapter, and a failed send is retried on another adapter), Adaptive Link,
   FEC Adaptation, the GS TX power/MCS/STBC/LDPC of the uplink, the link id and a short
-  status (key error, adapters and RSSI); in APFPV mode GS TX Power, Full Scan on Loss
+  status (key error, adapters and RSSI); in APFPV mode APFPV Adapter, GS TX Power, Full Scan on Loss
   (sweep all channels when the camera is not where it was), the SSID and the join
   state. The main menu shows the same short status. Telemetry... has Telemetry UART,
   HXRC BLE Key, BLE Telemetry Share and the telemetry counters (detected protocol,
   bytes camera -> GS and GS -> camera).
+- With two USB receivers, the WFB-ng upper OSD shows `GS:-42/-48` in adapter
+  order. Each value is the latest RSSI in dBm for the configured link on the
+  displayed channel during the last one-second interval. A missing reading shows
+  as `?`. With one receiver the OSD keeps the single dBm value.
 - Statistics: in the OpenIPC modes Debugging has only Toggle Statistics (the packet
   map items show esp32 FEC blocks). The Statistics overlay shows per-second graphs
   (bitrate, frame rate, packets, FEC-restored and lost packets, last minute) and the
@@ -262,10 +266,17 @@ majestic pushes RTP to 192.168.0.10:5600. The GS does not use Android Wi-Fi: the
 adapter joins the access point as a station through PixelPilot's `StaLink`, on the same
 devourer device the raw transport owns.
 
-- The raw transport's frame mode `OpenIpcStation` hands the first adapter to a station
+- Ground Station Settings > Link and Wifi Settings > APFPV Adapter selects the USB
+  slot for both TX and RX. `apfpv_adapter` saves Auto (0, slot 1), 1 or 2
+  independently of RAW TX Interface. The GS assigns slots by USB vendor and product
+  ID, then by device name for identical radios. It keeps slots across USB resets
+  during a switch. Unplugging or replacing radios can change their numbering.
+  A missing selected slot waits for an adapter. Changing
+  slots releases the old station and rejoins the camera on the new radio.
+- The raw transport's frame mode `OpenIpcStation` hands the selected adapter to a station
   runner (`setStationRunner`) instead of the monitor-mode bring-up: `InitWrite` at 20
   MHz, TX power, `SetAckResponder(own MAC)`, `StaLink::start()`, then devourer's RX loop
-  feeding `StaLink::onRx`. Further adapters stay idle. The channel worker never retunes
+  feeding `StaLink::onRx`. Other adapters stay idle. The channel worker never retunes
   in this mode (StaLink owns the channel).
 - StaLink forwards camera UDP ports 5600 (video) and 14550 (telemetry) to two loopback
   sockets of the transport; a receive thread passes the datagrams to

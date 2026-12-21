@@ -88,6 +88,7 @@ public:
         uint32_t video_kbps = 0;
         uint32_t frames_per_second = 0;
         int rssi_dbm = 0;
+        WfbAdapterRssi adapter_rssi;
         uint64_t alink_reports = 0;
         // Telemetry bytes: camera to GS (forwarded to UART / BLE), GS to camera (sent),
         // GS to camera that could not go out (no wfb-ng link, e.g. the UDP source).
@@ -124,7 +125,8 @@ public:
                       const uint8_t rssi_raw[2],
                       const int8_t snr[2],
                       int input_dbm,
-                      int channel);
+                      int channel,
+                      size_t adapter_index);
     // UDP source: copies one datagram from the camera into the bounded queue.
     // input_dbm is the signal of the radio that received it (0: unknown).
     void enqueueDatagram(DatagramKind kind, const uint8_t* data, size_t size, int input_dbm);
@@ -193,6 +195,7 @@ private:
         uint8_t rssi_raw[2] = {0, 0};
         int8_t snr[2] = {0, 0};
         int input_dbm = 0;
+        size_t adapter_index = 0;
         int channel = 0;
     };
 
@@ -247,6 +250,7 @@ private:
     uint64_t m_access_units = 0;
     uint64_t m_video_bytes_window = 0;
     uint32_t m_frames_window = 0;
+    WfbAdapterRssi m_adapter_rssi;
     uint64_t m_alink_reports = 0;
     uint64_t m_telemetry_down_bytes = 0;
     uint64_t m_telemetry_up_bytes = 0;
