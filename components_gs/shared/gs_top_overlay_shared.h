@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "../../components/common/Clock.h"
 #include "gs_runtime_state.h"
@@ -8,6 +9,15 @@
 
 namespace gs::imgui
 {
+//===================================================================================
+//===================================================================================
+// One status chip supplied by a link implementation other than the esp32 air unit.
+struct ExternalLinkChip
+{
+    std::string text;
+    bool alert = false;
+};
+
 //===================================================================================
 //===================================================================================
 // Carries runtime data used for drawing the top status chips and link gauges.
@@ -36,6 +46,11 @@ struct TopOverlayData
     bool image_stabilization_enabled = false;
     bool no_ping = false;
     std::string transport_message;
+    // Non-empty while an OpenIPC mode is active: these replace the esp32 air-unit chips
+    // (air/GS RSSI, queue, resolution), which have no meaning for an OpenIPC camera.
+    std::vector<ExternalLinkChip> external_link_chips;
+    // 0..1 video link quality of an external link; negative: use the esp32 FEC sampler.
+    float external_video_quality = -1.0f;
     bool interference = false;
     bool sd_slow = false;
     bool air_record = false;

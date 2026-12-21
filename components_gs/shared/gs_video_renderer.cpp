@@ -2,6 +2,7 @@
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
 
 #include "Log.h"
 #include "core/osd_menu_controller.h"
@@ -19,6 +20,7 @@
 #include "gs_video_layout_shared.h"
 #include "gs_video_shader_renderer.h"
 #include "gs_latency_trace.h"
+#include "android_external_video.h"
 #include "imgui.h"
 #include "backends/imgui_impl_opengl3.h"
 #include "utils/lodepng.h"
@@ -98,8 +100,14 @@ extern "C" void gsPublishRendererTexture(unsigned int gl_texture, int width, int
 //===================================================================================
 // Constructor for GsVideoRenderer. Initializes the video rendering system.
 GsVideoRenderer::GsVideoRenderer()
-    : m_thread(&GsVideoRenderer::run, this)
 {
+    gs::video::setExternalVideoRendererWake([this]()
+    {
+        notifyExternalVideo();
+    });
+    // run() uses the members, so the thread starts only once all of them exist (as a
+    // member initializer it started before the later-declared members were built).
+    m_thread = std::thread(&GsVideoRenderer::run, this);
 }
 
 //===================================================================================
@@ -107,6 +115,7 @@ GsVideoRenderer::GsVideoRenderer()
 // Destructor for GsVideoRenderer. Cleans up rendering resources.
 GsVideoRenderer::~GsVideoRenderer()
 {
+    gs::video::setExternalVideoRendererWake({});
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_exit = true;
@@ -116,6 +125,10 @@ GsVideoRenderer::~GsVideoRenderer()
     {
         m_thread.join();
     }
+    // The thread unregistered its frame listener on exit; callbacks copied before that
+    // may still run and take m_mutex, so wait for them before the members go away.
+    gs::video::setExternalVideoFrameListener(0, {});
+    gs::video::waitForExternalVideoCallbacks();
 
     releaseFrameRefLocked(m_locked_frame);
     releaseFrameRefLocked(m_pending_frame);
@@ -659,10 +672,14 @@ void GsVideoRenderer::run()
         m_cv.wait_for(lock, std::chrono::milliseconds(50), [this] {
             return m_exit ||
                    m_surface_dirty ||
+                   m_external_frames_pending.load() != 0 ||
+                   m_external_video_dirty.load() ||
                    m_frame_dirty.load() ||
                    m_mode_dirty ||
                    m_overlay_dirty ||
-                   !m_pending_key_presses.empty();
+                   // Keys are drawn only with a surface; without one they would keep
+                   // the predicate true and the thread would spin holding m_mutex.
+                   (!m_pending_key_presses.empty() && m_surface_backend.isReady());
         });
 
         if (m_exit)
@@ -677,13 +694,37 @@ void GsVideoRenderer::run()
 
         if (!m_surface_backend.isReady())
         {
+            // Consume every wake flag of the predicate above: one left set makes wait_for()
+            // return at once without unlocking, and the thread spins holding m_mutex.
+            // syncExternalVideoLocked() runs on every loop once the surface is ready, so a
+            // decoder attached before that (OpenIPC as the startup mode) still gets its window.
             m_frame_dirty.store(false);
+            m_external_video_dirty.store(false);
+            m_external_frames_pending.store(0);
             m_mode_dirty = false;
             m_overlay_dirty = false;
             continue;
         }
 
-        if (m_frame_dirty.load())
+        syncExternalVideoLocked();
+        // Always consume the count, also without an active surface: frames counted for a
+        // surface that went away must not be latched from the next one, and a non-zero
+        // count keeps the wait predicate true (the thread would spin holding m_mutex).
+        // Late callbacks of an old surface are not counted (notifyExternalVideoFrame
+        // checks the generation).
+        const uint32_t external_frames_pending = m_external_frames_pending.exchange(0);
+        bool external_frame = false;
+        if (m_external_video_active && external_frames_pending != 0)
+        {
+            external_frame = latchExternalVideoFrameLocked(external_frames_pending);
+        }
+
+        if (external_frame)
+        {
+            drawFrameLocked();
+            gs::mcp::noteExternalVideoFrameShown();
+        }
+        else if (m_frame_dirty.load())
         {
             bool have_new_frame = false;
             if (m_has_pending_frame)
@@ -720,6 +761,7 @@ void GsVideoRenderer::run()
         m_redraw_after_current_frame = false;
     }
 
+    destroyExternalVideoLocked();
     destroyImGuiLocked();
     m_video_shader_renderer.release();
     if (m_texture != 0)
@@ -743,6 +785,8 @@ void GsVideoRenderer::run()
     {
         gsPublishRendererTexture(0, 0, 0);
     }
+    // The external video surface attached this thread to the VM for its JNI calls.
+    gs::video::detachExternalVideoThread();
 }
 
 //===================================================================================
@@ -750,6 +794,9 @@ void GsVideoRenderer::run()
 // Applies any pending surface changes in a thread-safe manner.
 void GsVideoRenderer::applyPendingSurfaceLocked()
 {
+    // The decoder must leave the SurfaceTexture before its GL context goes away;
+    // syncExternalVideoLocked() recreates both on the new context.
+    destroyExternalVideoLocked();
     destroyImGuiLocked();
     m_video_shader_renderer.release();
     if (m_texture != 0)
@@ -1122,6 +1169,14 @@ void GsVideoRenderer::drawMenuLocked()
         }
     }
 
+    // A finished or cancelled calibration returns to the Lens Correction menu from the
+    // menu draw, which otherwise only runs while the menu is visible.
+    if (!m_menu_visible && gs::calibration::isFinishRequested())
+    {
+        drawMenuImGuiLocked();
+        return;
+    }
+
     if (!m_menu_visible)
     {
         if ((s_playbackManager != nullptr && s_playbackManager->status().active) ||
@@ -1149,8 +1204,10 @@ void GsVideoRenderer::handleImGuiKeysLocked()
     const bool playback_active = s_playbackManager != nullptr && s_playbackManager->status().active;
     const bool in_playback_menu = m_menu_visible &&
         (active_menu_id == OSDMenuId::Playback || active_menu_id == OSDMenuId::PlaybackDelete);
+    // The on-screen keyboard takes R (OK) and G (delete): no recording toggles there.
+    const bool in_keyboard = m_menu_visible && active_menu_id == OSDMenuId::TextKeyboard;
 
-    if (!in_playback_menu && !playback_active &&
+    if (!in_playback_menu && !in_keyboard && !playback_active &&
         gs::runtime::handleRecordingKeysFromImGui(*m_menu_config, "imgui_g"))
     {
         return;
@@ -1583,3 +1640,241 @@ void GsVideoRenderer::drawFrameLocked()
     }
 }
 
+
+//===================================================================================
+//===================================================================================
+// Wakes the renderer for an external video consumer change. It can come from the
+// renderer thread itself: the OSD menu runs inside drawFrameLocked() with m_mutex held,
+// and switching to OpenIPC attaches the decoder. It therefore only sets the atomic
+// flag; a notify that races the predicate check is picked up by the 50 ms idle wait cap.
+void GsVideoRenderer::notifyExternalVideo()
+{
+    m_external_video_dirty.store(true);
+    m_cv.notify_all();
+}
+
+//===================================================================================
+//===================================================================================
+// Counts one decoded image queued on the external SurfaceTexture of generation. Called
+// from the SurfaceTexture listener thread; it takes m_mutex so no wake-up is lost, and
+// rechecks the generation under it: a callback that passed the registry's check can
+// wait here while the surface is replaced, and its image belongs to the old surface.
+void GsVideoRenderer::notifyExternalVideoFrame(uint64_t generation)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_external_video_active || generation != m_external_generation)
+        {
+            return;
+        }
+        m_external_frames_pending.fetch_add(1);
+    }
+    m_cv.notify_all();
+}
+
+//===================================================================================
+//===================================================================================
+// Creates the external video surface while a decoder is attached and releases it when
+// none is. Runs on the renderer thread with the GL context current.
+void GsVideoRenderer::syncExternalVideoLocked()
+{
+    m_external_video_dirty.store(false);
+    const bool wanted = gs::video::hasExternalVideoConsumer();
+    if (!wanted)
+    {
+        if (m_external_video_active)
+        {
+            destroyExternalVideoLocked();
+        }
+        return;
+    }
+    if (m_external_video_active || Clock::now() < m_external_retry_tp)
+    {
+        return;
+    }
+
+    glGenTextures(1, &m_external_oes_texture);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, m_external_oes_texture);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+
+    m_external_generation++;
+    const uint64_t generation = m_external_generation;
+    gs::video::setExternalVideoFrameListener(generation, [this, generation]()
+    {
+        notifyExternalVideoFrame(generation);
+    });
+    if (!m_external_surface)
+    {
+        m_external_surface = std::make_unique<gs::video::AndroidExternalVideoSurface>();
+    }
+    if (!m_external_surface->create(m_external_oes_texture, m_external_generation))
+    {
+        LOGE("renderer: external video surface creation failed, retrying in 1 s");
+        gs::video::setExternalVideoFrameListener(0, {});
+        glDeleteTextures(1, &m_external_oes_texture);
+        m_external_oes_texture = 0;
+        m_external_retry_tp = Clock::now() + std::chrono::seconds(1);
+        return;
+    }
+    m_external_video_active = true;
+    m_external_frames_pending.store(0);
+    LOGI("renderer: external video surface ready (generation {})", m_external_generation);
+    gs::video::publishExternalVideoWindow(m_external_surface->window());
+}
+
+//===================================================================================
+//===================================================================================
+// Detaches the decoder (synchronously) and releases the SurfaceTexture and OES texture.
+void GsVideoRenderer::destroyExternalVideoLocked()
+{
+    if (!m_external_video_active)
+    {
+        return;
+    }
+    gs::video::publishExternalVideoWindow(nullptr);
+    gs::video::setExternalVideoFrameListener(0, {});
+    if (m_external_surface)
+    {
+        m_external_surface->destroy();
+    }
+    if (m_external_oes_texture != 0)
+    {
+        glDeleteTextures(1, &m_external_oes_texture);
+        m_external_oes_texture = 0;
+    }
+    m_oes_blitter.release();
+    m_analysis_blitter.release();
+    if (m_analysis_texture != 0)
+    {
+        glDeleteTextures(1, &m_analysis_texture);
+        m_analysis_texture = 0;
+    }
+    m_analysis_pixels.clear();
+    m_analysis_pixels.shrink_to_fit();
+    m_external_video_active = false;
+    m_external_frames_pending.store(0);
+    // The last external picture must not stay on screen after its source went away.
+    m_has_uploaded_frame = false;
+    LOGI("renderer: external video surface released");
+}
+
+//===================================================================================
+//===================================================================================
+// Feeds a latched external picture to the CPU analyses that esp32 frames get in their
+// decoder: image stabilization on a downscaled read-back copy (the transform is scaled
+// to the full frame), and a full-size read-back for lens calibration when a capture is
+// requested. Nothing is read back while both are off.
+void GsVideoRenderer::analyzeExternalVideoFrameLocked(const float st_transform[16], int width, int height)
+{
+    // Analysis size: about the esp32 frame sizes the stabilizer is tuned for.
+    constexpr int kAnalysisWidth = 640;
+    if (gs::stabilization::isEnabled())
+    {
+        const int analysis_width = std::min(kAnalysisWidth, width);
+        const int analysis_height = std::max(2, (height * analysis_width / width) & ~1);
+        if (m_analysis_texture == 0)
+        {
+            glGenTextures(1, &m_analysis_texture);
+            glBindTexture(GL_TEXTURE_2D, m_analysis_texture);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        const size_t size = static_cast<size_t>(analysis_width) * static_cast<size_t>(analysis_height) * 4;
+        m_analysis_pixels.resize(size);
+        if (m_analysis_blitter.blit(m_external_oes_texture, st_transform, m_analysis_texture, analysis_width, analysis_height, false) &&
+            m_analysis_blitter.readPixels(m_analysis_pixels.data(), size))
+        {
+            const uint32_t frame_id = m_locked_frame.frame_id;
+            gs::stabilization::estimateFrame(m_analysis_pixels.data(), size, analysis_width, analysis_height,
+                                             analysis_width * 4, GS_VISION_IMAGE_FORMAT_RGBA8, true, frame_id);
+            gs::stabilization::StabilizationTransform transform =
+                gs::stabilization::updateRenderTrajectoryStateForFrame(frame_id,
+                                                                       static_cast<uint32_t>(analysis_width),
+                                                                       static_cast<uint32_t>(analysis_height));
+            // Same aspect ratio: the linear part is scale-free, the shift scales.
+            transform.m02 *= static_cast<float>(width) / static_cast<float>(analysis_width);
+            transform.m12 *= static_cast<float>(height) / static_cast<float>(analysis_height);
+            transform.width = width;
+            transform.height = height;
+            m_locked_frame.stabilization_transform = transform;
+            // Features for the next estimate, as the esp32 decoder does after publishing.
+            gs::stabilization::prepareFrameFeatures(m_analysis_pixels.data(), size, analysis_width, analysis_height,
+                                                    analysis_width * 4, GS_VISION_IMAGE_FORMAT_RGBA8);
+        }
+    }
+    else
+    {
+        gs::stabilization::resetRenderTrajectoryState();
+    }
+
+    if (gs::calibration::isCaptureRequested())
+    {
+        std::vector<uint8_t> pixels(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+        if (m_oes_blitter.readPixels(pixels.data(), pixels.size()))
+        {
+            gs::calibration::captureReadyFrame(pixels.data(), pixels.size(), width, height, width * 4,
+                                               GS_VISION_IMAGE_FORMAT_RGBA8);
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Latches the newest of the frames pending decoded images (the older ones are consumed
+// and skipped) and copies it into the video texture; the regular shader passes then
+// draw it like a CPU-uploaded frame.
+bool GsVideoRenderer::latchExternalVideoFrameLocked(uint32_t frames)
+{
+    if (!m_external_surface || m_texture == 0)
+    {
+        return false;
+    }
+    const auto upload_begin = Clock::now();
+    float transform[16];
+    int64_t timestamp_ns = 0;
+    if (!m_external_surface->latch(frames, transform, timestamp_ns))
+    {
+        return false;
+    }
+    int width = 0;
+    int height = 0;
+    if (!gs::video::getExternalVideoFrameSize(width, height))
+    {
+        width = 1280;
+        height = 720;
+    }
+    const bool allocate = m_uploaded_width != width ||
+                          m_uploaded_height != height ||
+                          m_uploaded_pixel_format != PixelFormat::RGBA8888;
+    if (!m_oes_blitter.blit(m_external_oes_texture, transform, m_texture, width, height, allocate))
+    {
+        return false;
+    }
+    m_uploaded_width = width;
+    m_uploaded_height = height;
+    m_uploaded_pixel_format = PixelFormat::RGBA8888;
+
+    releaseFrameRefLocked(m_locked_frame);
+    m_locked_frame = {};
+    m_locked_frame.width = width;
+    m_locked_frame.height = height;
+    m_locked_frame.pixel_format = PixelFormat::RGBA8888;
+    m_locked_frame.frame_id = ++m_external_frame_id;
+    m_locked_frame.postprocessing_params = gs::render::buildExternalVideoPostprocessingParams();
+    m_frame_width = width;
+    m_frame_height = height;
+    m_has_uploaded_frame = true;
+    analyzeExternalVideoFrameLocked(transform, width, height);
+
+    const uint32_t duration_ms = static_cast<uint32_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - upload_begin).count());
+    m_upload_count.fetch_add(1);
+    m_upload_total_ms.fetch_add(duration_ms);
+    return true;
+}

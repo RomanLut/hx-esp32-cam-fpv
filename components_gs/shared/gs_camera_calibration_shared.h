@@ -41,6 +41,7 @@ struct CalibrationState
 };
 
 bool isActive();
+bool isCaptureRequested();
 bool wantsLensCorrectionDisabled();
 int capturedFrameCount();
 void begin();
@@ -63,6 +64,7 @@ void captureReadyRgb565Frame(const uint8_t* pixels,
                              int width,
                              int height,
                              int stride);
+bool isFinishRequested();
 bool consumeFinishRequest(bool& completed_successfully);
 bool applyCapturedCalibrationToLensCorrection(LensCorrectionState& state);
 void drawCalibrationOverlay(float width, float height);

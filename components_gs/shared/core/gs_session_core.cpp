@@ -9,6 +9,7 @@
 #include "gs_shared_state.h"
 #include "gs_stats.h"
 #include "gs_lens_correction_shared.h"
+#include "gs_openipc_config.h"
 #include "gs_video_stabilization_shared.h"
 
 namespace gs::core
@@ -51,8 +52,12 @@ void GsSessionCore::resetPairing(uint16_t gs_device_id,
     transport.reset_rx_state();
 
     // Lens settings belong to the paired air camera, so a fresh pairing must not
-    // render with coefficients retained from the previously connected camera.
-    gs::lens::applyConfigToState(LensCorrectionConfig{}, s_lensCorrectionState);
+    // render with coefficients retained from the previously connected camera. OpenIPC
+    // cameras send no air config; their profile is kept in the GS OpenIPC settings.
+    const LensCorrectionConfig lens = isOpenIpcTransportKind(currentTransportKind())
+                                          ? s_openipcConfig.lens_correction
+                                          : LensCorrectionConfig{};
+    gs::lens::applyConfigToState(lens, s_lensCorrectionState);
 
     (void)now;
 }

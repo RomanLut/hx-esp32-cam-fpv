@@ -157,7 +157,8 @@ bool AndroidSerialTelemetry::isOpen() const
 // Uplink bytes can come from the telemetry UART and from the BLE share client.
 bool AndroidSerialTelemetry::hasInput() const
 {
-    return m_open.load(std::memory_order_acquire) || m_share_open.load(std::memory_order_acquire);
+    return m_open.load(std::memory_order_acquire) || m_share_open.load(std::memory_order_acquire) ||
+           m_test_input.load(std::memory_order_acquire);
 }
 
 //===================================================================================
@@ -174,6 +175,7 @@ int AndroidSerialTelemetry::read(uint8_t* buf, size_t max_bytes)
     m_merger.flush(m_rx_buffer, MavlinkStreamMerger::Clock::now());
     if (m_rx_buffer.empty())
     {
+        m_test_input.store(false, std::memory_order_release);
         return 0;
     }
     const size_t n = std::min(max_bytes, m_rx_buffer.size());
@@ -242,6 +244,21 @@ void AndroidSerialTelemetry::onJavaBytesReceived(const uint8_t* data, size_t siz
     std::lock_guard<std::mutex> lock(m_rx_mutex);
     m_merger.pushPrimary(data, size, m_rx_buffer, MavlinkStreamMerger::Clock::now());
     trimRxOverflowLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// MCP test hook: queues bytes as UART input; hasInput() reports them until read.
+void AndroidSerialTelemetry::onTestBytesReceived(const uint8_t* data, size_t size)
+{
+    if (data == nullptr || size == 0)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_rx_mutex);
+    m_merger.pushPrimary(data, size, m_rx_buffer, MavlinkStreamMerger::Clock::now());
+    trimRxOverflowLocked();
+    m_test_input.store(true, std::memory_order_release);
 }
 
 //===================================================================================
@@ -415,6 +432,15 @@ ANDROID_GS_JNI(getTelemetryLinkConfig)(JNIEnv* env, jclass /* clazz */)
 bool isBleTelemetryShareSupported()
 {
     return g_share_supported.load(std::memory_order_acquire);
+}
+
+//===================================================================================
+//===================================================================================
+// MCP test hook: queues bytes as if the telemetry UART received them.
+bool injectTelemetryInputForTest(const uint8_t* data, size_t size)
+{
+    g_androidSerialTelemetry.onTestBytesReceived(data, size);
+    return true;
 }
 
 //===================================================================================

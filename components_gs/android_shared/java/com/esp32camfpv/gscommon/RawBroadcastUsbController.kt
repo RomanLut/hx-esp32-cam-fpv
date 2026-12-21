@@ -251,7 +251,7 @@ class RawBroadcastUsbController(
             val activeTransportKind = withContext(Dispatchers.Default) {
                 NativeCore.getActiveTransportKind(handle)
             }
-            if (activeTransportKind != NativeCore.TRANSPORT_RAW_BROADCAST) {
+            if (!NativeCore.usesUsbMonitorRadio(activeTransportKind)) {
                 UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
                 permissionRequestPendingDeviceName = null
                 permissionRequestObservedFocusLoss = false

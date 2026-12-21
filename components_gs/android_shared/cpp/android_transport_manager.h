@@ -5,6 +5,10 @@
 #include "android_wifi_scan_transport.h"
 #include "core/transport_manager_base.h"
 #include "gs_test_transport.h"
+#if defined(GS_ENABLE_OPENIPC)
+#include "openipc_apfpv_transport.h"
+#include "openipc_wfb_transport.h"
+#endif
 
 //===================================================================================
 //===================================================================================
@@ -21,6 +25,13 @@ public:
     AndroidWifiScanTransport& wifiScanTransport();
     const AndroidWifiScanTransport& wifiScanTransport() const;
 
+#if defined(GS_ENABLE_OPENIPC)
+    gs::openipc::OpenIpcWfbTransport& openIpcWfbTransport();
+    // The active OpenIPC transport (overlay chips, video quality), nullptr in other modes.
+    const gs::openipc::OpenIpcTransportBase* activeOpenIpcTransport() const;
+    gs::openipc::OpenIpcTransportBase* activeOpenIpcTransport();
+#endif
+
 private:
     gs::core::ITransport& resolveTransport(gs::core::TransportKind kind) override;
     const gs::core::ITransport& resolveTransport(gs::core::TransportKind kind) const override;
@@ -31,6 +42,14 @@ private:
     AndroidRawBroadcastTransport  m_raw_broadcast_transport;
     GSTestTransport               m_test_transport;
     AndroidWifiScanTransport      m_wifi_scan_transport;
+#if defined(GS_ENABLE_OPENIPC)
+    // Declared after the raw transport it shares the adapters with, so it is destroyed
+    // first (its session stops before the adapters go away).
+    gs::openipc::OpenIpcWfbTransport m_openipc_wfb_transport{m_raw_broadcast_transport};
+    gs::openipc::OpenIpcApfpvTransport m_openipc_apfpv_transport{m_raw_broadcast_transport};
+    bool m_openipc_wfb_transport_initialized = false;
+    bool m_openipc_apfpv_transport_initialized = false;
+#endif
     bool m_apfpv_initialized               = false;
     bool m_raw_broadcast_transport_initialized = false;
     bool m_test_transport_initialized      = false;

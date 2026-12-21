@@ -2,6 +2,7 @@ package com.esp32camfpv.gscommon
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.content.res.AssetManager
@@ -36,6 +37,9 @@ object NativeCore {
     }
 
     @Volatile private var pendingRecordingUri: Uri? = null
+    // Application resolver of the pending recording: the native recorder can finish the
+    // file while the activity is being torn down (activityRef already cleared).
+    @Volatile private var pendingRecordingResolver: ContentResolver? = null
 
     //===================================================================================
     //===================================================================================
@@ -114,7 +118,7 @@ object NativeCore {
         @Suppress("DEPRECATION")
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, filename)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/x-msvideo")
+            put(MediaStore.Video.Media.MIME_TYPE, recordingMimeType(filename))
             put(MediaStore.Video.Media.DATA, File(dir, filename).absolutePath)
         }
         return openMediaStoreRecordingFd(activity, values)
@@ -128,7 +132,7 @@ object NativeCore {
     {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, filename)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/x-msvideo")
+            put(MediaStore.Video.Media.MIME_TYPE, recordingMimeType(filename))
             put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/esp32-cam-fpv")
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
@@ -157,15 +161,25 @@ object NativeCore {
             resolver.delete(uri, null, null)
             return -1
         }
+        pendingRecordingResolver = activity.applicationContext.contentResolver
         pendingRecordingUri = uri
         return fd
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // MediaStore MIME type of a recording file: AVI (esp32 MJPEG) or MP4 (OpenIPC).
+    private fun recordingMimeType(filename: String): String
+    {
+        return if (filename.endsWith(".mp4", ignoreCase = true)) "video/mp4" else "video/x-msvideo"
     }
 
     @JvmStatic
     fun finalizeRecordingFd() {
         val uri = pendingRecordingUri ?: return
+        val resolver = pendingRecordingResolver ?: return
         pendingRecordingUri = null
-        val activity = activityRef?.get() ?: return
+        pendingRecordingResolver = null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return
         }
@@ -174,7 +188,7 @@ object NativeCore {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
             }
-            activity.contentResolver.update(uri, values, null, null)
+            resolver.update(uri, values, null, null)
         } catch (t: Throwable) {
             Log.w(LOG_TAG, "finalizeRecordingFd failed", t)
         }
@@ -195,6 +209,15 @@ object NativeCore {
     const val TRANSPORT_APFPV = 1
     const val TRANSPORT_TEST = 2
     const val TRANSPORT_WIFI_SCAN = 3
+    const val TRANSPORT_OPENIPC_WFB = 4
+    const val TRANSPORT_OPENIPC_APFPV = 5
+
+    /**
+     * Transport kinds whose radio is the USB Wi-Fi adapter driven by devourer (monitor mode,
+     * or the OpenIPC APFPV station).
+     */
+    fun usesUsbMonitorRadio(kind: Int): Boolean =
+        kind == TRANSPORT_RAW_BROADCAST || kind == TRANSPORT_OPENIPC_WFB || kind == TRANSPORT_OPENIPC_APFPV
 
     init {
         System.loadLibrary("android_gs_core")
@@ -207,10 +230,13 @@ object NativeCore {
     external fun createHandle(gsDeviceId: Int): Long
     external fun describeHandle(handle: Long): String
     external fun getActiveTransportKind(handle: Long): Int
+    external fun onExternalVideoFrameAvailable(generation: Long)
     external fun getAirApfpvModeState(handle: Long): Int
     external fun getPreferredApfpvCameraId(handle: Long): Int
     external fun setPreferredApfpvCameraId(handle: Long, deviceId: Int)
     external fun isApfpvMenuSearchActive(handle: Long): Boolean
+    // True while Enter would open the menu (menu closed, no playback or calibration).
+    external fun canOpenMenu(handle: Long): Boolean
     external fun consumeApfpvReconnectRequest(handle: Long): Boolean
     external fun consumeApfpvWifiScanPermissionPromptRequest(handle: Long): Boolean
     external fun setApfpvWifiScanPermissionError(handle: Long, enabled: Boolean)
@@ -234,6 +260,8 @@ object NativeCore {
     external fun startRawBroadcastUsb(handle: Long, fd: Int, resetBeforeInit: Boolean): Int
     external fun setUsbLockDirectory(path: String)
     external fun setMt7612uFirmwareDirectory(path: String)
+    // OpenIPC wfb-ng ground key path (no effect in builds without OpenIPC).
+    external fun setOpenIpcKeyPath(path: String)
     external fun stopRawBroadcastUsb(handle: Long)
     external fun isRawBroadcastUsbRunning(handle: Long): Boolean
     external fun getRawBroadcastUsbAdapterCount(handle: Long): Int

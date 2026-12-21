@@ -91,7 +91,29 @@ GroundStorageStatus RecordingsStorage::groundStorageStatus() const
 bool RecordingsStorage::isRecording() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_is_recording;
+    return m_is_recording || (m_external_recorder != nullptr && m_external_recorder->isExternalRecording());
+}
+
+//===================================================================================
+//===================================================================================
+// Installs or removes the external recorder; a running external recording is stopped
+// when its recorder goes away.
+void RecordingsStorage::setExternalRecorder(IExternalRecorder* recorder)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_external_recorder == recorder)
+    {
+        return;
+    }
+    if (m_external_recorder != nullptr && m_external_recorder->isExternalRecording())
+    {
+        m_external_recorder->stopExternalRecording();
+    }
+    if (recorder != nullptr && m_is_recording)
+    {
+        stopRecordingLocked("external recorder installed");
+    }
+    m_external_recorder = recorder;
 }
 
 //===================================================================================
@@ -100,6 +122,24 @@ bool RecordingsStorage::isRecording() const
 void RecordingsStorage::toggleRecording(int width, int height, const char* reason)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_external_recorder != nullptr)
+    {
+        if (m_external_recorder->isExternalRecording())
+        {
+            m_external_recorder->stopExternalRecording();
+            LOGI("External recording stopped ({})", reason != nullptr ? reason : "");
+        }
+        else
+        {
+            const std::string path = buildRecordingPath(m_external_recorder->recordingExtension());
+            const bool started = m_external_recorder->startExternalRecording(path);
+            LOGI("External recording {} {} ({})",
+                 started ? "started" : "failed to start",
+                 path,
+                 reason != nullptr ? reason : "");
+        }
+        return;
+    }
     if (m_is_recording)
     {
         stopRecordingLocked(reason);
@@ -467,7 +507,8 @@ std::vector<RecordingEntry> RecordingsStorage::listRecordings() const
         }
 
         const std::string ext = filename.substr(dot + 1);
-        if (ext != "avi" && ext != "mjpeg")
+        // mp4: OpenIPC recordings (H.264/H.265 as received, see components_gs/openipc).
+        if (ext != "avi" && ext != "mjpeg" && ext != "mp4")
         {
             continue;
         }

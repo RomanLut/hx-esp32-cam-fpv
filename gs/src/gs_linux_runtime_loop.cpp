@@ -674,7 +674,12 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             pendingOsdFontReload();
         }
 
-        processPendingOsdFontReload(config);
+        // The flight OSD is drawn by this render callback's thread.
+        const std::optional<std::string> reloaded_font = processPendingOsdFontReload(config);
+        if (reloaded_font.has_value())
+        {
+            s_flightOSD.setFontName(*reloaded_font);
+        }
     };
 
     s_hal->add_render_callback(render_callback);

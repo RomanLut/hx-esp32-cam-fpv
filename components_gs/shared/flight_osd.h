@@ -26,6 +26,8 @@ public:
     void clear();
     void update(const uint8_t* data, uint16_t size);
     void setLowChars(const uint8_t* low_chars);
+    void setBuffer(const OSDBuffer& buffer);
+    OSDBuffer copyBuffer() const;
 
     void setFontName(const std::string& font_name);
     bool loadFont(const char* font_name);

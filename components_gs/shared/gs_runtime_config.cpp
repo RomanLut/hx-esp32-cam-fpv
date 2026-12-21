@@ -1,4 +1,5 @@
 #include "gs_runtime_config.h"
+#include "gs_openipc_config.h"
 
 #include "../../components/common/Clock.h"
 #include "Log.h"
@@ -167,6 +168,7 @@ void loadSharedSettings(uint16_t gs_device_id)
     initializeGroundStationConfigDefaults(gs_device_id);
     s_settingsStorage.read();
     s_settingsStorage.loadGroundStationConfig();
+    s_settingsStorage.loadOpenIpcConfig();
     s_settingsStorage.loadGround2AirConfig();
     setApfpvPreferredCameraId(s_groundstation_config.apfpvPreferredCameraId);
     publishTelemetryLinkConfig();
@@ -411,7 +413,8 @@ std::vector<std::string> copyCurrentTransportInterfaces()
 
 //===================================================================================
 //===================================================================================
-// Applies the selected GS TX interface and TX power to the active transport.
+// Applies the selected GS TX interface and the mode's TX power to the active transport
+// (Linux sets the power on the TX interface only).
 void applySelectedTxInterfaceToTransport()
 {
     std::lock_guard<std::mutex> transport_lock(s_transport_mutex);
@@ -428,5 +431,8 @@ void applySelectedTxInterfaceToTransport()
         s_transport->setTxInterface(s_groundstation_config.txInterface);
     }
 
-    s_transport->setTxPower(s_groundstation_config.txPower);
+    // The OpenIPC modes keep their own TX power.
+    s_transport->setTxPower(gs::core::isOpenIpcTransportKind(s_groundstation_config.transportKind)
+                                ? s_openipcConfig.tx_power
+                                : s_groundstation_config.txPower);
 }

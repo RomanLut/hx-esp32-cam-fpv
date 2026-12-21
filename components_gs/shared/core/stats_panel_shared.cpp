@@ -55,13 +55,88 @@ void textAirValue(bool valid, const char* format, double value)
     ImGui::Text(format, value);
 }
 
+//===================================================================================
+//===================================================================================
+// The OpenIPC panel: per-second graphs on the left, the mode's name/value rows on the
+// right, at the places of the esp32 panel.
+void drawOpenIpcStatsPanel(const FullscreenStatsSnapshot& snapshot)
+{
+    const OpenIpcStats& stats = snapshot.openipc_stats;
+    const float osd_scale = gs::menu::imgui::calcOsdScale(ImGui::GetIO().DisplaySize.y);
+    const float top_overlay_one_line_height = std::max(20.0f, ImGui::GetIO().DisplaySize.y * 0.04f);
+    // Graphs and table start below one row of top-overlay chips.
+    const float start_y = top_overlay_one_line_height + (kTopOverlayChipGap * osd_scale);
+    ImGui::SetCursorPosY(start_y);
+    ImGui::PushItemWidth(ImGui::GetWindowWidth() * 0.25f);
+
+    // The scale follows the largest value of the minute, so a quiet link still shows.
+    const auto graph = [osd_scale](const char* label, const Stats& values, const char* overlay, float minimum_scale)
+    {
+        const float scale = std::max(minimum_scale, values.max() * 1.25f);
+        ImGui::PlotHistogram(label, Stats::getter, const_cast<Stats*>(&values), values.count(), 0, overlay, 0, scale, ImVec2(0, 60.0f * osd_scale));
+    };
+    const auto last = [](const Stats& values)
+    {
+        return static_cast<int>(Stats::getter(const_cast<Stats*>(&values), values.count() - 1));
+    };
+    char overlay[64];
+    std::snprintf(overlay, sizeof(overlay), "%.1f Mbit/s", last(stats.bitrate_quarter_mbit) / 4.0f);
+    graph("Bitrate", stats.bitrate_quarter_mbit, overlay, 8.0f);
+    std::snprintf(overlay, sizeof(overlay), "%d fps", last(stats.fps));
+    graph("FPS", stats.fps, overlay, 10.0f);
+    std::snprintf(overlay, sizeof(overlay), "%d/s", last(stats.packets_tens) * 10);
+    graph("Packets", stats.packets_tens, overlay, 10.0f);
+    std::snprintf(overlay, sizeof(overlay), "%d/s", last(stats.fec_fixed));
+    graph("FEC fixed", stats.fec_fixed, overlay, 5.0f);
+    std::snprintf(overlay, sizeof(overlay), "%d/s", last(stats.lost));
+    graph("Lost", stats.lost, overlay, 5.0f);
+    ImGui::PopItemWidth();
+
+    const float table_width = 420.0f * osd_scale;
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - table_width);
+    ImGui::SetCursorPosY(start_y);
+    if (ImGui::BeginTable("openipc_stats", 2, 0, ImVec2(table_width, 24.0f * osd_scale)))
+    {
+        const ImU32 background = ImGui::ColorConvertFloat4ToU32(ImGui::GetStyle().Colors[ImGuiCol_FrameBg]);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 200.0f * osd_scale);
+        const auto row = [background](const char* name, const char* value)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, background);
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextUnformatted(name);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(value);
+        };
+        for (const OpenIpcStatsRow& stats_row : stats.rows)
+        {
+            row(stats_row.name.c_str(), stats_row.value.c_str());
+        }
+        // 0 when the platform reports no CPU temperature (Oculus Go).
+        char temperature[16] = "-";
+        if (snapshot.cpu_temp_c > 0)
+        {
+            std::snprintf(temperature, sizeof(temperature), "%dC", snapshot.cpu_temp_c);
+        }
+        row("GS Temperature", temperature);
+        ImGui::EndTable();
+    }
+}
+
 } // namespace
 
 //===================================================================================
 //===================================================================================
-// Draws the fullscreen stats graphs and tables over the video frame.
+// Draws the fullscreen stats graphs and tables over the video frame (the OpenIPC panel
+// in the OpenIPC modes).
 void drawFullscreenStatsPanel(const FullscreenStatsSnapshot& snapshot)
 {
+    if (snapshot.openipc)
+    {
+        drawOpenIpcStatsPanel(snapshot);
+        return;
+    }
+
     const int fec_codec_n = snapshot.fec_codec_n;
     const int current_quality = snapshot.current_quality;
     const int wifi_queue_max = snapshot.wifi_queue_max;

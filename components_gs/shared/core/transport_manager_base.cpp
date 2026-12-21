@@ -60,10 +60,10 @@ const char* TransportManagerBase::transportModeLabel(TransportKind kind)
     switch (kind)
     {
     case TransportKind::RawBroadcast:
-        return "RAW Broadcast";
+        return "ESP32 RAW Broadcast";
 
     case TransportKind::APFPV:
-        return "APFPV";
+        return "ESP32 APFPV";
 
     case TransportKind::TestTransport:
         return "Test";
@@ -71,11 +71,17 @@ const char* TransportManagerBase::transportModeLabel(TransportKind kind)
     case TransportKind::WifiChannelScan:
         return "Wifi Channel Scan";
 
+    case TransportKind::OpenIpcWfb:
+        return "OpenIPC WFB-ng";
+
+    case TransportKind::OpenIpcApfpv:
+        return "OpenIPC APFPV";
+
     case TransportKind::Count:
         break;
     }
 
-    return "RAW Broadcast";
+    return "ESP32 RAW Broadcast";
 }
 
 //===================================================================================

@@ -51,6 +51,20 @@ gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::Transp
     case gs::core::TransportKind::WifiChannelScan:
         return m_wifi_scan_transport;
 
+    case gs::core::TransportKind::OpenIpcWfb:
+#if defined(GS_ENABLE_OPENIPC)
+        return m_openipc_wfb_transport;
+#else
+        return m_raw_broadcast_transport;
+#endif
+
+    case gs::core::TransportKind::OpenIpcApfpv:
+#if defined(GS_ENABLE_OPENIPC)
+        return m_openipc_apfpv_transport;
+#else
+        return m_raw_broadcast_transport;
+#endif
+
     case gs::core::TransportKind::Count:
         break;
     }
@@ -76,6 +90,20 @@ bool AndroidTransportManager::isTransportInitialized(gs::core::TransportKind kin
 
     case gs::core::TransportKind::WifiChannelScan:
         return m_wifi_scan_transport_initialized;
+
+    case gs::core::TransportKind::OpenIpcWfb:
+#if defined(GS_ENABLE_OPENIPC)
+        return m_openipc_wfb_transport_initialized;
+#else
+        return m_raw_broadcast_transport_initialized;
+#endif
+
+    case gs::core::TransportKind::OpenIpcApfpv:
+#if defined(GS_ENABLE_OPENIPC)
+        return m_openipc_apfpv_transport_initialized;
+#else
+        return m_raw_broadcast_transport_initialized;
+#endif
 
     case gs::core::TransportKind::Count:
         break;
@@ -107,6 +135,22 @@ void AndroidTransportManager::setTransportInitialized(gs::core::TransportKind ki
         m_wifi_scan_transport_initialized = initialized;
         break;
 
+    case gs::core::TransportKind::OpenIpcWfb:
+#if defined(GS_ENABLE_OPENIPC)
+        m_openipc_wfb_transport_initialized = initialized;
+#else
+        m_raw_broadcast_transport_initialized = initialized;
+#endif
+        break;
+
+    case gs::core::TransportKind::OpenIpcApfpv:
+#if defined(GS_ENABLE_OPENIPC)
+        m_openipc_apfpv_transport_initialized = initialized;
+#else
+        m_raw_broadcast_transport_initialized = initialized;
+#endif
+        break;
+
     case gs::core::TransportKind::Count:
         break;
     }
@@ -131,6 +175,20 @@ const gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::
     case gs::core::TransportKind::WifiChannelScan:
         return m_wifi_scan_transport;
 
+    case gs::core::TransportKind::OpenIpcWfb:
+#if defined(GS_ENABLE_OPENIPC)
+        return m_openipc_wfb_transport;
+#else
+        return m_raw_broadcast_transport;
+#endif
+
+    case gs::core::TransportKind::OpenIpcApfpv:
+#if defined(GS_ENABLE_OPENIPC)
+        return m_openipc_apfpv_transport;
+#else
+        return m_raw_broadcast_transport;
+#endif
+
     case gs::core::TransportKind::Count:
         break;
     }
@@ -151,3 +209,40 @@ const AndroidWifiScanTransport& AndroidTransportManager::wifiScanTransport() con
 {
     return m_wifi_scan_transport;
 }
+
+#if defined(GS_ENABLE_OPENIPC)
+//===================================================================================
+//===================================================================================
+// Returns the OpenIPC WFB-ng transport for the native bridge (overlay, recording, key).
+gs::openipc::OpenIpcWfbTransport& AndroidTransportManager::openIpcWfbTransport()
+{
+    return m_openipc_wfb_transport;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the active OpenIPC transport, nullptr when an esp32 mode is active.
+const gs::openipc::OpenIpcTransportBase* AndroidTransportManager::activeOpenIpcTransport() const
+{
+    switch (activeKind())
+    {
+    case gs::core::TransportKind::OpenIpcWfb:
+        return &m_openipc_wfb_transport;
+
+    case gs::core::TransportKind::OpenIpcApfpv:
+        return &m_openipc_apfpv_transport;
+
+    default:
+        return nullptr;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The active OpenIPC transport for sending (telemetry uplink), nullptr in other modes.
+gs::openipc::OpenIpcTransportBase* AndroidTransportManager::activeOpenIpcTransport()
+{
+    const AndroidTransportManager& self = *this;
+    return const_cast<gs::openipc::OpenIpcTransportBase*>(self.activeOpenIpcTransport());
+}
+#endif

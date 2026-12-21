@@ -27,6 +27,7 @@ struct VideoPostprocessingParams
 
 float postprocessingLevelScale(uint8_t level);
 VideoPostprocessingParams buildVideoPostprocessingParams(uint8_t current_quality);
+VideoPostprocessingParams buildExternalVideoPostprocessingParams();
 
 //===================================================================================
 //===================================================================================

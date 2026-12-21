@@ -224,6 +224,16 @@ bool isActive()
 
 //===================================================================================
 //===================================================================================
+// Reports whether the next ready frame is wanted (calibration running, capture key
+// pressed). Lets GPU-decoded video read a frame back only when it is needed.
+bool isCaptureRequested()
+{
+    std::lock_guard<std::mutex> lock(s_calibration_mutex);
+    return s_calibration_state.active && s_calibration_state.capture_requested;
+}
+
+//===================================================================================
+//===================================================================================
 // Returns true when render-time lens correction must be bypassed.
 bool wantsLensCorrectionDisabled()
 {
@@ -374,6 +384,16 @@ void captureReadyRgb565Frame(const uint8_t* pixels,
                              int stride)
 {
     captureReadyFrame(pixels, size, width, height, stride, GS_VISION_IMAGE_FORMAT_RGB565);
+}
+
+//===================================================================================
+//===================================================================================
+// Reports a pending return to the Lens Correction menu (capture done or cancelled), so
+// renderers that skip the menu draw while it is hidden can still run it.
+bool isFinishRequested()
+{
+    std::lock_guard<std::mutex> lock(s_calibration_mutex);
+    return s_calibration_state.finish_requested;
 }
 
 //===================================================================================

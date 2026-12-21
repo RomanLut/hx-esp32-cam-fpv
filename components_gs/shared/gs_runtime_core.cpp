@@ -1,11 +1,16 @@
 #include "gs_runtime_core.h"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "Log.h"
 #include "frame_packets_debug.h"
+#include "gs_lens_correction_shared.h"
+#include "gs_openipc_config.h"
+#include "gs_runtime_config.h"
+#include "gs_shared_runtime.h"
 #include "gs_runtime_state.h"
 
 GsRuntimeCore::GsRuntimeCore(uint16_t gs_device_id_value,
@@ -145,21 +150,44 @@ void pendingOsdFontReload()
 
 //===================================================================================
 //===================================================================================
-// Resolves the selected OSD font name without forcing GL texture creation on this thread.
-void processPendingOsdFontReload(const Ground2Air_Config_Packet& config)
+// Resolves the selected OSD font name; the caller applies it (no GL texture creation and
+// no flight OSD change on this thread).
+// esp32 air units carry the font choice in their own config (CRC of the name), so each
+// air unit keeps its font. An OpenIPC camera has no air config: its OSD settings, font
+// and lens profile are stored in the GS settings per camera ([openipc_camera_link_<id>]
+// in WFB-ng mode, [openipc_camera_ap_<bssid>] in APFPV mode), the font falling back to
+// the GS font ([gs] osd_font). The camera's OSD settings and lens profile are loaded
+// here too, so they follow the same camera changes as its font.
+std::optional<std::string> processPendingOsdFontReload(const Ground2Air_Config_Packet& config)
 {
-    if (!s_runtimeCore.osd_font_reload_pending)
+    // The mode is checked here, after a switch completed: a transport's activate() runs
+    // before the manager reports the new kind.
+    const bool openipc = gs::core::isOpenIpcTransportKind(currentTransportKind());
+    if (!s_runtimeCore.osd_font_reload_pending && openipc == s_runtimeCore.osd_font_openipc)
     {
-        return;
+        return std::nullopt;
     }
     s_runtimeCore.osd_font_reload_pending = false;
+    s_runtimeCore.osd_font_openipc = openipc;
     const std::vector<std::string>& font_names = s_OSDFontStorage->osdFontsList();
+    if (openipc)
+    {
+        const std::string camera_key = s_openipcControl != nullptr ? s_openipcControl->openIpcCameraKey() : std::string();
+        if (s_openipcControl != nullptr)
+        {
+            s_settingsStorage.loadOpenIpcCameraSettings(camera_key);
+            s_openipcControl->applyOpenIpcOsdConfig();
+            gs::lens::applyConfigToState(s_openipcConfig.lens_correction, s_lensCorrectionState);
+        }
+        std::string selected = s_settingsStorage.openIpcOsdFont(camera_key);
+        if (selected.empty())
+        {
+            selected = s_flightOSD.selectedFontName();
+        }
+        const bool known = std::find(font_names.begin(), font_names.end(), selected) != font_names.end();
+        return known ? selected : s_flightOSD.defaultFontName();
+    }
     const std::optional<std::string> font_name =
         s_flightOSD.findFontNameByCrc(font_names, config.misc.osdFontCRC32);
-    if (!font_name.has_value())
-    {
-        s_flightOSD.setFontName(s_flightOSD.defaultFontName());
-        return;
-    }
-    s_flightOSD.setFontName(*font_name);
+    return font_name.has_value() ? *font_name : s_flightOSD.defaultFontName();
 }

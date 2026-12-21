@@ -172,6 +172,35 @@ void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width)
 
     std::vector<OverlayChipSpec> chips;
     char buf[64];
+    const float additional_margin_px = static_cast<float>(std::clamp<int>(s_groundstation_config.osdMargin, 0, 32));
+    if (!input.external_link_chips.empty())
+    {
+        for (const ExternalLinkChip& chip : input.external_link_chips)
+        {
+            chips.push_back({chip.text, chip.alert, 0.0f});
+        }
+        if (input.battery_percent >= 0)
+        {
+            std::snprintf(buf, sizeof(buf), "BAT:%d%%", input.battery_percent);
+            chips.push_back({buf, input.battery_percent < 30, 0.0f});
+        }
+        if (input.gs_record) chips.push_back({"GS", true, 0.0f});
+        if (input.gs_thermal_status == 3) chips.push_back({"GS HOT", true, 0.0f});
+        if (input.gs_thermal_status >= 4) chips.push_back({"GS OVERHEAT!", true, 0.0f});
+        if (input.osd_font_error) chips.push_back({"Displayport OSD Font Unexpected Format!", true, 0.0f});
+        const float external_horizontal_margin = kTopOverlayHorizontalMargin + additional_margin_px;
+        const float external_top_margin = kTopOverlayVerticalMargin + additional_margin_px;
+        const float external_row_height =
+            drawOverlayChipStrip(chips, external_top_margin, overlay_width, external_horizontal_margin);
+        if (!input.transport_message.empty())
+        {
+            drawOverlayChipStrip({{input.transport_message, true, 0.0f}},
+                                 external_top_margin + external_row_height + kOverlayBannerGap,
+                                 overlay_width,
+                                 external_horizontal_margin);
+        }
+        return;
+    }
     std::string air_link_text;
     std::string gs_link_text;
     std::string throughput_text;
@@ -310,9 +339,13 @@ void drawLinkQualityGauges(const TopOverlayData& input, float overlay_width, flo
                              overlay_height - kLinkGaugeHeight - screen_margin);
     if (s_groundstation_config.osdVideoLqGauge)
     {
-        drawLinkQualityGauge(screen_margin, y, sampler.videoQuality(), false);
+        const float video_quality = input.external_video_quality >= 0.0f
+            ? input.external_video_quality
+            : sampler.videoQuality();
+        drawLinkQualityGauge(screen_margin, y, video_quality, false);
     }
-    if (s_groundstation_config.osdRcLqGauge)
+    // The RC gauge measures the esp32 air unit's RC link; an external link has none.
+    if (s_groundstation_config.osdRcLqGauge && input.external_link_chips.empty())
     {
         const float x = std::max(screen_margin,
                                  overlay_width - kLinkGaugeWidth - screen_margin);

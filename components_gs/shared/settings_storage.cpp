@@ -1,7 +1,10 @@
 #include "settings_storage.h"
 
+#include <cstdlib>
+
 #include "core/osd_menu_common.h"
 #include "core/transport_kind.h"
+#include "gs_openipc_config.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_platform_services.h"
 #include "gs_shared_state.h"
@@ -501,5 +504,287 @@ void SettingsStorage::saveGround2AirConfig()
     (*this)["gs"]["ov2640_high_fps"] = std::to_string((int)config.camera.ov2640HighFPS ? 1 : 0);
     (*this)["gs"]["ov3660_high_fps"] = std::to_string((int)config.camera.ov3660HighFPS ? 1 : 0);
     (*this)["gs"]["ov5640_high_fps"] = std::to_string((int)config.camera.ov5640HighFPS ? 1 : 0);
+    save();
+}
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// Reads an integer key; keeps the current value when the key is missing or empty.
+void readIniInt(mINI::INIMap<std::string>& section, const char* key, int& value)
+{
+    if (!section.has(key))
+    {
+        return;
+    }
+    const std::string& text = section[key];
+    if (!text.empty())
+    {
+        value = std::atoi(text.c_str());
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Reads a 0/1 key; keeps the current value when the key is missing or empty.
+void readIniBool(mINI::INIMap<std::string>& section, const char* key, bool& value)
+{
+    int number = value ? 1 : 0;
+    readIniInt(section, key, number);
+    value = number != 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Reads a text key; keeps the current value when the key is missing.
+void readIniString(mINI::INIMap<std::string>& section, const char* key, std::string& value)
+{
+    if (section.has(key))
+    {
+        value = section[key];
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Reads the OpenIPC OSD settings (on/off, MAVLink element layout) of a section; missing
+// keys keep their current values.
+void readOpenIpcOsd(mINI::INIMap<std::string>& section, OpenIpcConfig& config)
+{
+    readIniBool(section, "osd_enabled", config.osd_enabled);
+    for (int i = 0; i < static_cast<int>(OpenIpcOsdElement::Count); i++)
+    {
+        const std::string prefix = "osd_" + std::to_string(i) + "_";
+        readIniBool(section, (prefix + "show").c_str(), config.osd[i].show);
+        readIniInt(section, (prefix + "x").c_str(), config.osd[i].x);
+        readIniInt(section, (prefix + "y").c_str(), config.osd[i].y);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Writes the OpenIPC OSD settings (on/off, MAVLink element layout) into a section.
+void writeOpenIpcOsd(mINI::INIMap<std::string>& section, const OpenIpcConfig& config)
+{
+    section["osd_enabled"] = std::to_string(config.osd_enabled ? 1 : 0);
+    for (int i = 0; i < static_cast<int>(OpenIpcOsdElement::Count); i++)
+    {
+        const std::string prefix = "osd_" + std::to_string(i) + "_";
+        section[prefix + "show"] = std::to_string(config.osd[i].show ? 1 : 0);
+        section[prefix + "x"] = std::to_string(config.osd[i].x);
+        section[prefix + "y"] = std::to_string(config.osd[i].y);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Reads an OpenIPC lens profile from a section; missing keys keep their values.
+void readOpenIpcLens(mINI::INIMap<std::string>& section, LensCorrectionConfig& lens)
+{
+    bool lens_enabled = lens.enabled != 0;
+    readIniBool(section, "lens_enabled", lens_enabled);
+    lens.enabled = lens_enabled ? 1 : 0;
+    readIniInt(section, "lens_fx_norm_u6", lens.fx_norm_u6);
+    readIniInt(section, "lens_fy_norm_u6", lens.fy_norm_u6);
+    readIniInt(section, "lens_cx_norm_u6", lens.cx_norm_u6);
+    readIniInt(section, "lens_cy_norm_u6", lens.cy_norm_u6);
+    readIniInt(section, "lens_k1_u6", lens.k1_u6);
+    readIniInt(section, "lens_k2_u6", lens.k2_u6);
+    readIniInt(section, "lens_k3_u6", lens.k3_u6);
+    readIniInt(section, "lens_p1_u6", lens.p1_u6);
+    readIniInt(section, "lens_p2_u6", lens.p2_u6);
+}
+
+//===================================================================================
+//===================================================================================
+// Writes an OpenIPC lens profile into a section.
+void writeOpenIpcLens(mINI::INIMap<std::string>& section, const LensCorrectionConfig& lens)
+{
+    section["lens_enabled"] = std::to_string(lens.enabled != 0 ? 1 : 0);
+    section["lens_fx_norm_u6"] = std::to_string(lens.fx_norm_u6);
+    section["lens_fy_norm_u6"] = std::to_string(lens.fy_norm_u6);
+    section["lens_cx_norm_u6"] = std::to_string(lens.cx_norm_u6);
+    section["lens_cy_norm_u6"] = std::to_string(lens.cy_norm_u6);
+    section["lens_k1_u6"] = std::to_string(lens.k1_u6);
+    section["lens_k2_u6"] = std::to_string(lens.k2_u6);
+    section["lens_k3_u6"] = std::to_string(lens.k3_u6);
+    section["lens_p1_u6"] = std::to_string(lens.p1_u6);
+    section["lens_p2_u6"] = std::to_string(lens.p2_u6);
+}
+
+//===================================================================================
+//===================================================================================
+// Settings section of one OpenIPC camera.
+std::string openIpcCameraSection(const std::string& camera_key)
+{
+    return "openipc_camera_" + camera_key;
+}
+
+}
+
+//===================================================================================
+//===================================================================================
+// Loads the OpenIPC settings; missing keys keep their defaults.
+void SettingsStorage::loadOpenIpcConfig()
+{
+    mINI::INIMap<std::string>& section = (*this)["openipc"];
+    OpenIpcConfig& config = s_openipcConfig;
+    readIniInt(section, "wifi_channel", config.wifi_channel);
+    readIniInt(section, "bandwidth_mhz", config.bandwidth_mhz);
+    if (section.has("link_id") && !section["link_id"].empty())
+    {
+        config.link_id = static_cast<uint32_t>(std::strtoul(section["link_id"].c_str(), nullptr, 10));
+    }
+    readIniBool(section, "adaptive_link", config.adaptive_link);
+    readIniBool(section, "fec_adaptation", config.fec_adaptation);
+    readIniInt(section, "tx_power", config.tx_power);
+    readIniInt(section, "tx_mcs", config.tx_mcs);
+    readIniBool(section, "tx_stbc", config.tx_stbc);
+    readIniBool(section, "tx_ldpc", config.tx_ldpc);
+    // The OSD settings of cameras without their own (loadOpenIpcCameraSettings() replaces
+    // them with the current camera's).
+    readOpenIpcOsd(section, config);
+    // Likewise the lens profile (loadOpenIpcCameraSettings()).
+    readOpenIpcLens(section, config.lens_correction);
+    readIniString(section, "apfpv_ssid", config.apfpv_ssid);
+    readIniInt(section, "apfpv_channel", config.apfpv_channel);
+    readIniInt(section, "apfpv_max_width_mhz", config.apfpv_max_width_mhz);
+    readIniBool(section, "apfpv_full_scan", config.apfpv_full_scan);
+    readIniString(section, "apfpv_own_mac", config.apfpv_own_mac);
+    readIniString(section, "apfpv_own_ip", config.apfpv_own_ip);
+    readIniString(section, "apfpv_camera_ip", config.apfpv_camera_ip);
+    readIniString(section, "apfpv_web_login", config.apfpv_web_login);
+    readIniString(section, "camera_passwords", config.camera_passwords);
+    sanitizeOpenIpcConfig(config);
+}
+
+//===================================================================================
+//===================================================================================
+// Puts the OSD settings and the lens profile of the OpenIPC camera camera_key into
+// s_openipcConfig: those for cameras without their own (section "openipc", else the
+// defaults), then what the camera's own section has (OSD and lens are stored apart, so
+// a camera can have its own layout and use the shared lens profile, or the reverse).
+void SettingsStorage::loadOpenIpcCameraSettings(const std::string& camera_key)
+{
+    OpenIpcConfig& config = s_openipcConfig;
+    const OpenIpcConfig defaults;
+    config.osd_enabled = defaults.osd_enabled;
+    resetOpenIpcOsdLayout(config);
+    config.lens_correction = defaults.lens_correction;
+    readOpenIpcOsd((*this)["openipc"], config);
+    readOpenIpcLens((*this)["openipc"], config.lens_correction);
+    if (!camera_key.empty() && has(openIpcCameraSection(camera_key)))
+    {
+        mINI::INIMap<std::string>& section = (*this)[openIpcCameraSection(camera_key)];
+        readOpenIpcOsd(section, config);
+        readOpenIpcLens(section, config.lens_correction);
+    }
+    sanitizeOpenIpcConfig(config);
+}
+
+//===================================================================================
+//===================================================================================
+// Saves the OSD settings of s_openipcConfig as the OpenIPC camera camera_key's; with an
+// empty key (camera not known yet) as the layout for cameras without their own.
+void SettingsStorage::saveOpenIpcCameraOsd(const std::string& camera_key)
+{
+    writeOpenIpcOsd((*this)[camera_key.empty() ? std::string("openipc") : openIpcCameraSection(camera_key)],
+                    s_openipcConfig);
+    save();
+}
+
+//===================================================================================
+//===================================================================================
+// Saves the lens profile of s_openipcConfig as the OpenIPC camera camera_key's; with an
+// empty key (camera not known yet) as the profile for cameras without their own.
+void SettingsStorage::saveOpenIpcCameraLens(const std::string& camera_key)
+{
+    writeOpenIpcLens((*this)[camera_key.empty() ? std::string("openipc") : openIpcCameraSection(camera_key)],
+                     s_openipcConfig.lens_correction);
+    save();
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the OSD font chosen for the OpenIPC camera camera_key, empty if none (or when
+// the camera is not known yet).
+std::string SettingsStorage::openIpcOsdFont(const std::string& camera_key)
+{
+    if (camera_key.empty() || !has(openIpcCameraSection(camera_key)))
+    {
+        return {};
+    }
+    mINI::INIMap<std::string>& section = (*this)[openIpcCameraSection(camera_key)];
+    return section.has("osd_font") ? section["osd_font"] : std::string();
+}
+
+//===================================================================================
+//===================================================================================
+// Stores the OSD font for the OpenIPC camera camera_key (saved with the next save()).
+void SettingsStorage::setOpenIpcOsdFont(const std::string& camera_key, const std::string& font_name)
+{
+    if (camera_key.empty())
+    {
+        return;
+    }
+    (*this)[openIpcCameraSection(camera_key)]["osd_font"] = font_name;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the web password that worked for the OpenIPC camera camera_key, empty if none
+// is stored (or when the camera is not known yet).
+std::string SettingsStorage::openIpcCameraPassword(const std::string& camera_key)
+{
+    if (camera_key.empty() || !has(openIpcCameraSection(camera_key)))
+    {
+        return {};
+    }
+    mINI::INIMap<std::string>& section = (*this)[openIpcCameraSection(camera_key)];
+    return section.has("camera_password") ? section["camera_password"] : std::string();
+}
+
+//===================================================================================
+//===================================================================================
+// Saves the web password that worked for the OpenIPC camera camera_key.
+void SettingsStorage::saveOpenIpcCameraPassword(const std::string& camera_key, const std::string& password)
+{
+    if (camera_key.empty())
+    {
+        return;
+    }
+    (*this)[openIpcCameraSection(camera_key)]["camera_password"] = password;
+    save();
+}
+
+//===================================================================================
+//===================================================================================
+// Saves the OpenIPC settings.
+void SettingsStorage::saveOpenIpcConfig()
+{
+    mINI::INIMap<std::string>& section = (*this)["openipc"];
+    const OpenIpcConfig& config = s_openipcConfig;
+    section["wifi_channel"] = std::to_string(config.wifi_channel);
+    section["bandwidth_mhz"] = std::to_string(config.bandwidth_mhz);
+    section["link_id"] = std::to_string(config.link_id);
+    section["adaptive_link"] = std::to_string(config.adaptive_link ? 1 : 0);
+    section["fec_adaptation"] = std::to_string(config.fec_adaptation ? 1 : 0);
+    section["tx_power"] = std::to_string(config.tx_power);
+    section["tx_mcs"] = std::to_string(config.tx_mcs);
+    section["tx_stbc"] = std::to_string(config.tx_stbc ? 1 : 0);
+    section["tx_ldpc"] = std::to_string(config.tx_ldpc ? 1 : 0);
+    // The OSD settings and the lens profile in s_openipcConfig are the current camera's:
+    // they are saved by saveOpenIpcCameraOsd() and saveOpenIpcCameraLens(), not here.
+    section["apfpv_ssid"] = config.apfpv_ssid;
+    section["apfpv_channel"] = std::to_string(config.apfpv_channel);
+    section["apfpv_max_width_mhz"] = std::to_string(config.apfpv_max_width_mhz);
+    section["apfpv_full_scan"] = std::to_string(config.apfpv_full_scan ? 1 : 0);
+    section["apfpv_own_mac"] = config.apfpv_own_mac;
+    section["apfpv_own_ip"] = config.apfpv_own_ip;
+    section["apfpv_camera_ip"] = config.apfpv_camera_ip;
+    section["apfpv_web_login"] = config.apfpv_web_login;
+    section["camera_passwords"] = config.camera_passwords;
     save();
 }

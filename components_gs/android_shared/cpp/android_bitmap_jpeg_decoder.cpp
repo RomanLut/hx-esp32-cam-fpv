@@ -128,6 +128,9 @@ void initRecordingJniRefs(JNIEnv* env);
 // Defined in android_serial_telemetry.cpp — caches NativeCore.serialTelemetryWrite.
 void initSerialTelemetryJniRefs(JNIEnv* env);
 
+// Defined in android_external_video.cpp - caches the ExternalVideoSurface Kotlin class.
+void initExternalVideoJniRefs(JNIEnv* env);
+
 //===================================================================================
 //===================================================================================
 // Called by the JVM when the native library is loaded. Stores the JavaVM pointer and
@@ -144,6 +147,7 @@ jint JNI_OnLoad(JavaVM* vm, void* /* reserved */)
 
     initRecordingJniRefs(env);
     initSerialTelemetryJniRefs(env);
+    initExternalVideoJniRefs(env);
 
     return JNI_VERSION_1_6;
 }

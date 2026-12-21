@@ -13,6 +13,15 @@ namespace gs::runtime
 
 //===================================================================================
 //===================================================================================
+// True while the active transport talks to an esp32 air unit (its config packet,
+// resolution and air recording exist); false in OpenIPC mode.
+inline bool airUnitControlsApply()
+{
+    return !gs::core::isOpenIpcTransportKind(currentTransportKind());
+}
+
+//===================================================================================
+//===================================================================================
 // Handles shared ground and air recording keys from the current ImGui frame.
 inline bool handleRecordingKeysFromImGui(Ground2Air_Config_Packet& config, const char* gs_record_reason)
 {
@@ -23,7 +32,10 @@ inline bool handleRecordingKeysFromImGui(Ground2Air_Config_Packet& config, const
 
     if (ImGui::IsKeyPressed(ImGuiKey_R, false))
     {
-        config.misc.air_record_btn++;
+        if (airUnitControlsApply())
+        {
+            config.misc.air_record_btn++;
+        }
         return true;
     }
 
@@ -44,6 +56,11 @@ inline bool handleRecordingKeysFromImGui(Ground2Air_Config_Packet& config, const
 // Handles shared left/right resolution cycling from the current ImGui frame.
 inline bool handleResolutionCycleKeysFromImGui(Ground2Air_Config_Packet& config)
 {
+    if (!airUnitControlsApply())
+    {
+        // OpenIPC: the camera's resolution is set on the camera, not in the esp32 config.
+        return false;
+    }
     bool reset_resolution = false;
 
     if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow))

@@ -142,16 +142,19 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
     //===================================================================================
     //===================================================================================
     // Maps a completed headset volume press to a GS menu key by how long it was held:
-    //   short (< 0.5 s): Vol+ -> Down,  Vol- -> Up
-    //   0.5 s .. 3 s:    Vol+ -> Right, Vol- -> Left
+    //   short (< 0.3 s): Vol+ -> Down,  Vol- -> Up
+    //   0.3 s .. 3 s:    menu closed: either button -> Enter (opens the menu);
+    //                    otherwise Vol+ -> Right, Vol- -> Left
     //   >= 3 s:          Vol+ -> R,     Vol- -> G
+    // "Menu closed" excludes playback and lens calibration, which use Left/Right.
     private fun onVolumePress(keyCode: Int, heldMs: Long)
     {
         val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP
         val gsKey = when
         {
             heldMs >= 3000 -> if (up) KeyEvent.KEYCODE_R else KeyEvent.KEYCODE_G
-            heldMs >= 500 -> if (up) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+            heldMs >= 300 && canOpenGsMenu() -> KeyEvent.KEYCODE_ENTER
+            heldMs >= 300 -> if (up) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
             else -> if (up) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP
         }
         Log.i(TAG, "volume key $keyCode held ${heldMs} ms -> GS key $gsKey")

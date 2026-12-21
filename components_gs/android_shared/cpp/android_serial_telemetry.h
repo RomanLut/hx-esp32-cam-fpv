@@ -39,6 +39,9 @@ public:
     void onShareClientClosed();
     void onShareBytesReceived(const uint8_t* data, size_t size);
 
+    // MCP test hook: bytes handled as UART input, also with no UART open.
+    void onTestBytesReceived(const uint8_t* data, size_t size);
+
 private:
     static constexpr size_t kRxRingCapacity = 64 * 1024;
 
@@ -46,6 +49,8 @@ private:
 
     std::atomic<bool> m_open{false};
     std::atomic<bool> m_share_open{false};
+    // Injected test bytes wait in m_rx_buffer (hasInput() must report them).
+    std::atomic<bool> m_test_input{false};
     std::mutex m_rx_mutex;
     std::vector<uint8_t> m_rx_buffer;
     MavlinkStreamMerger m_merger;

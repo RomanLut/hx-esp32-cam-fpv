@@ -83,7 +83,47 @@ abstract class GsActivityBase : ComponentActivity()
         NativeCore.setSettingsPath(filesDir.resolve("gs.ini").absolutePath)
         NativeCore.setUsbLockDirectory(filesDir.absolutePath)
         installMt7612uFirmware()?.let { NativeCore.setMt7612uFirmwareDirectory(it.absolutePath) }
+        installOpenIpcKey()?.let { NativeCore.setOpenIpcKeyPath(it.absolutePath) }
         NativeCore.setRecordingsPath(Environment.getExternalStorageDirectory().absolutePath)
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Provides the wfb-ng ground key (gs.key) for the OpenIPC modes: copies the default key
+    // (pairs with OpenIPC's default drone.key) from the APK assets on first start. An
+    // existing filesDir/gs.key is kept, so a key for a camera with its own drone.key can be
+    // placed there (adb push); an invalid one is reported by the link ("Key: ..." on the
+    // Link page), not replaced by the default. The default is written through a temporary
+    // file, so an interrupted copy never leaves a partial gs.key. Returns null when there
+    // is no key (build without OpenIPC).
+    private fun installOpenIpcKey(): java.io.File?
+    {
+        val target = filesDir.resolve("gs.key")
+        if (target.exists())
+        {
+            return target
+        }
+        return try
+        {
+            val temp = filesDir.resolve("gs.key.tmp")
+            assets.open("gs.key").use { input ->
+                temp.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!temp.renameTo(target))
+            {
+                throw java.io.IOException("rename failed for $target")
+            }
+            target
+        }
+        catch (e: java.io.FileNotFoundException)
+        {
+            null
+        }
+        catch (e: Exception)
+        {
+            android.util.Log.e("GsActivityBase", "OpenIPC gs.key install failed", e)
+            null
+        }
     }
 
     //===================================================================================
@@ -269,6 +309,15 @@ abstract class GsActivityBase : ComponentActivity()
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // True while Enter would open the GS menu (menu closed, no playback or calibration).
+    protected fun canOpenGsMenu(): Boolean
+    {
+        val nativeHandle = inputNativeHandle
+        return nativeHandle != 0L && NativeCore.canOpenMenu(nativeHandle)
     }
 
     //===================================================================================

@@ -7,10 +7,12 @@
 #include "../../../components/common/Clock.h"
 #include "imgui.h"
 #include "packets.h"
+#include "core/menu_keyboard.h"
 #include "core/osd_menu_common.h"
 #include "core/osd_menu_imgui_shared.h"
 #include "core/transport_kind.h"
 #include "gs_recordings_storage.h"
+#include "gs_openipc_config.h"
 #include "gs_shared_state.h"
 
 namespace gs::menu
@@ -88,6 +90,8 @@ private:
     Clock::time_point m_lens_correction_repeat_start_tp = {};
     int m_lens_correction_repeat_item = -1;
     int m_lens_correction_repeat_direction = 0;
+    // The OpenIPC OSD layout preview is on (Mavlink Elements or an element page is open).
+    bool m_openipc_osd_preview = false;
     ImageStabilizationState m_image_stabilization_original = {};
     ImageStabilizationState m_image_stabilization_draft = {};
     bool m_image_stabilization_draft_active = false;
@@ -174,6 +178,8 @@ private:
     void drawGSTxPowerMenu(Ground2Air_Config_Packet& config);
     void drawGSTxInterfaceMenu(Ground2Air_Config_Packet& config);
     void drawGSApfpvInterfaceMenu(Ground2Air_Config_Packet& config);
+    void drawGSTelemetryMenu(Ground2Air_Config_Packet& config);
+    int drawTelemetryLinkItems(int item_index);
     void drawGSTelemetryUartMenu(Ground2Air_Config_Packet& config);
     void drawGSHxrcBleKeyMenu(Ground2Air_Config_Packet& config);
     void drawImageSettingsMenu(Ground2Air_Config_Packet& config);
@@ -185,6 +191,41 @@ private:
     void drawPlaybackMenu(Ground2Air_Config_Packet& config);
     void drawPlaybackRunMenu(Ground2Air_Config_Packet& config);
     void drawPlaybackDeleteMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcMainMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcChannelMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcLinkMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcApfpvLinkRows();
+    void drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcOsdMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcOsdElementsMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcOsdElementMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcCameraChoiceMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcCameraPasswordMenu(Ground2Air_Config_Packet& config);
+    void drawTextKeyboardMenu(Ground2Air_Config_Packet& config);
+    // The Record on Camera row of Camera Settings at item.
+    void drawOpenIpcCameraRecordsItem(const OpenIpcCameraValues& values, int item);
+    // Starts reading the OpenIPC camera's video settings (its stored password first, then
+    // camera_passwords) and re-arms the password prompt.
+    void loadOpenIpcCameraSettings();
+    // The build has the on-screen keyboard (GS_MENU_KEYBOARD: Oculus Go).
+    static bool menuKeyboardAvailable();
+    // Applies and saves s_openipcConfig after an OpenIPC menu change.
+    void commitOpenIpcConfig();
+    // Saves the OSD settings of s_openipcConfig as the current camera's and applies them.
+    void commitOpenIpcCameraOsd();
+    void commitLensCorrection(Ground2Air_Config_Packet& config);
+    // Adjusts an integer with Left/Right while its row is selected; true when the key
+    // was consumed (the value may have hit its limit and stayed the same).
+    bool adjustSelectedValue(int item_index, int& value, int minimum, int maximum);
+    int m_openipc_osd_element = 0;
+    // Setting the Camera Settings choice page changes.
+    OpenIpcCameraSetting m_camera_choice_setting = OpenIpcCameraSetting::Size;
+    // The password prompt was shown since Camera Settings opened (shown once per visit).
+    bool m_camera_password_prompted = false;
+    // Camera password last stored (saved again only when another one works).
+    std::string m_camera_password_saved;
+    MenuKeyboard m_keyboard;
+    Clock::time_point m_openipc_search_done_tp = Clock::time_point::min();
 
     int m_playback_delete_index = 0;
     std::string m_playback_delete_path;

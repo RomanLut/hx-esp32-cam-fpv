@@ -22,6 +22,14 @@ TransportKind transportKindFromInt(int value, TransportKind fallback)
     case 3:
         return TransportKind::WifiChannelScan;
 
+#if defined(GS_ENABLE_OPENIPC)
+    case 4:
+        return TransportKind::OpenIpcWfb;
+
+    case 5:
+        return TransportKind::OpenIpcApfpv;
+#endif
+
     default:
         return fallback;
     }
@@ -46,11 +54,25 @@ int transportKindToInt(TransportKind kind)
     case TransportKind::WifiChannelScan:
         return 3;
 
+    case TransportKind::OpenIpcWfb:
+        return 4;
+
+    case TransportKind::OpenIpcApfpv:
+        return 5;
+
     case TransportKind::Count:
         break;
     }
 
     return transportKindToInt(TransportKind::RawBroadcast);
+}
+
+//===================================================================================
+//===================================================================================
+// True for the OpenIPC camera modes, whose menu, OSD and recording are OpenIPC's.
+bool isOpenIpcTransportKind(TransportKind kind)
+{
+    return kind == TransportKind::OpenIpcWfb || kind == TransportKind::OpenIpcApfpv;
 }
 
 }

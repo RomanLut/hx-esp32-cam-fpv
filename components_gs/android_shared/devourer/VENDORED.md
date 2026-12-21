@@ -45,6 +45,9 @@ resync, then check whether upstream has fixed the underlying issue.
    hot-unplug the GS can stop an adapter right after its RX thread started, before
    that clear; the loop then started anyway and the GS hung in `join()`. Patched so a
    stop is never cleared on entry. The GS never restarts RX on the same device object.
+4. `src/UsbTransport.cpp` (`bulk_send`): the per-frame success line is logged at debug
+   instead of info. The GS runs devourer's logger at Info, and the OpenIPC uplink
+   (adaptive link and tunnel, ~50 frames/s) flooded logcat with one line per frame.
 
 Not carried over from the previous vendored copy (fixed upstream): composite-device
 interface selection in `UsbTransport`, and the Jaguar2 RCR `APP_FCS` bit. The old

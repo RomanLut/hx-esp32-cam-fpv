@@ -42,6 +42,7 @@ enum class OSDMenuId
     GSTxPower,
     GSTxInterface,
     GSApfpvInterface,
+    GSTelemetry,
     GSTelemetryUart,
     GSHxrcBleKey,
     Image,
@@ -52,7 +53,16 @@ enum class OSDMenuId
     Debug,
     Playback,
     PlaybackRun,
-    PlaybackDelete
+    PlaybackDelete,
+    OpenIpcChannel,
+    OpenIpcLink,
+    OpenIpcCameraSettings,
+    OpenIpcOsd,
+    OpenIpcOsdElements,
+    OpenIpcOsdElement,
+    OpenIpcCameraChoice,
+    OpenIpcCameraPassword,
+    TextKeyboard
 };
 
 namespace gs::menu

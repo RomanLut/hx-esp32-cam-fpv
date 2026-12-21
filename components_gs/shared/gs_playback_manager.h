@@ -72,8 +72,22 @@ protected:
     bool readAviFrameAt(FILE* file, const AviFrameIndex& frame_index, std::vector<uint8_t>& jpeg_frame);
     void runPlaybackFile(std::string path);
     int speedMultiplier() const;
+    // Slowest selectable speed: 0 (reverse speeds allowed) unless the playing format
+    // cannot play backwards.
+    virtual int minSpeedIndex() const
+    {
+        return 0;
+    }
+    // Fastest selectable speed: the fastest forward speed unless playback cannot move
+    // forward any more (its worker ended at the last picture).
+    virtual int maxSpeedIndex() const
+    {
+        return static_cast<int>(kPlaybackSpeeds.size()) - 1;
+    }
     void setStatus(const PlaybackStatus& status);
     void markBroken(const std::string& message);
+    void holdLastPicture();
+    void setProgressStatus(const PlaybackStatus& status);
     std::string formatPlaybackTime(uint32_t milliseconds) const;
 
     mutable std::mutex m_mutex;
@@ -83,10 +97,12 @@ protected:
     std::atomic<int> m_step_frames = 0;
     std::string m_source_path;
 
+    virtual void onPlaybackFinished();
+
 private:
     void adjustSpeed(int delta);
+    void updateSpeedStatusLocked();
     virtual void submitPlaybackFrame(const std::vector<uint8_t>& jpeg_frame, uint32_t current_frame) = 0;
-    virtual void onPlaybackFinished();
     virtual void onPlaybackStateChanged();
     virtual void logPlaybackFailure(const std::string& message);
 };

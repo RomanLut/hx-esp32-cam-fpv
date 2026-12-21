@@ -79,6 +79,14 @@ add_subdirectory(${ANDROID_SHARED_DEVOURER_DIR} ${CMAKE_BINARY_DIR}/devourer EXC
 target_compile_options(devourer PRIVATE -fexperimental-library)
 target_link_options(devourer INTERFACE -fexperimental-library)
 
+# OpenIPC (wfb-ng cameras) support, optional: components_gs/openipc, built from the
+# external/PixelPilot submodule. OFF builds an esp32-only GS (the OpenIPC modes are then
+# not offered in the Search Mode menu).
+option(GS_ENABLE_OPENIPC "Build the OpenIPC WFB-ng ground station modes" ON)
+if(GS_ENABLE_OPENIPC)
+    include(${GS_COMPONENTS_GS_DIR}/openipc/cmake/openipc.cmake)
+endif()
+
 # Creates the android_gs_core shared library from the common GS sources plus the
 # app-specific backend, sources, include dirs, definitions and libraries.
 function(gs_add_android_native_library)
@@ -107,6 +115,8 @@ function(gs_add_android_native_library)
         ${AS}/android_transport_manager.cpp
         ${AS}/android_wifi_scan_transport.cpp
         ${AS}/android_gs_native_bridge.cpp
+        ${AS}/android_external_video.cpp
+        ${CG}/shared/gs_oes_blit.cpp
         ${CG}/mcp/gs_mcp_server.cpp
         ${CG}/shared/frame_packets_debug.cpp
         ${CG}/shared/gs_jpeg_stream_decoder.cpp
@@ -128,6 +138,7 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_test_transport.cpp
         ${CG}/shared/gs_wifi_scan_transport.cpp
         ${CG}/shared/settings_storage.cpp
+        ${CG}/shared/gs_openipc_config.cpp
         ${CG}/shared/fontwalksnail.cpp
         ${CG}/shared/flight_osd.cpp
         ${CG}/shared/gs_link_quality_sampler.cpp
@@ -157,6 +168,7 @@ function(gs_add_android_native_library)
         ${CG}/shared/core/osd_menu_common.cpp
         ${CG}/shared/core/osd_menu_controller.cpp
         ${CG}/shared/core/osd_menu_imgui_shared.cpp
+        ${CG}/shared/core/menu_keyboard.cpp
         ${CG}/shared/core/stats_panel_shared.cpp
         ${CG}/shared/core/video_frame_assembler.cpp
         ${CG}/shared/core/tx_fec_block_encoder.cpp
@@ -201,6 +213,14 @@ function(gs_add_android_native_library)
         IMGUI_IMPL_OPENGL_ES2
         ${GS_APP_DEFINITIONS}
     )
+
+    if(GS_ENABLE_OPENIPC)
+        find_library(mediandk-lib mediandk)
+        target_sources(android_gs_core PRIVATE ${GS_OPENIPC_GLUE_SOURCES})
+        target_include_directories(android_gs_core PRIVATE ${GS_OPENIPC_INCLUDE_DIRS})
+        target_compile_definitions(android_gs_core PRIVATE GS_ENABLE_OPENIPC=1)
+        target_link_libraries(android_gs_core openipc_pixelpilot ${mediandk-lib})
+    endif()
 
     find_library(log-lib log)
     find_library(android-lib android)

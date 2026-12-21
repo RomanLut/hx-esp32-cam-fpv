@@ -1,0 +1,41 @@
+# OpenIPC suites: transport kinds, wfb-ng framing, access unit assembly, settings,
+# telemetry (MSP DisplayPort and MAVLink virtual OSD), MP4 recording/reading, playback
+# pacing, playback speed bounds, the camera settings (tunnel TCP, majestic API) and the
+# menu's on-screen keyboard.
+set(GS_ROOT ${REPO_ROOT}/components_gs)
+set(PIXELPILOT_NATIVE ${REPO_ROOT}/external/PixelPilot/app/videonative/src/main/cpp)
+
+target_sources(gs_unit_tests PRIVATE
+    test_transport_kind.cpp
+    test_openipc_wfb_frame.cpp
+    test_openipc_access_unit.cpp
+    test_openipc_config.cpp
+    test_openipc_telemetry.cpp
+    test_openipc_mp4.cpp
+    test_openipc_playback_pacing.cpp
+    test_openipc_camera_control.cpp
+    test_menu_keyboard.cpp
+    test_playback_speed.cpp
+    ${CC}/avi.cpp
+    ${CC}/hx_mavlink_parser.cpp
+    ${GS_SHARED}/core/transport_kind.cpp
+    ${GS_SHARED}/gs_openipc_config.cpp
+    ${GS_SHARED}/gs_playback_manager.cpp
+    ${GS_OPENIPC}/cpp/openipc_wfb_frame.cpp
+    ${GS_OPENIPC}/cpp/openipc_access_unit.cpp
+    ${GS_OPENIPC}/cpp/openipc_telemetry.cpp
+    ${GS_OPENIPC}/cpp/openipc_mp4_recorder.cpp
+    ${GS_OPENIPC}/cpp/openipc_fmp4_reader.cpp
+    ${GS_OPENIPC}/cpp/openipc_tunnel_tcp.cpp
+    ${GS_OPENIPC}/cpp/openipc_camera_control.cpp
+    ${GS_SHARED}/core/menu_keyboard.cpp
+    ${GS_ROOT}/fmt/format.cc
+)
+
+# Third-party headers: fmt (Log.h includes "fmt/format.h" relative to components_gs) and
+# minimp4 from the PixelPilot submodule, as in the app build. SYSTEM keeps their warnings
+# out of the test output.
+target_include_directories(gs_unit_tests SYSTEM PRIVATE ${GS_ROOT} ${PIXELPILOT_NATIVE})
+set_source_files_properties(${GS_ROOT}/fmt/format.cc PROPERTIES COMPILE_OPTIONS "-w")
+# The OpenIPC transport kinds exist only in OpenIPC builds, as in the app.
+set_source_files_properties(${GS_SHARED}/core/transport_kind.cpp PROPERTIES COMPILE_DEFINITIONS GS_ENABLE_OPENIPC)

@@ -1,0 +1,602 @@
+#include "test_framework.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "openipc_access_unit.h"
+#include "openipc_fmp4_reader.h"
+#include "openipc_mp4_recorder.h"
+
+using namespace gs::openipc;
+
+namespace
+{
+
+// Parameter sets of a real OpenIPC H.265 1920x1080 stream (from a recording's hvcC).
+const std::vector<uint8_t> kVps = {0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
+                                   0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x96, 0xac, 0x09};
+const std::vector<uint8_t> kSps = {0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00,
+                                   0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x96, 0xa0, 0x03, 0xc0, 0x80, 0x10,
+                                   0xe5, 0x8d, 0xae, 0x49, 0x32, 0x6b, 0x96, 0x70, 0x08, 0x00, 0x00, 0x1f,
+                                   0x48, 0x00, 0x07, 0x54, 0xe0, 0x40};
+const std::vector<uint8_t> kPps = {0x44, 0x01, 0xe0, 0x76, 0xb0, 0x26, 0x40};
+
+// The recorder's sample duration (90 kHz units) when frames arrive faster than its lower
+// bound, as the test pushes them back to back: its initial 3000 (30 fps).
+constexpr int64_t kDefaultFrameDuration90k = 3000;
+
+//===================================================================================
+//===================================================================================
+// Microseconds of a 90 kHz time, truncated like the reader and headerDurationUs.
+int64_t usOf90k(int64_t time_90k)
+{
+    return time_90k * 1000000 / 90000;
+}
+
+//===================================================================================
+//===================================================================================
+// A temporary file removed when the test ends.
+struct TempFile
+{
+    std::string path;
+    int fd = -1;
+
+    TempFile()
+    {
+        const char* dir = std::getenv("TMPDIR");
+        path = std::string(dir != nullptr ? dir : "/tmp") + "/openipc_mp4_test_XXXXXX";
+        fd = mkstemp(path.data());
+    }
+
+    ~TempFile()
+    {
+        if (fd >= 0)
+        {
+            close(fd);
+        }
+        unlink(path.c_str());
+    }
+
+    // Hands a duplicate descriptor to the recorder (which closes its own).
+    int dupForRecorder() const
+    {
+        return dup(fd);
+    }
+
+    uint64_t size() const
+    {
+        struct stat st = {};
+        fstat(fd, &st);
+        return static_cast<uint64_t>(st.st_size);
+    }
+
+    std::vector<uint8_t> head(size_t bytes) const
+    {
+        std::vector<uint8_t> data(bytes);
+        const ssize_t got = pread(fd, data.data(), data.size(), 0);
+        data.resize(got > 0 ? static_cast<size_t>(got) : 0);
+        return data;
+    }
+};
+
+//===================================================================================
+//===================================================================================
+// Annex-B NAL unit: 4-byte start code + bytes.
+std::vector<uint8_t> annexB(const std::vector<uint8_t>& nal)
+{
+    std::vector<uint8_t> out = {0, 0, 0, 1};
+    out.insert(out.end(), nal.begin(), nal.end());
+    return out;
+}
+
+//===================================================================================
+//===================================================================================
+// A slice NAL unit of the given H.265 type with a recognizable body (first slice flag
+// set, no emulation-prevention-sensitive zero runs).
+std::vector<uint8_t> slice(int type, uint8_t fill, size_t body)
+{
+    std::vector<uint8_t> nal = {static_cast<uint8_t>(type << 1), 0x01, 0x80};
+    nal.resize(3 + body, fill);
+    return nal;
+}
+
+//===================================================================================
+//===================================================================================
+// Feeds the assembler one H.265 picture (with parameter sets before a keyframe) and
+// returns the access unit it produced; rtp_timestamp >= 0 sets the packet timestamp.
+AccessUnit picture(AccessUnitAssembler& assembler, bool keyframe, uint8_t fill, int64_t rtp_timestamp = -1)
+{
+    if (rtp_timestamp >= 0)
+    {
+        assembler.setRtpTimestamp(static_cast<uint32_t>(rtp_timestamp));
+    }
+    AccessUnit result;
+    assembler.on_access_unit = [&result](AccessUnit&& unit)
+    {
+        result = std::move(unit);
+    };
+    const auto push = [&assembler](const std::vector<uint8_t>& nal)
+    {
+        const std::vector<uint8_t> data = annexB(nal);
+        assembler.pushNalu(data.data(), data.size(), true);
+    };
+    if (keyframe)
+    {
+        push(kVps);
+        push(kSps);
+        push(kPps);
+    }
+    push(slice(keyframe ? 19 : 1, fill, 200 + fill));
+    assembler.endAccessUnit();
+    return result;
+}
+
+//===================================================================================
+//===================================================================================
+// Opens a reader on a file descriptor.
+FragmentedMp4Reader readerFor(const TempFile& file)
+{
+    const int fd = file.fd;
+    return FragmentedMp4Reader(
+        [fd](uint64_t offset, uint8_t* buffer, size_t size)
+        {
+            return static_cast<long>(pread(fd, buffer, size, static_cast<off_t>(offset)));
+        },
+        file.size());
+}
+
+}
+
+TEST(OpenIpcMp4, AnnexBToLengthPrefixedDropsParameterSets)
+{
+    std::vector<uint8_t> au;
+    for (const std::vector<uint8_t>& nal : {kVps, kSps, kPps, slice(19, 0x11, 5)})
+    {
+        const std::vector<uint8_t> data = annexB(nal);
+        au.insert(au.end(), data.begin(), data.end());
+    }
+    // A 3-byte start code and trailing zero bytes are handled too.
+    au.insert(au.end(), {0, 0, 1, 0x02, 0x01, 0x80, 0x22, 0, 0});
+    const std::vector<uint8_t> out = OpenIpcMp4Recorder::annexBToLengthPrefixed(au.data(), au.size(), true);
+    const std::vector<uint8_t> expected = {0, 0, 0, 8, 0x26, 0x01, 0x80, 0x11, 0x11, 0x11, 0x11, 0x11,
+                                           0, 0, 0, 4, 0x02, 0x01, 0x80, 0x22};
+    CHECK(out == expected);
+}
+
+TEST(OpenIpcMp4, AnnexBToLengthPrefixedH264)
+{
+    const std::vector<uint8_t> au = {0, 0, 0, 1, 0x09, 0xf0,             // AUD
+                                     0, 0, 0, 1, 0x67, 0x42, 0x00,       // SPS
+                                     0, 0, 0, 1, 0x68, 0xce,             // PPS
+                                     0, 0, 0, 1, 0x65, 0x88, 0x84};      // IDR
+    const std::vector<uint8_t> out = OpenIpcMp4Recorder::annexBToLengthPrefixed(au.data(), au.size(), false);
+    const std::vector<uint8_t> expected = {0, 0, 0, 3, 0x65, 0x88, 0x84};
+    CHECK(out == expected);
+}
+
+TEST(OpenIpcMp4, RecorderStartsAtKeyframeAndReaderReturnsEverySample)
+{
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(file.dupForRecorder(), file.path));
+    CHECK(recorder.isRecording());
+
+    // A delta frame before the first keyframe is not recorded.
+    recorder.writeAccessUnit(picture(assembler, false, 1), assembler, 1920, 1080);
+    std::vector<std::vector<uint8_t>> expected;
+    constexpr int kFrames = 12;
+    for (int i = 0; i < kFrames; i++)
+    {
+        const bool keyframe = i % 5 == 0;
+        const uint8_t fill = static_cast<uint8_t>(0x10 + i);
+        const AccessUnit unit = picture(assembler, keyframe, fill);
+        REQUIRE(unit.has_vcl);
+        CHECK_EQ(unit.keyframe, keyframe);
+        recorder.writeAccessUnit(unit, assembler, 1920, 1080);
+        expected.push_back(annexB(slice(keyframe ? 19 : 1, fill, 200 + fill)));
+    }
+    recorder.stop();
+    CHECK(!recorder.isRecording());
+    CHECK_EQ(recorder.samplesWritten(), static_cast<uint64_t>(kFrames));
+
+    // minimp4 leaves the fragmented header's durations 0; the recorder patches them.
+    const std::vector<uint8_t> header = file.head(4096);
+    CHECK_EQ(OpenIpcMp4Recorder::headerDurationUs(header.data(), header.size()), usOf90k(kFrames * kDefaultFrameDuration90k));
+
+    FragmentedMp4Reader reader = readerFor(file);
+    REQUIRE(reader.open());
+    REQUIRE(reader.isFragmented());
+    CHECK_EQ(reader.timescale(), 90000u);
+    FragmentedMp4Reader::Sample sample;
+    int index = 0;
+    while (reader.next(sample))
+    {
+        REQUIRE(index < kFrames);
+        CHECK(sample.data == expected[index]);
+        CHECK_EQ(sample.keyframe, index % 5 == 0);
+        CHECK_EQ(sample.pts_us, usOf90k(index * kDefaultFrameDuration90k));
+        index++;
+    }
+    CHECK_EQ(index, kFrames);
+}
+
+TEST(OpenIpcMp4, SamplesAreTimedByRtpTimestamps)
+{
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(file.dupForRecorder(), file.path));
+    // 60 fps (1500 ticks) with two frames lost after the third, delivered back to back
+    // as after FEC recovery; the RTP clock wraps in between.
+    const uint32_t base = 0xFFFFF000u;
+    const std::vector<uint32_t> times = {base, base + 1500, base + 3000, base + 7500, base + 9000};
+    for (size_t i = 0; i < times.size(); i++)
+    {
+        recorder.writeAccessUnit(picture(assembler, i == 0, static_cast<uint8_t>(0x30 + i), times[i]), assembler, 1920, 1080);
+    }
+    recorder.stop();
+
+    FragmentedMp4Reader reader = readerFor(file);
+    REQUIRE(reader.open());
+    FragmentedMp4Reader::Sample sample;
+    std::vector<int64_t> pts;
+    while (reader.next(sample))
+    {
+        pts.push_back(sample.pts_us);
+    }
+    REQUIRE(pts.size() == times.size());
+    for (size_t i = 0; i < times.size(); i++)
+    {
+        CHECK_EQ(pts[i], usOf90k(static_cast<uint32_t>(times[i] - base)));
+    }
+    // The last sample repeats the previous duration; mvhd keeps whole milliseconds
+    // (minimp4's movie timescale).
+    const std::vector<uint8_t> header = file.head(4096);
+    CHECK_EQ(OpenIpcMp4Recorder::headerDurationUs(header.data(), header.size()), (9000 + 1500) * 1000 / 90000 * 1000);
+}
+
+TEST(OpenIpcMp4, ReaderStopsAtATruncatedFragment)
+{
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(file.dupForRecorder(), file.path));
+    for (int i = 0; i < 6; i++)
+    {
+        recorder.writeAccessUnit(picture(assembler, i == 0, static_cast<uint8_t>(0x20 + i)), assembler, 1920, 1080);
+    }
+    recorder.stop();
+    // A crash mid-write: the last fragment is cut short.
+    const uint64_t size = file.size();
+    REQUIRE(ftruncate(file.fd, static_cast<off_t>(size - 50)) == 0);
+
+    FragmentedMp4Reader reader = readerFor(file);
+    REQUIRE(reader.open());
+    FragmentedMp4Reader::Sample sample;
+    int count = 0;
+    while (reader.next(sample))
+    {
+        count++;
+    }
+    CHECK_EQ(count, 5);
+}
+
+TEST(OpenIpcMp4, ReaderRejectsAFileWithoutMovieHeader)
+{
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    const uint8_t junk[64] = {0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'};
+    REQUIRE(pwrite(file.fd, junk, sizeof(junk), 0) == static_cast<ssize_t>(sizeof(junk)));
+    FragmentedMp4Reader reader = readerFor(file);
+    CHECK(!reader.open());
+}
+
+TEST(OpenIpcMp4, PatchHeaderDurationVersion0And1)
+{
+    // ftyp, then moov with mvhd (v0, timescale 1000) and one trak: tkhd (v1) and
+    // mdia/mdhd (v0, timescale 90000).
+    std::vector<uint8_t> h;
+    const auto u32 = [&h](uint32_t v)
+    {
+        h.push_back(static_cast<uint8_t>(v >> 24));
+        h.push_back(static_cast<uint8_t>(v >> 16));
+        h.push_back(static_cast<uint8_t>(v >> 8));
+        h.push_back(static_cast<uint8_t>(v));
+    };
+    const auto box = [&](const char* type, uint32_t size)
+    {
+        u32(size);
+        h.insert(h.end(), type, type + 4);
+    };
+    box("ftyp", 16);
+    h.insert(h.end(), {'i', 's', 'o', 'm', 0, 0, 0, 1});
+    const uint32_t mvhd_size = 8 + 4 + 8 + 4 + 4 + 80;
+    const uint32_t tkhd_size = 8 + 4 + 16 + 4 + 4 + 8 + 60;
+    const uint32_t mdhd_size = 8 + 4 + 8 + 4 + 4 + 4;
+    const uint32_t mdia_size = 8 + mdhd_size;
+    const uint32_t trak_size = 8 + tkhd_size + mdia_size;
+    box("moov", 8 + mvhd_size + trak_size);
+    box("mvhd", mvhd_size);
+    u32(0);         // version 0, flags
+    u32(0);         // creation
+    u32(0);         // modification
+    u32(1000);      // timescale
+    u32(0);         // duration
+    h.resize(h.size() + 80, 0);
+    box("trak", trak_size);
+    box("tkhd", tkhd_size);
+    u32(0x01000003);  // version 1
+    h.resize(h.size() + 16, 0);
+    u32(1);           // track id
+    u32(0);           // reserved
+    u32(0);           // duration (64-bit)
+    u32(0);
+    h.resize(h.size() + 60, 0);
+    box("mdia", mdia_size);
+    box("mdhd", mdhd_size);
+    u32(0);
+    u32(0);
+    u32(0);
+    u32(90000);
+    u32(0);
+    u32(0);
+
+    // 2.5 s at 90 kHz.
+    REQUIRE(OpenIpcMp4Recorder::patchHeaderDuration(h.data(), h.size(), 225000));
+    CHECK_EQ(OpenIpcMp4Recorder::headerDurationUs(h.data(), h.size()), 2500000);
+    const size_t mvhd = 16 + 8;
+    const size_t tkhd_duration = mvhd + mvhd_size + 8 + 8 + 4 + 16 + 8;
+    const size_t mdhd_duration = mvhd + mvhd_size + 8 + tkhd_size + 8 + 8 + 4 + 8 + 4;
+    const auto read32 = [&h](size_t at)
+    {
+        return (static_cast<uint32_t>(h[at]) << 24) | (static_cast<uint32_t>(h[at + 1]) << 16) |
+               (static_cast<uint32_t>(h[at + 2]) << 8) | h[at + 3];
+    };
+    CHECK_EQ(read32(tkhd_duration), 0u);
+    CHECK_EQ(read32(tkhd_duration + 4), 2500u);
+    CHECK_EQ(read32(mdhd_duration), 225000u);
+
+    // No moov: nothing to patch, no duration.
+    std::vector<uint8_t> ftyp_only(h.begin(), h.begin() + 16);
+    CHECK(!OpenIpcMp4Recorder::patchHeaderDuration(ftyp_only.data(), ftyp_only.size(), 1000));
+    CHECK_EQ(OpenIpcMp4Recorder::headerDurationUs(ftyp_only.data(), ftyp_only.size()), 0);
+}
+
+TEST(OpenIpcMp4, PatchHeaderDurationRejectsBoxesTooShortForTheirVersion)
+{
+    std::vector<uint8_t> h;
+    const auto u32 = [&h](uint32_t v)
+    {
+        h.push_back(static_cast<uint8_t>(v >> 24));
+        h.push_back(static_cast<uint8_t>(v >> 16));
+        h.push_back(static_cast<uint8_t>(v >> 8));
+        h.push_back(static_cast<uint8_t>(v));
+    };
+    const auto box = [&](const char* type, uint32_t size)
+    {
+        u32(size);
+        h.insert(h.end(), type, type + 4);
+    };
+    // A version 1 mvhd needs 40 bytes; this one has 36 and is followed by a free box
+    // whose bytes a patch past the mvhd would overwrite.
+    box("moov", 8 + 36 + 16);
+    box("mvhd", 36);
+    u32(0x01000000);
+    u32(0);
+    u32(0);
+    u32(0);
+    u32(0);
+    u32(1000);
+    u32(0);
+    box("free", 16);
+    u32(0xA5A5A5A5u);
+    u32(0xA5A5A5A5u);
+    const std::vector<uint8_t> before = h;
+    CHECK(!OpenIpcMp4Recorder::patchHeaderDuration(h.data(), h.size(), 90000));
+    CHECK(h == before);
+    CHECK_EQ(OpenIpcMp4Recorder::headerDurationUs(h.data(), h.size()), 0);
+
+    // A valid mvhd, then a trak whose version 1 tkhd has only the version 0 size (32).
+    h.clear();
+    box("moov", 8 + 28 + 8 + 32 + 16);
+    box("mvhd", 28);
+    u32(0);
+    u32(0);
+    u32(0);
+    u32(1000);
+    u32(0);
+    box("trak", 8 + 32 + 16);
+    box("tkhd", 32);
+    u32(0x01000003);
+    h.resize(h.size() + 20, 0);
+    box("free", 16);
+    u32(0xA5A5A5A5u);
+    u32(0xA5A5A5A5u);
+    // The valid mvhd before it is not patched either: the header stays as it was.
+    std::vector<uint8_t> unchanged = h;
+    CHECK(!OpenIpcMp4Recorder::patchHeaderDuration(h.data(), h.size(), 90000));
+    CHECK(h == unchanged);
+
+    // A version 0 mdhd one byte short of its duration field.
+    h.clear();
+    box("moov", 8 + 28 + 8 + 8 + 27);
+    box("mvhd", 28);
+    u32(0);
+    u32(0);
+    u32(0);
+    u32(1000);
+    u32(0);
+    box("trak", 8 + 8 + 27);
+    box("mdia", 8 + 27);
+    box("mdhd", 27);
+    u32(0);
+    u32(0);
+    u32(0);
+    u32(90000);
+    h.resize(h.size() + 3, 0);
+    unchanged = h;
+    CHECK(!OpenIpcMp4Recorder::patchHeaderDuration(h.data(), h.size(), 90000));
+    CHECK(h == unchanged);
+}
+
+TEST(OpenIpcMp4, EachRecordingMeasuresItsOwnFrameInterval)
+{
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    {
+        // First recording: 60 fps camera time (1500 ticks per picture).
+        TempFile file;
+        REQUIRE(file.fd >= 0);
+        REQUIRE(recorder.start(file.dupForRecorder(), file.path));
+        for (uint32_t i = 0; i < 4; i++)
+        {
+            recorder.writeAccessUnit(picture(assembler, i == 0, static_cast<uint8_t>(0x40 + i), 1000 + i * 1500), assembler, 1920, 1080);
+        }
+        recorder.stop();
+    }
+    // Second recording: one picture. Its duration is the fallback, which must be this
+    // recording's default and not the 1500 measured in the previous file.
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    REQUIRE(recorder.start(file.dupForRecorder(), file.path));
+    recorder.writeAccessUnit(picture(assembler, true, 0x50, 50000), assembler, 1920, 1080);
+    recorder.stop();
+    CHECK_EQ(recorder.samplesWritten(), 1u);
+    // mvhd keeps whole milliseconds (minimp4's movie timescale).
+    const std::vector<uint8_t> header = file.head(4096);
+    CHECK_EQ(OpenIpcMp4Recorder::headerDurationUs(header.data(), header.size()), kDefaultFrameDuration90k * 1000 / 90000 * 1000);
+}
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// Records a three-picture file and returns the file offset of the first trun box's
+// body (version/flags), or 0 when there is none.
+uint64_t recordAndFindTrun(TempFile& file)
+{
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    if (!recorder.start(file.dupForRecorder(), file.path))
+    {
+        return 0;
+    }
+    for (int i = 0; i < 3; i++)
+    {
+        recorder.writeAccessUnit(picture(assembler, i == 0, static_cast<uint8_t>(0x30 + i)), assembler, 1920, 1080);
+    }
+    recorder.stop();
+    std::vector<uint8_t> bytes(static_cast<size_t>(file.size()));
+    if (pread(file.fd, bytes.data(), bytes.size(), 0) != static_cast<ssize_t>(bytes.size()))
+    {
+        return 0;
+    }
+    for (size_t i = 0; i + 8 < bytes.size(); i++)
+    {
+        if (std::memcmp(bytes.data() + i, "trun", 4) == 0)
+        {
+            return i + 4;
+        }
+    }
+    return 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Writes a big-endian 32-bit value into the file.
+void writeBe32(const TempFile& file, uint64_t offset, uint32_t value)
+{
+    const uint8_t bytes[4] = {static_cast<uint8_t>(value >> 24), static_cast<uint8_t>(value >> 16),
+                              static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
+    REQUIRE(pwrite(file.fd, bytes, 4, static_cast<off_t>(offset)) == 4);
+}
+
+}
+
+TEST(OpenIpcMp4, ReaderRejectsAHugeDefaultOnlySampleCount)
+{
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    const uint64_t trun = recordAndFindTrun(file);
+    REQUIRE(trun != 0);
+    // Only a data offset, every sample field from the defaults, 4 billion samples.
+    writeBe32(file, trun, 0x000001);
+    writeBe32(file, trun + 4, 0xFFFFFFFFu);
+    FragmentedMp4Reader reader = readerFor(file);
+    REQUIRE(reader.open());
+    FragmentedMp4Reader::Sample sample;
+    CHECK(!reader.next(sample));
+}
+
+TEST(OpenIpcMp4, ReaderRejectsADataOffsetBeforeTheFile)
+{
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    const uint64_t trun = recordAndFindTrun(file);
+    REQUIRE(trun != 0);
+    uint8_t flags[4] = {};
+    REQUIRE(pread(file.fd, flags, 4, static_cast<off_t>(trun)) == 4);
+    REQUIRE((flags[3] & 0x1u) != 0);
+    // data_offset follows version/flags and the sample count.
+    writeBe32(file, trun + 8, 0x80000000u);
+    FragmentedMp4Reader reader = readerFor(file);
+    REQUIRE(reader.open());
+    FragmentedMp4Reader::Sample sample;
+    CHECK(!reader.next(sample));
+}
+
+TEST(OpenIpcMp4, ReaderRejectsADataOffsetPastTheFile)
+{
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    const uint64_t trun = recordAndFindTrun(file);
+    REQUIRE(trun != 0);
+    writeBe32(file, trun + 8, 0x7FFFFFF0u);
+    FragmentedMp4Reader reader = readerFor(file);
+    REQUIRE(reader.open());
+    FragmentedMp4Reader::Sample sample;
+    CHECK(!reader.next(sample));
+}
+
+TEST(OpenIpcMp4, ReaderStopsAtAWrappingBoxSize)
+{
+    // ftyp, then a box whose 64-bit size wraps the offset back into the file: a walk
+    // that adds without an overflow check would loop over the same boxes forever.
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    const uint8_t bytes[] = {0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 1,
+                             0, 0, 0, 1, 'f', 'r', 'e', 'e', 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF8,
+                             0, 0, 0, 8, 'f', 'r', 'e', 'e'};
+    REQUIRE(pwrite(file.fd, bytes, sizeof(bytes), 0) == static_cast<ssize_t>(sizeof(bytes)));
+    FragmentedMp4Reader reader = readerFor(file);
+    CHECK(!reader.open());
+}
+
+TEST(OpenIpcMp4, RecordingEndsWhenWritingFails)
+{
+    // /dev/full accepts the descriptor but every write fails with ENOSPC.
+    const int fd = open("/dev/full", O_WRONLY);
+    REQUIRE(fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(fd, "/dev/full"));
+    for (int i = 0; i < 4; i++)
+    {
+        recorder.writeAccessUnit(picture(assembler, i == 0, static_cast<uint8_t>(0x40 + i)), assembler, 1920, 1080);
+    }
+    // The recorder closed the file instead of reporting a recording that writes nothing.
+    CHECK(!recorder.isRecording());
+    recorder.stop();
+}

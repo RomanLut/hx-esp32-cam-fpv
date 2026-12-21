@@ -109,12 +109,14 @@ bool matchesLegacyAir2GroundMacSignature(const uint8_t* ieee_header, size_t ieee
 //===================================================================================
 //===================================================================================
 // Converts one GS channel number into the RTL driver channel selection descriptor.
-SelectedChannel makeSelectedChannel(int channel)
+SelectedChannel makeSelectedChannel(int channel, int width_mhz)
 {
     SelectedChannel selected_channel = {};
     selected_channel.Channel = static_cast<uint8_t>(std::clamp(channel, 1, 165));
+    // OpenIPC 40 MHz links use the channel as primary with the secondary above (HT40+),
+    // the same offset-0 selection PixelPilot passes to devourer.
     selected_channel.ChannelOffset = 0;
-    selected_channel.ChannelWidth = CHANNEL_WIDTH_20;
+    selected_channel.ChannelWidth = width_mhz >= 40 ? CHANNEL_WIDTH_40 : CHANNEL_WIDTH_20;
     return selected_channel;
 }
 
@@ -152,16 +154,26 @@ AndroidRawBroadcastTransport::~AndroidRawBroadcastTransport()
 bool AndroidRawBroadcastTransport::init(const gs::core::RXDescriptor& rx_descriptor,
                                         const gs::core::TXDescriptor& tx_descriptor)
 {
+    // init() runs again on every switch between RAW and OpenIPC WFB. The descriptors,
+    // TX encoder, radiotap header and packet assembler are shared with send() and with
+    // the USB adapter start (resetTxAssemblerLocked), which use them under m_mutex.
+    std::lock_guard<std::mutex> lock(m_mutex);
     storeDescriptors(rx_descriptor, tx_descriptor);
     m_rx_descriptor.interfaces.clear();
     for (size_t index = 0; index < kAndroidRawAdapterCount; index++)
     {
         m_rx_descriptor.interfaces.push_back(rawUsbAdapterLabel(index));
     }
-    m_devourer_logger = std::make_shared<Logger>();
-    // Devourer's logger defaults to Debug, which floods logcat from the RX/DIG threads.
-    m_devourer_logger->set_level(Logger::Level::Info);
-    m_wifi_driver = std::make_unique<WiFiDriver>(m_devourer_logger);
+    // The driver wrapper lives as long as the transport: init() runs again on every mode
+    // switch (RAW and OpenIPC WFB share this transport), while a USB adapter start on a
+    // Java thread may be inside m_wifi_driver->CreateRadio() without m_mutex.
+    if (!m_wifi_driver)
+    {
+        m_devourer_logger = std::make_shared<Logger>();
+        // Devourer's logger defaults to Debug, which floods logcat from the RX/DIG threads.
+        m_devourer_logger->set_level(Logger::Level::Info);
+        m_wifi_driver = std::make_unique<WiFiDriver>(m_devourer_logger);
+    }
     //Validates and reports the coding parameters itself.
     if (!m_tx_fec_encoder.init(m_tx_descriptor.coding_k, m_tx_descriptor.coding_n))
     {
@@ -577,6 +589,14 @@ devourer::DeviceConfig AndroidRawBroadcastTransport::makeDeviceConfig()
 
 //===================================================================================
 //===================================================================================
+// Converts one devourer RX RSSI byte to dBm for the chip family (see rxRssiDbm).
+int AndroidRawBroadcastTransport::rssiDbm(devourer::ChipGeneration generation, uint8_t raw)
+{
+    return rxRssiDbm(generation, raw);
+}
+
+//===================================================================================
+//===================================================================================
 // Starts one Android USB Wi-Fi adapter from an already-open USB file descriptor.
 // reset_before_init lets devourer reset the adapter to its power-on state first, on
 // the chips where devourer allows a reset (see below); the caller passes false for a
@@ -597,10 +617,8 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
 
     std::shared_ptr<UsbAdapter> adapter = std::make_shared<UsbAdapter>();
     adapter->channel_change_coordinator = m_channel_change_coordinator;
-    // Devourer Init() runs on the RX thread and has no externally visible readiness state.
-    // Establish the bring-up barrier before publishing the adapter so neither TX nor a
-    // menu-triggered retune can race the initial monitor/channel setup.
-    adapter->channel_change_ready_time = Clock::now() + std::chrono::seconds(1);
+    int start_channel = 0;
+    int start_width = 20;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (const std::shared_ptr<UsbAdapter>& active_adapter : m_usb_adapters)
@@ -747,6 +765,22 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             }
             adapter->requested_tx_power.store(m_tx_power);
             adapter->applied_tx_power.store(m_tx_power);
+            // The channel and width Init() tunes to, set before the adapter is published:
+            // a setChannel()/setChannelWidthMhz() from now on finds the adapter and its
+            // request is applied by the channel worker after Init(), not overwritten here.
+            // A station tunes itself: channel 0 keeps the channel worker from retuning it.
+            start_channel = m_frame_mode.load() == FrameMode::OpenIpcStation ? 0 : initialChannel();
+            start_width = m_channel_width_mhz.load();
+            adapter->channel_width_mhz.store(start_width);
+            adapter->requested_channel.store(start_channel);
+            adapter->applied_channel.store(start_channel);
+            adapter->applied_width_mhz.store(start_width);
+            // Devourer Init() runs on the RX thread started below and has no externally
+            // visible readiness state. The bring-up barrier starts now, after the USB setup
+            // above, and is set before the adapter is published so neither TX, a
+            // menu-triggered retune nor a search dwell races the initial monitor/channel
+            // setup.
+            adapter->channel_change_ready_time = Clock::now() + std::chrono::seconds(1);
             m_usb_adapters.push_back(adapter);
         }
     }
@@ -756,18 +790,33 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
         return UsbAdapterStartResult::Failed;
     }
 
-    LOGI("Started adapter {} fd={} chip={} channel={}",
+    LOGI("Started adapter {} fd={} chip={} channel={} width={}",
          adapter->index,
          fd,
          devourer::generation_name(adapter->generation),
-         s_groundstation_config.wifi_channel);
+         start_channel,
+         start_width);
 
-    adapter->rx_thread = std::make_unique<std::thread>([this, adapter]()
+    adapter->rx_thread = std::make_unique<std::thread>([this, adapter, start_channel, start_width]()
     {
         try
         {
             if (!adapter->device)
             {
+                return;
+            }
+
+            if (m_frame_mode.load() == FrameMode::OpenIpcStation)
+            {
+                StationRunner runner;
+                {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    runner = m_station_runner;
+                }
+                if (runner)
+                {
+                    runner(*adapter->device, adapter->generation, adapter->should_stop);
+                }
                 return;
             }
 
@@ -781,6 +830,21 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
                 const int dbm0 = rxRssiDbm(adapter->generation, packet.RxAtrib.rssi[0]);
                 const int dbm1 = rxRssiDbm(adapter->generation, packet.RxAtrib.rssi[1]);
                 const int input_dbm = std::max(dbm0, dbm1);
+                if (m_frame_mode.load() == FrameMode::OpenIpcWfb)
+                {
+                    WfbFrame frame;
+                    frame.data = packet.Data.data();
+                    frame.size = packet.Data.size();
+                    frame.fcs_present = packet.RxAtrib.fcs_present;
+                    frame.rssi_raw[0] = packet.RxAtrib.rssi[0];
+                    frame.rssi_raw[1] = packet.RxAtrib.rssi[1];
+                    frame.snr[0] = packet.RxAtrib.snr[0];
+                    frame.snr[1] = packet.RxAtrib.snr[1];
+                    frame.input_dbm = input_dbm;
+                    frame.adapter_index = adapter->index;
+                    queueWfbFrame(adapter, frame);
+                    return;
+                }
                 queueReceivedPacket(adapter,
                                     packet.Data.data(),
                                     packet.Data.size(),
@@ -788,8 +852,7 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
                                     input_dbm);
             };
 
-            const SelectedChannel initial_channel =
-                makeSelectedChannel(s_groundstation_config.wifi_channel);
+            const SelectedChannel initial_channel = makeSelectedChannel(start_channel, start_width);
             if (adapter->generation == devourer::ChipGeneration::Jaguar3)
             {
                 // Jaguar3/RTL8812EU requires the TX-oriented bring-up with RX enabled,
@@ -820,8 +883,6 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
         }
     });
 
-    adapter->requested_channel.store(s_groundstation_config.wifi_channel);
-    adapter->applied_channel.store(s_groundstation_config.wifi_channel);
     adapter->channel_worker_running.store(true);
     std::thread([adapter]()
     {
@@ -834,9 +895,12 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             }
 
             const int requested_channel = adapter->requested_channel.load();
+            const int requested_width = adapter->channel_width_mhz.load();
             const int requested_tx_power = adapter->requested_tx_power.load();
             const bool channel_pending =
-                requested_channel != 0 && requested_channel != adapter->applied_channel.load();
+                requested_channel != 0 &&
+                (requested_channel != adapter->applied_channel.load() ||
+                 requested_width != adapter->applied_width_mhz.load());
             const bool tx_power_pending =
                 requested_tx_power >= 0 && requested_tx_power != adapter->applied_tx_power.load();
             if (!channel_pending && !tx_power_pending)
@@ -862,9 +926,10 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
                 if (channel_pending)
                 {
                     adapter->channel_change_in_progress.store(true);
-                    LOGI("Setting monitor channel to {} on adapter {}", requested_channel, adapter->index);
-                    adapter->device->SetMonitorChannel(makeSelectedChannel(requested_channel));
+                    LOGI("Setting monitor channel to {} ({} MHz) on adapter {}", requested_channel, requested_width, adapter->index);
+                    adapter->device->SetMonitorChannel(makeSelectedChannel(requested_channel, requested_width));
                     adapter->applied_channel.store(requested_channel);
+                    adapter->applied_width_mhz.store(requested_width);
                     adapter->channel_change_in_progress.store(false);
                 }
                 else
@@ -998,6 +1063,27 @@ size_t AndroidRawBroadcastTransport::activeUsbAdapterCount() const
         {
             return adapter && adapter->device && !adapter->should_stop.load();
         }));
+}
+
+//===================================================================================
+//===================================================================================
+// Reports whether a running adapter receives on channel: past its bring-up barrier (Init()
+// programs the PHY), no retune in progress and the requested width applied.
+bool AndroidRawBroadcastTransport::isOnChannel(int channel) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto now = Clock::now();
+    return std::any_of(
+        m_usb_adapters.begin(),
+        m_usb_adapters.end(),
+        [channel, now](const std::shared_ptr<UsbAdapter>& adapter)
+        {
+            return adapter && adapter->device && !adapter->should_stop.load() &&
+                   now >= adapter->channel_change_ready_time &&
+                   !adapter->channel_change_in_progress.load() &&
+                   adapter->applied_channel.load() == channel &&
+                   adapter->applied_width_mhz.load() == adapter->channel_width_mhz.load();
+        });
 }
 
 //===================================================================================
@@ -1326,4 +1412,122 @@ void AndroidRawBroadcastTransport::queueReceivedPacket(const std::shared_ptr<Usb
              transport_size,
              input_dbm);
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Selects what the adapters receive for (esp32 air units, OpenIPC wfb-ng, or the OpenIPC
+// APFPV station).
+void AndroidRawBroadcastTransport::setFrameMode(FrameMode mode)
+{
+    m_frame_mode.store(mode);
+}
+
+//===================================================================================
+//===================================================================================
+// Installs the OpenIPC APFPV station that FrameMode::OpenIpcStation adapters run.
+void AndroidRawBroadcastTransport::setStationRunner(StationRunner runner)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_station_runner = std::move(runner);
+}
+
+//===================================================================================
+//===================================================================================
+// Installs the consumer of wfb-ng frames (OpenIpcSession's bounded queue).
+void AndroidRawBroadcastTransport::setWfbFrameSink(WfbFrameSink sink)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_wfb_frame_sink = std::move(sink);
+}
+
+//===================================================================================
+//===================================================================================
+// Sets the channel width (20 or 40 MHz); the channel workers retune the current channel
+// with it.
+void AndroidRawBroadcastTransport::setChannelWidthMhz(int width_mhz)
+{
+    const int width = width_mhz >= 40 ? 40 : 20;
+    if (m_channel_width_mhz.exchange(width) == width)
+    {
+        return;
+    }
+    // The channel workers retune when the requested channel or width differs from the
+    // applied one, so they reapply the channel with the new width (also when a retune with
+    // the old width is running now).
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const std::shared_ptr<UsbAdapter>& adapter : m_usb_adapters)
+    {
+        if (adapter->device && !adapter->should_stop.load())
+        {
+            adapter->channel_width_mhz.store(width);
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Sets the channel adapters start on (0: the esp32 GS channel). OpenIPC keeps its own
+// channel setting so switching modes does not overwrite the esp32 channel.
+void AndroidRawBroadcastTransport::setInitialChannelOverride(int channel)
+{
+    m_initial_channel_override.store(channel);
+}
+
+//===================================================================================
+//===================================================================================
+// Channel a newly started adapter tunes to.
+int AndroidRawBroadcastTransport::initialChannel() const
+{
+    const int override_channel = m_initial_channel_override.load();
+    return override_channel != 0 ? override_channel : s_groundstation_config.wifi_channel;
+}
+
+//===================================================================================
+//===================================================================================
+// Sends one complete radio frame through the TX adapter, failing over to the second.
+bool AndroidRawBroadcastTransport::sendRawFrame(const uint8_t* frame, size_t size)
+{
+    if (frame == nullptr || size == 0 || !m_active.load())
+    {
+        return false;
+    }
+    return sendRawPacketWithFailover(std::vector<uint8_t>(frame, frame + size));
+}
+
+//===================================================================================
+//===================================================================================
+// Passes one wfb-ng frame to the OpenIPC sink. Runs on the libusb RX thread, so it only
+// checks the address signature and hands the frame over; decryption and FEC run on the
+// OpenIPC worker thread.
+void AndroidRawBroadcastTransport::queueWfbFrame(const std::shared_ptr<UsbAdapter>& adapter, const WfbFrame& frame)
+{
+    if (!m_active.load() || frame.data == nullptr)
+    {
+        return;
+    }
+    adapter->all_frame_count.fetch_add(1);
+    // 802.11 header (24 bytes) with 'W','B' at the start of addr2 and addr3.
+    if (frame.size <= 24 || frame.data[10] != 'W' || frame.data[11] != 'B' ||
+        frame.data[16] != 'W' || frame.data[17] != 'B')
+    {
+        return;
+    }
+    WfbFrameSink sink;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        sink = m_wfb_frame_sink;
+    }
+    if (!sink)
+    {
+        return;
+    }
+    WfbFrame tagged = frame;
+    tagged.channel = adapter->channel_change_in_progress.load() ? 0 : adapter->applied_channel.load();
+    sink(tagged);
+    m_data_stats_data_accumulated.fetch_add(frame.size);
+    adapter->filtered_frame_count.fetch_add(1);
+    adapter->best_input_dbm.store(std::max(adapter->best_input_dbm.load(), frame.input_dbm));
+    m_best_input_dbm.store(std::max(m_best_input_dbm.load(), frame.input_dbm));
+    m_last_rx_packet_tp.store(Clock::now().time_since_epoch().count());
 }

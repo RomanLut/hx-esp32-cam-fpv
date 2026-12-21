@@ -1,6 +1,7 @@
 #pragma once
 
 #include "imgui.h"
+#include "gs_openipc_config.h"
 #include "gs_stats.h"
 #include "packets.h"
 #include "stats.h"
@@ -23,6 +24,9 @@ struct FullscreenStatsSnapshot
     Stats frame_quality_stats;
     Stats data_size_stats;
     Stats queue_usage_stats;
+    // OpenIPC modes: the panel shows openipc_stats instead of the esp32 values.
+    bool openipc = false;
+    OpenIpcStats openipc_stats;
 };
 
 void drawFullscreenStatsPanel(const FullscreenStatsSnapshot& snapshot);

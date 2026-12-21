@@ -7,6 +7,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/core/osd_menu_common.cpp \
 	../components_gs/shared/core/osd_menu_controller.cpp \
 	../components_gs/shared/core/osd_menu_imgui_shared.cpp \
+	../components_gs/shared/core/menu_keyboard.cpp \
 	../components_gs/shared/core/stats_panel_shared.cpp \
 	../components_gs/shared/core/transport_manager_base.cpp \
 	../components_gs/shared/core/transport_globals.cpp \
@@ -50,6 +51,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_runtime_sync.cpp \
 	../components_gs/shared/gs_runtime_video_flow.cpp \
 	../components_gs/shared/settings_storage.cpp \
+	../components_gs/shared/gs_openipc_config.cpp \
 	../components_gs/utils/lodepng.cpp \
 	../components_gs/utils/utils.cpp \
 	../components/common/util.cpp \

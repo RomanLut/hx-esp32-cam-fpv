@@ -3,6 +3,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "../../components/common/Clock.h"
@@ -92,10 +94,16 @@ struct GsRuntimeCore
     uint64_t last_udp_packets_sample = 0;
     bool exit_requested = false;
     bool osd_font_reload_pending = false;
+    // Whether the current OSD font was resolved for OpenIPC mode (GS setting per link
+    // id) or for an esp32 mode (air config); a mode change resolves it again.
+    bool osd_font_openipc = false;
     bool last_had_frame_loss = false;
 };
 
 void pendingOsdFontReload();
-void processPendingOsdFontReload(const Ground2Air_Config_Packet& config);
+// Returns the font to show when a reload was requested or the mode changed, nullopt
+// otherwise. The caller applies it on the thread that owns the flight OSD (Android:
+// GsVideoRenderer::setFlightOsdFont).
+std::optional<std::string> processPendingOsdFontReload(const Ground2Air_Config_Packet& config);
 
 extern GsRuntimeCore s_runtimeCore;

@@ -30,6 +30,22 @@ struct GroundStorageStatus
 
 //===================================================================================
 //===================================================================================
+// A recorder that writes its own container from a stream the AVI path does not carry
+// (OpenIPC: H.264/H.265 into MP4). While one is installed, the GS record toggle drives
+// it instead of the AVI recorder.
+class IExternalRecorder
+{
+public:
+    virtual ~IExternalRecorder() = default;
+    virtual const char* recordingExtension() const = 0;
+    // path is a new file in the recordings directory; the recorder creates it.
+    virtual bool startExternalRecording(const std::string& path) = 0;
+    virtual void stopExternalRecording() = 0;
+    virtual bool isExternalRecording() const = 0;
+};
+
+//===================================================================================
+//===================================================================================
 // Provides shared recording logic with platform-specific storage operations.
 class RecordingsStorage
 {
@@ -43,6 +59,8 @@ public:
     void writeVideoFrame(const uint8_t* frame_data, size_t frame_size, uint32_t frame_index);
     std::vector<RecordingEntry> listRecordings() const;
     bool deleteRecording(const std::string& path);
+    // Installs (or with nullptr removes, stopping it first) the external recorder.
+    void setExternalRecorder(IExternalRecorder* recorder);
 
 protected:
     virtual bool queryGroundStorageStatus(GroundStorageStatus& status) const = 0;
@@ -76,6 +94,7 @@ private:
     bool m_avi_ov2640_high_fps = false;
     bool m_avi_ov3660_high_fps = false;
     bool m_avi_ov5640_high_fps = false;
+    IExternalRecorder* m_external_recorder = nullptr;
 };
 
 extern RecordingsStorage* s_recordingsStorage;

@@ -67,3 +67,8 @@ bool isBleTelemetryShareSupported();
 // Forwards air-to-GS telemetry bytes to the phone connected to the share, if it subscribed.
 // Called for every outbound telemetry payload, also when no telemetry UART is open.
 void shareOutboundTelemetry(const uint8_t* data, size_t size);
+
+// Test hook (MCP gs_inject_telemetry): queues bytes as if the telemetry UART received
+// them, so the uplink can be tested without a UART or transmitter. Returns false where
+// it is not supported (Linux).
+bool injectTelemetryInputForTest(const uint8_t* data, size_t size);

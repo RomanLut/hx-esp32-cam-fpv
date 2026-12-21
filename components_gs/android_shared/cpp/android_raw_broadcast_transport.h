@@ -35,6 +35,43 @@ public:
     using TransportPacketSink =
         std::function<void(const uint8_t*, size_t, int, size_t)>;
 
+    //===================================================================================
+    //===================================================================================
+    // What the adapters receive for: esp32-cam-fpv air units, OpenIPC wfb-ng cameras, or
+    // an OpenIPC apfpv camera's access point joined as a station (StationRunner).
+    enum class FrameMode
+    {
+        Esp32Raw,
+        OpenIpcWfb,
+        OpenIpcStation,
+    };
+
+    //===================================================================================
+    //===================================================================================
+    // One raw 802.11 frame of a wfb-ng sender, as devourer delivered it.
+    struct WfbFrame
+    {
+        const uint8_t* data = nullptr;
+        size_t size = 0;
+        bool fcs_present = true;
+        uint8_t rssi_raw[2] = {0, 0};
+        int8_t snr[2] = {0, 0};
+        int input_dbm = 0;
+        size_t adapter_index = 0;
+        // Channel the adapter was tuned to when it received the frame; 0 while a
+        // retune is in progress (the frame may belong to either channel).
+        int channel = 0;
+    };
+    // Called on the libusb RX thread: must only copy the frame and return.
+    using WfbFrameSink = std::function<void(const WfbFrame&)>;
+    // FrameMode::OpenIpcStation: runs the station on one adapter, on the adapter's RX
+    // thread instead of the monitor-mode bring-up. It brings the radio up, tunes it
+    // itself and blocks in the RX loop until StopRxLoop() (should_stop is set first).
+    // The channel worker leaves such an adapter alone.
+    using StationRunner = std::function<void(IRadio& device,
+                                             devourer::ChipGeneration generation,
+                                             const std::atomic<bool>& should_stop)>;
+
     ~AndroidRawBroadcastTransport() override;
     bool init(const gs::core::RXDescriptor& rx_descriptor,
               const gs::core::TXDescriptor& tx_descriptor) override;
@@ -76,11 +113,32 @@ public:
     // Builds the devourer construction-time config shared by every Android transport
     // that opens a USB Wi-Fi adapter (lock files and MT7612U firmware location).
     static devourer::DeviceConfig makeDeviceConfig();
+    // Converts one devourer RX RSSI byte (Packet::RxAtrib.rssi[]) to dBm for the chip family.
+    static int rssiDbm(devourer::ChipGeneration generation, uint8_t raw);
     void stopUsbAdapter();
     bool isUsbAdapterRunning() const;
     size_t activeUsbAdapterCount() const;
+    // True when a running adapter is past its bring-up and has finished retuning to
+    // channel with the requested width.
+    bool isOnChannel(int channel) const;
     int activeUsbFd() const;
     void setTransportPacketSink(TransportPacketSink sink);
+
+    // OpenIPC support. The frame mode applies to adapters started afterwards and to
+    // frames received from now on; a channel width change retunes the current channel.
+    void setFrameMode(FrameMode mode);
+    FrameMode frameMode() const
+    {
+        return m_frame_mode.load();
+    }
+    void setWfbFrameSink(WfbFrameSink sink);
+    void setStationRunner(StationRunner runner);
+    void setChannelWidthMhz(int width_mhz);
+    void setInitialChannelOverride(int channel);
+    int initialChannel() const;
+    // Sends one complete radio frame (radiotap + 802.11 header + payload), failing over
+    // to the second adapter.
+    bool sendRawFrame(const uint8_t* frame, size_t size);
 
 private:
     //===================================================================================
@@ -111,6 +169,12 @@ private:
         std::atomic<bool> channel_change_in_progress = {false};
         std::atomic<int> requested_channel = {0};
         std::atomic<int> applied_channel = {0};
+        // Channel width (MHz) the channel worker applies. Per adapter because the worker
+        // is a detached thread that may outlive the transport (see stopUsbAdapterLocked).
+        std::atomic<int> channel_width_mhz = {20};
+        // Width the adapter is tuned with; a channel and a width are applied together, so
+        // a width change made during a retune is not lost.
+        std::atomic<int> applied_width_mhz = {0};
         std::atomic<int> requested_tx_power = {-1};
         std::atomic<int> applied_tx_power = {-1};
         libusb_context* libusb_context = nullptr;
@@ -132,6 +196,7 @@ private:
     void resetTxAssemblerLocked();
     bool sendRawPacket(const std::shared_ptr<UsbAdapter>& adapter, const std::vector<uint8_t>& packet);
     bool sendRawPacketWithFailover(const std::vector<uint8_t>& packet);
+    void queueWfbFrame(const std::shared_ptr<UsbAdapter>& adapter, const WfbFrame& frame);
     void queueReceivedPacket(const std::shared_ptr<UsbAdapter>& adapter,
                              const uint8_t* data,
                              size_t size,
@@ -166,4 +231,9 @@ private:
     std::atomic<size_t> m_data_stats_data_accumulated = {0};
     Clock::time_point m_data_stats_last_tp = Clock::now();
     TransportPacketSink m_transport_packet_sink;
+    std::atomic<FrameMode> m_frame_mode = {FrameMode::Esp32Raw};
+    WfbFrameSink m_wfb_frame_sink;
+    StationRunner m_station_runner;
+    std::atomic<int> m_channel_width_mhz = {20};
+    std::atomic<int> m_initial_channel_override = {0};
 };

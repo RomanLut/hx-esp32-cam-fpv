@@ -479,6 +479,24 @@ VideoPostprocessingParams buildVideoPostprocessingParams(uint8_t current_quality
 
 //===================================================================================
 //===================================================================================
+// Postprocessing of MediaCodec video (OpenIPC H.264/H.265): adaptive dithering from the
+// GS level alone, at the strength of the best JPEG quality (no quality figure exists).
+// No deblocking: these codecs deblock in-loop, and the JPEG 8x8 boundary filter would
+// only blur them.
+VideoPostprocessingParams buildExternalVideoPostprocessingParams()
+{
+    VideoPostprocessingParams params = {};
+    const float dithering_scale = postprocessingLevelScale(s_postprocessingState.adaptive_dithering_level);
+    if (dithering_scale > 0.0f)
+    {
+        params.dithering_strength = (6.0f * dithering_scale) / 255.0f;
+        params.dithering_flat_threshold = 0.020f;
+    }
+    return params;
+}
+
+//===================================================================================
+//===================================================================================
 // Releases GLES resources owned by VideoShaderRenderer.
 VideoShaderRenderer::~VideoShaderRenderer()
 {

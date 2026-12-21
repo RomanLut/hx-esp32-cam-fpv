@@ -18,6 +18,12 @@ gs::core::ITransport& LinuxTransportManager::resolveTransport(gs::core::Transpor
 
     case gs::core::TransportKind::WifiChannelScan:
         return m_wifi_scan_transport;
+
+    // The Linux GS has no OpenIPC support; the modes are never offered there.
+    case gs::core::TransportKind::OpenIpcWfb:
+    case gs::core::TransportKind::OpenIpcApfpv:
+    case gs::core::TransportKind::Count:
+        break;
     }
 
     return m_raw_broadcast;
@@ -41,6 +47,11 @@ bool LinuxTransportManager::isTransportInitialized(gs::core::TransportKind kind)
 
     case gs::core::TransportKind::WifiChannelScan:
         return m_wifi_scan_transport_initialized;
+
+    case gs::core::TransportKind::OpenIpcWfb:
+    case gs::core::TransportKind::OpenIpcApfpv:
+    case gs::core::TransportKind::Count:
+        break;
     }
 
     return false;
@@ -68,6 +79,11 @@ void LinuxTransportManager::setTransportInitialized(gs::core::TransportKind kind
     case gs::core::TransportKind::WifiChannelScan:
         m_wifi_scan_transport_initialized = initialized;
         break;
+
+    case gs::core::TransportKind::OpenIpcWfb:
+    case gs::core::TransportKind::OpenIpcApfpv:
+    case gs::core::TransportKind::Count:
+        break;
     }
 }
 
@@ -89,6 +105,12 @@ const gs::core::ITransport& LinuxTransportManager::resolveTransport(gs::core::Tr
 
     case gs::core::TransportKind::WifiChannelScan:
         return m_wifi_scan_transport;
+
+    // The Linux GS has no OpenIPC support; the modes are never offered there.
+    case gs::core::TransportKind::OpenIpcWfb:
+    case gs::core::TransportKind::OpenIpcApfpv:
+    case gs::core::TransportKind::Count:
+        break;
     }
 
     return m_raw_broadcast;

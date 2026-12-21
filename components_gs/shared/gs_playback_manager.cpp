@@ -47,19 +47,16 @@ void PlaybackManager::increaseSpeed()
 
 //===================================================================================
 //===================================================================================
-// Toggles between paused 0x playback and forward 1x playback.
+// Toggles between paused 0x playback and forward 1x playback (stays at 0x when playback
+// cannot move forward).
 void PlaybackManager::togglePaused()
 {
-    const int current_speed = speedMultiplier();
-    m_speed_index.store(current_speed == 0 ? kPlaybackNormalSpeedIndex : kPlaybackStoppedSpeedIndex);
-    PlaybackStatus status = this->status();
-    status.speed_multiplier = speedMultiplier();
-    if (status.active && !status.broken)
     {
-        status.message = std::to_string(status.speed_multiplier) + "x " +
-                         formatPlaybackTime(status.current_ms) + " / " + formatPlaybackTime(status.total_ms);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const int current_speed = speedMultiplier();
+        m_speed_index.store(current_speed == 0 ? std::min(kPlaybackNormalSpeedIndex, maxSpeedIndex()) : kPlaybackStoppedSpeedIndex);
+        updateSpeedStatusLocked();
     }
-    setStatus(status);
     onPlaybackStateChanged();
 }
 
@@ -308,16 +305,64 @@ void PlaybackManager::setStatus(const PlaybackStatus& status)
 //===================================================================================
 //===================================================================================
 // Marks the current playback as active but broken so the overlay shows the error text.
+// Nothing plays any more, so the speed is 0x.
 void PlaybackManager::markBroken(const std::string& message)
 {
     PlaybackStatus status = {};
     status.active = true;
     status.broken = true;
-    status.speed_multiplier = speedMultiplier();
+    status.speed_multiplier = 0;
     status.message = message;
-    setStatus(status);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_speed_index.store(kPlaybackStoppedSpeedIndex);
+        m_status = status;
+        m_status.source_path = m_source_path;
+    }
     onPlaybackStateChanged();
     logPlaybackFailure(message);
+}
+
+//===================================================================================
+//===================================================================================
+// Pauses at the last picture once the worker has played the whole file: speed index and
+// status change together, so a concurrent speed key cannot publish a speed afterwards.
+void PlaybackManager::holdLastPicture()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_speed_index.store(kPlaybackStoppedSpeedIndex);
+        updateSpeedStatusLocked();
+    }
+    onPlaybackStateChanged();
+}
+
+//===================================================================================
+//===================================================================================
+// Publishes the worker's position with the speed selected now (under m_mutex), not the
+// one the worker read before: a key pressed in between is not overwritten.
+void PlaybackManager::setProgressStatus(const PlaybackStatus& status)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_status = status;
+    if (m_status.active && m_status.source_path.empty())
+    {
+        m_status.source_path = m_source_path;
+    }
+    updateSpeedStatusLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// Copies the selected speed into the status (and its text unless broken); m_mutex held.
+void PlaybackManager::updateSpeedStatusLocked()
+{
+    m_status.speed_multiplier = speedMultiplier();
+    if (m_status.active && !m_status.broken)
+    {
+        m_status.message = std::to_string(m_status.speed_multiplier) + "x " +
+                           formatPlaybackTime(m_status.current_ms) + " / " + formatPlaybackTime(m_status.total_ms);
+    }
 }
 
 //===================================================================================
@@ -337,27 +382,18 @@ std::string PlaybackManager::formatPlaybackTime(uint32_t milliseconds) const
 
 //===================================================================================
 //===================================================================================
-// Adjusts playback speed within the supported reverse/forward speed table.
+// Adjusts playback speed within the selectable range. The index and the status change
+// under m_mutex, like the worker's end and error transitions, so neither overwrites the
+// other with a stale speed.
 void PlaybackManager::adjustSpeed(int delta)
 {
-    int current = m_speed_index.load();
-    while (true)
     {
-        const int next = std::clamp(current + delta, 0, static_cast<int>(kPlaybackSpeeds.size()) - 1);
-        if (m_speed_index.compare_exchange_weak(current, next))
-        {
-            PlaybackStatus status = this->status();
-            status.speed_multiplier = kPlaybackSpeeds[next];
-            if (status.active && !status.broken)
-            {
-                status.message = std::to_string(status.speed_multiplier) + "x " +
-                                 formatPlaybackTime(status.current_ms) + " / " + formatPlaybackTime(status.total_ms);
-            }
-            setStatus(status);
-            onPlaybackStateChanged();
-            return;
-        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const int next = std::clamp(m_speed_index.load() + delta, minSpeedIndex(), maxSpeedIndex());
+        m_speed_index.store(next);
+        updateSpeedStatusLocked();
     }
+    onPlaybackStateChanged();
 }
 
 //===================================================================================

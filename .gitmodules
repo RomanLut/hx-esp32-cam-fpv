@@ -7,3 +7,7 @@
 	path = OpenCV/OpenCV
 	url = https://github.com/opencv/opencv.git
 	shallow = true
+
+[submodule "external/PixelPilot"]
+	path = external/PixelPilot
+	url = https://github.com/OpenIPC/PixelPilot.git

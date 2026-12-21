@@ -17,6 +17,10 @@ constexpr float kLinuxMenuItemIndent = (kLinuxMenuWindowWidth - kLinuxMenuButton
 constexpr float kLinuxMenuItemGap = 4.0f;
 constexpr float kLinuxMenuGapLarge = 20.0f;
 constexpr float kLinuxMenuGapSmall = 8.0f;
+// Left margin of the menu button captions, added to the frame padding (reference
+// pixels, scaled with the menu). Fixed, so every caption starts at the same x: a
+// fractional text alignment would move short captions further right than long ones.
+constexpr float kMenuCaptionInset = 6.0f;
 
 //===================================================================================
 //===================================================================================
@@ -34,13 +38,15 @@ float computeScale(float surface_width, float surface_height, bool scale_to_surf
 //===================================================================================
 //===================================================================================
 // Pushes a solid-color button style (normal, hovered, and active states all the same)
-// with left-aligned text onto the ImGui style stack.
-void pushButtonStyle(const ImVec4& color)
+// with left-aligned text at a fixed margin onto the ImGui style stack.
+void pushButtonStyle(const ImVec4& color, const MenuFrameLayout& layout)
 {
     ImGui::PushStyleColor(ImGuiCol_Button, color);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, color);
-    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.02f, 0.5f));
+    const ImVec2 padding = ImGui::GetStyle().FramePadding;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding.x + kMenuCaptionInset * layout.scale, padding.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
 }
 
 //===================================================================================
@@ -48,7 +54,7 @@ void pushButtonStyle(const ImVec4& color)
 // Pops the button style pushed by pushButtonStyle from the ImGui style stack.
 void popButtonStyle()
 {
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(3);
 }
 
@@ -127,7 +133,7 @@ void endMenuWindow()
 // Draws a non-interactive title button at the top of the menu in green.
 void drawMenuTitle(const char* caption, const MenuFrameLayout& layout)
 {
-    pushButtonStyle(ImColor(97, 137, 105));
+    pushButtonStyle(ImColor(97, 137, 105), layout);
     ImGui::Button(caption, ImVec2(layout.title_width, layout.button_height));
     popButtonStyle();
 }
@@ -139,7 +145,7 @@ void drawMenuTitle(const char* caption, const MenuFrameLayout& layout)
 bool drawMenuItem(const char* caption, const MenuFrameLayout& layout, bool selected)
 {
     ImGui::Indent();
-    pushButtonStyle(selected ? ImColor(77, 137, 205) : ImColor(37, 51, 88));
+    pushButtonStyle(selected ? ImColor(77, 137, 205) : ImColor(37, 51, 88), layout);
     const bool clicked = ImGui::Button(caption, ImVec2(layout.item_width, layout.button_height));
     popButtonStyle();
     ImGui::Unindent();
@@ -148,10 +154,21 @@ bool drawMenuItem(const char* caption, const MenuFrameLayout& layout, bool selec
 
 //===================================================================================
 //===================================================================================
+// Draws one on-screen keyboard key in the menu item colors; true when clicked.
+bool drawMenuKey(const char* caption, float width, const MenuFrameLayout& layout, bool selected)
+{
+    pushButtonStyle(selected ? ImColor(77, 137, 205) : ImColor(37, 51, 88), layout);
+    const bool clicked = ImGui::Button(caption, ImVec2(width, layout.button_height));
+    popButtonStyle();
+    return clicked;
+}
+
+//===================================================================================
+//===================================================================================
 // Draws a non-interactive status bar button in dark grey across the full window width.
 void drawMenuStatus(const char* caption, const MenuFrameLayout& layout)
 {
-    pushButtonStyle(ImColor(48, 48, 48));
+    pushButtonStyle(ImColor(48, 48, 48), layout);
     ImGui::Button(caption, ImVec2(getVisibleStatusWidth(layout), layout.button_height));
     popButtonStyle();
 }
@@ -161,7 +178,7 @@ void drawMenuStatus(const char* caption, const MenuFrameLayout& layout)
 // Draws a non-interactive status bar button in red across the full window width.
 void drawMenuStatusError(const char* caption, const MenuFrameLayout& layout)
 {
-    pushButtonStyle(ImColor(176, 44, 44));
+    pushButtonStyle(ImColor(176, 44, 44), layout);
     ImGui::Button(caption, ImVec2(getVisibleStatusWidth(layout), layout.button_height));
     popButtonStyle();
 }

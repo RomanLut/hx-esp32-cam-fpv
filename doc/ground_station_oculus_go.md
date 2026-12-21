@@ -112,10 +112,12 @@ The touchpad is split along its diagonals into four click zones. Swipes are not 
 
 The volume buttons on the headset also control the GS. They do not change the sound volume while the GS is running. The action depends on how long you hold the button and happens when you release it:
 
-| Headset button | Short press (under 0.5 s) | Hold 0.5–3 s | Hold 3 s or longer |
+| Headset button | Short press (under 0.3 s) | Hold 0.3–3 s | Hold 3 s or longer |
 |---|---|---|---|
-| Volume + | Down | Right | Air unit recording on/off (R) |
-| Volume − | Up | Left | GS recording on/off (G) |
+| Volume + | Down | Opens the menu when it is closed, otherwise Right | Air unit recording on/off (R) |
+| Volume − | Up | Opens the menu when it is closed, otherwise Left | GS recording on/off (G) |
+
+During a playback or a lens calibration the 0.3–3 s hold stays Right / Left.
 
 Holding **Volume −** for 5 seconds in any app, including Oculus Home, opens the GS. This shortcut has to be switched on over adb, and again after every install or update of the GS, because an update switches it off:
 ```
@@ -125,7 +127,7 @@ adb shell settings put secure accessibility_enabled 1
 
 # VR Settings
 
-**Ground Station... → Display Settings... → VR Settings...** sets the virtual screen shape (flat or curved), distance (1.0–3.0 m), curvature (30–85°) and tilt, like the Quest app. The passthrough option is not available: the Go has no cameras. The gray **Resolution** line shows how many headset display pixels the virtual screen covers at the current settings. On the Go, a 1.2 m distance shows the 800x456 video mode (displayed as 800x450, see below) almost pixel-for-pixel, and 2.0 m gives 480x270.
+**Ground Station Settings... → Display Settings... → VR Settings...** sets the virtual screen shape (flat or curved), distance (1.0–3.0 m), curvature (30–85°) and tilt, like the Quest app. The passthrough option is not available: the Go has no cameras. The gray **Resolution** line shows how many headset display pixels the virtual screen covers at the current settings. On the Go, a 1.2 m distance shows the 800x456 video mode (displayed as 800x450, see below) almost pixel-for-pixel, and 2.0 m gives 480x270.
 
 **Refresh rate** switches the Go display between 60 Hz (default) and 72 Hz. At 72 Hz video reaches the eye about 5 ms sooner, but 30 fps video no longer divides the refresh rate evenly: frames are shown for two and three refreshes in turn, which can look like slight judder. Choose the one you prefer.
 

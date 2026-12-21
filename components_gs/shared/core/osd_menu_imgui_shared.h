@@ -50,6 +50,8 @@ void beginMenuWindow(const char* window_name, const MenuFrameLayout& layout, ImG
 void endMenuWindow();
 void drawMenuTitle(const char* caption, const MenuFrameLayout& layout);
 bool drawMenuItem(const char* caption, const MenuFrameLayout& layout, bool selected);
+// One key of the on-screen keyboard: a menu item button of the given width.
+bool drawMenuKey(const char* caption, float width, const MenuFrameLayout& layout, bool selected);
 void drawMenuStatus(const char* caption, const MenuFrameLayout& layout);
 void drawMenuStatusError(const char* caption, const MenuFrameLayout& layout);
 void drawMenuPacketHistogram(const std::vector<float>& packet_rates,

@@ -292,3 +292,11 @@ bool isBleTelemetryShareSupported()
 void shareOutboundTelemetry(const uint8_t* /*data*/, size_t /*size*/)
 {
 }
+
+//===================================================================================
+//===================================================================================
+// The test input hook is Android-only.
+bool injectTelemetryInputForTest(const uint8_t* /*data*/, size_t /*size*/)
+{
+    return false;
+}

@@ -113,6 +113,14 @@ android {
                 new File(gsRepoRoot, 'assets_gs'),
                 new File(gsRepoRoot, 'components_gs/android_shared/assets')
             )
+            // OpenIPC: the default wfb-ng ground key (gs.key, pairs with OpenIPC's default
+            // drone.key) is packaged straight from the PixelPilot submodule, whose assets
+            // directory holds nothing else. GsActivityBase copies it to filesDir.
+            def pixelPilotAssets = new File(gsRepoRoot, 'external/PixelPilot/app/src/main/assets')
+            if (pixelPilotAssets.isDirectory())
+            {
+                assets.srcDirs(pixelPilotAssets)
+            }
             java.srcDirs(
                 file('src/main/java'),
                 new File(gsRepoRoot, 'components_gs/android_shared/java')

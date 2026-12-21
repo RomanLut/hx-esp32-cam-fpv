@@ -6,6 +6,7 @@
 #include "gs_runtime_menu_ui.h"
 #include "gs_top_overlay_shared.h"
 #include "gs_video_shader_renderer.h"
+#include "gs_oes_blit.h"
 
 #include <condition_variable>
 #include <cstddef>
@@ -24,6 +25,11 @@
 namespace gs::menu
 {
 class OSDMenuController;
+}
+
+namespace gs::video
+{
+class AndroidExternalVideoSurface;
 }
 
 //===================================================================================
@@ -203,9 +209,16 @@ private:
     void drawMenuImGuiLocked();
     RuntimeMenuUiState drawRuntimeTouchControlsLocked(bool visible, bool draw_controls);
     void releaseFrameRefLocked(PendingFrame& frame);
+    void syncExternalVideoLocked();
+    void destroyExternalVideoLocked();
+    bool latchExternalVideoFrameLocked(uint32_t frames);
+    void analyzeExternalVideoFrameLocked(const float st_transform[16], int width, int height);
+    void notifyExternalVideo();
+    void notifyExternalVideoFrame(uint64_t generation);
 
     std::mutex m_mutex;
     std::condition_variable m_cv;
+    // Started at the end of the constructor body, after every member is initialized.
     std::thread m_thread;
     bool m_exit = false;
 
@@ -236,6 +249,23 @@ private:
     int m_offscreen_w = 0;
     int m_offscreen_h = 0;
     gs::render::VideoShaderRenderer m_video_shader_renderer;
+    // Decoder output (OpenIPC live video, MP4 playback): a SurfaceTexture on an OES
+    // texture, copied into m_texture by m_oes_blitter (android_external_video.h).
+    std::unique_ptr<gs::video::AndroidExternalVideoSurface> m_external_surface;
+    gs::render::OesBlitter m_oes_blitter;
+    // Downscaled copy of each external picture for image stabilization, read back into
+    // m_analysis_pixels (m_analysis_blitter draws into m_analysis_texture).
+    gs::render::OesBlitter m_analysis_blitter;
+    unsigned int m_analysis_texture = 0;
+    std::vector<uint8_t> m_analysis_pixels;
+    unsigned int m_external_oes_texture = 0;
+    bool m_external_video_active = false;
+    uint64_t m_external_generation = 0;
+    uint32_t m_external_frame_id = 0;
+    Clock::time_point m_external_retry_tp = Clock::time_point::min();
+    // Frame-available callbacks since the last latch (each is one queued image).
+    std::atomic<uint32_t> m_external_frames_pending = 0;
+    std::atomic<bool> m_external_video_dirty = false;
     void* m_imgui_context = nullptr;
     bool m_imgui_backend_initialized = false;
     int m_surface_width = 0;

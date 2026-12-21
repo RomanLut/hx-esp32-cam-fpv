@@ -1,8 +1,10 @@
 #include "core/osd_menu_controller.h"
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <sstream>
@@ -24,6 +26,7 @@
 #include "gs_lens_correction_shared.h"
 #include "gs_video_stabilization_shared.h"
 #include "gs_image_histogram.h"
+#include "gs_openipc_config.h"
 
 #define SEARCH_TIME_STEP_MS 1000
 
@@ -66,6 +69,54 @@ constexpr float kImageStabilizationRoiDivisorStep = 0.1f;
 constexpr float kImageStabilizationZoomStep = 0.01f;
 constexpr float kImageStabilizationDecayStep = 0.01f;
 constexpr float kImageStabilizationLimitReleaseBoostStep = 0.1f;
+
+//===================================================================================
+//===================================================================================
+// Transport modes listed in Search -> Mode, in display order (Test mode last). The OpenIPC
+// modes are only offered when the GS was built with the OpenIPC module (s_openipcControl
+// set).
+std::vector<gs::core::TransportKind> visibleTransportKinds()
+{
+    std::vector<gs::core::TransportKind> kinds = {
+        gs::core::TransportKind::RawBroadcast,
+        gs::core::TransportKind::APFPV,
+    };
+    if (s_openipcControl != nullptr)
+    {
+        kinds.push_back(gs::core::TransportKind::OpenIpcWfb);
+        kinds.push_back(gs::core::TransportKind::OpenIpcApfpv);
+    }
+    kinds.push_back(gs::core::TransportKind::WifiChannelScan);
+    kinds.push_back(gs::core::TransportKind::TestTransport);
+    return kinds;
+}
+
+//===================================================================================
+//===================================================================================
+// Formats one Wi-Fi channel menu row with its band and regulatory notes.
+void formatWifiChannelLabel(char* buf, size_t size, int channel)
+{
+    if (channel >= 36 && channel <= 48)
+    {
+        snprintf(buf, size, "%d  (5.8GHz,ETSI,FCC)", channel);
+    }
+    else if (channel >= 52 && channel <= 144)
+    {
+        snprintf(buf, size, "%d  (5.8GHz,ETSI,FCC,DFS)", channel);
+    }
+    else if (channel >= 149 && channel <= 165)
+    {
+        snprintf(buf, size, "%d  (5.8GHz,FCC)", channel);
+    }
+    else if (channel == 12 || channel == 13)
+    {
+        snprintf(buf, size, "%d  (2.4GHz,ETSI)", channel);
+    }
+    else
+    {
+        snprintf(buf, size, "%d  (2.4GHz,ETSI,FCC)", channel);
+    }
+}
 
 //===================================================================================
 //===================================================================================
@@ -306,25 +357,9 @@ OSDMenuController::OSDMenuController()
 // Maps a transport kind to the corresponding mode-menu item index.
 int OSDMenuController::getTransportModeMenuIndex(gs::core::TransportKind kind)
 {
-    switch (kind)
-    {
-    case gs::core::TransportKind::RawBroadcast:
-        return 0;
-
-    case gs::core::TransportKind::APFPV:
-        return 1;
-
-    case gs::core::TransportKind::TestTransport:
-        return 2;
-
-    case gs::core::TransportKind::WifiChannelScan:
-        return 3;
-
-    case gs::core::TransportKind::Count:
-        break;
-    }
-
-    return 0;
+    const std::vector<gs::core::TransportKind> kinds = visibleTransportKinds();
+    const auto it = std::find(kinds.begin(), kinds.end(), kind);
+    return it == kinds.end() ? 0 : static_cast<int>(std::distance(kinds.begin(), it));
 }
 
 //===================================================================================
@@ -332,23 +367,12 @@ int OSDMenuController::getTransportModeMenuIndex(gs::core::TransportKind kind)
 // Maps a mode-menu item index to the corresponding transport kind.
 gs::core::TransportKind OSDMenuController::getTransportKindForMenuIndex(int menu_index)
 {
-    switch (menu_index)
+    const std::vector<gs::core::TransportKind> kinds = visibleTransportKinds();
+    if (menu_index < 0 || menu_index >= static_cast<int>(kinds.size()))
     {
-    case 0:
-        return gs::core::TransportKind::RawBroadcast;
-
-    case 1:
-        return gs::core::TransportKind::APFPV;
-
-    case 2:
-        return gs::core::TransportKind::TestTransport;
-
-    case 3:
-        return gs::core::TransportKind::WifiChannelScan;
-
-    default:
         return gs::core::TransportKind::RawBroadcast;
     }
+    return kinds[static_cast<size_t>(menu_index)];
 }
 
 //===================================================================================
@@ -801,6 +825,18 @@ void OSDMenuController::draw(Ground2Air_Config_Packet& config)
     const bool image_histogram_visible = this->visible && isImageHistogramMenu(this->menuId);
     gs::image_histogram::setCollectionEnabled(image_histogram_visible);
 
+    // While Mavlink Elements or one of its element pages is open, the MAVLink elements are
+    // drawn in place of the flight OSD (an MSP screen is hidden), with sample values where
+    // no telemetry arrives, so their positions can be set without a flight controller.
+    const bool openipc_osd_preview =
+        this->visible && gs::core::isOpenIpcTransportKind(currentTransportKind()) &&
+        (this->menuId == OSDMenuId::OpenIpcOsdElements || this->menuId == OSDMenuId::OpenIpcOsdElement);
+    if (openipc_osd_preview != this->m_openipc_osd_preview && s_openipcControl != nullptr)
+    {
+        this->m_openipc_osd_preview = openipc_osd_preview;
+        s_openipcControl->setOpenIpcOsdPreview(openipc_osd_preview);
+    }
+
     if (gs::calibration::isActive())
     {
         this->visible = false;
@@ -820,8 +856,7 @@ void OSDMenuController::draw(Ground2Air_Config_Packet& config)
             if (gs::calibration::applyCapturedCalibrationToLensCorrection(s_lensCorrectionState))
             {
                 this->m_lens_correction_original = s_lensCorrectionState;
-                config.camera.lens_correction = gs::lens::makeConfigFromState(s_lensCorrectionState);
-                commitGround2AirConfig(config);
+                this->commitLensCorrection(config);
             }
             else
             {
@@ -925,6 +960,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::GSTxPower: this->drawGSTxPowerMenu(config); break;
         case OSDMenuId::GSTxInterface: this->drawGSTxInterfaceMenu(config); break;
         case OSDMenuId::GSApfpvInterface: this->drawGSApfpvInterfaceMenu(config); break;
+        case OSDMenuId::GSTelemetry: this->drawGSTelemetryMenu(config); break;
         case OSDMenuId::GSTelemetryUart: this->drawGSTelemetryUartMenu(config); break;
         case OSDMenuId::GSHxrcBleKey: this->drawGSHxrcBleKeyMenu(config); break;
         case OSDMenuId::Image: this->drawImageSettingsMenu(config); break;
@@ -936,6 +972,15 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::Playback: this->drawPlaybackMenu(config); break;
         case OSDMenuId::PlaybackRun: this->drawPlaybackRunMenu(config); break;
         case OSDMenuId::PlaybackDelete: this->drawPlaybackDeleteMenu(config); break;
+        case OSDMenuId::OpenIpcChannel: this->drawOpenIpcChannelMenu(config); break;
+        case OSDMenuId::OpenIpcLink: this->drawOpenIpcLinkMenu(config); break;
+        case OSDMenuId::OpenIpcCameraSettings: this->drawOpenIpcCameraSettingsMenu(config); break;
+        case OSDMenuId::OpenIpcOsd: this->drawOpenIpcOsdMenu(config); break;
+        case OSDMenuId::OpenIpcOsdElements: this->drawOpenIpcOsdElementsMenu(config); break;
+        case OSDMenuId::OpenIpcOsdElement: this->drawOpenIpcOsdElementMenu(config); break;
+        case OSDMenuId::OpenIpcCameraChoice: this->drawOpenIpcCameraChoiceMenu(config); break;
+        case OSDMenuId::OpenIpcCameraPassword: this->drawOpenIpcCameraPasswordMenu(config); break;
+        case OSDMenuId::TextKeyboard: this->drawTextKeyboardMenu(config); break;
     }
 
     if (isImageHistogramMenu(drawn_menu_id))
@@ -949,6 +994,13 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
 // Draws the main top-level OSD menu with connection, resolution, and settings options.
 void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
 {
+    if (gs::core::isOpenIpcTransportKind(currentTransportKind()) && s_openipcControl != nullptr)
+    {
+        // OpenIPC cameras have nothing of the esp32 air-unit settings: the whole menu
+        // structure is OpenIPC's, sharing Search & Connect and Ground Station.
+        drawOpenIpcMainMenu(config);
+        return;
+    }
     const auto& gs_config = s_groundstation_config;
     {
         char buf[256];
@@ -969,7 +1021,8 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
             // the action users normally enter this menu to run instead of Mode.
             const int initial_item =
                 transport_kind == gs::core::TransportKind::RawBroadcast ||
-                transport_kind == gs::core::TransportKind::APFPV
+                transport_kind == gs::core::TransportKind::APFPV ||
+                gs::core::isOpenIpcTransportKind(transport_kind)
                     ? 1
                     : 0;
             this->goForward(OSDMenuId::Search, initial_item);
@@ -1032,7 +1085,7 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
         }
     }
 
-    if ( this->drawMenuItem( "Camera...", 5) )
+    if ( this->drawMenuItem( "Camera Settings...", 5) )
     {
         this->goForward( OSDMenuId::CameraSettings, 0 );
 
@@ -1043,7 +1096,7 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
         }
     }
 
-    if ( this->drawMenuItem( "Ground Station...", 6) )
+    if ( this->drawMenuItem( "Ground Station Settings...", 6) )
     {
         this->goForward( OSDMenuId::GSSettings, 0 );
     }
@@ -1867,27 +1920,7 @@ void OSDMenuController::drawWifiChannelMenu(Ground2Air_Config_Packet& config)
         }
 
         char buf[32];
-        if (channel >= 36 && channel <= 48)
-        {
-            sprintf(buf, "%d  (5.8GHz,ETSI,FCC)", channel);
-        }
-        else
-        if (channel >= 52 && channel <= 144)
-        {
-            sprintf(buf, "%d  (5.8GHz,ETSI,FCC,DFS)", channel);
-        }
-        else if (channel >= 149 && channel <= 165)
-        {
-            sprintf(buf, "%d  (5.8GHz,FCC)", channel);
-        }
-        else if (channel == 12 || channel == 13)
-        {
-            sprintf(buf, "%d  (2.4GHz,ETSI)", channel);
-        }
-        else
-        {
-            sprintf(buf, "%d  (2.4GHz,ETSI,FCC)", channel);
-        }
+        formatWifiChannelLabel(buf, sizeof(buf), channel);
         if ( this->drawMenuItem( buf, itemIndex, true) )
         {
             if ( gs_config.wifi_channel != channel )
@@ -2040,11 +2073,14 @@ void OSDMenuController::drawGSTxPowerMenu(Ground2Air_Config_Packet& config)
 
 //===================================================================================
 //===================================================================================
-// Draws the RAW transport TX interface selection menu.
+// Draws the RAW transport TX interface selection menu (esp32 RAW Wifi settings and the
+// OpenIPC WFB-ng Link page).
 void OSDMenuController::drawGSTxInterfaceMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
-    this->drawMenuTitle( "GS Settings -> RAW TX Interface" );
+    this->drawMenuTitle( gs::core::isOpenIpcTransportKind(currentTransportKind())
+                             ? "Link and Wifi Settings -> RAW TX Interface"
+                             : "GS Settings -> RAW TX Interface" );
     drawSpacing();
 
     bool saveAndExit = false;
@@ -2123,11 +2159,170 @@ void OSDMenuController::drawGSApfpvInterfaceMenu(Ground2Air_Config_Packet& confi
 
 //===================================================================================
 //===================================================================================
+// Draws the telemetry link rows shared by GS Wifi Settings (esp32 modes) and Telemetry
+// (OpenIPC modes): Telemetry UART, HXRC BLE Key and BLE Telemetry Share. Returns the
+// next item index.
+int OSDMenuController::drawTelemetryLinkItems(int item_index)
+{
+    auto& gs_config = s_groundstation_config;
+    {
+        char buf[512];
+        const std::string& uart = gs_config.telemetryUart;
+        const char* label =
+            uart == "none" ? "None" :
+            uart == "auto" ? "Auto" :
+            uart.c_str();
+        const std::string display = (uart == "none" || uart == "auto")
+            ? std::string(label)
+            : getTelemetryUartDisplayLabel(uart);
+        snprintf(buf, sizeof(buf), "Telemetry UART: %s##tu0", display.c_str());
+        if ( this->drawMenuItem( buf, item_index) )
+        {
+            // Pre-select the current item index in the submenu: 0=None, 1=Auto,
+            // 2..N = available UARTs, with the saved value pre-selected when present.
+            int preselect = 0;
+            if ( uart == "auto" )
+            {
+                preselect = 1;
+            }
+            else if ( uart != "none" )
+            {
+                const auto uarts = listAvailableTelemetryUarts();
+                preselect = 2; // fallback if saved value isn't currently visible
+                for ( size_t i = 0; i < uarts.size(); i++ )
+                {
+                    if ( uarts[i] == uart ) { preselect = static_cast<int>(2 + i); break; }
+                }
+            }
+            this->goForward( OSDMenuId::GSTelemetryUart, preselect );
+        }
+        item_index++;
+    }
+
+    if ( gs_config.telemetryUart == gs::menu::kHxrcBleTelemetryUart )
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "HXRC BLE Key: %d##hxk", (int)gs_config.hxrcBleKey);
+        if ( this->drawMenuItem( buf, item_index) )
+        {
+            this->goForward( OSDMenuId::GSHxrcBleKey, gs_config.hxrcBleKey );
+        }
+        item_index++;
+    }
+
+    if ( isBleTelemetryShareSupported() )
+    {
+        // The GS advertises as "HXGS" for phone telemetry apps; see BleTelemetryShare.kt.
+        // Off -> Read-only -> On: Read-only serves the telemetry but refuses the phone's
+        // writes, On also merges the phone's MAVLink packets into the uplink.
+        const char* mode_text = "Off";
+        BleTelemetryShareMode next_mode = BleTelemetryShareMode::ReadOnly;
+        if ( gs_config.bleTelemetryShare == BleTelemetryShareMode::ReadOnly )
+        {
+            mode_text = "Read-only";
+            next_mode = BleTelemetryShareMode::On;
+        }
+        else if ( gs_config.bleTelemetryShare == BleTelemetryShareMode::On )
+        {
+            mode_text = "On";
+            next_mode = BleTelemetryShareMode::Off;
+        }
+        char buf[64];
+        snprintf(buf, sizeof(buf), "BLE Telemetry Share: %s##bts", mode_text);
+        if ( this->drawMenuItem( buf, item_index) )
+        {
+            gs_config.bleTelemetryShare = next_mode;
+            s_settingsStorage.saveGroundStationConfig();
+            publishTelemetryLinkConfig();
+        }
+        item_index++;
+    }
+
+    return item_index;
+}
+
+//===================================================================================
+//===================================================================================
+// "12.3 KB" style byte count for the telemetry status lines.
+static std::string formatTelemetryBytes(uint64_t bytes)
+{
+    char buf[32];
+    if (bytes < 1024)
+    {
+        snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+    }
+    else if (bytes < 1024ull * 1024ull)
+    {
+        snprintf(buf, sizeof(buf), "%.1f KB", static_cast<double>(bytes) / 1024.0);
+    }
+    else
+    {
+        snprintf(buf, sizeof(buf), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    }
+    return buf;
+}
+
+//===================================================================================
+//===================================================================================
+// Draws the OpenIPC Telemetry page: where the camera's telemetry stream goes (GS UART,
+// BLE share) and where GS telemetry (UART, HXRC, BLE share) comes from, with counters.
+void OSDMenuController::drawGSTelemetryMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    this->drawMenuTitle( "GS Settings -> Telemetry" );
+    drawSpacing();
+
+    this->drawTelemetryLinkItems(0);
+
+    drawLargeGapIfTallScreen();
+
+    OpenIpcTelemetryCounters counters;
+    std::string protocol = "-";
+    if (s_openipcControl != nullptr)
+    {
+        counters = s_openipcControl->openIpcTelemetryCounters();
+        protocol = s_openipcControl->openIpcTelemetryProtocol();
+    }
+    char buf[160];
+    snprintf(buf, sizeof(buf), "Camera Telemetry: %s##tlm_protocol", protocol.c_str());
+    this->drawStatus(buf);
+    snprintf(buf, sizeof(buf), "Camera -> GS: %s##tlm_down", formatTelemetryBytes(counters.down_bytes).c_str());
+    this->drawStatus(buf);
+    if (counters.uplink_supported)
+    {
+        if (counters.up_dropped_bytes > 0)
+        {
+            snprintf(buf,
+                     sizeof(buf),
+                     "GS -> Camera: %s (%s not sent)##tlm_up",
+                     formatTelemetryBytes(counters.up_bytes).c_str(),
+                     formatTelemetryBytes(counters.up_dropped_bytes).c_str());
+        }
+        else
+        {
+            snprintf(buf, sizeof(buf), "GS -> Camera: %s##tlm_up", formatTelemetryBytes(counters.up_bytes).c_str());
+        }
+    }
+    else
+    {
+        snprintf(buf, sizeof(buf), "GS -> Camera: not supported in this mode yet##tlm_up");
+    }
+    this->drawStatus(buf);
+
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Draws the GS-side telemetry UART selection menu (None / Auto / detected UARTs).
 void OSDMenuController::drawGSTelemetryUartMenu(Ground2Air_Config_Packet& /*config*/)
 {
     auto& gs_config = s_groundstation_config;
-    this->drawMenuTitle( "GS Wifi Settings -> Telemetry UART" );
+    this->drawMenuTitle( gs::core::isOpenIpcTransportKind(currentTransportKind())
+        ? "Telemetry -> Telemetry UART"
+        : "GS Wifi Settings -> Telemetry UART" );
     drawSpacing();
 
     bool saveAndExit = false;
@@ -2279,21 +2474,35 @@ void OSDMenuController::drawGSSettingsMenu(Ground2Air_Config_Packet& config)
         this->goForward( OSDMenuId::GSOSD, 0 );
     }
 
+    int next_item_index = 3;
+    // OpenIPC modes: the GS radio settings of the camera link (OpenIPC Link and Wifi
+    // Settings page) and the telemetry rows take the place of the esp32 Wifi and UART page.
+    if (gs::core::isOpenIpcTransportKind(currentTransportKind()))
+    {
+        if ( this->drawMenuItem( "Link and Wifi Settings...##openipc_link", next_item_index++) )
+        {
+            this->goForward( OSDMenuId::OpenIpcLink, 0 );
+        }
+        if ( this->drawMenuItem( "Telemetry...##gs_telemetry", next_item_index++) )
+        {
+            this->goForward( OSDMenuId::GSTelemetry, 0 );
+        }
+    }
+    else
     {
         char buf[256];
         sprintf(buf, "Wifi and UART Settings...##3");
-        if ( this->drawMenuItem( buf, 3) )
+        if ( this->drawMenuItem( buf, next_item_index++) )
         {
             this->goForward( OSDMenuId::GSWifiSettings, 0 );
         }
     }
 
-    if ( this->drawMenuItem( "Debuging...", 4) )
+    if ( this->drawMenuItem( "Debuging...", next_item_index++) )
     {
         this->goForward( OSDMenuId::Debug, 0 );
     }
 
-    int next_item_index = 5;
     if (s_RuntimePlatformServices->supportsGPIOKeys())
     {
         char buf[256];
@@ -2531,6 +2740,9 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
     this->drawMenuTitle( "GS Screen -> Postprocessing" );
     drawSpacing();
     int item_index = 0;
+    // OpenIPC video is decoded by MediaCodec straight into a GPU texture: the JPEG
+    // pipeline, JPEG deblocking and CPU postprocessing do not apply to it.
+    const bool jpeg_video = !gs::core::isOpenIpcTransportKind(currentTransportKind());
 
     const char* level_names[] = { "OFF", "LOW", "MED", "HIGH" };
     const auto next_level = [](uint8_t level)
@@ -2539,7 +2751,8 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
     };
 
 #ifndef GS_HEADSET
-    if (s_RuntimePlatformServices != nullptr &&
+    if (jpeg_video &&
+        s_RuntimePlatformServices != nullptr &&
         s_RuntimePlatformServices->supportsPipelineModeSelection())
     {
         const bool is_rgb565 = s_postprocessingState.pipeline_mode == PostprocessingState::PipelineMode::RGB565;
@@ -2557,6 +2770,7 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
     }
 #endif
 
+    if (jpeg_video)
     {
         char buf[256];
         sprintf(buf,
@@ -2570,7 +2784,8 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
         }
     }
 
-    if (s_RuntimePlatformServices != nullptr &&
+    if (jpeg_video &&
+        s_RuntimePlatformServices != nullptr &&
         s_RuntimePlatformServices->supportsCpuPostprocessing())
     {
         char buf[256];
@@ -3133,6 +3348,7 @@ void OSDMenuController::drawGSImageStabilizationParametersMenu(Ground2Air_Config
 // Draws GS lens correction controls with live preview until Apply or Back.
 void OSDMenuController::drawGSLensCorrectionMenu(Ground2Air_Config_Packet& config)
 {
+    // Under Camera Settings in both the esp32 and the OpenIPC menu.
     this->drawMenuTitle( "Camera Settings -> Lens Correction" );
     drawSpacing();
 
@@ -3142,8 +3358,7 @@ void OSDMenuController::drawGSLensCorrectionMenu(Ground2Air_Config_Packet& confi
         if ( this->drawMenuItem( buf, 0) )
         {
             s_lensCorrectionState.enabled = !s_lensCorrectionState.enabled;
-            config.camera.lens_correction = gs::lens::makeConfigFromState(s_lensCorrectionState);
-            commitGround2AirConfig(config);
+            this->commitLensCorrection(config);
         }
     }
 
@@ -3159,6 +3374,9 @@ void OSDMenuController::drawGSLensCorrectionMenu(Ground2Air_Config_Packet& confi
 
     if ( this->drawMenuItem( "Calibrate...##calibrate", 2) )
     {
+        // A failed or cancelled calibration restores this state; Enabled may have been
+        // toggled on this page since it was entered.
+        this->m_lens_correction_original = s_lensCorrectionState;
         gs::calibration::begin();
         this->visible = false;
         resetCapturedMenuBuffer();
@@ -3245,8 +3463,7 @@ void OSDMenuController::drawGSLensCorrectionCoefficientsMenu(Ground2Air_Config_P
     if ( this->drawMenuItem( "Apply##apply", 9, true) )
     {
         s_lensCorrectionState = this->m_lens_correction_draft;
-        config.camera.lens_correction = gs::lens::makeConfigFromState(s_lensCorrectionState);
-        commitGround2AirConfig(config);
+        this->commitLensCorrection(config);
         this->m_lens_correction_draft_active = false;
         this->resetLensCorrectionStepMultiplier();
         this->goBack();
@@ -3256,9 +3473,8 @@ void OSDMenuController::drawGSLensCorrectionCoefficientsMenu(Ground2Air_Config_P
 
     if ( this->drawMenuItem( "Reset to Defaults##reset", 10, true) )
     {
-        config.camera.lens_correction = LensCorrectionConfig{};
-        gs::lens::applyConfigToState(config.camera.lens_correction, s_lensCorrectionState);
-        commitGround2AirConfig(config);
+        gs::lens::applyConfigToState(LensCorrectionConfig{}, s_lensCorrectionState);
+        this->commitLensCorrection(config);
         this->m_lens_correction_draft_active = false;
         this->resetLensCorrectionStepMultiplier();
         this->goBack();
@@ -3291,7 +3507,8 @@ void OSDMenuController::drawGSLensCorrectionCoefficientsMenu(Ground2Air_Config_P
 
 //===================================================================================
 //===================================================================================
-// Draws the ground station WiFi settings menu.
+// Draws the ground station WiFi settings menu (esp32 modes; OpenIPC modes have the
+// Telemetry page and the OpenIPC Link and Wifi Settings page instead).
 void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
@@ -3377,78 +3594,7 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
         item_index++;
     }
 
-    {
-        char buf[512];
-        const std::string& uart = gs_config.telemetryUart;
-        const char* label =
-            uart == "none" ? "None" :
-            uart == "auto" ? "Auto" :
-            uart.c_str();
-        const std::string display = (uart == "none" || uart == "auto")
-            ? std::string(label)
-            : getTelemetryUartDisplayLabel(uart);
-        snprintf(buf, sizeof(buf), "Telemetry UART: %s##tu0", display.c_str());
-        if ( this->drawMenuItem( buf, item_index) )
-        {
-            // Pre-select the current item index in the submenu: 0=None, 1=Auto,
-            // 2..N = available UARTs, with the saved value pre-selected when present.
-            int preselect = 0;
-            if ( uart == "auto" )
-            {
-                preselect = 1;
-            }
-            else if ( uart != "none" )
-            {
-                const auto uarts = listAvailableTelemetryUarts();
-                preselect = 2; // fallback if saved value isn't currently visible
-                for ( size_t i = 0; i < uarts.size(); i++ )
-                {
-                    if ( uarts[i] == uart ) { preselect = static_cast<int>(2 + i); break; }
-                }
-            }
-            this->goForward( OSDMenuId::GSTelemetryUart, preselect );
-        }
-        item_index++;
-    }
-
-    if ( gs_config.telemetryUart == gs::menu::kHxrcBleTelemetryUart )
-    {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "HXRC BLE Key: %d##hxk", (int)gs_config.hxrcBleKey);
-        if ( this->drawMenuItem( buf, item_index) )
-        {
-            this->goForward( OSDMenuId::GSHxrcBleKey, gs_config.hxrcBleKey );
-        }
-        item_index++;
-    }
-
-    if ( isBleTelemetryShareSupported() )
-    {
-        // The GS advertises as "HXGS" for phone telemetry apps; see BleTelemetryShare.kt.
-        // Off -> Read-only -> On: Read-only serves the telemetry but refuses the phone's
-        // writes, On also merges the phone's MAVLink packets into the uplink.
-        const char* mode_text = "Off";
-        BleTelemetryShareMode next_mode = BleTelemetryShareMode::ReadOnly;
-        if ( gs_config.bleTelemetryShare == BleTelemetryShareMode::ReadOnly )
-        {
-            mode_text = "Read-only";
-            next_mode = BleTelemetryShareMode::On;
-        }
-        else if ( gs_config.bleTelemetryShare == BleTelemetryShareMode::On )
-        {
-            mode_text = "On";
-            next_mode = BleTelemetryShareMode::Off;
-        }
-        char buf[64];
-        snprintf(buf, sizeof(buf), "BLE Telemetry Share: %s##bts", mode_text);
-        if ( this->drawMenuItem( buf, item_index) )
-        {
-            gs_config.bleTelemetryShare = next_mode;
-            s_settingsStorage.saveGroundStationConfig();
-            publishTelemetryLinkConfig();
-        }
-        item_index++;
-    }
+    item_index = this->drawTelemetryLinkItems(item_index);
 
     drawLargeGapIfTallScreen();
 
@@ -3498,6 +3644,118 @@ void OSDMenuController::drawRestartMenu(Ground2Air_Config_Packet& config)
 
 //===================================================================================
 //===================================================================================
+// Identity of the current OpenIPC camera for its own settings ("link_<id>", "ap_<bssid>");
+// empty outside the OpenIPC modes and while the camera is not known yet.
+static std::string currentOpenIpcCameraKey()
+{
+    return gs::core::isOpenIpcTransportKind(currentTransportKind()) && s_openipcControl != nullptr
+               ? s_openipcControl->openIpcCameraKey()
+               : std::string();
+}
+
+//===================================================================================
+//===================================================================================
+// One choice of a camera setting: the value the camera takes.
+struct OpenIpcCameraChoice
+{
+    std::string value;
+};
+
+//===================================================================================
+//===================================================================================
+// How the menu shows a value: bitrates in Mbit/s (majestic's kbit/s are 1024-based,
+// 0 is automatic), codecs in capitals.
+static std::string openIpcCameraValueLabel(OpenIpcCameraSetting setting, const std::string& value)
+{
+    if (setting == OpenIpcCameraSetting::Bitrate)
+    {
+        const int kbps = std::atoi(value.c_str());
+        if (kbps <= 0)
+        {
+            return "Auto";
+        }
+        char text[32];
+        if (kbps % 1024 == 0)
+        {
+            snprintf(text, sizeof(text), "%d Mbit/s", kbps / 1024);
+        }
+        else
+        {
+            snprintf(text, sizeof(text), "%.1f Mbit/s", kbps / 1024.0);
+        }
+        return text;
+    }
+    if (setting == OpenIpcCameraSetting::Codec)
+    {
+        std::string upper = value;
+        std::transform(upper.begin(), upper.end(), upper.begin(), [](char c)
+        {
+            return static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        });
+        return upper;
+    }
+    return value.empty() ? std::string("-") : value;
+}
+
+//===================================================================================
+//===================================================================================
+// Choices of a camera setting (an APFPV camera's own list of video modes); the camera's
+// current value is added when it is not one of them.
+static std::vector<OpenIpcCameraChoice> openIpcCameraChoices(OpenIpcCameraSetting setting,
+                                                             const OpenIpcCameraSettings& camera)
+{
+    std::vector<OpenIpcCameraChoice> choices;
+    switch (setting)
+    {
+        case OpenIpcCameraSetting::Size:
+            for (const char* size : {"1280x720", "1920x1080", "2560x1440"})
+            {
+                choices.push_back({size});
+            }
+            break;
+        case OpenIpcCameraSetting::Fps:
+            for (int fps : {30, 60, 90, 120})
+            {
+                choices.push_back({std::to_string(fps)});
+            }
+            break;
+        case OpenIpcCameraSetting::Bitrate:
+            choices.push_back({"0"});
+            for (int mbps : {4, 6, 8, 10, 12, 15, 20, 25, 30})
+            {
+                choices.push_back({std::to_string(mbps * 1024)});
+            }
+            break;
+        case OpenIpcCameraSetting::Codec:
+            choices.push_back({"h264"});
+            choices.push_back({"h265"});
+            break;
+        case OpenIpcCameraSetting::VideoMode:
+            for (const std::string& mode : camera.video_modes)
+            {
+                choices.push_back({mode});
+            }
+            break;
+        case OpenIpcCameraSetting::Flip:
+        case OpenIpcCameraSetting::Mirror:
+        case OpenIpcCameraSetting::FlipImage:
+        case OpenIpcCameraSetting::Records:
+            break;
+    }
+    const std::string current = openIpcCameraSettingValue(setting, camera.values);
+    const bool listed = std::any_of(choices.begin(), choices.end(), [&](const OpenIpcCameraChoice& choice)
+    {
+        return choice.value == current;
+    });
+    if (!listed && !current.empty() && current != "0")
+    {
+        choices.push_back({current});
+    }
+    return choices;
+}
+
+//===================================================================================
+//===================================================================================
 // Draws the OSD font selection menu.
 void OSDMenuController::drawOSDFontMenu(Ground2Air_Config_Packet& config)
 {
@@ -3517,12 +3775,30 @@ void OSDMenuController::drawOSDFontMenu(Ground2Air_Config_Packet& config)
         }
         if ( this->drawMenuItem( buf, i, true) )
         {
-            if (s_flightOSD.currentFontName() != fonts[i])
+            // In OpenIPC mode the stored per-camera choice is compared: the font shown
+            // can be the GS default while this camera has no choice of its own yet.
+            // An APFPV camera that has not been joined yet is not known: the choice is
+            // then the GS default.
+            const std::string camera_key = currentOpenIpcCameraKey();
+            const bool openipc_camera = !camera_key.empty();
+            const std::string chosen = openipc_camera ? s_settingsStorage.openIpcOsdFont(camera_key)
+                                                      : s_flightOSD.currentFontName();
+            if (chosen != fonts[i])
             {
-                s_flightOSD.setSelectedFontName(fonts[i]);
+                // An esp32 air unit keeps the choice in its own config (and the GS
+                // remembers it as its default); an OpenIPC camera's choice is stored per
+                // camera in the GS settings (processPendingOsdFontReload).
+                if (openipc_camera)
+                {
+                    s_settingsStorage.setOpenIpcOsdFont(camera_key, fonts[i]);
+                }
+                else
+                {
+                    s_flightOSD.setSelectedFontName(fonts[i]);
+                    config.misc.osdFontCRC32 = lodepng_crc32(reinterpret_cast<const unsigned char*>(fonts[i].c_str()),
+                                                             fonts[i].length());
+                }
                 s_settingsStorage.save();
-                config.misc.osdFontCRC32 = lodepng_crc32(reinterpret_cast<const unsigned char*>(fonts[i].c_str()),
-                                                         fonts[i].length());
                 pendingOsdFontReload();
             }
             bExit = true;
@@ -3608,6 +3884,31 @@ void OSDMenuController::drawConnectMenu(Ground2Air_Config_Packet& config)
         }
     }
 
+    if (gs::core::isOpenIpcTransportKind(transport_kind) && s_openipcControl != nullptr)
+    {
+        if (this->drawMenuItem("Search...##openipc_search", 1))
+        {
+            this->searchDone = false;
+            m_openipc_search_done_tp = Clock::time_point::min();
+            beginSelectedTransportSearchOrConnect(config, this->search_tp);
+            this->goForward(OSDMenuId::SearchRun, 0);
+            return;
+        }
+        drawLargeGapIfTallScreen();
+        char buf[128];
+        snprintf(buf,
+                 sizeof(buf),
+                 "Channel: %d##openipc_channel_status",
+                 transport_kind == gs::core::TransportKind::OpenIpcApfpv ? s_openipcConfig.apfpv_channel
+                                                                         : s_openipcConfig.wifi_channel);
+        this->drawStatus(buf);
+        const std::string result = s_openipcControl->openIpcSearchResult();
+        if (!result.empty())
+        {
+            this->drawStatus((result + "##openipc_search_result").c_str());
+        }
+    }
+
     if (uses_channel_search)
     {
         {
@@ -3651,7 +3952,10 @@ void OSDMenuController::drawConnectMenu(Ground2Air_Config_Packet& config)
         this->drawStatus(active_caption.c_str());
     }
 
-    if (!uses_channel_search && transport_kind != gs::core::TransportKind::APFPV && this->selectedItem > 0)
+    if (!uses_channel_search &&
+        transport_kind != gs::core::TransportKind::APFPV &&
+        !gs::core::isOpenIpcTransportKind(transport_kind) &&
+        this->selectedItem > 0)
     {
         this->selectedItem = 0;
     }
@@ -3670,9 +3974,10 @@ void OSDMenuController::drawSearchModeMenu(Ground2Air_Config_Packet& config)
     this->drawMenuTitle("Search -> Mode");
     drawSpacing();
 
-    for (int item_index = 0; item_index < static_cast<int>(gs::core::TransportKind::Count); ++item_index)
+    const std::vector<gs::core::TransportKind> kinds = visibleTransportKinds();
+    for (int item_index = 0; item_index < static_cast<int>(kinds.size()); ++item_index)
     {
-        const gs::core::TransportKind kind = OSDMenuController::getTransportKindForMenuIndex(item_index);
+        const gs::core::TransportKind kind = kinds[static_cast<size_t>(item_index)];
         if (this->drawMenuItem(gs::core::TransportManagerBase::transportModeLabel(kind), item_index))
         {
             if (!switchActiveTransport(kind))
@@ -3680,8 +3985,11 @@ void OSDMenuController::drawSearchModeMenu(Ground2Air_Config_Packet& config)
                 return;
             }
 
+            // OpenIPC searches only on request: right after the switch the adapters are
+            // still being reopened, so an automatic sweep would hear nothing.
             if (!gs::core::TransportManagerBase::transportKindUsesChannelSearch(kind) &&
-                kind != gs::core::TransportKind::APFPV)
+                kind != gs::core::TransportKind::APFPV &&
+                !gs::core::isOpenIpcTransportKind(kind))
             {
                 this->searchDone = false;
                 beginSelectedTransportSearchOrConnect(config, this->search_tp);
@@ -3810,6 +4118,39 @@ void OSDMenuController::drawSearchRunMenu(Ground2Air_Config_Packet& config)
     auto& gs_config = s_groundstation_config;
     const bool uses_channel_search = gs::core::TransportManagerBase::transportKindUsesChannelSearch(currentTransportKind());
     const bool is_apfpv = currentTransportKind() == gs::core::TransportKind::APFPV;
+
+    if (gs::core::isOpenIpcTransportKind(currentTransportKind()) && s_openipcControl != nullptr)
+    {
+        this->drawMenuTitle("Menu -> Search (OpenIPC)");
+        drawSpacing();
+        char status[160];
+        if (this->searchDone)
+        {
+            snprintf(status, sizeof(status), "%s", s_openipcControl->openIpcSearchResult().c_str());
+        }
+        else
+        {
+            snprintf(status, sizeof(status), "%s", s_openipcControl->openIpcSearchProgress().c_str());
+        }
+        this->drawStatus(status);
+        if (!this->searchDone)
+        {
+            advanceSelectedTransportSearchOrConnect(config, this->search_tp, this->searchDone);
+            if (this->searchDone)
+            {
+                m_openipc_search_done_tp = Clock::now();
+            }
+        }
+        // The result stays readable for a moment before returning to Connect.
+        const bool show_done = this->searchDone &&
+            Clock::now() - m_openipc_search_done_tp > std::chrono::milliseconds(SEARCH_TIME_STEP_MS);
+        if (show_done || this->exitKeyPressed())
+        {
+            cancelSelectedTransportSearchOrConnect();
+            this->goBack();
+        }
+        return;
+    }
 
     if (uses_channel_search)
     {
@@ -4069,6 +4410,16 @@ void OSDMenuController::drawDebugMenu(Ground2Air_Config_Packet& config)
         }
     }
 
+    // The packet map shows esp32 FEC blocks; OpenIPC has the Statistics overlay only.
+    if (gs::core::isOpenIpcTransportKind(currentTransportKind()))
+    {
+        if ( this->exitKeyPressed())
+        {
+            this->goBack();
+        }
+        return;
+    }
+
     {
         char buf[256];
         sprintf(buf, "Draw packets##1");
@@ -4097,6 +4448,933 @@ void OSDMenuController::drawDebugMenu(Ground2Air_Config_Packet& config)
     }
 
     if ( this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Saves s_openipcConfig and pushes it into the running OpenIPC link.
+void OSDMenuController::commitOpenIpcConfig()
+{
+    sanitizeOpenIpcConfig(s_openipcConfig);
+    s_settingsStorage.saveOpenIpcConfig();
+    if (s_openipcControl != nullptr)
+    {
+        s_openipcControl->applyOpenIpcConfig();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Saves the OSD settings (on/off, MAVLink element layout) as the current camera's (the
+// layout for cameras without their own while it is not known yet) and pushes them into
+// the telemetry renderer.
+void OSDMenuController::commitOpenIpcCameraOsd()
+{
+    sanitizeOpenIpcConfig(s_openipcConfig);
+    s_settingsStorage.saveOpenIpcCameraOsd(currentOpenIpcCameraKey());
+    if (s_openipcControl != nullptr)
+    {
+        s_openipcControl->applyOpenIpcOsdConfig();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Stores s_lensCorrectionState as the profile of the current camera: the esp32 air
+// config, or the GS-side settings of the OpenIPC camera (OpenIPC cameras have no lens
+// config; while the camera is not known yet, the profile for cameras without their own).
+void OSDMenuController::commitLensCorrection(Ground2Air_Config_Packet& config)
+{
+    const LensCorrectionConfig lens = gs::lens::makeConfigFromState(s_lensCorrectionState);
+    if (gs::core::isOpenIpcTransportKind(currentTransportKind()))
+    {
+        s_openipcConfig.lens_correction = lens;
+        s_settingsStorage.saveOpenIpcCameraLens(currentOpenIpcCameraKey());
+        return;
+    }
+    config.camera.lens_correction = lens;
+    commitGround2AirConfig(config);
+}
+
+//===================================================================================
+//===================================================================================
+// Left/Right adjustment of an integer row (drawn with a "<>" caption); returns true when
+// the key was consumed, so Left does not also leave the menu.
+bool OSDMenuController::adjustSelectedValue(int item_index, int& value, int minimum, int maximum)
+{
+    if (m_draw_mode != DrawMode::Interactive || selectedItem != item_index || keyHandled)
+    {
+        return false;
+    }
+    int next = value;
+    if (isMenuAdjustIncreasePressed())
+    {
+        next = std::min(maximum, value + 1);
+    }
+    else if (isMenuAdjustDecreasePressed())
+    {
+        next = std::max(minimum, value - 1);
+    }
+    else
+    {
+        return false;
+    }
+    keyHandled = true;
+    value = next;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Top-level menu of the OpenIPC modes (WFB-ng and APFPV share its structure).
+void OSDMenuController::drawOpenIpcMainMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    auto& oc = s_openipcConfig;
+    const bool apfpv = currentTransportKind() == gs::core::TransportKind::OpenIpcApfpv;
+    {
+        char buf[128];
+        snprintf(buf,
+                 sizeof(buf),
+                 "%s  (GS v%s.%d)##openipc_title",
+                 apfpv ? "OpenIPC APFPV" : "OpenIPC WFB-ng",
+                 FW_VERSION,
+                 PACKET_VERSION);
+        this->drawMenuTitle(buf);
+    }
+
+    if (this->drawMenuItem("Search & Connect...##openipc_connect", 0))
+    {
+        this->goForward(OSDMenuId::Search, 1);
+        return;
+    }
+
+    {
+        // APFPV: the channel of the camera's access point (changed on the camera).
+        const int channel = apfpv ? oc.apfpv_channel : oc.wifi_channel;
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Wifi Channel: %d##openipc_ch", channel);
+        if (this->drawMenuItem(buf, 1))
+        {
+            this->goForward(OSDMenuId::OpenIpcChannel, std::max(0, getWifiChannelIndex(channel)));
+            return;
+        }
+    }
+
+    if (apfpv)
+    {
+        // The station follows the camera's channel width up to this.
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Max Width: %d MHz##openipc_apfpv_width", oc.apfpv_max_width_mhz);
+        if (this->drawMenuItem(buf, 2))
+        {
+            oc.apfpv_max_width_mhz = oc.apfpv_max_width_mhz >= 80 ? 20 : oc.apfpv_max_width_mhz * 2;
+            commitOpenIpcConfig();
+        }
+    }
+    else
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Bandwidth: %d MHz##openipc_bw", oc.bandwidth_mhz);
+        if (this->drawMenuItem(buf, 2))
+        {
+            oc.bandwidth_mhz = oc.bandwidth_mhz >= 40 ? 20 : 40;
+            commitOpenIpcConfig();
+        }
+    }
+
+    if (this->drawMenuItem("Camera Settings...##openipc_camera", 3))
+    {
+        this->loadOpenIpcCameraSettings();
+        this->goForward(OSDMenuId::OpenIpcCameraSettings, 0);
+        return;
+    }
+
+    if (this->drawMenuItem("Ground Station Settings...##openipc_gs", 4))
+    {
+        this->goForward(OSDMenuId::GSSettings, 0);
+        return;
+    }
+
+    drawLargeGapIfTallScreen();
+
+    if (s_openipcControl != nullptr)
+    {
+        // Short lines (key error, adapters and RSSI, APFPV join state); the counters are
+        // on the Statistics overlay.
+        const std::vector<std::string> lines = s_openipcControl->openIpcStatusLines();
+        for (size_t i = 0; i < lines.size(); i++)
+        {
+            this->drawStatus((lines[i] + "##openipc_main_status" + std::to_string(i)).c_str());
+        }
+    }
+
+    {
+        const auto gs_storage = s_recordingsStorage->groundStorageStatus();
+        std::string line = this->formatGroundStorageStatusLine(gs_storage);
+        line += "##openipc_status_gs";
+        this->drawStatus(line.c_str());
+    }
+
+    if (this->exitKeyPressed())
+    {
+        this->visible = false;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// OpenIPC channel selection (both bands). WFB-ng: the channel the adapters listen on
+// (the camera's own channel is set on the camera). APFPV: the camera is asked to move its
+// access point there, or, while it is not joined, the search starts there.
+void OSDMenuController::drawOpenIpcChannelMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    this->drawMenuTitle("OpenIPC -> Wifi Channel");
+    drawSpacing();
+
+    const bool apfpv = currentTransportKind() == gs::core::TransportKind::OpenIpcApfpv;
+    bool exit = false;
+    for (int i = 0; i < WIFI_CHANNELS_COUNT; i++)
+    {
+        const int channel = WIFI_CHANNELS_BY_INDEX[i];
+        char buf[48];
+        formatWifiChannelLabel(buf, sizeof(buf), channel);
+        if (this->drawMenuItem(buf, i, true))
+        {
+            if (apfpv)
+            {
+                if (s_openipcControl != nullptr)
+                {
+                    s_openipcControl->requestOpenIpcCameraChannel(channel);
+                }
+            }
+            else if (s_openipcConfig.wifi_channel != channel)
+            {
+                s_openipcConfig.wifi_channel = channel;
+                commitOpenIpcConfig();
+            }
+            exit = true;
+        }
+    }
+
+    if (exit || this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// OpenIPC link settings: TX adapter, adaptive link, uplink radio parameters, the link id
+// and a short link status (the counters are on the Statistics overlay). APFPV has no
+// wfb-ng uplink: only the station's TX power and the search scope.
+void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    auto& oc = s_openipcConfig;
+    this->drawMenuTitle("GS Settings -> Link and Wifi Settings");
+    drawSpacing();
+
+    char buf[96];
+    if (currentTransportKind() == gs::core::TransportKind::OpenIpcApfpv)
+    {
+        drawOpenIpcApfpvLinkRows();
+        return;
+    }
+
+    // The adapter that transmits (uplink, adaptive link, telemetry); all adapters receive.
+    // The same GS setting as the RAW TX Interface of the esp32 RAW mode.
+    {
+        const std::string& tx_interface = s_groundstation_config.txInterface;
+        snprintf(buf, sizeof(buf), "RAW TX Interface: %s##openipc_tx_interface", tx_interface.c_str());
+        if (this->drawMenuItem(buf, 0))
+        {
+            const std::vector<std::string> interfaces = copyCurrentTransportInterfaces();
+            const auto it = std::find(interfaces.begin(), interfaces.end(), tx_interface);
+            this->goForward(OSDMenuId::GSTxInterface,
+                            it != interfaces.end() ? static_cast<int>(std::distance(interfaces.begin(), it)) + 1 : 0);
+        }
+    }
+
+    snprintf(buf, sizeof(buf), "Adaptive Link: %s##openipc_alink", oc.adaptive_link ? "On" : "Off");
+    if (this->drawMenuItem(buf, 1))
+    {
+        oc.adaptive_link = !oc.adaptive_link;
+        commitOpenIpcConfig();
+    }
+
+    snprintf(buf, sizeof(buf), "FEC Adaptation: %s##openipc_fec", oc.fec_adaptation ? "On" : "Off");
+    if (this->drawMenuItem(buf, 2))
+    {
+        oc.fec_adaptation = !oc.fec_adaptation;
+        commitOpenIpcConfig();
+    }
+
+    bool adjusted = false;
+    const int old_tx_power = oc.tx_power;
+    if (adjustSelectedValue(3, oc.tx_power, gs::menu::kMinTxPower, gs::menu::kMaxTxPower))
+    {
+        adjusted = true;
+        if (oc.tx_power != old_tx_power)
+        {
+            commitOpenIpcConfig();
+        }
+    }
+    snprintf(buf, sizeof(buf), "<>TX Power: %d##openipc_txp", oc.tx_power);
+    this->drawMenuItem(buf, 3);
+
+    const int old_tx_mcs = oc.tx_mcs;
+    if (adjustSelectedValue(4, oc.tx_mcs, 0, 7))
+    {
+        adjusted = true;
+        if (oc.tx_mcs != old_tx_mcs)
+        {
+            commitOpenIpcConfig();
+        }
+    }
+    snprintf(buf, sizeof(buf), "<>TX MCS: %d##openipc_mcs", oc.tx_mcs);
+    this->drawMenuItem(buf, 4);
+
+    snprintf(buf, sizeof(buf), "TX STBC: %s##openipc_stbc", oc.tx_stbc ? "On" : "Off");
+    if (this->drawMenuItem(buf, 5))
+    {
+        oc.tx_stbc = !oc.tx_stbc;
+        commitOpenIpcConfig();
+    }
+
+    snprintf(buf, sizeof(buf), "TX LDPC: %s##openipc_ldpc", oc.tx_ldpc ? "On" : "Off");
+    if (this->drawMenuItem(buf, 6))
+    {
+        oc.tx_ldpc = !oc.tx_ldpc;
+        commitOpenIpcConfig();
+    }
+
+    drawLargeGapIfTallScreen();
+    snprintf(buf, sizeof(buf), "Link ID: %u##openipc_link_id", static_cast<unsigned>(oc.link_id));
+    this->drawStatus(buf);
+    if (s_openipcControl != nullptr)
+    {
+        const std::vector<std::string> lines = s_openipcControl->openIpcStatusLines();
+        for (size_t i = 0; i < lines.size(); i++)
+        {
+            this->drawStatus((lines[i] + "##openipc_link_status" + std::to_string(i)).c_str());
+        }
+    }
+
+    if (!adjusted && this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Rows of the Link menu in OpenIPC APFPV mode: the GS station's TX power, whether a lost
+// camera is looked for on every channel, the SSID and the join state.
+void OSDMenuController::drawOpenIpcApfpvLinkRows()
+{
+    auto& oc = s_openipcConfig;
+    char buf[96];
+    bool adjusted = false;
+    const int old_tx_power = oc.tx_power;
+    if (adjustSelectedValue(0, oc.tx_power, gs::menu::kMinTxPower, gs::menu::kMaxTxPower))
+    {
+        adjusted = true;
+        if (oc.tx_power != old_tx_power)
+        {
+            commitOpenIpcConfig();
+        }
+    }
+    snprintf(buf, sizeof(buf), "<>GS TX Power: %d##openipc_apfpv_txp", oc.tx_power);
+    this->drawMenuItem(buf, 0);
+
+    snprintf(buf, sizeof(buf), "Full Scan on Loss: %s##openipc_apfpv_scan", oc.apfpv_full_scan ? "On" : "Off");
+    if (this->drawMenuItem(buf, 1))
+    {
+        oc.apfpv_full_scan = !oc.apfpv_full_scan;
+        commitOpenIpcConfig();
+    }
+
+    // Addresses, packets and the other counters are on the Statistics overlay.
+    drawLargeGapIfTallScreen();
+    snprintf(buf, sizeof(buf), "SSID: %s##openipc_apfpv_ssid", oc.apfpv_ssid.c_str());
+    this->drawStatus(buf);
+    if (s_openipcControl != nullptr)
+    {
+        const std::vector<std::string> lines = s_openipcControl->openIpcStatusLines();
+        for (size_t i = 0; i < lines.size(); i++)
+        {
+            this->drawStatus((lines[i] + "##openipc_apfpv_status" + std::to_string(i)).c_str());
+        }
+    }
+
+    if (!adjusted && this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// OpenIPC camera settings: the camera's OSD and its lens profile.
+void OSDMenuController::drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    this->drawMenuTitle("OpenIPC -> Camera Settings");
+    drawSpacing();
+
+    if (this->drawMenuItem("OSD...##openipc_osd", 0))
+    {
+        this->goForward(OSDMenuId::OpenIpcOsd, 0);
+        return;
+    }
+
+    if (this->drawMenuItem("Lens Correction...##openipc_lens", 1))
+    {
+        this->m_lens_correction_original = s_lensCorrectionState;
+        this->goForward(OSDMenuId::GSLensCorrection, 0);
+        return;
+    }
+
+    // The camera's video settings, read from its web API (WFB-ng over the wfb-ng tunnel,
+    // APFPV over the station's link; builds without OpenIPC report Unsupported).
+    const OpenIpcCameraSettings camera =
+        s_openipcControl != nullptr ? s_openipcControl->openIpcCameraSettings() : OpenIpcCameraSettings();
+    const bool supported = camera.state != OpenIpcCameraSettingsState::Unsupported;
+    if (supported && camera.loaded && camera.api == OpenIpcCameraApi::Apfpv)
+    {
+        // APFPV firmware: its video modes and Flip Image; aalink sets the bitrate.
+        const OpenIpcCameraValues& values = camera.values;
+        const std::string mode = !values.video_mode.empty()
+                                     ? values.video_mode
+                                     : values.size + " " + std::to_string(values.fps) + " fps";
+        const std::string caption = "Video Mode: " + mode + "##openipc_cam_mode";
+        if (this->drawMenuItem(caption.c_str(), 2) && !camera.video_modes.empty())
+        {
+            this->m_camera_choice_setting = OpenIpcCameraSetting::VideoMode;
+            const std::vector<OpenIpcCameraChoice> options = openIpcCameraChoices(OpenIpcCameraSetting::VideoMode, camera);
+            int selected = 0;
+            for (size_t i = 0; i < options.size(); i++)
+            {
+                selected = options[i].value == values.video_mode ? static_cast<int>(i) : selected;
+            }
+            this->goForward(OSDMenuId::OpenIpcCameraChoice, selected);
+            return;
+        }
+        const bool flipped = values.flip && values.mirror;
+        if (this->drawMenuItem(flipped ? "Flip Image: On##openipc_cam_flip_image" : "Flip Image: Off##openipc_cam_flip_image",
+                               3))
+        {
+            s_openipcControl->applyOpenIpcCameraSetting(OpenIpcCameraSetting::FlipImage, flipped ? "false" : "true");
+        }
+        this->drawOpenIpcCameraRecordsItem(values, 4);
+        drawSpacing();
+        const std::string bitrate = "Bitrate: " +
+                                    openIpcCameraValueLabel(OpenIpcCameraSetting::Bitrate,
+                                                            std::to_string(values.bitrate_kbps)) +
+                                    " (aalink)##openipc_cam_bitrate";
+        this->drawStatus(bitrate.c_str());
+        const std::string codec =
+            "Codec: " + openIpcCameraValueLabel(OpenIpcCameraSetting::Codec, values.codec) + "##openipc_cam_codec";
+        this->drawStatus(codec.c_str());
+    }
+    else if (supported && camera.loaded)
+    {
+        const OpenIpcCameraValues& values = camera.values;
+        const OpenIpcCameraSetting choices[] = {OpenIpcCameraSetting::Size,
+                                                OpenIpcCameraSetting::Fps,
+                                                OpenIpcCameraSetting::Bitrate,
+                                                OpenIpcCameraSetting::Codec};
+        int item = 2;
+        for (OpenIpcCameraSetting setting : choices)
+        {
+            const std::string caption = std::string(openIpcCameraSettingName(setting)) + ": " +
+                                        openIpcCameraValueLabel(setting, openIpcCameraSettingValue(setting, values)) +
+                                        "##openipc_cam_" + std::to_string(static_cast<int>(setting));
+            if (this->drawMenuItem(caption.c_str(), item))
+            {
+                this->m_camera_choice_setting = setting;
+                const std::vector<OpenIpcCameraChoice> options = openIpcCameraChoices(setting, camera);
+                const std::string current = openIpcCameraSettingValue(setting, values);
+                int selected = 0;
+                for (size_t i = 0; i < options.size(); i++)
+                {
+                    selected = options[i].value == current ? static_cast<int>(i) : selected;
+                }
+                this->goForward(OSDMenuId::OpenIpcCameraChoice, selected);
+                return;
+            }
+            item++;
+        }
+        if (this->drawMenuItem(values.flip ? "Flip: On##openipc_cam_flip" : "Flip: Off##openipc_cam_flip", item++))
+        {
+            s_openipcControl->applyOpenIpcCameraSetting(OpenIpcCameraSetting::Flip, values.flip ? "false" : "true");
+        }
+        if (this->drawMenuItem(values.mirror ? "Mirror: On##openipc_cam_mirror" : "Mirror: Off##openipc_cam_mirror",
+                               item++))
+        {
+            s_openipcControl->applyOpenIpcCameraSetting(OpenIpcCameraSetting::Mirror, values.mirror ? "false" : "true");
+        }
+        this->drawOpenIpcCameraRecordsItem(values, item++);
+    }
+    else if (supported && camera.state == OpenIpcCameraSettingsState::NeedPassword && menuKeyboardAvailable())
+    {
+        if (this->drawMenuItem("Enter Camera Password...##openipc_cam_password", 2))
+        {
+            this->m_keyboard.reset("");
+            this->goForward(OSDMenuId::TextKeyboard, 0);
+            return;
+        }
+    }
+    else if (supported && (camera.state == OpenIpcCameraSettingsState::Unreachable ||
+                           camera.state == OpenIpcCameraSettingsState::Error ||
+                           camera.state == OpenIpcCameraSettingsState::NeedPassword))
+    {
+        if (this->drawMenuItem("Retry##openipc_cam_retry", 2))
+        {
+            this->loadOpenIpcCameraSettings();
+        }
+    }
+
+    drawLargeGapIfTallScreen();
+    if (supported && !camera.message.empty())
+    {
+        const std::string line = camera.message + "##openipc_cam_status";
+        if (camera.state == OpenIpcCameraSettingsState::Unreachable ||
+            camera.state == OpenIpcCameraSettingsState::Error ||
+            camera.state == OpenIpcCameraSettingsState::NeedPassword)
+        {
+            this->drawStatusError(line.c_str());
+        }
+        else
+        {
+            this->drawStatus(line.c_str());
+        }
+        if (camera.state == OpenIpcCameraSettingsState::NeedPassword && !menuKeyboardAvailable())
+        {
+            this->drawStatus("Set camera_passwords in gs.ini##openipc_cam_hint");
+        }
+    }
+    // The OSD settings belong to the camera; an APFPV camera is known once joined.
+    const std::string camera_key = currentOpenIpcCameraKey();
+    char buf[96];
+    if (camera_key.empty())
+    {
+        snprintf(buf, sizeof(buf), "Camera: not known yet (OSD: default layout)##openipc_camera_key");
+    }
+    else
+    {
+        snprintf(buf, sizeof(buf), "Camera: %s##openipc_camera_key", camera_key.c_str());
+    }
+    this->drawStatus(buf);
+
+    if (supported && m_draw_mode == DrawMode::Interactive)
+    {
+        // A password that worked is kept for the camera, tried first next time.
+        if (camera.state == OpenIpcCameraSettingsState::Ready && !camera.password.empty() &&
+            camera.password != this->m_camera_password_saved)
+        {
+            if (s_settingsStorage.openIpcCameraPassword(camera_key) != camera.password)
+            {
+                s_settingsStorage.saveOpenIpcCameraPassword(camera_key, camera.password);
+            }
+            this->m_camera_password_saved = camera.password;
+        }
+        // No known password worked: ask before the keyboard opens, once per visit (a
+        // user without a controller would otherwise be stuck in the keyboard).
+        if (camera.state == OpenIpcCameraSettingsState::NeedPassword && !this->m_camera_password_prompted &&
+            menuKeyboardAvailable())
+        {
+            this->m_camera_password_prompted = true;
+            this->goForward(OSDMenuId::OpenIpcCameraPassword, 0);
+            return;
+        }
+    }
+
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Record on Camera: switches majestic's recording to the camera's SD card.
+void OSDMenuController::drawOpenIpcCameraRecordsItem(const OpenIpcCameraValues& values, int item)
+{
+    if (this->drawMenuItem(values.records ? "Record on Camera: On##openipc_cam_records"
+                                          : "Record on Camera: Off##openipc_cam_records",
+                           item))
+    {
+        s_openipcControl->applyOpenIpcCameraSetting(OpenIpcCameraSetting::Records, values.records ? "false" : "true");
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Starts reading the camera's video settings with its stored password first, then the
+// camera_passwords list.
+void OSDMenuController::loadOpenIpcCameraSettings()
+{
+    if (s_openipcControl == nullptr)
+    {
+        return;
+    }
+    const std::string stored = s_settingsStorage.openIpcCameraPassword(currentOpenIpcCameraKey());
+    std::vector<std::string> passwords;
+    if (!stored.empty())
+    {
+        passwords.push_back(stored);
+    }
+    for (const std::string& password : splitOpenIpcCameraPasswords(s_openipcConfig.camera_passwords))
+    {
+        passwords.push_back(password);
+    }
+    s_openipcControl->loadOpenIpcCameraSettings(passwords);
+    this->m_camera_password_prompted = false;
+    this->m_camera_password_saved = stored;
+}
+
+//===================================================================================
+//===================================================================================
+// The build has the on-screen keyboard.
+bool OSDMenuController::menuKeyboardAvailable()
+{
+#if defined(GS_MENU_KEYBOARD)
+    return true;
+#else
+    return false;
+#endif
+}
+
+//===================================================================================
+//===================================================================================
+// Choices of one camera setting (Resolution, FPS, Bitrate, Codec, an APFPV camera's
+// Video Mode); picking one writes it to the camera.
+void OSDMenuController::drawOpenIpcCameraChoiceMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    const OpenIpcCameraSetting setting = this->m_camera_choice_setting;
+    const std::string title = std::string("Camera Settings -> ") + openIpcCameraSettingName(setting);
+    this->drawMenuTitle(title.c_str());
+    drawSpacing();
+
+    const OpenIpcCameraSettings camera =
+        s_openipcControl != nullptr ? s_openipcControl->openIpcCameraSettings() : OpenIpcCameraSettings();
+    if (!camera.loaded)
+    {
+        this->goBack();
+        return;
+    }
+    const std::vector<OpenIpcCameraChoice> options = openIpcCameraChoices(setting, camera);
+    const std::string current = openIpcCameraSettingValue(setting, camera.values);
+    bool exit = false;
+    for (size_t i = 0; i < options.size(); i++)
+    {
+        const std::string caption = openIpcCameraValueLabel(setting, options[i].value) +
+                                    (options[i].value == current ? " (current)" : "") + "##openipc_cam_choice" +
+                                    std::to_string(i);
+        if (this->drawMenuItem(caption.c_str(), static_cast<int>(i), true))
+        {
+            if (options[i].value != current)
+            {
+                s_openipcControl->applyOpenIpcCameraSetting(setting, options[i].value);
+            }
+            exit = true;
+        }
+    }
+
+    if (exit || this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Asks whether to open the keyboard for the camera's password (No returns without it).
+void OSDMenuController::drawOpenIpcCameraPasswordMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    this->drawMenuTitle("Camera Settings -> Password");
+    drawSpacing();
+
+    if (this->drawMenuItem("Yes, Enter the Password##openipc_cam_password_yes", 0))
+    {
+        // The keyboard takes this page's place: leaving it returns to Camera Settings.
+        this->m_keyboard.reset("");
+        this->menuId = OSDMenuId::TextKeyboard;
+        this->selectedItem = 0;
+        return;
+    }
+    if (this->drawMenuItem("No##openipc_cam_password_no", 1))
+    {
+        this->goBack();
+        return;
+    }
+
+    drawLargeGapIfTallScreen();
+    this->drawStatus("Camera password not known.##openipc_cam_password_line1");
+    this->drawStatus("Enter it on the keyboard?##openipc_cam_password_line2");
+
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// On-screen keyboard for the camera's password, used with the menu keys only (on the Go
+// the volume buttons): Down/Up walk the keys column by column, Right types the key, Left
+// cancels, R (Vol+ held 3 s) submits, G (Vol- held 3 s) deletes the last character.
+void OSDMenuController::drawTextKeyboardMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    this->drawMenuTitle("Camera Settings -> Password");
+    drawSpacing();
+    const std::string field = "Password: " + this->m_keyboard.text() + "_##keyboard_text";
+    this->drawStatus(field.c_str());
+    drawSpacing();
+
+    const bool interactive = m_draw_mode == DrawMode::Interactive;
+    bool submit = false;
+    const float gap = 3.0f * m_imgui_layout.scale;
+    // Ten character columns and the command column, three keys wide for "Space".
+    const float key_width = (m_imgui_layout.item_width - gap * (MenuKeyboard::kColumns - 1)) /
+                            static_cast<float>(MenuKeyboard::kColumns + 2);
+    ImGui::Indent();
+    for (int row = 0; row < MenuKeyboard::kRows; row++)
+    {
+        for (int column = 0; column < MenuKeyboard::kColumns; column++)
+        {
+            if (column > 0)
+            {
+                ImGui::SameLine(0.0f, gap);
+            }
+            const bool selected = column == this->m_keyboard.column() && row == this->m_keyboard.row();
+            const float width = column == MenuKeyboard::kCommandColumn ? key_width * 3.0f : key_width;
+            // Labels carry no "##" suffix ('#' is a key): the ID comes from PushID.
+            ImGui::PushID(column * MenuKeyboard::kRows + row);
+            if (gs::menu::imgui::drawMenuKey(this->m_keyboard.label(column, row).c_str(), width, m_imgui_layout, selected) &&
+                interactive)
+            {
+                this->m_keyboard.select(column, row);
+                submit = this->m_keyboard.press() == MenuKeyboard::Result::Submit;
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::Unindent();
+    if (interactive)
+    {
+        appendCapturedLine("    Key: " + this->m_keyboard.label(this->m_keyboard.column(), this->m_keyboard.row()));
+    }
+
+    // Status lines hold about 33 characters of the monospace menu font.
+    drawSpacing();
+    this->drawStatus("Vol+ / Vol-: next / previous key##keyboard_help1");
+    this->drawStatus("(down a column, then the next)##keyboard_help2");
+    this->drawStatus("Hold Vol+: type, Vol-: cancel##keyboard_help3");
+    this->drawStatus("Hold 3 s: Vol+ OK, Vol- delete##keyboard_help4");
+
+    if (!interactive)
+    {
+        return;
+    }
+    if (isMenuDownPressed())
+    {
+        this->m_keyboard.next();
+    }
+    if (isMenuUpPressed())
+    {
+        this->m_keyboard.previous();
+    }
+    if (isMenuItemActivatePressed())
+    {
+        submit = submit || this->m_keyboard.press() == MenuKeyboard::Result::Submit;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_R, false))
+    {
+        submit = true;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_G, false))
+    {
+        this->m_keyboard.backspace();
+    }
+    if (submit)
+    {
+        if (!this->m_keyboard.text().empty() && s_openipcControl != nullptr)
+        {
+            s_openipcControl->tryOpenIpcCameraPassword(this->m_keyboard.text());
+        }
+        this->goBack();
+        return;
+    }
+    // Not exitKeyPressed(): R and G are the keyboard's.
+    if (ImGui::IsKeyPressed(ImGuiKey_E, false))
+    {
+        this->m_close_menu_requested = true;
+        this->goBack();
+        return;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape) || isMenuRightClickPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// OpenIPC OSD of the current camera: font, on/off and the MAVLink element positions.
+void OSDMenuController::drawOpenIpcOsdMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    auto& oc = s_openipcConfig;
+    this->drawMenuTitle("Camera Settings -> OSD");
+    drawSpacing();
+
+    char buf[96];
+    {
+        // The font shown (MSP and MAVLink OSD) and chosen for this camera (stored with
+        // its OSD settings); in esp32 mode it is on the esp32 Camera Settings page.
+        std::string font = s_flightOSD.currentFontName();
+        if (font.size() > 24)
+        {
+            font = font.substr(0, 21) + "...";
+        }
+        snprintf(buf, sizeof(buf), "OSD Font: %s##openipc_osd_font", font.c_str());
+        if (this->drawMenuItem(buf, 0))
+        {
+            const auto& fonts = s_OSDFontStorage->osdFontsList();
+            auto it = std::find(fonts.begin(), fonts.end(), s_flightOSD.currentFontName());
+            this->goForward(OSDMenuId::OSDFont,
+                            it != fonts.end() ? static_cast<int>(std::distance(fonts.begin(), it)) : 0);
+            return;
+        }
+    }
+
+    snprintf(buf, sizeof(buf), "Mavlink OSD: %s##openipc_osd_on", oc.osd_enabled ? "On" : "Off");
+    if (this->drawMenuItem(buf, 1))
+    {
+        oc.osd_enabled = !oc.osd_enabled;
+        commitOpenIpcCameraOsd();
+    }
+
+    if (this->drawMenuItem("Mavlink Elements...##openipc_osd_elements", 2))
+    {
+        this->goForward(OSDMenuId::OpenIpcOsdElements, 0);
+        return;
+    }
+
+    drawLargeGapIfTallScreen();
+    const std::string protocol =
+        s_openipcControl != nullptr ? s_openipcControl->openIpcTelemetryProtocol() : std::string("-");
+    snprintf(buf, sizeof(buf), "Telemetry: %s##openipc_osd_proto", protocol.c_str());
+    this->drawStatus(buf);
+    // MSP DisplayPort OSD is laid out by the flight controller; the positions are MAVLink only.
+    this->drawStatus("MSP OSD: laid out by the FC##openipc_osd_note");
+
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Positions of the MAVLink virtual OSD elements of the current camera, and their reset.
+void OSDMenuController::drawOpenIpcOsdElementsMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    auto& oc = s_openipcConfig;
+    this->drawMenuTitle("OSD -> Mavlink Elements");
+    drawSpacing();
+
+    char buf[96];
+    const int element_count = static_cast<int>(OpenIpcOsdElement::Count);
+    for (int i = 0; i < element_count; i++)
+    {
+        const OpenIpcOsdElementLayout& element = oc.osd[i];
+        if (element.show)
+        {
+            snprintf(buf,
+                     sizeof(buf),
+                     "%s: %d,%d...##openipc_osd_el%d",
+                     openIpcOsdElementName(static_cast<OpenIpcOsdElement>(i)),
+                     element.x,
+                     element.y,
+                     i);
+        }
+        else
+        {
+            snprintf(buf,
+                     sizeof(buf),
+                     "%s: Hidden...##openipc_osd_el%d",
+                     openIpcOsdElementName(static_cast<OpenIpcOsdElement>(i)),
+                     i);
+        }
+        if (this->drawMenuItem(buf, i, true))
+        {
+            m_openipc_osd_element = i;
+            this->goForward(OSDMenuId::OpenIpcOsdElement, 0);
+            return;
+        }
+    }
+
+    if (this->drawMenuItem("Reset Layout##openipc_osd_reset", element_count, true))
+    {
+        resetOpenIpcOsdLayout(oc);
+        commitOpenIpcCameraOsd();
+    }
+
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// One MAVLink OSD element: show flag and grid position (53x20 cells).
+void OSDMenuController::drawOpenIpcOsdElementMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    const int index = std::clamp(m_openipc_osd_element, 0, static_cast<int>(OpenIpcOsdElement::Count) - 1);
+    OpenIpcOsdElementLayout& element = s_openipcConfig.osd[index];
+    char buf[96];
+    snprintf(buf, sizeof(buf), "Mavlink Elements -> %s", openIpcOsdElementName(static_cast<OpenIpcOsdElement>(index)));
+    this->drawMenuTitle(buf);
+    drawSpacing();
+
+    snprintf(buf, sizeof(buf), "Show: %s##openipc_el_show", element.show ? "On" : "Off");
+    if (this->drawMenuItem(buf, 0))
+    {
+        element.show = !element.show;
+        commitOpenIpcCameraOsd();
+    }
+
+    bool adjusted = false;
+    const int old_x = element.x;
+    if (adjustSelectedValue(1, element.x, 0, OSD_COLS - 1))
+    {
+        adjusted = true;
+        if (element.x != old_x)
+        {
+            commitOpenIpcCameraOsd();
+        }
+    }
+    snprintf(buf, sizeof(buf), "<>X: %d##openipc_el_x", element.x);
+    this->drawMenuItem(buf, 1);
+
+    const int old_y = element.y;
+    if (adjustSelectedValue(2, element.y, 0, OSD_ROWS - 1))
+    {
+        adjusted = true;
+        if (element.y != old_y)
+        {
+            commitOpenIpcCameraOsd();
+        }
+    }
+    snprintf(buf, sizeof(buf), "<>Y: %d##openipc_el_y", element.y);
+    this->drawMenuItem(buf, 2);
+
+    if (!adjusted && this->exitKeyPressed())
     {
         this->goBack();
     }

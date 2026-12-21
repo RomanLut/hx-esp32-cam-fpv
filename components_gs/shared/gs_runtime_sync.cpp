@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/transport_kind.h"
 #include "frame_packets_debug.h"
+#include "gs_openipc_config.h"
 #include "gs_recordings_storage.h"
 #include "gs_runtime_platform_services.h"
 #include "gs_runtime_state.h"
@@ -200,6 +202,12 @@ RuntimeSyncState collectRuntimeSyncState(GsRuntimeCore& core,
         stats_snapshot.frame_quality_stats = frame_stats.frame_quality_stats;
         stats_snapshot.data_size_stats = core.data_size_stats;
         stats_snapshot.queue_usage_stats = frame_stats.queue_usage_stats;
+        // The OpenIPC modes have their own statistics; the esp32 ones stay unset there.
+        if (gs::core::isOpenIpcTransportKind(core.groundstation_config.transportKind) && s_openipcControl != nullptr)
+        {
+            stats_snapshot.openipc = true;
+            stats_snapshot.openipc_stats = s_openipcControl->openIpcStats();
+        }
         state.overlay_stats_snapshot = stats_snapshot;
     }
     state.frame_ui_state.menu_footer = params.build_info;

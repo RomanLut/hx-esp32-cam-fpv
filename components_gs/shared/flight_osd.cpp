@@ -202,6 +202,24 @@ void FlightOSD::update(const uint8_t* data, uint16_t size)
 
 //===================================================================================
 //===================================================================================
+// Replaces the whole OSD buffer (OpenIPC: msposd DisplayPort grid or rendered MAVLink OSD).
+void FlightOSD::setBuffer(const OSDBuffer& buffer)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_buffer = buffer;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns a copy of the character grid (the MCP snapshot reports the drawn OSD text).
+OSDBuffer FlightOSD::copyBuffer() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_buffer;
+}
+
+//===================================================================================
+//===================================================================================
 // Copies a flat OSD_ROWS*OSD_COLS array into screenLow and clears screenHigh.
 void FlightOSD::setLowChars(const uint8_t* low_chars)
 {

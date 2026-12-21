@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -112,6 +113,26 @@ bool queueInjectedKeyPresses(const std::vector<ImGuiKey>& keys);
 //===================================================================================
 // Drains queued synthetic keys into the current ImGui frame on the render thread.
 void drainInjectedKeysToImGui();
+
+//===================================================================================
+//===================================================================================
+// Number of injected key presses not yet fully delivered to ImGui (MCP snapshot).
+size_t pendingInjectedKeyCount();
+
+//===================================================================================
+//===================================================================================
+// Number of injected key presses whose key down reached ImGui since start (MCP snapshot).
+uint64_t deliveredInjectedKeyCount();
+
+//===================================================================================
+//===================================================================================
+// Counts one decoder-surface (external) video picture the renderer drew (MCP snapshot).
+void noteExternalVideoFrameShown();
+
+//===================================================================================
+//===================================================================================
+// Number of external video pictures drawn since start (MCP snapshot).
+uint64_t externalVideoFramesShown();
 
 //===================================================================================
 //===================================================================================

@@ -69,6 +69,10 @@
 #include "gs_udp_broadcast.h"
 #include "android_udp_broadcast.h"
 #include "mcp/gs_mcp_server.h"
+#if defined(GS_ENABLE_OPENIPC)
+#include "openipc_mp4_playback.h"
+#include "openipc_wfb_transport.h"
+#endif
 
 static jclass s_nativeCoreClass = nullptr;
 static jmethodID s_createRecordingFdMethod = nullptr;
@@ -209,6 +213,9 @@ struct NativeHandle
           jpeg_decoder(renderer),
           playback_manager(jpeg_decoder)
     {
+#if defined(GS_ENABLE_OPENIPC)
+        playback_manager.setMp4Backend(&mp4_playback);
+#endif
         s_RuntimePlatformServices = &getAndroidRuntimePlatformServices();
         bindAndroidRuntimeRenderer(&renderer);
         s_OSDFontStorage = &getAndroidOsdFontStorage();
@@ -255,6 +262,9 @@ struct NativeHandle
 
     ~NativeHandle()
     {
+        // First: MCP snapshots read the playback manager, the transports and the
+        // runtime state that the steps below take down.
+        gs::mcp::GsMcpServer::instance().stop();
         {
             // Under the queue mutex so the runtime thread cannot miss the wakeup between
             // checking its wait predicate and blocking.
@@ -275,7 +285,6 @@ struct NativeHandle
         stopUdpClient();
         transport_manager.rawBroadcastTransport().stopUsbAdapter();
         transport_manager.rawBroadcastTransport().setTransportPacketSink({});
-        gs::mcp::GsMcpServer::instance().stop();
     }
 
     void stopUdpClient()
@@ -289,6 +298,10 @@ struct NativeHandle
     AndroidTransportManager transport_manager;
     GsVideoRenderer renderer;
     AndroidBitmapJpegDecoder jpeg_decoder;
+#if defined(GS_ENABLE_OPENIPC)
+    // Before playback_manager, which plays MP4 files through it.
+    gs::openipc::OpenIpcMp4Playback mp4_playback;
+#endif
     AndroidPlaybackManager playback_manager;
     Clock::time_point last_control_packet_tp = Clock::now();
     int gs_thermal_status = 0;
@@ -864,12 +877,42 @@ void pollActiveTransportPacketsLocked(NativeHandle& handle)
 
 //===================================================================================
 //===================================================================================
+// OpenIPC modes: passes the GS UART / HXRC / BLE share input to the active OpenIPC
+// transport, which sends it to the camera (or counts it as dropped where the mode has no
+// uplink). Draining also keeps the input from piling up.
+void forwardSerialTelemetryToOpenIpcLocked(NativeHandle& handle)
+{
+#if defined(GS_ENABLE_OPENIPC)
+    gs::openipc::OpenIpcTransportBase* transport = handle.transport_manager.activeOpenIpcTransport();
+    uint8_t buffer[gs::openipc::OpenIpcWfbLink::kMaxTelemetryPayload];
+    // A few chunks per tick at most; the loop runs again within 16 ms.
+    for (int chunk = 0; chunk < 8 && g_serialTelemetry->hasInput(); chunk++)
+    {
+        const int n = g_serialTelemetry->read(buffer, sizeof(buffer));
+        if (n <= 0)
+        {
+            break;
+        }
+        if (transport != nullptr)
+        {
+            transport->sendTelemetryUplink(buffer, static_cast<size_t>(n));
+        }
+    }
+#else
+    (void)handle;
+#endif
+}
+
+//===================================================================================
+//===================================================================================
 // Periodically sends the shared connect/config control packet on in-process transports.
 void pumpSharedControlPacketLocked(NativeHandle& handle, Clock::time_point now)
 {
     static uint32_t s_control_send_count = 0;
 
-    if (handle.transport_manager.activeKind() == gs::core::TransportKind::APFPV)
+    // APFPV sends its own control packets; an OpenIPC camera has no esp32 session.
+    if (handle.transport_manager.activeKind() == gs::core::TransportKind::APFPV ||
+        gs::core::isOpenIpcTransportKind(handle.transport_manager.activeKind()))
     {
         return;
     }
@@ -1329,8 +1372,13 @@ Java_com_esp32camfpv_gscommon_NativeCore_createHandle(JNIEnv* /* env */,
                     }
                     // Drain incoming serial telemetry (USB-UART or HXRC BLE, merged with
                     // the BLE telemetry share client's packets) and forward it to the air
-                    // side. Mirrors the Linux GS runtime loop.
-                    if (g_serialTelemetry->hasInput())
+                    // side. Mirrors the Linux GS runtime loop. OpenIPC cameras have no
+                    // esp32 session packets: their bytes go to the camera's telemetry port.
+                    if (gs::core::isOpenIpcTransportKind(handle->transport_manager.activeKind()))
+                    {
+                        forwardSerialTelemetryToOpenIpcLocked(*handle);
+                    }
+                    else if (g_serialTelemetry->hasInput())
                     {
                         s_runtimeCore.session.processIncomingTelemetry(
                             s_runtimeCore.gs_device_id,
@@ -1791,8 +1839,11 @@ Java_com_esp32camfpv_gscommon_NativeCore_startRawBroadcastUsb(JNIEnv* /* env */,
     bool should_start = false;
     {
         std::lock_guard<std::mutex> lock(native_handle->mutex);
+        // The OpenIPC modes share the RAW transport's adapters (in wfb-ng frame mode, or
+        // as the APFPV station).
         should_start =
-            native_handle->transport_manager.activeKind() == gs::core::TransportKind::RawBroadcast;
+            native_handle->transport_manager.activeKind() == gs::core::TransportKind::RawBroadcast ||
+            gs::core::isOpenIpcTransportKind(native_handle->transport_manager.activeKind());
     }
 
     if (!should_start)
@@ -1822,6 +1873,22 @@ Java_com_esp32camfpv_gscommon_NativeCore_setMt7612uFirmwareDirectory(JNIEnv* env
                                                                       jstring path)
 {
     AndroidRawBroadcastTransport::setMt7612uFirmwareDirectory(fromJString(env, path));
+}
+
+//===================================================================================
+//===================================================================================
+// Sets the OpenIPC wfb-ng ground key path (copied out of the APK assets by Kotlin).
+extern "C" JNIEXPORT void JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_setOpenIpcKeyPath(JNIEnv* env,
+                                                            jobject /* thiz */,
+                                                            jstring path)
+{
+#if defined(GS_ENABLE_OPENIPC)
+    gs::openipc::OpenIpcWfbTransport::setKeyPath(fromJString(env, path));
+#else
+    (void)env;
+    (void)path;
+#endif
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -2046,6 +2113,10 @@ Java_com_esp32camfpv_gscommon_NativeCore_setRendererVrMode(JNIEnv* /* env */,
     native_handle->renderer.setVrMode(enabled == JNI_TRUE);
 }
 
+//===================================================================================
+//===================================================================================
+// Per UI poll: runs the transport and session work under the native-handle lock and
+// hands the resulting overlay, frame UI state and OSD font to the renderer.
 extern "C" JNIEXPORT void JNICALL
 Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
                                                               jobject /* thiz */,
@@ -2061,6 +2132,7 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
     const std::string info = fromJString(env, build_info);
     RuntimeSyncState sync_state;
     gs::imgui::TopOverlayData overlay_input = {};
+    std::optional<std::string> reloaded_font;
     syncApfpvUdpClient(*native_handle);
     applyPendingRendererInvalidation(*native_handle);
     {
@@ -2105,14 +2177,30 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
             native_handle->transport_manager.rawBroadcastTransport().activeUsbAdapterCount() > 1;
         sync_params.osd_font_error = s_flightOSD.isFontError();
         sync_state = collectRuntimeSyncState(s_runtimeCore, sync_params, overlay_input);
+#if defined(GS_ENABLE_OPENIPC)
+        if (const gs::openipc::OpenIpcTransportBase* openipc =
+                native_handle->transport_manager.activeOpenIpcTransport())
+        {
+            overlay_input.external_link_chips = openipc->overlayChips();
+            overlay_input.external_video_quality = openipc->videoQuality();
+        }
+#endif
         processPendingSelectedTransportReconnect();
+        // Resolved under the lock that guards the settings, the configuration and the
+        // transport mode (the menu changes them under it); applied below, outside it.
+        reloaded_font = processPendingOsdFontReload(s_runtimeCore.config_packet);
+        // Under the lock: the message reads transport state (search, channel) that the
+        // menu changes under it.
+        overlay_input.transport_message =
+            native_handle->transport_manager.activeTransport().getTransportMessage();
     }
-    overlay_input.transport_message =
-        native_handle->transport_manager.activeTransport().getTransportMessage();
     overlay_input.gs_thermal_status = native_handle->gs_thermal_status;
     overlay_input.battery_percent = native_handle->gs_battery_percent;
     native_handle->renderer.setFlightOsdFont(sync_state.osd_font_name);
-    processPendingOsdFontReload(s_runtimeCore.config_packet);
+    if (reloaded_font.has_value())
+    {
+        native_handle->renderer.setFlightOsdFont(*reloaded_font);
+    }
     native_handle->renderer.setOverlayInput(overlay_input);
     native_handle->renderer.setFrameUiState(sync_state.frame_ui_state);
     native_handle->renderer.setOverlayStatsSnapshot(sync_state.overlay_stats_snapshot);
@@ -2244,6 +2332,23 @@ Java_com_esp32camfpv_gscommon_NativeCore_handleKey(JNIEnv* /* env */,
 
     native_handle->renderer.queueKeyPress(imgui_key);
     return JNI_TRUE;
+}
+
+//===================================================================================
+//===================================================================================
+// True while Enter would open the menu: the menu is closed and neither a playback nor a
+// lens calibration takes the keys.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_canOpenMenu(JNIEnv* /* env */,
+                                                     jobject /* thiz */,
+                                                     jlong handle)
+{
+    NativeHandle* native_handle = fromJLong(handle);
+    if (native_handle == nullptr)
+    {
+        return JNI_FALSE;
+    }
+    return areRenderedTouchControlsActive(*native_handle) ? JNI_FALSE : JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
