@@ -11,6 +11,7 @@ public:
     float getCpuTemperatureCelsius() const override;
     std::string getSystemIPv4() const override;
     std::string getDisplayModeSummary() const override;
+    bool supportsVideoModeSelection() const override { return true; }
     bool supportsCustomScreenAspectModes() const override;
     bool supportsCpuPostprocessing() const override { return true; }
     bool prefersGpuPostprocessingByDefault() const override;

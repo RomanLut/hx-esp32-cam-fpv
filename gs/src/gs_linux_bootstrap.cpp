@@ -36,8 +36,8 @@ int printLinuxHelp()
     printf("-tx <tx_interface>, f.e. wlan1 default: first rx interface\n");
     printf("-p <gd_ip>, default: disabled\n");
     printf("-ch <wifi_channel>, default: 7\n");
-    printf("-w <width>, default: 1280\n");
-    printf("-h <width>, default: 720\n");
+    printf("-w <width>, default: GS Display -> Screen -> Video Mode (1280)\n");
+    printf("-h <height>, default: GS Display -> Screen -> Video Mode (720)\n");
     printf("-fullscreen <1/0>, default: 1\n");
     printf("-vsync <1/0>, default: 1\n");
     printf("-sm <1/0>, skip setting monitor mode with pcap, default: 1\n");
@@ -289,6 +289,10 @@ int runLinuxBootstrap(int argc, const char* argv[])
 
     s_settingsStorage.loadGround2AirConfig();
     Ground2Air_Config_Packet config = s_runtimeCore.session.copyConfigPacket();
+
+    // Video Mode from the Screen menu; -w / -h override it for this run.
+    s_hal->set_width(s_groundstation_config.videoModeWidth);
+    s_hal->set_height(s_groundstation_config.videoModeHeight);
 
     try
     {

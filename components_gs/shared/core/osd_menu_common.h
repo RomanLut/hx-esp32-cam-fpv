@@ -28,6 +28,7 @@ enum class OSDMenuId
     GSOSD,
     GSWifiSettings,
     GSScreen,
+    GSDisplayScreen,
     GSPostprocessing,
     GSVRMode,
     GSVRSettings,

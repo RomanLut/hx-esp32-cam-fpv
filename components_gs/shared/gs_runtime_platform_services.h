@@ -17,6 +17,9 @@ public:
     // Human-readable current output mode, e.g. "1920x1080 60Hz". Empty when the
     // platform has no meaningful fixed display mode to report.
     virtual std::string getDisplayModeSummary() const { return {}; }
+    // True when the platform opens the display in GroundStationConfig::videoModeWidth/Height
+    // at start, so the Screen menu offers "Video Mode" (Linux GS).
+    virtual bool supportsVideoModeSelection() const { return false; }
     virtual bool supportsCustomScreenAspectModes() const = 0;
     virtual bool supportsPipelineModeSelection() const { return false; }
     // True when the video decoder can deblock and dither on the CPU

@@ -946,6 +946,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::GSOSD: this->drawGSOSDMenu(config); break;
         case OSDMenuId::GSWifiSettings: this->drawGSWifiSettingsMenu(config); break;
         case OSDMenuId::GSScreen: this->drawGSScreenMenu(config); break;
+        case OSDMenuId::GSDisplayScreen: this->drawGSDisplayScreenMenu(config); break;
         case OSDMenuId::GSPostprocessing: this->drawGSPostprocessingMenu(config); break;
         case OSDMenuId::GSVRMode: this->drawGSVRModeMenu(config); break;
         case OSDMenuId::GSVRSettings: this->drawGSVRSettingsMenu(config); break;
@@ -1786,7 +1787,7 @@ void OSDMenuController::drawExitToShellMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawLetterboxMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
-    this->drawMenuTitle( "GS Settings -> Letterbox" );
+    this->drawMenuTitle( "Screen -> Letterbox" );
     drawSpacing();
 
     bool saveAndExit = false;
@@ -2615,17 +2616,14 @@ void OSDMenuController::drawGSOSDMenu(Ground2Air_Config_Packet& /*config*/)
 // Draws the ground station display settings menu.
 void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
 {
-    auto& gs_config = s_groundstation_config;
+    (void)config;
     this->drawMenuTitle( "Menu -> GS Display" );
     drawSpacing();
 
+    if ( this->drawMenuItem( "Screen...##screen", 0) )
     {
-        char buf[256];
-        sprintf(buf, "Letterbox: %s##1", getVisibleScreenAspectLabel(gs_config.screenAspectRatio));
-        if ( this->drawMenuItem( buf, 0) )
-        {
-            this->goForward( OSDMenuId::Letterbox, getVisibleScreenAspectSelection(gs_config.screenAspectRatio) );
-        }
+        this->goForward( OSDMenuId::GSDisplayScreen, 0 );
+        return;
     }
 
     if ( this->drawMenuItem( "Postprocessing...##postprocessing", 1) )
@@ -2664,6 +2662,52 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
         return;
     }
 #endif
+
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Draws the output screen settings: video mode (Linux GS only), how the picture fits the
+// screen, its orientation and presentation, and the display mode in use.
+void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config)
+{
+    (void)config;
+    auto& gs_config = s_groundstation_config;
+    this->drawMenuTitle( "GS Display -> Screen" );
+    drawSpacing();
+
+    int next_screen_item_index = 0;
+    if (s_RuntimePlatformServices != nullptr && s_RuntimePlatformServices->supportsVideoModeSelection())
+    {
+        if (m_start_video_mode_width == 0)
+        {
+            m_start_video_mode_width = gs_config.videoModeWidth;
+            m_start_video_mode_height = gs_config.videoModeHeight;
+        }
+        char buf[256];
+        sprintf(buf, "Video Mode: %dx%d##video_mode", gs_config.videoModeWidth, gs_config.videoModeHeight);
+        if ( this->drawMenuItem( buf, next_screen_item_index++) )
+        {
+            const bool full_hd = gs_config.videoModeHeight != 1080;
+            gs_config.videoModeWidth = full_hd ? 1920 : 1280;
+            gs_config.videoModeHeight = full_hd ? 1080 : 720;
+            s_settingsStorage.saveGroundStationConfig();
+        }
+    }
+
+    {
+        char buf[256];
+        sprintf(buf, "Letterbox: %s##1", getVisibleScreenAspectLabel(gs_config.screenAspectRatio));
+        if ( this->drawMenuItem( buf, next_screen_item_index++) )
+        {
+            this->goForward( OSDMenuId::Letterbox, getVisibleScreenAspectSelection(gs_config.screenAspectRatio) );
+            return;
+        }
+    }
 
     const int zoom_item_index = next_screen_item_index++;
     bool zoom_handled = false;
@@ -2723,6 +2767,12 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
             char buf[256];
             sprintf(buf, "Display: %s##status_display_mode", display_mode.c_str());
             this->drawStatus( buf );
+        }
+        if (s_RuntimePlatformServices->supportsVideoModeSelection() &&
+            (gs_config.videoModeWidth != m_start_video_mode_width ||
+             gs_config.videoModeHeight != m_start_video_mode_height))
+        {
+            this->drawStatus( "Video Mode applies on next restart##status_video_mode_restart" );
         }
     }
 

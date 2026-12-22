@@ -126,6 +126,17 @@ void SettingsStorage::loadGroundStationConfig()
     }
 
     {
+        // Only the modes the Screen menu offers; anything else keeps the default.
+        const std::string& temp = (*this)["gs"]["video_mode"];
+        if (temp == "1280x720" || temp == "1920x1080")
+        {
+            const bool full_hd = temp == "1920x1080";
+            s_groundstation_config.videoModeWidth = full_hd ? 1920 : 1280;
+            s_groundstation_config.videoModeHeight = full_hd ? 1080 : 720;
+        }
+    }
+
+    {
         std::string& temp = (*this)["gs"]["vr_mode"];
         if (!temp.empty())
         {
@@ -451,6 +462,8 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["osd_video_lq_gauge"] = std::to_string(s_groundstation_config.osdVideoLqGauge ? 1 : 0);
     (*this)["gs"]["osd_margin"] = std::to_string(static_cast<int>(s_groundstation_config.osdMargin));
     (*this)["gs"]["vsync"] = std::to_string(s_groundstation_config.vsync ? 1 : 0);
+    (*this)["gs"]["video_mode"] = std::to_string(s_groundstation_config.videoModeWidth) + "x" +
+        std::to_string(s_groundstation_config.videoModeHeight);
     (*this)["gs"]["screen_flip_v"] = std::to_string(s_groundstation_config.screenFlipV ? 1 : 0);
     (*this)["gs"]["screen_zoom"] = std::to_string(s_groundstation_config.screenZoom);
     (*this)["gs"]["vr_separation"] = std::to_string(s_groundstation_config.screenVrSeparation);

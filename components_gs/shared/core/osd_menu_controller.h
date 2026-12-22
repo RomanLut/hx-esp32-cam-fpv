@@ -95,6 +95,10 @@ private:
     ImageStabilizationState m_image_stabilization_original = {};
     ImageStabilizationState m_image_stabilization_draft = {};
     bool m_image_stabilization_draft_active = false;
+    // Configured video mode this GS run started with, captured when the Screen menu (its
+    // only writer) is first drawn; a different one is applied on the next start.
+    int m_start_video_mode_width = 0;
+    int m_start_video_mode_height = 0;
     Clock::time_point m_image_stabilization_last_adjust_tp = {};
     Clock::time_point m_image_stabilization_repeat_start_tp = {};
     int m_image_stabilization_repeat_item = -1;
@@ -166,6 +170,7 @@ private:
     void drawGSOSDMenu(Ground2Air_Config_Packet& config);
     void drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config);
     void drawGSScreenMenu(Ground2Air_Config_Packet& config);
+    void drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config);
     void drawGSPostprocessingMenu(Ground2Air_Config_Packet& config);
     void drawGSVRModeMenu(Ground2Air_Config_Packet& config);
     void drawGSVRSettingsMenu(Ground2Air_Config_Packet& config);
