@@ -79,7 +79,7 @@ Mode | Trials | min | **median** | mean | max
 | ![640x480 30 fps](/doc/images/latency/esp32cam_s20fe_640x480_30.svg) | ![800x456 30 fps](/doc/images/latency/esp32cam_s20fe_800x456_30.svg) |
 | ![800x456 40 fps](/doc/images/latency/esp32cam_s20fe_800x456_40.svg) | |
 
-### Radxa ZERO 3W GS, RAW Broadcast
+### Radxa ZERO 3W GS, RAW Broadcast, Monitor, 1280x720
 
 Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen.
 
@@ -94,7 +94,24 @@ Mode | Trials | min | **median** | mean | max
 | ![1280x720 30 fps](/doc/images/latency/radxa_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/radxa_800x456_30.svg) |
 | ![800x456 50 fps](/doc/images/latency/radxa_800x456_50.svg) | |
 
-### Radxa ZERO 3W GS + Skyzone 03X, RAW Broadcast
+### Radxa ZERO 3W GS, RAW Broadcast, Monitor, 1920x1080
+
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen. The last column is the median with 1280x720 output, measured in the same session.
+
+Mode | Trials | min | **median** | mean | max | median at 1280x720 output
+---- | ------ | --- | ---------- | ---- | --- | ---
+1280x720 30 fps | 165 | 52.7 ms | **76.0 ms** | 75.8 ms | 100.2 ms | 67.2 ms
+800x456 30 fps  | 165 | 48.5 ms | **70.8 ms** | 70.6 ms | 99.8 ms | 67.1 ms
+800x456 50 fps (Higher FPS Modes) | 165 | 40.6 ms | **58.2 ms** | 58.8 ms | 79.5 ms | 54.6 ms
+
+1920x1080 output adds about 4-9 ms: the GPU needs more time per frame, so more frames miss a display refresh and wait for the next one. Use 1280x720 output for the lowest latency.
+
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/radxa_1080p_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/radxa_1080p_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/radxa_1080p_800x456_50.svg) | |
+
+### Radxa ZERO 3W GS + Skyzone 03X, RAW Broadcast, 1280x720
 
 Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Radxa HDMI output 1280x720 60 Hz to Skyzone 03X goggles, sensor on the lens.
 
@@ -109,7 +126,7 @@ Mode | Trials | min | **median** | mean | max
 | ![1280x720 30 fps](/doc/images/latency/radxa_skyzone_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/radxa_skyzone_800x456_30.svg) |
 | ![800x456 50 fps](/doc/images/latency/radxa_skyzone_800x456_50.svg) | |
 
-### Raspberry Pi Zero 2W GS, RAW Broadcast
+### Raspberry Pi Zero 2W GS, RAW Broadcast, Monitor, 1280x720
 
 Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor (1280x720), sensor in the center of the screen. Postprocessing on GPU (the Raspberry Pi default), JPEG deblocking ON, adaptive dithering MED.
 
