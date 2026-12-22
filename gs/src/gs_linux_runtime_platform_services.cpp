@@ -150,14 +150,6 @@ std::string LinuxRuntimePlatformServices::getDisplayModeSummary() const
 
 //===================================================================================
 //===================================================================================
-// The Screen menu offers "Video Layer" only on displays that have a suitable plane.
-bool LinuxRuntimePlatformServices::supportsVideoLayer() const
-{
-    return gs::kms::videoLayer().available();
-}
-
-//===================================================================================
-//===================================================================================
 // Reports that Linux supports the extended screen-aspect menu variants.
 bool LinuxRuntimePlatformServices::supportsCustomScreenAspectModes() const
 {

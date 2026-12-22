@@ -2704,17 +2704,6 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         }
     }
 
-    if (s_RuntimePlatformServices != nullptr && s_RuntimePlatformServices->supportsVideoLayer())
-    {
-        char buf[256];
-        sprintf(buf, "Video Layer: %s##video_layer", gs_config.videoLayer ? "On" : "Off");
-        if ( this->drawMenuItem( buf, next_screen_item_index++) )
-        {
-            gs_config.videoLayer = !gs_config.videoLayer;
-            s_settingsStorage.saveGroundStationConfig();
-        }
-    }
-
     {
         char buf[256];
         sprintf(buf, "Letterbox: %s##1", getVisibleScreenAspectLabel(gs_config.screenAspectRatio));

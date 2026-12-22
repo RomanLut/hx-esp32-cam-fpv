@@ -18,7 +18,8 @@ struct Output;
 // (live frames while they arrive) into RGB888 outputs, and uploads the next output to a
 // GL texture on the render thread (lock_output). OpenIPC video arrives already decoded,
 // either as RGB (publishRgb) or as a hardware decoder's YUV DMA buffer (publishDmabuf),
-// which the render thread imports as an external texture without any upload.
+// which the KMS video layer scans out, or the render thread imports as an external texture,
+// without any upload.
 class gs_linux_video_decoder : public gs::jpeg::FrameSink
 {
 public:
@@ -59,6 +60,12 @@ public:
     {
         return m_external;
     }
+    // The KMS video layer can show the current frame: JPEG video, or a hardware decoder's
+    // buffer the display controller can read. False for OpenIPC video decoded to RGB.
+    bool isVideoLayerFrame() const
+    {
+        return m_video_layer_frame;
+    }
     // True while the video texture is a GL_TEXTURE_EXTERNAL_OES import of a decoder
     // buffer, which must be drawn with VideoShaderRenderer::drawExternal.
     bool isVideoTextureExternal() const
@@ -85,6 +92,7 @@ private:
 
     bool m_external = false;
     bool m_texture_external = false;
+    bool m_video_layer_frame = true;
     std::atomic<bool> m_dmabuf_import_failed = false;
     IHAL* m_hal = nullptr;
     std::atomic<bool> m_exit = false;

@@ -12,7 +12,6 @@ public:
     std::string getSystemIPv4() const override;
     std::string getDisplayModeSummary() const override;
     bool supportsVideoModeSelection() const override { return true; }
-    bool supportsVideoLayer() const override;
     RuntimeVideoPipelineInfo getVideoPipelineInfo() const override;
     bool supportsCustomScreenAspectModes() const override;
     bool supportsCpuPostprocessing() const override { return true; }

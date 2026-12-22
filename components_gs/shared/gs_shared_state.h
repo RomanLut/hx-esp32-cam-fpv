@@ -107,10 +107,6 @@ struct TGroundstationConfig
     // Display mode requested at the next start (Linux GS only; -w / -h override it).
     int videoModeWidth = 1280;
     int videoModeHeight = 720;
-    // Video on its own display controller layer instead of the GPU, where
-    // IRuntimePlatformServices::supportsVideoLayer(). Settings loading defaults it to off on
-    // the Raspberry Pi, where it is untested.
-    bool videoLayer = true;
     bool screenFlipV = false;
     float screenZoom = 1.0f;
     float screenVrSeparation = 0.0f; // -30%...+30%, default 0

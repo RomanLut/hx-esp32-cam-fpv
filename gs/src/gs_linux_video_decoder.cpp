@@ -508,11 +508,13 @@ void gs_linux_video_decoder::publishDmabuf(std::shared_ptr<const LinuxDmabufFram
     output->frame_id = frame_id;
     output->postprocessing_params = {};
     output->stabilization_transform = stabilization_transform;
+    // Marked before the layer can show the frame, as in finishFrame().
+    gs::latency::markDecodeEnd(frame_id, Clock::now());
+    gs::kms::videoLayer().showDmabuf(frame, frame_id);
     output->dmabuf = std::move(frame);
     {
         std::lock_guard<std::mutex> lock(m_impl->output_queue_mutex);
         m_impl->pending_outputs.clear();
-        gs::latency::markDecodeEnd(frame_id, Clock::now());
         m_impl->pending_outputs.push_back(std::move(output));
     }
     m_impl->output_ready_cv.notify_one();
@@ -675,10 +677,12 @@ size_t gs_linux_video_decoder::lock_output()
 
     Output& output = *m_impl->locked_outputs.back();
     m_external = output.external;
+    m_video_layer_frame = !output.external ||
+        (output.dmabuf && gs::kms::videoLayer().supportsDmabuf(*output.dmabuf));
     m_impl->sweepDmabufImports();
 
     // The KMS video layer already has the pixels; the render thread only draws the OSD.
-    const bool shown_by_layer = !output.external && gs::kms::videoLayer().active();
+    const bool shown_by_layer = m_video_layer_frame && gs::kms::videoLayer().active();
     const Clock::time_point upload_t1 = Clock::now();
     if (!shown_by_layer)
     {

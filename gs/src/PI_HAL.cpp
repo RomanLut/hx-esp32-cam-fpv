@@ -35,6 +35,7 @@
 #include "gs_latency_trace.h"
 #include "linux_kms_present_tracker.h"
 #include "linux_kms_video_layer.h"
+#include "gs_runtime_platform_services.h"
 #include "gs_camera_calibration_shared.h"
 
 #ifdef USE_MANGA_SCREEN2
@@ -366,13 +367,12 @@ void mirrorDrawDataVertically(ImDrawData* draw_data, float surface_height)
 //===================================================================================
 // Whether the video layer can show this frame: not when the picture needs something the
 // display controller cannot do (warps, the two VR eyes, 180 degree flip, GPU postprocessing)
-// or does not come from the JPEG decoder (OpenIPC).
+// or is not in a buffer it can read (OpenIPC video decoded to RGB).
 bool canUseVideoLayer()
 {
     const bool gpu_postprocessing = s_postprocessingState.postprocessing_location == 0 &&
         (s_postprocessingState.jpeg_deblocking_enabled || s_postprocessingState.adaptive_dithering_level > 0);
-    return s_groundstation_config.videoLayer &&
-        !s_decoder.isExternalFrame() &&
+    return s_decoder.isVideoLayerFrame() &&
         !s_groundstation_config.vrMode &&
         !s_groundstation_config.screenFlipV &&
         !gpu_postprocessing &&
@@ -792,9 +792,14 @@ bool PI_HAL::init_display_sdl()
          swap_interval_result,
          swap_interval_result == 0 ? "-" : SDL_GetError());
 
-    gs::kms::videoLayer().init(m_impl->window,
-                               static_cast<int>(m_impl->width),
-                               static_cast<int>(m_impl->height));
+    // Not on the Raspberry Pi: untested there, and it postprocesses on the GPU by default,
+    // which the layer cannot be combined with. Without init() the GPU path is always used.
+    if (s_RuntimePlatformServices == nullptr || !s_RuntimePlatformServices->prefersGpuPostprocessingByDefault())
+    {
+        gs::kms::videoLayer().init(m_impl->window,
+                                   static_cast<int>(m_impl->width),
+                                   static_cast<int>(m_impl->height));
+    }
 
     // Setup Dear ImGui context
     IMGUI_CHECKVERSION();
