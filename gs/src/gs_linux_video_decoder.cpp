@@ -19,6 +19,7 @@
 #include "gs_shared_state.h"
 #include "gs_latency_trace.h"
 #include "IHAL.h"
+#include "linux_kms_video_layer.h"
 #include <SDL2/SDL.h>
 
 extern "C"
@@ -121,6 +122,8 @@ struct gs_linux_video_decoder::Impl
     Pool<Output> output_pool;
     // Output being filled by the decoder worker (FrameSink calls, worker thread only).
     Output_ptr decoding_output;
+    // Worker thread only: the frame being decoded also goes to the KMS video layer.
+    bool decoding_to_layer = false;
 
     std::mutex output_queue_mutex;
     std::condition_variable output_ready_cv;
@@ -527,7 +530,20 @@ uint8_t* gs_linux_video_decoder::beginFrame(uint32_t frame_id, int width, int he
     output->height = static_cast<uint32_t>(height);
     output->frame_id = frame_id;
     m_impl->decoding_output = std::move(output);
+
+    m_impl->decoding_to_layer = gs::kms::videoLayer().beginFrame(frame_id, width, height, stride);
     return m_impl->decoding_output->rgb_data.data();
+}
+
+//===================================================================================
+//===================================================================================
+// FrameSink: passes finished rows to the KMS video layer while the frame still arrives.
+void gs_linux_video_decoder::rowsReady(int rows)
+{
+    if (m_impl->decoding_to_layer)
+    {
+        gs::kms::videoLayer().rowsReady(m_impl->decoding_output->rgb_data.data(), rows);
+    }
 }
 
 //===================================================================================
@@ -535,6 +551,11 @@ uint8_t* gs_linux_video_decoder::beginFrame(uint32_t frame_id, int width, int he
 // FrameSink: returns the frame's output to the pool.
 void gs_linux_video_decoder::abortFrame()
 {
+    if (m_impl->decoding_to_layer)
+    {
+        gs::kms::videoLayer().abortFrame();
+        m_impl->decoding_to_layer = false;
+    }
     m_impl->decoding_output.reset();
 }
 
@@ -550,6 +571,15 @@ void gs_linux_video_decoder::finishFrame(const gs::jpeg::DecodedFrame& frame)
         return;
     }
     output->postprocessing_params = frame.postprocessing_params;
+
+    if (m_impl->decoding_to_layer)
+    {
+        // Marked before the layer can show the frame: the trace ignores later stages of a
+        // frame whose decode has not ended.
+        gs::latency::markDecodeEnd(output->frame_id, Clock::now());
+        gs::kms::videoLayer().finishFrame();
+        m_impl->decoding_to_layer = false;
+    }
 
     // Linux `gs` estimates stabilization here on the decoded RGB buffer before upload. Android uses
     // GsVideoRenderer::submitFrame instead; never run both on the same frame (stateful OpenCV path).
@@ -647,10 +677,22 @@ size_t gs_linux_video_decoder::lock_output()
     m_external = output.external;
     m_impl->sweepDmabufImports();
 
+    // The KMS video layer already has the pixels; the render thread only draws the OSD.
+    const bool shown_by_layer = !output.external && gs::kms::videoLayer().active();
     const Clock::time_point upload_t1 = Clock::now();
-    gs::latency::markRenderStart(output.frame_id, upload_t1);
+    if (!shown_by_layer)
+    {
+        gs::latency::markRenderStart(output.frame_id, upload_t1);
+    }
     bool uploaded = false;
-    if (output.dmabuf)
+    if (shown_by_layer)
+    {
+        // The texture is stale from here on; the GPU path uploads the next frame again.
+        m_texture = 0;
+        m_texture_external = false;
+        uploaded = true;
+    }
+    else if (output.dmabuf)
     {
         // Calibration capture of these frames runs on the decoder thread (no RGB here).
         uploaded = importDmabufOutput(output);
@@ -942,6 +984,7 @@ void gs_linux_video_decoder::invalidate_displayed_frame()
         std::lock_guard<std::mutex> output_lock(m_impl->output_queue_mutex);
         m_impl->pending_outputs.clear();
     }
+    gs::kms::videoLayer().hideVideo();
 
     m_texture = 0;
     m_texture_external = false;

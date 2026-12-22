@@ -1,4 +1,5 @@
 #include "gs_linux_runtime_platform_services.h"
+#include "linux_kms_video_layer.h"
 #include "gs_linux_gpu_clock.h"
 
 #include <arpa/inet.h>
@@ -143,7 +144,16 @@ std::string LinuxRuntimePlatformServices::getDisplayModeSummary() const
         std::snprintf(buf, sizeof(buf), "%dx%d",
                       static_cast<int>(size.x), static_cast<int>(size.y));
     }
-    return buf;
+    // Which path shows the video now: some settings need the GPU even with the layer on.
+    return gs::kms::videoLayer().active() ? std::string(buf) + ", video layer" : std::string(buf);
+}
+
+//===================================================================================
+//===================================================================================
+// The Screen menu offers "Video Layer" only on displays that have a suitable plane.
+bool LinuxRuntimePlatformServices::supportsVideoLayer() const
+{
+    return gs::kms::videoLayer().available();
 }
 
 //===================================================================================

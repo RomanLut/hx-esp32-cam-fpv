@@ -74,6 +74,7 @@ public:
     gs::jpeg::OutputFormat outputFormat() override;
     gs::jpeg::PostprocessLocation postprocessLocation() override;
     uint8_t* beginFrame(uint32_t frame_id, int width, int height, int stride) override;
+    void rowsReady(int rows) override;
     void abortFrame() override;
     void finishFrame(const gs::jpeg::DecodedFrame& frame) override;
 

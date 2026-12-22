@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -159,13 +160,15 @@ public:
     ~CpuPostprocessThreads();
 
     // Starts a frame (the threads must be idle: after finish() or cancel()). Stages whose
-    // strength in params is 0 are skipped.
+    // strength in params is 0 are skipped. rows_final is called by the last stage's thread with
+    // the number of rows that will not change again, always before finish() / cancel() return.
     void begin(uint8_t* pixels,
                int width,
                int height,
                int stride,
                int bytes_per_pixel,
-               const gs::render::VideoPostprocessingParams& params);
+               const gs::render::VideoPostprocessingParams& params,
+               std::function<void(int)> rows_final);
     // The first `rows` rows of the frame are decoded.
     void rowsDecoded(int rows);
     // All rows are decoded: waits until the whole frame is postprocessed.
@@ -180,6 +183,8 @@ private:
 
     CpuDeblocker m_deblocker;
     CpuDitherer m_ditherer;
+    // Set in begin() while the threads are idle.
+    std::function<void(int)> m_rows_final;
     std::mutex m_mutex;
     std::condition_variable m_cv;
     std::thread m_deblock_thread;

@@ -137,6 +137,18 @@ void SettingsStorage::loadGroundStationConfig()
     }
 
     {
+        // Default: on, except on the Raspberry Pi (untested there; it also postprocesses on
+        // the GPU by default, which the layer cannot be combined with).
+        s_groundstation_config.videoLayer = s_RuntimePlatformServices == nullptr ||
+            !s_RuntimePlatformServices->prefersGpuPostprocessingByDefault();
+        const std::string& temp = (*this)["gs"]["video_layer"];
+        if (!temp.empty())
+        {
+            s_groundstation_config.videoLayer = std::atoi(temp.c_str()) != 0;
+        }
+    }
+
+    {
         std::string& temp = (*this)["gs"]["vr_mode"];
         if (!temp.empty())
         {
@@ -464,6 +476,7 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["vsync"] = std::to_string(s_groundstation_config.vsync ? 1 : 0);
     (*this)["gs"]["video_mode"] = std::to_string(s_groundstation_config.videoModeWidth) + "x" +
         std::to_string(s_groundstation_config.videoModeHeight);
+    (*this)["gs"]["video_layer"] = std::to_string(s_groundstation_config.videoLayer ? 1 : 0);
     (*this)["gs"]["screen_flip_v"] = std::to_string(s_groundstation_config.screenFlipV ? 1 : 0);
     (*this)["gs"]["screen_zoom"] = std::to_string(s_groundstation_config.screenZoom);
     (*this)["gs"]["vr_separation"] = std::to_string(s_groundstation_config.screenVrSeparation);

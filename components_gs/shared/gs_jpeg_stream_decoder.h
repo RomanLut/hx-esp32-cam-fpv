@@ -72,6 +72,10 @@ public:
     virtual PostprocessLocation postprocessLocation() { return PostprocessLocation::Gpu; }
     // Returns memory for height rows of stride bytes, valid until finishFrame/abortFrame.
     virtual uint8_t* beginFrame(uint32_t frame_id, int width, int height, int stride) = 0;
+    // The first rows of the frame begun last are final (decoded, and deblocked / dithered when
+    // that runs on the CPU). Called in order while the frame arrives, and with all rows before
+    // finishFrame; from the worker or a postprocessing thread, never from two at a time.
+    virtual void rowsReady(int rows) { (void)rows; }
     // The frame begun last failed or was dropped.
     virtual void abortFrame() = 0;
     // The frame begun last is decoded (all rows written).

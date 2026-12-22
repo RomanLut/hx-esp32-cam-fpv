@@ -81,7 +81,7 @@ Mode | Trials | min | **median** | mean | max
 
 ### Radxa ZERO 3W GS, RAW Broadcast, Monitor, 1280x720
 
-Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen.
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen. Video drawn by the GPU (Video Layer: Off), lens correction and image stabilization disabled.
 
 Mode | Trials | min | **median** | mean | max
 ---- | ------ | --- | ---------- | ---- | ---
@@ -96,7 +96,7 @@ Mode | Trials | min | **median** | mean | max
 
 ### Radxa ZERO 3W GS, RAW Broadcast, Monitor, 1920x1080
 
-Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen. The last column is the median with 1280x720 output, measured in the same session.
+Air unit: ESP32-C5 + OV5640, RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen. Video drawn by the GPU (Video Layer: Off), lens correction and image stabilization disabled. The last column is the median with 1280x720 output, measured in the same session.
 
 Mode | Trials | min | **median** | mean | max | median at 1280x720 output
 ---- | ------ | --- | ---------- | ---- | --- | ---
@@ -104,12 +104,32 @@ Mode | Trials | min | **median** | mean | max | median at 1280x720 output
 800x456 30 fps  | 165 | 48.5 ms | **70.8 ms** | 70.6 ms | 99.8 ms | 67.1 ms
 800x456 50 fps (Higher FPS Modes) | 165 | 40.6 ms | **58.2 ms** | 58.8 ms | 79.5 ms | 54.6 ms
 
-1920x1080 output adds about 4-9 ms: the GPU needs more time per frame, so more frames miss a display refresh and wait for the next one. Use 1280x720 output for the lowest latency.
+With the GPU drawing the video, 1920x1080 output adds about 4-9 ms: the GPU needs more time per frame, so more frames miss a display refresh and wait for the next one. The video layer (next section) removes this difference.
 
 | | |
 |---|---|
 | ![1280x720 30 fps](/doc/images/latency/radxa_1080p_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/radxa_1080p_800x456_30.svg) |
 | ![800x456 50 fps](/doc/images/latency/radxa_1080p_800x456_50.svg) | |
+
+### Radxa ZERO 3W GS, RAW Broadcast, Monitor, Video Layer
+
+*GS Display -> Screen -> Video Layer: On* (the default on Radxa) shows the video on its own layer of the display controller, without the GPU. Same air unit, link settings and monitor as above, lens correction and image stabilization disabled.
+
+Output | Mode | Trials | min | **median** | mean | max | median with Video Layer: Off
+------ | ---- | ------ | --- | ---------- | ---- | --- | ---
+1280x720  | 1280x720 30 fps | 165 | 37.5 ms | **63.0 ms** | 63.7 ms | 165.1 ms | 71.3 ms
+1920x1080 | 1280x720 30 fps | 165 | 41.2 ms | **62.2 ms** | 63.0 ms | 120.0 ms | 76.2 ms
+1920x1080 | 800x456 30 fps  | 165 | 32.6 ms | **62.9 ms** | 62.9 ms | 98.3 ms | 70.8 ms
+1920x1080 | 800x456 50 fps (Higher FPS Modes) | 165 | 29.1 ms | **49.9 ms** | 49.9 ms | 74.3 ms | 58.2 ms
+
+The video layer saves about 8 ms with 1280x720 output and 8-14 ms with 1920x1080 output, so both outputs now have the same latency. For the 1280x720 30 fps mode, On and Off were measured in alternating blocks; for 800x456, Off is the result from the 1920x1080 section above.
+
+**Lens correction and image stabilization have to be disabled** to get these numbers: the display controller can only scale the picture, so with either of them enabled the GS draws the video with the GPU and the latency is that of *Video Layer: Off* or higher. The same applies to VR mode, vertical flip, postprocessing on the GPU and OpenIPC video. The GS switches by itself; the *Display* line in the Screen menu shows "video layer" while it is in use.
+
+| | |
+|---|---|
+| ![1280x720 output, 1280x720 30 fps](/doc/images/latency/radxa_layer_1280x720_30.svg) | ![1920x1080 output, 1280x720 30 fps](/doc/images/latency/radxa_1080p_layer_1280x720_30.svg) |
+| ![1920x1080 output, 800x456 30 fps](/doc/images/latency/radxa_1080p_layer_800x456_30.svg) | ![1920x1080 output, 800x456 50 fps](/doc/images/latency/radxa_1080p_layer_800x456_50.svg) |
 
 ### Radxa ZERO 3W GS + Skyzone 03X, RAW Broadcast, 1280x720
 

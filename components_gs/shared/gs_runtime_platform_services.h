@@ -34,6 +34,9 @@ public:
     // True when the platform opens the display in GroundStationConfig::videoModeWidth/Height
     // at start, so the Screen menu offers "Video Mode" (Linux GS).
     virtual bool supportsVideoModeSelection() const { return false; }
+    // True when the display controller can show the video without the GPU
+    // (GroundStationConfig::videoLayer), so the Screen menu offers "Video Layer".
+    virtual bool supportsVideoLayer() const { return false; }
     // Render-side video facts for the OpenIPC Statistics overlay; {} when unknown.
     virtual RuntimeVideoPipelineInfo getVideoPipelineInfo() const { return {}; }
     virtual bool supportsCustomScreenAspectModes() const = 0;

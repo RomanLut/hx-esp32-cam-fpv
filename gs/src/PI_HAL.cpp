@@ -34,6 +34,8 @@
 #include "gs_video_stabilization_shared.h"
 #include "gs_latency_trace.h"
 #include "linux_kms_present_tracker.h"
+#include "linux_kms_video_layer.h"
+#include "gs_camera_calibration_shared.h"
 
 #ifdef USE_MANGA_SCREEN2
 #include <tslib.h> //needs libts-dev 
@@ -337,6 +339,46 @@ void drawVideoInViewport(int quad_x,
                                stabilization_transform,
                                postprocessing_params,
                                image_brightness);
+}
+
+//===================================================================================
+//===================================================================================
+// Mirrors ImGui draw data vertically, for render targets whose first row is the top line.
+void mirrorDrawDataVertically(ImDrawData* draw_data, float surface_height)
+{
+    for (int n = 0; draw_data != nullptr && n < draw_data->CmdListsCount; n++)
+    {
+        ImDrawList* cmd_list = draw_data->CmdLists[n];
+        for (ImDrawVert& vertex : cmd_list->VtxBuffer)
+        {
+            vertex.pos.y = surface_height - vertex.pos.y;
+        }
+        for (ImDrawCmd& cmd : cmd_list->CmdBuffer)
+        {
+            const float top = cmd.ClipRect.y;
+            cmd.ClipRect.y = surface_height - cmd.ClipRect.w;
+            cmd.ClipRect.w = surface_height - top;
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the video layer can show this frame: not when the picture needs something the
+// display controller cannot do (warps, the two VR eyes, 180 degree flip, GPU postprocessing)
+// or does not come from the JPEG decoder (OpenIPC).
+bool canUseVideoLayer()
+{
+    const bool gpu_postprocessing = s_postprocessingState.postprocessing_location == 0 &&
+        (s_postprocessingState.jpeg_deblocking_enabled || s_postprocessingState.adaptive_dithering_level > 0);
+    return s_groundstation_config.videoLayer &&
+        !s_decoder.isExternalFrame() &&
+        !s_groundstation_config.vrMode &&
+        !s_groundstation_config.screenFlipV &&
+        !gpu_postprocessing &&
+        !gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState)) &&
+        !gs::stabilization::isEnabled() &&
+        !gs::calibration::isActive();
 }
 
 //===================================================================================
@@ -750,6 +792,10 @@ bool PI_HAL::init_display_sdl()
          swap_interval_result,
          swap_interval_result == 0 ? "-" : SDL_GetError());
 
+    gs::kms::videoLayer().init(m_impl->window,
+                               static_cast<int>(m_impl->width),
+                               static_cast<int>(m_impl->height));
+
     // Setup Dear ImGui context
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -937,6 +983,45 @@ bool PI_HAL::update_display()
     ImGui::Render();
     const Clock::time_point ui_build_end = Clock::now();
     const Clock::time_point gl_submit_begin = ui_build_end;
+    gs::kms::VideoLayer& video_layer = gs::kms::videoLayer();
+    if (video_layer.setEnabled(canUseVideoLayer()))
+    {
+        // While the layer is on SDL must not swap: without a free OSD buffer skip this OSD.
+        if (!video_layer.beginOsd())
+        {
+            return true;
+        }
+        // The display controller shows the video under this OSD. The clear is a premultiplied
+        // black whose alpha dims the video while the menu is open, as the video shader does.
+        const float dim = gs::menu::g_osdMenuController.isVisible() ? 1.0f - kRuntimeMenuImageBrightness : 0.0f;
+        glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0, 0, 0, dim);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ImDrawData* osd_draw_data = ImGui::GetDrawData();
+        mirrorDrawDataVertically(osd_draw_data, io.DisplaySize.y);
+        ImGui_ImplOpenGL3_RenderDrawData(osd_draw_data);
+        gs::kms::VideoLayerLayout layout;
+        layout.screen_aspect = s_groundstation_config.screenAspectRatio;
+        layout.zoom = s_groundstation_config.screenZoom;
+        video_layer.endOsd(layout);
+        // The next GPU-path swap has to report its frame even if the id is unchanged.
+        m_impl->has_swapped_video_frame = false;
+        const auto us = [](Clock::duration duration)
+        {
+            return static_cast<int>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count());
+        };
+        const int ui_build_us = us(ui_build_end - ui_build_begin);
+        const int gl_submit_us = us(Clock::now() - gl_submit_begin);
+        std::lock_guard<std::mutex> lock(s_gs_stats_mutex);
+        s_gs_stats.renderUiBuildLastUS = ui_build_us;
+        s_gs_stats.renderUiBuildMaxUS = std::max(s_gs_stats.renderUiBuildMaxUS, ui_build_us);
+        s_gs_stats.renderGlSubmitLastUS = gl_submit_us;
+        s_gs_stats.renderGlSubmitMaxUS = std::max(s_gs_stats.renderGlSubmitMaxUS, gl_submit_us);
+        s_gs_stats.renderSwapLastUS = 0;
+        s_gs_stats.gpuWaitLastFrameMS = 0;
+        return true;
+    }
     glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
     glClearColor(0,0,0,1);
     glClear(GL_COLOR_BUFFER_BIT);

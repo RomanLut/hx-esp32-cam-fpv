@@ -815,7 +815,8 @@ void StreamingJpegDecoder::decodeSlot(StreamSlot& slot, LibjpegDecoder& jpeg_dec
             if (cpu_postprocess)
             {
                 m_postprocess_threads.begin(frame.pixels, frame.width, frame.height, frame.stride,
-                                            bytesPerPixel(format), frame.postprocessing_params);
+                                            bytesPerPixel(format), frame.postprocessing_params,
+                                            [this](int rows) { m_sink.rowsReady(rows); });
             }
         }
 
@@ -824,14 +825,18 @@ void StreamingJpegDecoder::decodeSlot(StreamSlot& slot, LibjpegDecoder& jpeg_dec
         // suspending, and the postprocess threads would otherwise get those rows only after
         // the whole frame is decoded (that wait was most of the time between frame
         // completion and pixels ready with CPU postprocessing).
-        const LibjpegDecoder::ProgressFn progress = [](void* context, int rows)
+        const LibjpegDecoder::ProgressFn postprocess_progress = [](void* context, int rows)
         {
-            static_cast<CpuPostprocessThreads*>(context)->rowsDecoded(rows);
+            static_cast<StreamingJpegDecoder*>(context)->m_postprocess_threads.rowsDecoded(rows);
+        };
+        const LibjpegDecoder::ProgressFn sink_progress = [](void* context, int rows)
+        {
+            static_cast<StreamingJpegDecoder*>(context)->m_sink.rowsReady(rows);
         };
         const LibjpegDecoder::Step step = jpeg_decoder.readRows(frame.pixels,
                                                                 frame.stride,
-                                                                cpu_postprocess ? progress : nullptr,
-                                                                &m_postprocess_threads);
+                                                                cpu_postprocess ? postprocess_progress : sink_progress,
+                                                                this);
         if (step == LibjpegDecoder::Step::Done)
         {
             if (cpu_postprocess)

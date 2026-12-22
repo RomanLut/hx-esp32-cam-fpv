@@ -56,6 +56,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/fontwalksnail.cpp \
 	src/PI_HAL.cpp \
 	src/linux_kms_present_tracker.cpp \
+	src/linux_kms_video_layer.cpp \
 	src/gs_linux_gpu_clock.cpp \
 	../components_gs/shared/gs_latency_trace.cpp \
 	../components_gs/shared/gs_jpeg_stream_decoder.cpp \
@@ -133,6 +134,7 @@ INCLUDE  := -Isrc \
 	-I../components/common \
 	-I/usr/include/ \
 	-I/usr/include/freetype2 \
+	-I/usr/include/libdrm \
 	-I$(IMGUI_DIR) \
 	-I$(IMGUI_DIR)/backends
 
@@ -158,7 +160,7 @@ CFLAGS = $(CXXFLAGS)
 #LDFLAGS := -L/usr/lib -L=/opt/vc/lib -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lmmal_core -lmmal_util -lmmal_vc_client -lvcos -lbcm_host -lbrcmGLESv2 -lbrcmEGL -lts
 #LDFLAGS := -L/usr/lib -L=/opt/vc/lib -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lSDL2 -lGLESv2 -lturbojpeg -lmmal_core -lmmal_util -lmmal_vc_client -lvcos -lepoxy
 LDFLAGS := -L/usr/lib/aarch64-linux-gnu/ -L/usr/lib/ -L/opt/vc/lib/ 
-LDLIBS := -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lSDL2 -lGLESv2 -lstdc++fs -ldl
+LDLIBS := -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lSDL2 -lGLESv2 -ldrm -lstdc++fs -ldl
 
 # GCC implements 64-bit atomics through libatomic on 32-bit ARM targets.
 ifneq ($(filter armv6l armv7l,$(shell uname -m)),)

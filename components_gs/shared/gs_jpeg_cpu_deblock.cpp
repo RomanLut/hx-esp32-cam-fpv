@@ -894,10 +894,12 @@ void CpuPostprocessThreads::begin(uint8_t* pixels,
                                   int height,
                                   int stride,
                                   int bytes_per_pixel,
-                                  const gs::render::VideoPostprocessingParams& params)
+                                  const gs::render::VideoPostprocessingParams& params,
+                                  std::function<void(int)> rows_final)
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_rows_final = std::move(rows_final);
         if (!m_deblock_thread.joinable())
         {
             m_deblock_thread = std::thread(&CpuPostprocessThreads::deblockThreadProc, this);
@@ -1004,6 +1006,11 @@ void CpuPostprocessThreads::deblockThreadProc()
         lock.unlock();
         m_deblocker.process(target);
         const int finalized = m_deblocker.finalizedRows();
+        // m_dither_enabled only changes in begin(), which waits for this stage to be idle.
+        if (!m_dither_enabled && m_rows_final)
+        {
+            m_rows_final(finalized);
+        }
         lock.lock();
         m_deblock_input = target;
         m_rows_deblocked = finalized;
@@ -1050,6 +1057,10 @@ void CpuPostprocessThreads::ditherThreadProc()
         const int source = ditherSourceRowsLocked();
         lock.unlock();
         m_ditherer.process(source);
+        if (m_rows_final)
+        {
+            m_rows_final(source == m_height ? m_height : source - 1);
+        }
         lock.lock();
         m_rows_dithered = source == m_height ? m_height : source - 1;
         if (m_rows_dithered >= m_height)
