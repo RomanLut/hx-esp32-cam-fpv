@@ -1,37 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="360" height="200" viewBox="0 0 360 200" font-family="sans-serif" font-size="11">
 <text x="180.0" y="14" text-anchor="middle" font-size="12" font-weight="bold" fill="#888888">Radxa, 800x456 50 fps</text>
-<text x="180.0" y="27" text-anchor="middle" fill="#888888">n=169, median 57.4 ms</text>
-<rect x="34.5" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
-<rect x="52.1" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
-<rect x="69.6" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
-<rect x="87.2" y="162.6" width="16.6" height="3.4" fill="#4a90d9"/>
-<rect x="104.7" y="128.8" width="16.6" height="37.2" fill="#4a90d9"/>
-<rect x="122.3" y="94.9" width="16.6" height="71.1" fill="#4a90d9"/>
-<rect x="139.8" y="34.0" width="16.6" height="132.0" fill="#4a90d9"/>
-<rect x="157.4" y="67.8" width="16.6" height="98.2" fill="#4a90d9"/>
-<rect x="174.9" y="34.0" width="16.6" height="132.0" fill="#4a90d9"/>
-<rect x="192.5" y="94.9" width="16.6" height="71.1" fill="#4a90d9"/>
-<rect x="210.1" y="145.7" width="16.6" height="20.3" fill="#4a90d9"/>
-<rect x="227.6" y="162.6" width="16.6" height="3.4" fill="#4a90d9"/>
+<text x="180.0" y="27" text-anchor="middle" fill="#888888">n=165, median 51.6 ms</text>
+<rect x="34.5" y="151.7" width="16.6" height="14.3" fill="#4a90d9"/>
+<rect x="52.1" y="112.5" width="16.6" height="53.5" fill="#4a90d9"/>
+<rect x="69.6" y="76.8" width="16.6" height="89.2" fill="#4a90d9"/>
+<rect x="87.2" y="73.2" width="16.6" height="92.8" fill="#4a90d9"/>
+<rect x="104.7" y="34.0" width="16.6" height="132.0" fill="#4a90d9"/>
+<rect x="122.3" y="48.3" width="16.6" height="117.7" fill="#4a90d9"/>
+<rect x="139.8" y="116.1" width="16.6" height="49.9" fill="#4a90d9"/>
+<rect x="157.4" y="137.5" width="16.6" height="28.5" fill="#4a90d9"/>
+<rect x="174.9" y="158.9" width="16.6" height="7.1" fill="#4a90d9"/>
+<rect x="192.5" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
+<rect x="210.1" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
+<rect x="227.6" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="245.2" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
-<rect x="262.7" y="162.6" width="16.6" height="3.4" fill="#4a90d9"/>
+<rect x="262.7" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="280.3" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="297.8" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="315.4" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="332.9" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
-<line x1="165.3" y1="34" x2="165.3" y2="166" stroke="#e0662f" stroke-width="1.5" stroke-dasharray="3,2"/>
+<line x1="109.8" y1="34" x2="109.8" y2="166" stroke="#e0662f" stroke-width="1.5" stroke-dasharray="3,2"/>
 <line x1="34" y1="166" x2="350" y2="166" stroke="#888888"/>
-<text x="34.0" y="179" text-anchor="middle" fill="#888888">20</text>
-<text x="69.1" y="179" text-anchor="middle" fill="#888888">30</text>
-<text x="104.2" y="179" text-anchor="middle" fill="#888888">40</text>
-<text x="139.3" y="179" text-anchor="middle" fill="#888888">50</text>
-<text x="174.4" y="179" text-anchor="middle" fill="#888888">60</text>
-<text x="209.6" y="179" text-anchor="middle" fill="#888888">70</text>
-<text x="244.7" y="179" text-anchor="middle" fill="#888888">80</text>
-<text x="279.8" y="179" text-anchor="middle" fill="#888888">90</text>
-<text x="314.9" y="179" text-anchor="middle" fill="#888888">100</text>
-<text x="350.0" y="179" text-anchor="middle" fill="#888888">110</text>
+<text x="34.0" y="179" text-anchor="middle" fill="#888888">30</text>
+<text x="69.1" y="179" text-anchor="middle" fill="#888888">40</text>
+<text x="104.2" y="179" text-anchor="middle" fill="#888888">50</text>
+<text x="139.3" y="179" text-anchor="middle" fill="#888888">60</text>
+<text x="174.4" y="179" text-anchor="middle" fill="#888888">70</text>
+<text x="209.6" y="179" text-anchor="middle" fill="#888888">80</text>
+<text x="244.7" y="179" text-anchor="middle" fill="#888888">90</text>
+<text x="279.8" y="179" text-anchor="middle" fill="#888888">100</text>
+<text x="314.9" y="179" text-anchor="middle" fill="#888888">110</text>
+<text x="350.0" y="179" text-anchor="middle" fill="#888888">120</text>
 <text x="180.0" y="196" text-anchor="middle" fill="#888888">ms</text>
-<text x="30" y="38" text-anchor="end" fill="#888888">39</text>
+<text x="30" y="38" text-anchor="end" fill="#888888">37</text>
 <text x="30" y="166" text-anchor="end" fill="#888888">0</text>
 </svg>
