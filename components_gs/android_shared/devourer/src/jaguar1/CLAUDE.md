@@ -77,7 +77,21 @@ halt the MAC engines (`REG_CR`, `REG_RCR`), then the die's card-disable power
 sequence via the existing `HalPwrSeqCmdParsing` (`rtl8812_card_disable_flow` /
 `rtl8814A_` / `rtl8821A_`, dispatched exactly like `InitPowerOn` dispatches the
 enable flows). Both call sites are best-effort — a chip already off the bus
-makes the writes fail, which is fine on a teardown path.
+makes the writes fail, which is fine on a teardown path. On the 8812/8821
+`PowerOff()` follows the kernel's `hal_poweroff_8812au`: it skips the
+card-disable when the MAC was neither found powered at init nor powered on
+by the session, and clears
+`APDM_HPDN` (0x04 BIT15) around the flow. An RTL8812AU-VS (0bda:881a) has that
+bit set from EFUSE; without the clear it dropped off USB at every stop, and a
+card-disable on its unpowered MAC latched 0x05=0x83. From that state this
+driver's enable flow and the svpcom v5.2.20 kernel driver's both timed out
+until a power cycle (one 881a; other drivers and dies untested).
+
+The same bit is cleared around the MAC reset in `RtlAdapter::rtl8812au_hw_reset`
+(APFM_OFF on 0x05). That reset runs at init when `REG_MCUFWDL` BIT7 says the
+chip was left with firmware running by an owner that never powered it off
+(a crash, SIGKILL, or a host that exits without `Stop()`). Without the clear
+the 881a dropped off USB at that init, every time.
 
 This is not tidiness: left in ACT the chip keeps its RF front end live
 indefinitely after the owning process exits, and an autonomously-airing beacon

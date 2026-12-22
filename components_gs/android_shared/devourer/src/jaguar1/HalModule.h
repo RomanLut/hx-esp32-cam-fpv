@@ -45,6 +45,9 @@ class HalModule {
   std::shared_ptr<RadioManagementModule> _radioManagementModule;
   Logger_t _logger;
   bool _macPwrCtrlOn = false;
+  /* MAC found powered at init (left on by a previous owner). PowerOff must
+   * not take that for an unpowered chip when InitPowerOn later fails. */
+  bool _macFoundOn = false;
   uint32_t _intrMask[3] = {0};
   bool _usbTxAggMode = false;
   uint8_t _usbTxAggDescNum =

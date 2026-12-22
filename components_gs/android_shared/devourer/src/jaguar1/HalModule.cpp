@@ -124,6 +124,7 @@ bool HalModule::rtl8812au_hal_init(uint8_t init_channel) {
   _logger->info("power-on :REG_SYS_CLKR 0x09=0x{:X}. REG_CR 0x100=0x{:X}",
                 (int)value8, (int)regCr);
   const bool macAlreadyOn = (value8 & BIT3) != 0 && (regCr != 0 && regCr != 0xEA);
+  _macFoundOn = macAlreadyOn;
   if (macAlreadyOn) {
     /* pHalData.bMACFuncEnable = TRUE; */
     _logger->info("MAC has already power on");
@@ -700,9 +701,49 @@ bool HalModule::PowerOff() {
     disable_flow = rtl8812_card_disable_flow;
     break;
   }
+  /* 8812/8821: mirror the kernel's hal_poweroff_8812au (usb_halinit.c).
+   *
+   * 1. Skip the card-disable when this session never powered the MAC on. On
+   *    an unpowered chip the ACT->CARDEMU step requests APFM_OFF (0x05 BIT1)
+   *    and that request never completes; measured on an RTL8812AU-VS
+   *    (0bda:881a) it stays latched with APFM_ONMAC (0x05=0x83), and every
+   *    later enable flow — ours and the kernel driver's alike — then times out
+   *    polling 0x05 BIT0 until the adapter is power-cycled.
+   * 2. Clear APDM_HPDN (0x04 BIT15) around the disable flow and restore it
+   *    afterwards. The 881a's EFUSE autoload sets that bit (the 0bda:8812
+   *    leaves it clear); left set, the card-disable takes the die into HW power
+   *    down and the adapter drops off USB at every stop.
+   *
+   * The 8814A powers on inside its firmware download, never through
+   * InitPowerOn, so _macPwrCtrlOn says nothing about it: keep its teardown
+   * unconditional. A MAC found powered at init (_macFoundOn) is disabled
+   * even when this session's InitPowerOn did not complete. */
+  const bool kernel_8812_poweroff =
+      _eepromManager->version_id.ICType != CHIP_8814A;
+  if (kernel_8812_poweroff && !_macPwrCtrlOn && !_macFoundOn) {
+    _logger->info("PowerOff: MAC was never powered on, card-disable skipped");
+    return true;
+  }
+  const uint16_t fsmco_before =
+      kernel_8812_poweroff ? _device.rtw_read16(REG_APS_FSMCO) : 0;
+  /* A failed clear is logged, and the card-disable still runs: powering the
+   * RF front end down matters more than the adapter staying enumerated, and a
+   * register write that fails here usually means the device is already
+   * leaving the bus. */
+  if ((fsmco_before & APDM_HPDN) &&
+      !_device.rtw_write16(REG_APS_FSMCO,
+                           (uint16_t)(fsmco_before & ~APDM_HPDN))) {
+    _logger->warn("PowerOff: clearing APDM_HPDN failed; the card-disable may "
+                  "drop the adapter off USB");
+  }
   const bool ok = HalPwrSeqCmdParsing(disable_flow);
   if (!ok) {
     _logger->warn("PowerOff: card-disable flow did not complete");
+  }
+  if (fsmco_before & APDM_HPDN) {
+    _device.rtw_write16(
+        REG_APS_FSMCO,
+        (uint16_t)(_device.rtw_read16(REG_APS_FSMCO) | APDM_HPDN));
   }
   /* Read back the state the sequence is supposed to have produced, rather than
    * trusting its return value. The only polling step is the MAC-off wait in
@@ -712,7 +753,7 @@ bool HalModule::PowerOff() {
    * MAC-off bit (BIT1) clear; REG_CR should read back with the MAC engines
    * gone. Logged, not asserted: the next session's init already logs the same
    * two registers, so the pair brackets the power state across a teardown. */
-  const uint8_t pwr_after = _device.rtw_read8(REG_SYS_CLKR + 1);
+  const uint8_t pwr_after = _device.rtw_read8(REG_APS_FSMCO + 1);
   const uint16_t cr_after = _device.rtw_read16(REG_CR);
   _logger->info("PowerOff: card-disable applied — 0x0005=0x{:02X} "
                 "REG_CR 0x100=0x{:04X} (seq {})",
@@ -721,6 +762,7 @@ bool HalModule::PowerOff() {
    * assumes, so clear the latch — otherwise a re-init on this same HalModule
    * would skip the power-on sequence and bring up a half-powered chip. */
   _macPwrCtrlOn = false;
+  _macFoundOn = false;
   return ok;
 }
 
@@ -747,6 +789,11 @@ bool HalModule::InitPowerOn() {
     enable_flow = Rtl8812_NIC_ENABLE_FLOW;
     break;
   }
+  _logger->info("InitPowerOn: before enable flow 0x03=0x{:02X} 0x04=0x{:08X} "
+                "0x12=0x{:02X} 0x14=0x{:02X} 0x23=0x{:02X} 0x80=0x{:02X}",
+                (int)_device.rtw_read8(0x03), _device.rtw_read32(0x04),
+                (int)_device.rtw_read8(0x12), (int)_device.rtw_read8(0x14),
+                (int)_device.rtw_read8(0x23), (int)_device.rtw_read8(0x80));
   if (!HalPwrSeqCmdParsing(enable_flow)) {
     _logger->error("InitPowerOn: run power on flow fail");
     return false;
@@ -930,8 +977,10 @@ bool HalModule::HalPwrSeqCmdParsing(WLAN_PWR_CFG *PwrSeqCmd) {
 
       maxPollingCnt = 5000;
 
+      uint8_t polled = 0;
       do {
         auto value = _device.rtw_read8(offset);
+        polled = value;
 
         value = (uint8_t)(value & PwrCfgCmd.msk);
         if (value == ((PwrCfgCmd.value) & PwrCfgCmd.msk)) {
@@ -945,8 +994,13 @@ bool HalModule::HalPwrSeqCmdParsing(WLAN_PWR_CFG *PwrSeqCmd) {
         }
 
         if (pollingCount++ > maxPollingCnt) {
-          // TODO: RTW_ERR("HalPwrSeqCmdParsing: Fail to polling
-          // Offset[%#x]=%02x\n", offset, value);
+          _logger->error("HalPwrSeqCmdParsing: poll failed at step {} offset "
+                         "0x{:04X}: read 0x{:02X} & mask 0x{:02X}, want 0x{:02X}",
+                         /* The loop's own read: another control transfer
+                          * here could throw before the retry below. */
+                         AryIdx, offset, (int)polled,
+                         (int)PwrCfgCmd.msk,
+                         (int)(PwrCfgCmd.value & PwrCfgCmd.msk));
 
           /* For PCIE + USB package poll power bit timeout issue only modify
            * 8821AE and 8723BE */
