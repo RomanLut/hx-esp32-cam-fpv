@@ -83,6 +83,10 @@ public:
 
 protected:
     std::vector<OpenIpcStatsRow> openIpcStatsRows() const override;
+    OpenIpcCameraControl* cameraControl() const override
+    {
+        return m_camera_control.get();
+    }
 
 private:
     OpenIpcSession::Config sessionConfig() const;

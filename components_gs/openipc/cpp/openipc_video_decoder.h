@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -45,6 +46,8 @@ public:
         int height = 0;
         bool configured = false;
         bool h265 = false;
+        // Decoder in use, for the Statistics overlay.
+        std::string backend = "MediaCodec";
     };
 
     // Result of queueing one input buffer.

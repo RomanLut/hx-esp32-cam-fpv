@@ -1,10 +1,6 @@
 # Running Ground Station software on WSL
 
-This instruction describes steps for running Ground Station on Windows through WSL2 Ubuntu.
-
-This setup is more complicated than native Linux, because external USB Wifi adapter must be passed from Windows into WSL, and some adapters require an out-of-tree Linux driver.
-
-Ground Station software still requires a Wi-Fi adapter that supports monitor mode and packet injection. The procedure below was tested with Realtek `RTL8812AU`.
+Linux GS uses Devourer to drive supported Realtek USB radios directly through libusb. The TP-Link Archer T3U Plus (RTL8812BU, 2357:0138) was tested with ESP32 RAW Broadcast and OpenIPC APFPV in Ubuntu on WSL2. These modes, OpenIPC WFB-ng and Wi-Fi scan work without a Linux Wi-Fi interface. ESP32 APFPV still uses a managed Linux network interface.
 
 ## 1. Install WSL2 Ubuntu
 
@@ -44,15 +40,22 @@ Open Ubuntu once, then install dependencies:
 sudo apt update
 sudo apt install --no-install-recommends -y \
   build-essential autoconf automake libtool git pkg-config \
-  libdrm-dev libgbm-dev libgles2-mesa-dev libpcap-dev \
+  libdrm-dev libgbm-dev libgles-dev libusb-1.0-0-dev usbutils \
   libturbojpeg0-dev libts-dev libfreetype-dev \
   libasound2-dev libudev-dev libdbus-1-dev libxext-dev \
-  libsdl2-dev aircrack-ng dkms cmake
+  libsdl2-dev cmake ninja-build libsodium-dev libavcodec-dev libavutil-dev libswscale-dev
 ```
 
 ## 4. Build OpenCV wrapper and Ground Station
 
-Build OpenCV wrapper first, then build Ground Station.
+Use a C++20 compiler and initialize the PixelPilot sources from the repository root. The bundled default WFB-ng key comes from that checkout.
+
+```bash
+git submodule update --init external/PixelPilot
+git -C external/PixelPilot submodule update --init app/wfbngrtl8812/src/main/cpp/wfb-ng
+```
+
+Build the OpenCV wrapper first if the Linux prebuilt is missing or its API changed.
 
 From Windows PowerShell:
 
@@ -105,71 +108,22 @@ Start-Process wsl.exe -ArgumentList '-d Ubuntu -u root -- bash -lc "sleep 300"'
 
 Then run `attach` again.
 
-### 5.2. Check interface name
+### 5.2. Verify USB passthrough
 
-Inside Ubuntu:
-
-```bash
-iw dev
-ip -br link
-```
-
-Note interface name, for example:
-
-```text
-wlx200db0c4aa3e
-```
-
-### 5.3. Driver note for RTL8812AU
-
-Some `RTL8812AU` adapters do not work with stock WSL kernel and require:
-
-* custom WSL kernel
-* matching kernel modules installed into WSL
-* out-of-tree `rtl8812au` driver built for that exact kernel
-
-If your adapter does not appear in `iw dev`, WSL kernel driver support is incomplete. In that case:
-
-* either build/install `rtl8812au` for your WSL kernel
-* or use native Linux instead of WSL
+Run `lsusb` in Ubuntu. A supported adapter such as `2357:0138` should appear. Devourer claims its USB interface when GS opens it.
 
 ## 6. Launch Ground Station
 
-Manual launch from Ubuntu:
+From PowerShell in the repository root, run `.\gs\launch_gs_wsl.bat`. The launcher attaches up to two supported radios to Ubuntu, builds GS and opens its WSLg window. Use `-mcp` to enable menu automation and `-mcp-stop` to stop that instance.
+
+For manual launch in Ubuntu after attaching the adapter, run
 
 ```bash
 cd /mnt/d/Github/esp32-cam-fpv/esp32-cam-fpv/gs
-./gs -rx <INTERFACE> -tx <INTERFACE> -fullscreen 0 -sm 1
+make -j16
+sudo ./gs -fullscreen 0
 ```
 
-If the adapter is already in monitor mode, same command can be used directly.
+Automatic selection uses up to two detected adapters. To select a particular radio, pass its current USB path, for example `-rx /dev/bus/usb/001/002`. USB device numbers may change after reattachment.
 
-Use:
-
-```bash
-./gs -help
-```
-
-to see available command line parameters.
-
-## 7. Helper batch script
-
-This repository also contains:
-
-[`gs/launch_gs_wsl.bat`](../gs/launch_gs_wsl.bat)
-
-It performs:
-
-* start Ubuntu in WSL
-* attach USB adapter via `usbipd`
-* auto-detect `RTL8812AU` USB bus id
-* auto-detect WSL Wifi interface name
-* build `gs`
-* launch `gs`
-
-Current script still assumes:
-
-* WSL distro: `Ubuntu`
-* adapter family: `RTL8812AU` / USB ID `0BDA:8812`
-
-Edit the script if your setup is different.
+In **Search & Connect ? Mode**, choose **ESP32 RAW Broadcast**, **OpenIPC APFPV** or **OpenIPC WFB-ng** to match the camera. Use **Search** if the saved channel differs. For a custom WFB-ng key, place `gs.key` in the GS working directory. Otherwise GS uses the PixelPilot default copied at build time.

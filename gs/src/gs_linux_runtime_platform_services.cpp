@@ -14,7 +14,10 @@
 #include "gs_recordings_storage.h"
 #include "gs_linux_runtime.h"
 #include "gs_runtime_config.h"
+#include "gs_runtime_state.h"
+#include "gs_linux_runtime_loop.h"
 #include "core/transport_manager.h"
+#include "gs_linux_transport_manager.h"
 
 namespace
 {
@@ -104,6 +107,20 @@ std::string LinuxRuntimePlatformServices::getSystemIPv4() const
 
 //===================================================================================
 //===================================================================================
+// Render-side video facts for the OpenIPC Statistics overlay: how the decoder's pictures
+// reach the GPU, pictures shown in the last second and the longest frame interval.
+// Called from the transport's process(), which runs on the render thread.
+RuntimeVideoPipelineInfo LinuxRuntimePlatformServices::getVideoPipelineInfo() const
+{
+    RuntimeVideoPipelineInfo info;
+    info.gpu_path = s_decoder.isVideoTextureExternal() ? "dma-buf import" : "RGB upload";
+    info.shown_fps = static_cast<int>(video_fps);
+    info.max_frame_interval_ms = linuxMaxFrameIntervalMs();
+    return info;
+}
+
+//===================================================================================
+//===================================================================================
 // Returns the current output resolution and refresh rate, e.g. "1920x1080 60Hz".
 std::string LinuxRuntimePlatformServices::getDisplayModeSummary() const
 {
@@ -165,15 +182,19 @@ void LinuxRuntimePlatformServices::setVsync(bool enabled)
 
 //===================================================================================
 //===================================================================================
-// Exits the Linux application, stopping recording first when needed.
+// Exits the Linux application: stops recording, powers the radios down, then leaves.
+// Runs on the main thread only (signals are turned into a request the main loop
+// serves), because stopping Devourer takes locks and joins threads.
 // Uses _Exit so "Exit to shell" and signal shutdown do not raise SIGABRT or dump core;
 // the parent launch.sh / boot_selection.sh chain can return to a normal login shell.
+// _Exit runs no destructors, so the transport manager is shut down explicitly first.
 void LinuxRuntimePlatformServices::exitApp()
 {
     if (s_recordingsStorage->isRecording())
     {
         s_recordingsStorage->toggleRecording(0, 0, "exit_app");
     }
+    getLinuxTransportManager().shutdown();
     gs::linux_gpu_clock::restore();
     std::_Exit(0);
 }

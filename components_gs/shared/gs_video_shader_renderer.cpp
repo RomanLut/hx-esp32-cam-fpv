@@ -2,6 +2,10 @@
 
 #include <GLES2/gl2.h>
 
+#ifndef GL_TEXTURE_EXTERNAL_OES
+#define GL_TEXTURE_EXTERNAL_OES 0x8D65
+#endif
+
 #include "Log.h"
 #include "gs_shared_state.h"
 
@@ -55,7 +59,13 @@ constexpr char kComposedFragmentShader[] = R"glsl(
 #endif
 precision mediump float;
 
+#if GS_EXTERNAL_TEXTURE
+// A decoder buffer imported through EGL: sampling returns RGB, converted from YUV by
+// the GPU with the colour matrix and range given at import.
+uniform samplerExternalOES uTexture;
+#else
 uniform sampler2D uTexture;
+#endif
 uniform GS_HP vec2 uUv0;
 uniform GS_HP vec2 uUv1;
 uniform float uImageBrightness;
@@ -284,8 +294,9 @@ bool hasGlExtension(const char* extensions, const char* required_extension)
 
 //===================================================================================
 //===================================================================================
-// Builds a fragment shader with a derivative implementation supported by the active GLES driver.
-std::string buildFragmentShader(uint8_t features, bool has_standard_derivatives)
+// Builds a fragment shader with a derivative implementation supported by the active GLES
+// driver, sampling a 2D texture or an external (EGL image) texture.
+std::string buildFragmentShader(uint8_t features, bool has_standard_derivatives, bool external_texture)
 {
     const bool needs_frame_size = (features & (kShaderFeatureStabilization |
                                                kShaderFeatureDeblocking |
@@ -296,6 +307,12 @@ std::string buildFragmentShader(uint8_t features, bool has_standard_derivatives)
     {
         source += "#extension GL_OES_standard_derivatives : enable\n";
     }
+    if (external_texture)
+    {
+        source += "#extension GL_OES_EGL_image_external : require\n";
+    }
+    source += "#define GS_EXTERNAL_TEXTURE ";
+    source += external_texture ? "1\n" : "0\n";
     source += "#define GS_HAS_STANDARD_DERIVATIVES ";
     source += has_standard_derivatives ? "1\n" : "0\n";
     source += "#define GS_FEATURE_LENS ";
@@ -379,11 +396,13 @@ bool compileShaderPrograms(GLuint* programs,
                            const uint8_t* feature_masks,
                            uint8_t program_count,
                            const char* pass_name,
-                           bool has_standard_derivatives)
+                           bool has_standard_derivatives,
+                           bool external_texture)
 {
     for (uint8_t features = 0; features < program_count; ++features)
     {
-        const std::string fragment_shader = buildFragmentShader(feature_masks[features], has_standard_derivatives);
+        const std::string fragment_shader =
+            buildFragmentShader(feature_masks[features], has_standard_derivatives, external_texture);
         programs[features] = createProgram(fragment_shader.c_str());
         if (programs[features] == 0)
         {
@@ -479,24 +498,6 @@ VideoPostprocessingParams buildVideoPostprocessingParams(uint8_t current_quality
 
 //===================================================================================
 //===================================================================================
-// Postprocessing of MediaCodec video (OpenIPC H.264/H.265): adaptive dithering from the
-// GS level alone, at the strength of the best JPEG quality (no quality figure exists).
-// No deblocking: these codecs deblock in-loop, and the JPEG 8x8 boundary filter would
-// only blur them.
-VideoPostprocessingParams buildExternalVideoPostprocessingParams()
-{
-    VideoPostprocessingParams params = {};
-    const float dithering_scale = postprocessingLevelScale(s_postprocessingState.adaptive_dithering_level);
-    if (dithering_scale > 0.0f)
-    {
-        params.dithering_strength = (6.0f * dithering_scale) / 255.0f;
-        params.dithering_flat_threshold = 0.020f;
-    }
-    return params;
-}
-
-//===================================================================================
-//===================================================================================
 // Releases GLES resources owned by VideoShaderRenderer.
 VideoShaderRenderer::~VideoShaderRenderer()
 {
@@ -524,7 +525,17 @@ void VideoShaderRenderer::release()
             program = 0;
         }
     }
+    for (unsigned int& program : m_external_display_programs)
+    {
+        if (program != 0)
+        {
+            glDeleteProgram(program);
+            program = 0;
+        }
+    }
     m_programs_ready = false;
+    m_external_programs_checked = false;
+    m_external_programs_ready = false;
     releaseArtifactTarget();
 }
 
@@ -594,7 +605,7 @@ bool VideoShaderRenderer::ensureArtifactTarget(int frame_width, int frame_height
 
 //===================================================================================
 //===================================================================================
-// Draws one textured video quad through optional artifact and display shader stages.
+// Draws one 2D video texture through optional artifact and display shader stages.
 bool VideoShaderRenderer::draw(unsigned int texture,
                                const VideoQuad& quad,
                                float clip_x,
@@ -609,6 +620,54 @@ bool VideoShaderRenderer::draw(unsigned int texture,
                                const gs::stabilization::StabilizationTransform& stabilization_transform,
                                const VideoPostprocessingParams& postprocessing_params,
                                float image_brightness)
+{
+    return drawTexture(texture, false, quad, clip_x, clip_y, clip_width, clip_height, surface_width,
+                       surface_height, frame_width, frame_height, lens_params, stabilization_transform,
+                       postprocessing_params, image_brightness);
+}
+
+//===================================================================================
+//===================================================================================
+// Draws one external (EGL image) video texture with the display stage only: decoder
+// video needs no JPEG artifact pass, so lens correction and stabilization are all.
+bool VideoShaderRenderer::drawExternal(unsigned int texture,
+                                       const VideoQuad& quad,
+                                       float clip_x,
+                                       float clip_y,
+                                       float clip_width,
+                                       float clip_height,
+                                       float surface_width,
+                                       float surface_height,
+                                       int frame_width,
+                                       int frame_height,
+                                       const LensCorrectionParams& lens_params,
+                                       const gs::stabilization::StabilizationTransform& stabilization_transform,
+                                       float image_brightness)
+{
+    return drawTexture(texture, true, quad, clip_x, clip_y, clip_width, clip_height, surface_width,
+                       surface_height, frame_width, frame_height, lens_params, stabilization_transform,
+                       VideoPostprocessingParams{}, image_brightness);
+}
+
+//===================================================================================
+//===================================================================================
+// Draws one textured video quad through optional artifact and display shader stages.
+// An external texture is drawn by the display stage alone, with its own programs.
+bool VideoShaderRenderer::drawTexture(unsigned int texture,
+                                      bool external_texture,
+                                      const VideoQuad& quad,
+                                      float clip_x,
+                                      float clip_y,
+                                      float clip_width,
+                                      float clip_height,
+                                      float surface_width,
+                                      float surface_height,
+                                      int frame_width,
+                                      int frame_height,
+                                      const LensCorrectionParams& lens_params,
+                                      const gs::stabilization::StabilizationTransform& stabilization_transform,
+                                      const VideoPostprocessingParams& postprocessing_params,
+                                      float image_brightness)
 {
     if (texture == 0 ||
         quad.width <= 0.0f ||
@@ -633,16 +692,36 @@ bool VideoShaderRenderer::draw(unsigned int texture,
                                    kArtifactShaderFeatureMasks,
                                    kArtifactShaderProgramCount,
                                    "artifact",
-                                   has_standard_derivatives) ||
+                                   has_standard_derivatives,
+                                   false) ||
             !compileShaderPrograms(m_display_programs,
                                    kDisplayShaderFeatureMasks,
                                    kDisplayShaderProgramCount,
                                    "display",
-                                   has_standard_derivatives))
+                                   has_standard_derivatives,
+                                   false))
         {
             return false;
         }
         m_programs_ready = true;
+    }
+    if (external_texture && !m_external_programs_checked)
+    {
+        // Compiled only when a platform draws decoder buffers, so drivers without
+        // GL_OES_EGL_image_external never see the extension directive.
+        m_external_programs_checked = true;
+        const char* gl_extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+        m_external_programs_ready = hasGlExtension(gl_extensions, "GL_OES_EGL_image_external") &&
+                                    compileShaderPrograms(m_external_display_programs,
+                                                          kDisplayShaderFeatureMasks,
+                                                          kDisplayShaderProgramCount,
+                                                          "external display",
+                                                          hasGlExtension(gl_extensions, "GL_OES_standard_derivatives"),
+                                                          true);
+    }
+    if (external_texture && !m_external_programs_ready)
+    {
+        return false;
     }
 
     float inv00 = 1.0f;
@@ -674,8 +753,8 @@ bool VideoShaderRenderer::draw(unsigned int texture,
 
     const bool lens_enabled = isLensCorrectionEnabled(lens_params);
     const float final_image_brightness = std::clamp(image_brightness, 0.0f, 1.0f);
-    const bool deblocking_enabled = postprocessing_params.deblocking_strength > 0.0f;
-    const bool dithering_enabled = postprocessing_params.dithering_strength > 0.0f;
+    const bool deblocking_enabled = !external_texture && postprocessing_params.deblocking_strength > 0.0f;
+    const bool dithering_enabled = !external_texture && postprocessing_params.dithering_strength > 0.0f;
     // Artifact correction is defined on the source JPEG pixel grid on every platform.
     // This keeps JPEG block boundaries and the dither pattern stable under display scaling.
     // GPU cost measured on the Radxa ZERO 3 (Mali-G52 2EE, devfreq max 400 MHz, 1280x720
@@ -703,7 +782,9 @@ bool VideoShaderRenderer::draw(unsigned int texture,
     const uint8_t display_program_index = (lens_enabled ? 1u : 0u) |
                                           (stabilization_enabled ? 2u : 0u);
     const GLuint artifact_program = m_artifact_programs[artifact_program_index];
-    const GLuint display_program = m_display_programs[display_program_index];
+    const GLuint display_program = external_texture ? m_external_display_programs[display_program_index]
+                                                    : m_display_programs[display_program_index];
+    const GLenum display_target = external_texture ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;
     if ((artifact_pass_enabled && artifact_program == 0) ||
         (!direct_artifact_pass && display_program == 0))
     {
@@ -840,7 +921,7 @@ bool VideoShaderRenderer::draw(unsigned int texture,
         glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous_framebuffer));
         glViewport(previous_viewport[0], previous_viewport[1], previous_viewport[2], previous_viewport[3]);
         glUseProgram(display_program);
-        glBindTexture(GL_TEXTURE_2D, display_texture);
+        glBindTexture(display_target, display_texture);
         glUniform1i(glGetUniformLocation(display_program, "uTexture"), 0);
         glUniform1f(glGetUniformLocation(display_program, "uImageBrightness"), final_image_brightness);
         glUniform2f(glGetUniformLocation(display_program, "uUv0"), quad.u0, quad.v0);
@@ -877,6 +958,10 @@ bool VideoShaderRenderer::draw(unsigned int texture,
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glDisableVertexAttribArray(0);
         glDisableVertexAttribArray(1);
+        if (external_texture)
+        {
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+        }
     }
 
     if (scissor_was_enabled)

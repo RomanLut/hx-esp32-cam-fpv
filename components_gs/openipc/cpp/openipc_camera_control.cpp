@@ -22,6 +22,21 @@ constexpr const char* kFlipPath = "/cgi-bin/aalinkFPV-cli-maj.cgi?action=set&val
 constexpr const char* kLiveRecordsPath = "/api/v1/set?records.enabled=";
 // Changes are read back this often on APFPV firmware, a second apart.
 constexpr int kApfpvReadBackAttempts = 5;
+// majestic's Prometheus page; served without a password (about 10 KB).
+constexpr const char* kMetricsPath = "/metrics";
+// Temperature reads, and how long a read stays valid without a newer one.
+constexpr int64_t kTemperaturePeriodMs = 5000;
+constexpr int64_t kTemperatureFreshMs = 15000;
+
+//===================================================================================
+//===================================================================================
+// Milliseconds of the steady clock.
+int64_t steadyClockMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 //===================================================================================
 //===================================================================================
@@ -400,6 +415,80 @@ void OpenIpcCameraControl::reset()
     m_settings.state = OpenIpcCameraSettingsState::Idle;
     m_settings.api = m_api;
     m_cancel.store(true);
+    m_temperature_wanted = false;
+    m_temperature_c.store(0);
+    m_temperature_ms.store(0);
+}
+
+//===================================================================================
+//===================================================================================
+// Asks the worker to keep the temperature fresh; it reads it when no job is running.
+void OpenIpcCameraControl::pollTemperature()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_stop || m_temperature_wanted)
+        {
+            return;
+        }
+        m_temperature_wanted = true;
+        startWorkerLocked();
+    }
+    m_cv.notify_all();
+}
+
+//===================================================================================
+//===================================================================================
+// Camera chip temperature in C, 0 when unknown or stale.
+int OpenIpcCameraControl::temperature() const
+{
+    return steadyClockMs() - m_temperature_ms.load() < kTemperatureFreshMs ? m_temperature_c.load() : 0;
+}
+
+//===================================================================================
+//===================================================================================
+// node_hwmon_temp_celsius of majestic's /metrics ("node_hwmon_temp_celsius 63").
+bool OpenIpcCameraControl::parseTemperature(const std::string& metrics, int& celsius)
+{
+    static const std::string kName = "node_hwmon_temp_celsius ";
+    size_t pos = 0;
+    while ((pos = metrics.find(kName, pos)) != std::string::npos)
+    {
+        // A sample line, not the "# HELP"/"# TYPE" comments that also name it.
+        if (pos == 0 || metrics[pos - 1] == '\n')
+        {
+            char* end = nullptr;
+            const double value = std::strtod(metrics.c_str() + pos + kName.size(), &end);
+            if (end != metrics.c_str() + pos + kName.size())
+            {
+                celsius = static_cast<int>(value + 0.5);
+                return true;
+            }
+        }
+        pos += kName.size();
+    }
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
+// Reads the temperature once; a reset() meanwhile drops the result.
+void OpenIpcCameraControl::runTemperature(uint64_t generation)
+{
+    std::string body;
+    std::string error;
+    const int status = request("GET", kMetricsPath, "", "", body, error);
+    int celsius = 0;
+    if (status != 200 || !parseTemperature(body, celsius))
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (generation == m_generation)
+    {
+        m_temperature_c.store(celsius);
+        m_temperature_ms.store(steadyClockMs());
+    }
 }
 
 //===================================================================================
@@ -427,17 +516,27 @@ void OpenIpcCameraControl::enqueue(Command command)
             m_commands.clear();
         }
         m_commands.push_back(std::move(command));
-        if (!m_thread.joinable())
-        {
-            m_thread = std::thread(&OpenIpcCameraControl::run, this);
-        }
+        startWorkerLocked();
     }
     m_cv.notify_all();
 }
 
 //===================================================================================
 //===================================================================================
-// Worker: runs the queued jobs one by one.
+// Starts the worker thread on first use (m_mutex held).
+void OpenIpcCameraControl::startWorkerLocked()
+{
+    if (!m_thread.joinable())
+    {
+        m_thread = std::thread(&OpenIpcCameraControl::run, this);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Worker: runs the queued jobs one by one; between jobs it reads the temperature
+// while pollTemperature() asked for it. The read is not a queued job, so publish()
+// never mistakes it for a newer settings job.
 void OpenIpcCameraControl::run()
 {
     for (;;)
@@ -446,13 +545,32 @@ void OpenIpcCameraControl::run()
         uint64_t generation = 0;
         {
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_cv.wait(lock, [this]
+            const auto temperature_due = [this]()
             {
-                return m_stop || !m_commands.empty();
+                return m_temperature_wanted && steadyClockMs() - m_temperature_poll_ms >= kTemperaturePeriodMs;
+            };
+            m_cv.wait_for(lock, std::chrono::milliseconds(500), [this, &temperature_due]
+            {
+                return m_stop || !m_commands.empty() || temperature_due();
             });
             if (m_stop)
             {
                 return;
+            }
+            if (m_commands.empty())
+            {
+                if (!temperature_due())
+                {
+                    continue;
+                }
+                // One read per request: the UI thread asks again while video arrives.
+                m_temperature_wanted = false;
+                m_temperature_poll_ms = steadyClockMs();
+                generation = m_generation;
+                m_cancel.store(false);
+                lock.unlock();
+                runTemperature(generation);
+                continue;
             }
             command = std::move(m_commands.front());
             m_commands.pop_front();

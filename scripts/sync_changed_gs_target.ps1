@@ -281,10 +281,13 @@ $opencvSyncPaths = @(
     "OpenCV/OpenCV",
     "OpenCV/OpenCVWrapper"
 )
+# The Linux GS radio backend (gs/radio) compiles PixelPilot's WFB-ng, StaLink and RTP
+# parser sources and copies its gs.key, so the pinned submodule is a build input too.
 $gsSyncPaths = @(
     "gs",
     "components_gs",
     "components/common",
+    "external/PixelPilot",
     "assets_gs",
     "scripts"
 )
@@ -314,6 +317,8 @@ $remoteDirs = @(
     "$RemoteProjectDir/components_gs",
     "$RemoteProjectDir/components",
     "$RemoteProjectDir/components/common",
+    "$RemoteProjectDir/external",
+    "$RemoteProjectDir/external/PixelPilot",
     "$RemoteProjectDir/assets_gs",
     "$RemoteProjectDir/scripts"
 )
@@ -392,7 +397,7 @@ foreach ($relativePath in $gsSyncPaths)
         {
             $gsRuntimeHadRsyncChanges = $true
         }
-        if ($relativePath -in @("gs", "components_gs", "components/common"))
+        if ($relativePath -in @("gs", "components_gs", "components/common", "external/PixelPilot"))
         {
             # rsync preserves source timestamps. A changed file can therefore remain
             # older than its remote object, so make -q alone cannot prove the binary

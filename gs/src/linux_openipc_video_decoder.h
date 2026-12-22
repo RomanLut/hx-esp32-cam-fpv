@@ -1,0 +1,75 @@
+#pragma once
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+#include "openipc_access_unit.h"
+
+struct AVCodecContext;
+struct AVFrame;
+struct SwsContext;
+
+namespace gs::openipc
+{
+//===================================================================================
+//===================================================================================
+// Decodes live Annex B access units and publishes pictures to Linux GS. Rockchip builds
+// (GS_HAVE_ROCKCHIP_MPP) decode in the MPP hardware decoder and hand its NV12 DMA buffers
+// to the renderer, which samples them in place; RGA makes the small RGB copies image
+// stabilization and lens calibration need (or full RGB frames when the GPU cannot import
+// the buffers). Other hosts, or a board without the MPP device, decode with FFmpeg on the
+// session worker and publish RGB.
+class OpenIpcVideoDecoder
+{
+public:
+    //===================================================================================
+    //===================================================================================
+    // Decoder measurements consumed by the OpenIPC session.
+    struct Stats
+    {
+        uint64_t decoded_frames = 0;
+        int width = 0;
+        int height = 0;
+        bool configured = false;
+        bool h265 = false;
+        // Decoder in use, for the Statistics overlay ("Rockchip MPP", "FFmpeg hevc").
+        std::string backend;
+    };
+
+    OpenIpcVideoDecoder();
+    ~OpenIpcVideoDecoder();
+    void attach();
+    void detach();
+    Stats stats() const;
+    void submitAccessUnit(const AccessUnit& unit, const AccessUnitAssembler& assembler);
+
+private:
+    struct MppBackend;
+
+    void releaseCodec();
+    bool openFfmpeg(bool h265);
+    void decodeFfmpeg(const AccessUnit& unit);
+    bool openMpp(bool h265);
+    void decodeMpp(const AccessUnit& unit, bool first);
+    void runMppOutput(MppBackend& mpp);
+
+    // m_mutex serializes submissions with attach/detach and owns the decoder objects.
+    // The MPP output thread never takes it, so detach can join that thread under it.
+    std::mutex m_mutex;
+    mutable std::mutex m_stats_mutex;
+    std::atomic<bool> m_attached = {false};
+    Stats m_stats;
+    std::vector<uint8_t> m_parameters;
+    bool m_mpp_unavailable = false;
+    std::unique_ptr<MppBackend> m_mpp;
+    AVCodecContext* m_codec = nullptr;
+    AVFrame* m_frame = nullptr;
+    SwsContext* m_scale = nullptr;
+    // Downscaled RGB copy for image stabilization (FFmpeg path).
+    SwsContext* m_analysis_scale = nullptr;
+    std::vector<uint8_t> m_rgb;
+    std::vector<uint8_t> m_analysis;
+};
+}

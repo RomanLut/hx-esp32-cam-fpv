@@ -95,7 +95,7 @@ See a list of all supported sensor/boards combinations below.
 
 **Ground station variants (VRX):**
 - **Radxa Zero 3W/3E** with **rtl8812au** wifi card(s) **(recommended)**
-- **Raspberry Pi Zero 2W** ... **Raspberry Pi 4B** with **rtl8812au** or **AR9271** wifi card(s)* 
+- **Raspberry Pi Zero 2W** ... **Raspberry Pi 4B** with **RTL8812AU** or **RTL8812BU** USB Wi-Fi adapters
 - **Runcam WiFiLink VRX** - 5.8GHz only (experimental)
 - **Android Phone or Tablet with rtl8812au USB adapter**
 - **Oculus Quest 2/3 rtl88** USB adapter**
@@ -256,12 +256,14 @@ Hint: For quick start, you can use Android GS and esp32cam in APFPV mode.
 
 ## Radxa/RPI/Linux supported network cards
 
+Linux GS uses [Devourer](https://github.com/OpenIPC/devourer) for ESP32 RAW Broadcast, OpenIPC WFB-ng, OpenIPC APFPV and Wi-Fi scan. The driver accesses supported Realtek USB adapters directly. ESP32 APFPV still needs a managed Linux network interface.
+
 | Network card | 2.4GHz | 5.8GHz |
 |--------------|:------:|:------:|
 | RTL8812AU | + | + |
 | RTL8811AU | + | + |
 | RTL8812EU | ? | + |
-| AR9271    | + | + |
+| RTL8812BU / RTL8822BU | ? | + |
 
 ? The chipset itself (e.g. RTL8822BU, RTL8812BU, RTL8821CU) supports both 2.4 GHz and 5 GHz, but the finished hardware may not implement both bands.
 

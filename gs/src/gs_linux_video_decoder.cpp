@@ -27,13 +27,37 @@ extern "C"
 #include <GLES3/gl3ext.h>
 }
 
+// DMA buffer import needs only the EGL headers' types and constants: the functions are
+// resolved through SDL_GL_GetProcAddress, so they come from the same EGL library SDL
+// created the context with (a Radxa image has both Mali's libEGL and libglvnd's).
+#if defined(__has_include)
+#if __has_include(<EGL/egl.h>) && __has_include(<EGL/eglext.h>)
+#define GS_LINUX_DMABUF_IMPORT 1
+#endif
+#endif
+#ifndef GS_LINUX_DMABUF_IMPORT
+#define GS_LINUX_DMABUF_IMPORT 0
+#endif
+#if GS_LINUX_DMABUF_IMPORT
+#define EGL_NO_X11
+#define MESA_EGL_NO_X11_HEADERS
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#endif
+#ifndef GL_TEXTURE_EXTERNAL_OES
+#define GL_TEXTURE_EXTERNAL_OES 0x8D65
+#endif
+
 //===================================================================================
 //===================================================================================
-// One decoded frame (RGB888 pixels) and the GL texture it is uploaded to. Outputs are
-// recycled through a pool, so a texture is created once per pooled output.
+// One decoded frame and the GL texture it is shown with. JPEG and RGB frames carry
+// RGB888 pixels uploaded to the output's own texture; a hardware decoder's frame carries
+// its DMA buffer (dmabuf), imported by the render thread instead. Outputs are recycled
+// through a pool, so a texture is created once per pooled output.
 struct Output
 {
-    uint32_t pbo;
+    bool external = false;
+    uint32_t pbo = 0;
     size_t pbo_size = 0;
     uint32_t texture=0;
     uint32_t texture_width = 0;
@@ -42,6 +66,9 @@ struct Output
     uint32_t height = 0;
     uint32_t frame_id = 0;
     std::vector<uint8_t> rgb_data;
+    // Holds the decoder's buffer while the output is queued or on screen; released when
+    // the output returns to the pool (Impl's on_release), so the decoder gets it back.
+    std::shared_ptr<const LinuxDmabufFrame> dmabuf;
     gs::render::VideoPostprocessingParams postprocessing_params = {};
     // Stabilization warp computed for this frame; latched with it at upload.
     gs::stabilization::StabilizationTransform stabilization_transform = {};
@@ -63,10 +90,32 @@ using Output_ptr = Pool<Output>::Ptr;
 //===================================================================================
 //===================================================================================
 // Decoder state: the shared streaming JPEG decoder, the decoded outputs waiting for the
-// render thread, and the outputs the render thread holds (current texture and a few
-// previous ones for the debug previous-frame toggle).
+// render thread, the outputs the render thread holds (current texture and a few
+// previous ones for the debug previous-frame toggle), and the imported decoder buffers.
 struct gs_linux_video_decoder::Impl
 {
+    //===================================================================================
+    //===================================================================================
+    // One decoder buffer imported as an EGL image and bound to its own external texture.
+    // A decoder cycles through a fixed set of buffers, so each is imported once and the
+    // per-frame work is only picking its texture.
+    struct DmabufImport
+    {
+        uint64_t buffer_id = 0;
+        int fd = -1;
+        int width = 0;
+        int height = 0;
+        void* image = nullptr;
+        GLuint texture = 0;
+        uint64_t last_used = 0;
+    };
+
+    Impl();
+    ~Impl();
+    bool ensureDmabufFunctions();
+    void releaseDmabufImport(DmabufImport& import);
+    void sweepDmabufImports();
+
     SDL_Window* window = nullptr;
 
     Pool<Output> output_pool;
@@ -81,9 +130,184 @@ struct gs_linux_video_decoder::Impl
     gs::render::VideoPostprocessingParams current_postprocessing_params = {};
     gs::stabilization::StabilizationTransform current_stabilization_transform = {};
 
+    // Render thread only: imported decoder buffers and the EGL entry points, resolved on
+    // the first DMA buffer frame (dmabuf_functions_checked).
+    std::vector<DmabufImport> dmabuf_imports;
+    uint64_t dmabuf_lock_counter = 0;
+    bool dmabuf_functions_checked = false;
+    bool dmabuf_functions_ready = false;
+    void* egl_display = nullptr;
+    void* egl_create_image = nullptr;
+    void* egl_destroy_image = nullptr;
+    void* egl_get_error = nullptr;
+    void* gl_image_target_texture = nullptr;
+
     // Created last and destroyed first: its worker thread calls the FrameSink methods.
     std::unique_ptr<gs::jpeg::StreamingJpegDecoder> stream_decoder;
 };
+
+namespace
+{
+// An import not used for this many rendered frames belongs to a decoder pool that is gone
+// (stream reconfigured, mode switched): its EGL image still pins the buffer's memory, so
+// it is released. A live decoder reuses each of its ~20 buffers every few frames.
+constexpr uint64_t kDmabufImportIdleFrames = 120;
+// Upper bound on imports kept at once, whatever the age; well above one decoder pool.
+constexpr size_t kMaxDmabufImports = 48;
+
+#if GS_LINUX_DMABUF_IMPORT
+typedef EGLDisplay (EGLAPIENTRYP EglGetCurrentDisplayFn)(void);
+typedef const char* (EGLAPIENTRYP EglQueryStringFn)(EGLDisplay display, EGLint name);
+typedef EGLImageKHR (EGLAPIENTRYP EglCreateImageKhrFn)(EGLDisplay display,
+                                                      EGLContext context,
+                                                      EGLenum target,
+                                                      EGLClientBuffer buffer,
+                                                      const EGLint* attributes);
+typedef EGLBoolean (EGLAPIENTRYP EglDestroyImageKhrFn)(EGLDisplay display, EGLImageKHR image);
+typedef EGLint (EGLAPIENTRYP EglGetErrorFn)(void);
+typedef void (GL_APIENTRYP GlEglImageTargetTexture2DFn)(GLenum target, void* image);
+#endif
+
+//===================================================================================
+//===================================================================================
+// Checks one exact extension name in a space-delimited extension list.
+bool hasExtension(const char* extensions, const char* name)
+{
+    if (extensions == nullptr)
+    {
+        return false;
+    }
+    const size_t length = std::strlen(name);
+    for (const char* position = std::strstr(extensions, name);
+         position != nullptr;
+         position = std::strstr(position + length, name))
+    {
+        const bool starts = position == extensions || position[-1] == ' ';
+        const bool ends = position[length] == '\0' || position[length] == ' ';
+        if (starts && ends)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+}
+
+//===================================================================================
+//===================================================================================
+// A pooled output gives its decoder buffer back as soon as it returns to the pool, not
+// when it is next reused.
+gs_linux_video_decoder::Impl::Impl()
+{
+    output_pool.on_release = [](Output& output)
+    {
+        output.dmabuf.reset();
+    };
+}
+
+//===================================================================================
+//===================================================================================
+// Releases the imported decoder buffers (render thread, at shutdown).
+gs_linux_video_decoder::Impl::~Impl()
+{
+    for (DmabufImport& import : dmabuf_imports)
+    {
+        releaseDmabufImport(import);
+    }
+    dmabuf_imports.clear();
+}
+
+//===================================================================================
+//===================================================================================
+// Resolves the EGL image entry points once and checks that the context can import DMA
+// buffers (EGL_EXT_image_dma_buf_import) and sample them (GL_OES_EGL_image_external).
+bool gs_linux_video_decoder::Impl::ensureDmabufFunctions()
+{
+#if GS_LINUX_DMABUF_IMPORT
+    if (dmabuf_functions_checked)
+    {
+        return dmabuf_functions_ready;
+    }
+    dmabuf_functions_checked = true;
+    const auto get_display = reinterpret_cast<EglGetCurrentDisplayFn>(SDL_GL_GetProcAddress("eglGetCurrentDisplay"));
+    const auto query_string = reinterpret_cast<EglQueryStringFn>(SDL_GL_GetProcAddress("eglQueryString"));
+    egl_create_image = SDL_GL_GetProcAddress("eglCreateImageKHR");
+    egl_destroy_image = SDL_GL_GetProcAddress("eglDestroyImageKHR");
+    egl_get_error = SDL_GL_GetProcAddress("eglGetError");
+    gl_image_target_texture = SDL_GL_GetProcAddress("glEGLImageTargetTexture2DOES");
+    EGLDisplay display = get_display != nullptr ? get_display() : EGL_NO_DISPLAY;
+    const char* egl_extensions = (query_string != nullptr && display != EGL_NO_DISPLAY)
+        ? query_string(display, EGL_EXTENSIONS)
+        : nullptr;
+    const char* gl_extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    const bool egl_import = hasExtension(egl_extensions, "EGL_EXT_image_dma_buf_import");
+    const bool gl_external = hasExtension(gl_extensions, "GL_OES_EGL_image_external");
+    dmabuf_functions_ready = display != EGL_NO_DISPLAY && egl_import && gl_external &&
+                             egl_create_image != nullptr && egl_destroy_image != nullptr &&
+                             gl_image_target_texture != nullptr;
+    egl_display = display;
+    if (dmabuf_functions_ready)
+    {
+        LOGI("Video: decoder buffers are sampled in place (EGL dma-buf import, external texture)");
+    }
+    else
+    {
+        LOGE("Video: cannot import decoder buffers (EGL_EXT_image_dma_buf_import={}, "
+             "GL_OES_EGL_image_external={}, entry points={}); falling back to RGB upload",
+             egl_import ? 1 : 0,
+             gl_external ? 1 : 0,
+             (egl_create_image && egl_destroy_image && gl_image_target_texture) ? 1 : 0);
+    }
+    return dmabuf_functions_ready;
+#else
+    if (!dmabuf_functions_checked)
+    {
+        dmabuf_functions_checked = true;
+        LOGE("Video: built without EGL headers, cannot import decoder buffers; falling back to RGB upload");
+    }
+    return false;
+#endif
+}
+
+//===================================================================================
+//===================================================================================
+// Deletes one import's texture and EGL image; the image held a reference to the buffer.
+void gs_linux_video_decoder::Impl::releaseDmabufImport(DmabufImport& import)
+{
+    if (import.texture != 0)
+    {
+        glDeleteTextures(1, &import.texture);
+        import.texture = 0;
+    }
+#if GS_LINUX_DMABUF_IMPORT
+    if (import.image != nullptr && egl_destroy_image != nullptr)
+    {
+        reinterpret_cast<EglDestroyImageKhrFn>(egl_destroy_image)(static_cast<EGLDisplay>(egl_display),
+                                                                  static_cast<EGLImageKHR>(import.image));
+    }
+#endif
+    import.image = nullptr;
+}
+
+//===================================================================================
+//===================================================================================
+// Called once per rendered frame: releases imports no frame has used for a while.
+void gs_linux_video_decoder::Impl::sweepDmabufImports()
+{
+    dmabuf_lock_counter++;
+    for (auto it = dmabuf_imports.begin(); it != dmabuf_imports.end();)
+    {
+        if (dmabuf_lock_counter - it->last_used > kDmabufImportIdleFrames)
+        {
+            releaseDmabufImport(*it);
+            it = dmabuf_imports.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
 
 //===================================================================================
 //===================================================================================
@@ -240,10 +464,64 @@ gs::jpeg::PostprocessLocation gs_linux_video_decoder::postprocessLocation()
 
 //===================================================================================
 //===================================================================================
+// Publishes a live OpenIPC picture without touching the JPEG worker's in-flight output.
+// OpenIPC video gets lens correction and stabilization only, never JPEG postprocessing.
+void gs_linux_video_decoder::publishRgb(std::vector<uint8_t>& pixels,
+                                        int width,
+                                        int height,
+                                        uint32_t frame_id,
+                                        const gs::stabilization::StabilizationTransform& stabilization_transform)
+{
+    Output_ptr output = m_impl->output_pool.acquire();
+    output->external = true;
+    output->rgb_data.swap(pixels);
+    output->width = width;
+    output->height = height;
+    output->frame_id = frame_id;
+    output->postprocessing_params = {};
+    output->stabilization_transform = stabilization_transform;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->output_queue_mutex);
+        m_impl->pending_outputs.clear();
+        m_impl->pending_outputs.push_back(std::move(output));
+    }
+    m_impl->output_ready_cv.notify_one();
+}
+
+//===================================================================================
+//===================================================================================
+// Publishes a live OpenIPC picture that stays in the hardware decoder's DMA buffer. Only
+// the newest picture waits: replacing an older one returns its buffer to the decoder.
+// OpenIPC video gets lens correction and stabilization only, never JPEG postprocessing.
+void gs_linux_video_decoder::publishDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame,
+                                           uint32_t frame_id,
+                                           const gs::stabilization::StabilizationTransform& stabilization_transform)
+{
+    Output_ptr output = m_impl->output_pool.acquire();
+    output->external = true;
+    output->rgb_data.clear();
+    output->width = static_cast<uint32_t>(frame->width);
+    output->height = static_cast<uint32_t>(frame->height);
+    output->frame_id = frame_id;
+    output->postprocessing_params = {};
+    output->stabilization_transform = stabilization_transform;
+    output->dmabuf = std::move(frame);
+    {
+        std::lock_guard<std::mutex> lock(m_impl->output_queue_mutex);
+        m_impl->pending_outputs.clear();
+        gs::latency::markDecodeEnd(frame_id, Clock::now());
+        m_impl->pending_outputs.push_back(std::move(output));
+    }
+    m_impl->output_ready_cv.notify_one();
+}
+
+//===================================================================================
+//===================================================================================
 // FrameSink: takes a pooled output for the frame and returns its pixel memory.
 uint8_t* gs_linux_video_decoder::beginFrame(uint32_t frame_id, int width, int height, int stride)
 {
     Output_ptr output = m_impl->output_pool.acquire();
+    output->external = false;
     output->rgb_data.resize(static_cast<size_t>(stride) * static_cast<size_t>(height));
     output->width = static_cast<uint32_t>(width);
     output->height = static_cast<uint32_t>(height);
@@ -366,12 +644,56 @@ size_t gs_linux_video_decoder::lock_output()
     }
 
     Output& output = *m_impl->locked_outputs.back();
-    gs::calibration::captureReadyRgbFrame(output.rgb_data.data(),
-                                          output.rgb_data.size(),
-                                          output.width,
-                                          output.height,
-                                          output.width * 3);
+    m_external = output.external;
+    m_impl->sweepDmabufImports();
 
+    const Clock::time_point upload_t1 = Clock::now();
+    gs::latency::markRenderStart(output.frame_id, upload_t1);
+    bool uploaded = false;
+    if (output.dmabuf)
+    {
+        // Calibration capture of these frames runs on the decoder thread (no RGB here).
+        uploaded = importDmabufOutput(output);
+    }
+    else
+    {
+        gs::calibration::captureReadyRgbFrame(output.rgb_data.data(),
+                                              output.rgb_data.size(),
+                                              output.width,
+                                              output.height,
+                                              output.width * 3);
+        uploaded = uploadRgbOutput(output);
+    }
+    const Clock::time_point upload_t2 = Clock::now();
+    if (!uploaded)
+    {
+        // The previous texture stays on screen.
+        return 0;
+    }
+
+    int upload_duration = std::chrono::duration_cast<std::chrono::milliseconds>(upload_t2 - upload_t1).count();
+    {
+        std::lock_guard<std::mutex> lg(s_gs_stats_mutex);
+        s_gs_stats.textureUploadCount++;
+        s_gs_stats.textureUploadTimeTotalMS += upload_duration;
+        s_gs_stats.textureUploadTimeMinMS = std::min(s_gs_stats.textureUploadTimeMinMS, upload_duration);
+        s_gs_stats.textureUploadTimeMaxMS = std::max(s_gs_stats.textureUploadTimeMaxMS, upload_duration);
+    }
+
+    m_uploaded_frame_id = output.frame_id;
+    m_has_uploaded_frame = true;
+    m_resolution = ImVec2((float)output.width, (float)output.height);
+    m_impl->current_postprocessing_params = output.postprocessing_params;
+    m_impl->current_stabilization_transform = output.stabilization_transform;
+
+    return count;
+}
+
+//===================================================================================
+//===================================================================================
+// Uploads an output's RGB888 pixels to its own texture and makes it the video texture.
+bool gs_linux_video_decoder::uploadRgbOutput(Output& output)
+{
     //LOGI("* Rcv buffer {} at {}", (size_t)&output, std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s_start).count());
     if(output.texture == 0){
         GLCHK(glGenBuffers(1, &output.pbo));
@@ -386,8 +708,6 @@ size_t gs_linux_video_decoder::lock_output()
     }
 
 #if defined(IMGUI_IMPL_OPENGL_ES2)
-    Clock::time_point upload_t1 = Clock::now();
-    gs::latency::markRenderStart(output.frame_id, upload_t1);
     GLCHK(glBindTexture(GL_TEXTURE_2D, output.texture));
     const char* renderer_name = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
     const bool raspberry_pi_renderer = renderer_name != nullptr &&
@@ -408,10 +728,7 @@ size_t gs_linux_video_decoder::lock_output()
     {
         GLCHK(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, output.width, output.height, GL_RGB, GL_UNSIGNED_BYTE, output.rgb_data.data()));
     }
-    Clock::time_point upload_t2 = Clock::now();
 #else
-    Clock::time_point upload_t1 = Clock::now();
-    gs::latency::markRenderStart(output.frame_id, upload_t1);
     //calculate total size
     GLCHK(glBindBuffer(GL_PIXEL_UNPACK_BUFFER, output.pbo));
     size_t pbo_size = output.rgb_data.size();
@@ -445,26 +762,133 @@ size_t gs_linux_video_decoder::lock_output()
     GLCHK(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, output.width, output.height, GL_RGB, GL_UNSIGNED_BYTE, 0));
 
     GLCHK(glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0));
-    Clock::time_point upload_t2 = Clock::now();
 #endif
 
-    int upload_duration = std::chrono::duration_cast<std::chrono::milliseconds>(upload_t2 - upload_t1).count();
+    m_texture = output.texture;
+    m_texture_external = false;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Makes a decoder buffer the video texture: imports it as an EGL image bound to an
+// external texture the first time it is seen, and reuses that import afterwards. The
+// GPU converts YUV to RGB while sampling, with the stream's matrix and range. A failed
+// import stops DMA buffer publishing for the session (dmabufImportAvailable).
+bool gs_linux_video_decoder::importDmabufOutput(Output& output)
+{
+    const LinuxDmabufFrame& frame = *output.dmabuf;
+    Impl& impl = *m_impl;
+    for (Impl::DmabufImport& import : impl.dmabuf_imports)
     {
-        std::lock_guard<std::mutex> lg(s_gs_stats_mutex);
-        s_gs_stats.textureUploadCount++;
-        s_gs_stats.textureUploadTimeTotalMS += upload_duration;
-        s_gs_stats.textureUploadTimeMinMS = std::min(s_gs_stats.textureUploadTimeMinMS, upload_duration);
-        s_gs_stats.textureUploadTimeMaxMS = std::max(s_gs_stats.textureUploadTimeMaxMS, upload_duration);
+        if (import.buffer_id == frame.buffer_id && import.fd == frame.fd &&
+            import.width == frame.width && import.height == frame.height)
+        {
+            import.last_used = impl.dmabuf_lock_counter;
+            m_texture = import.texture;
+            m_texture_external = true;
+            return true;
+        }
+    }
+#if GS_LINUX_DMABUF_IMPORT
+    if (!impl.ensureDmabufFunctions())
+    {
+        m_dmabuf_import_failed.store(true);
+        return false;
+    }
+    if (impl.dmabuf_imports.size() >= kMaxDmabufImports)
+    {
+        auto oldest = std::min_element(impl.dmabuf_imports.begin(),
+                                       impl.dmabuf_imports.end(),
+                                       [](const Impl::DmabufImport& a, const Impl::DmabufImport& b)
+                                       {
+                                           return a.last_used < b.last_used;
+                                       });
+        impl.releaseDmabufImport(*oldest);
+        impl.dmabuf_imports.erase(oldest);
     }
 
-    m_texture = output.texture;
-    m_uploaded_frame_id = output.frame_id;
-    m_has_uploaded_frame = true;
-    m_resolution = ImVec2((float)output.width, (float)output.height);
-    m_impl->current_postprocessing_params = output.postprocessing_params;
-    m_impl->current_stabilization_transform = output.stabilization_transform;
+    EGLint color_space = EGL_ITU_REC709_EXT;
+    switch (frame.color_space)
+    {
+    case LinuxDmabufFrame::ColorSpace::Bt601: color_space = EGL_ITU_REC601_EXT; break;
+    case LinuxDmabufFrame::ColorSpace::Bt2020: color_space = EGL_ITU_REC2020_EXT; break;
+    case LinuxDmabufFrame::ColorSpace::Bt709: color_space = EGL_ITU_REC709_EXT; break;
+    }
+    // H.264/H.265 4:2:0 chroma defaults to left-sited (co-sited with the first luma
+    // column) and vertically centred between two luma rows.
+    const EGLint attributes[] = {
+        EGL_WIDTH, frame.width,
+        EGL_HEIGHT, frame.height,
+        EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(frame.drm_format),
+        EGL_DMA_BUF_PLANE0_FD_EXT, frame.fd,
+        EGL_DMA_BUF_PLANE0_OFFSET_EXT, static_cast<EGLint>(frame.plane_offsets[0]),
+        EGL_DMA_BUF_PLANE0_PITCH_EXT, static_cast<EGLint>(frame.plane_pitches[0]),
+        EGL_DMA_BUF_PLANE1_FD_EXT, frame.fd,
+        EGL_DMA_BUF_PLANE1_OFFSET_EXT, static_cast<EGLint>(frame.plane_offsets[1]),
+        EGL_DMA_BUF_PLANE1_PITCH_EXT, static_cast<EGLint>(frame.plane_pitches[1]),
+        EGL_YUV_COLOR_SPACE_HINT_EXT, color_space,
+        EGL_SAMPLE_RANGE_HINT_EXT, frame.full_range ? EGL_YUV_FULL_RANGE_EXT : EGL_YUV_NARROW_RANGE_EXT,
+        EGL_YUV_CHROMA_HORIZONTAL_SITING_HINT_EXT, EGL_YUV_CHROMA_SITING_0_EXT,
+        EGL_YUV_CHROMA_VERTICAL_SITING_HINT_EXT, EGL_YUV_CHROMA_SITING_0_5_EXT,
+        EGL_NONE,
+    };
+    const EGLImageKHR image = reinterpret_cast<EglCreateImageKhrFn>(impl.egl_create_image)(
+        static_cast<EGLDisplay>(impl.egl_display), EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attributes);
+    if (image == EGL_NO_IMAGE_KHR)
+    {
+        const EGLint error = impl.egl_get_error != nullptr
+            ? reinterpret_cast<EglGetErrorFn>(impl.egl_get_error)()
+            : 0;
+        LOGE("Video: eglCreateImageKHR failed for a {}x{} decoder buffer (pitch {}, UV offset {}): EGL error {:#x}; "
+             "falling back to RGB upload",
+             frame.width, frame.height, frame.plane_pitches[0], frame.plane_offsets[1], static_cast<unsigned>(error));
+        m_dmabuf_import_failed.store(true);
+        return false;
+    }
 
-    return count;
+    Impl::DmabufImport import;
+    import.buffer_id = frame.buffer_id;
+    import.fd = frame.fd;
+    import.width = frame.width;
+    import.height = frame.height;
+    import.image = image;
+    import.last_used = impl.dmabuf_lock_counter;
+    glGetError();
+    glGenTextures(1, &import.texture);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, import.texture);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    reinterpret_cast<GlEglImageTargetTexture2DFn>(impl.gl_image_target_texture)(GL_TEXTURE_EXTERNAL_OES, image);
+    const GLenum gl_error = glGetError();
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+    if (gl_error != GL_NO_ERROR)
+    {
+        LOGE("Video: binding a decoder buffer to an external texture failed: GL error {:#x}; falling back to RGB upload",
+             static_cast<unsigned>(gl_error));
+        impl.releaseDmabufImport(import);
+        m_dmabuf_import_failed.store(true);
+        return false;
+    }
+    if (impl.dmabuf_imports.empty())
+    {
+        LOGI("Video: imported decoder buffer {}x{} pitch {} UV offset {} ({}, {} range)",
+             frame.width, frame.height, frame.plane_pitches[0], frame.plane_offsets[1],
+             frame.color_space == LinuxDmabufFrame::ColorSpace::Bt601 ? "BT.601"
+                 : frame.color_space == LinuxDmabufFrame::ColorSpace::Bt2020 ? "BT.2020" : "BT.709",
+             frame.full_range ? "full" : "limited");
+    }
+    impl.dmabuf_imports.push_back(import);
+    m_texture = import.texture;
+    m_texture_external = true;
+    return true;
+#else
+    impl.ensureDmabufFunctions();
+    m_dmabuf_import_failed.store(true);
+    return false;
+#endif
 }
 
 //===================================================================================
@@ -489,11 +913,15 @@ void gs_linux_video_decoder::wait_for_output(std::chrono::milliseconds timeout)
 
 //===================================================================================
 //===================================================================================
+// Trims the outputs the render thread keeps after drawing (current and a few previous).
 bool gs_linux_video_decoder::unlock_output()
 {
     if (m_impl->locked_outputs.empty())
         return false;
 
+    // Keeping the last few outputs also keeps their decoder buffers (Output::dmabuf) away
+    // from the decoder until the GPU is surely done sampling them: draws are queued, and
+    // only a later swap guarantees an earlier frame's reads completed. Do not trim to 1.
     while (m_impl->locked_outputs.size() > 4)
         m_impl->locked_outputs.pop_front();
 
@@ -516,6 +944,7 @@ void gs_linux_video_decoder::invalidate_displayed_frame()
     }
 
     m_texture = 0;
+    m_texture_external = false;
     m_has_uploaded_frame = false;
     m_resolution = ImVec2(0.0f, 0.0f);
     m_impl->current_postprocessing_params = {};

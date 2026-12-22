@@ -485,7 +485,7 @@ std::vector<std::string> OpenIpcWfbTransport::openIpcStatusLines() const
     {
         lines.push_back("Key: " + (m_status.link_error.empty() ? std::string("not loaded") : m_status.link_error));
     }
-    lines.push_back(adapterStatusLine(m_raw.get_input_dBm()));
+    lines.push_back(adapterStatusLine());
     return lines;
 }
 
@@ -529,6 +529,7 @@ std::vector<OpenIpcStatsRow> OpenIpcWfbTransport::openIpcStatsRows() const
     rows.push_back({"Tunnel RX", count(m_status.link.tunnel_rx_packets)});
     rows.push_back({"Uplink failed", count(m_status.link.tx_frames_failed)});
     rows.push_back({"Alink reports", count(m_status.alink_reports)});
+    appendCameraTemperatureRow(rows);
     appendTelemetryStatsRows(rows);
     return rows;
 }
@@ -540,7 +541,6 @@ std::vector<gs::imgui::ExternalLinkChip> OpenIpcWfbTransport::overlayChips() con
 {
     std::vector<gs::imgui::ExternalLinkChip> chips;
     char text[64];
-    chips.push_back({"OpenIPC", false});
     const int channel = m_searching ? searchChannel() : s_openipcConfig.wifi_channel;
     std::snprintf(text, sizeof(text), "CH%d", channel);
     chips.push_back({text, false});
@@ -564,6 +564,7 @@ std::vector<gs::imgui::ExternalLinkChip> OpenIpcWfbTransport::overlayChips() con
                       static_cast<unsigned long long>(m_status.link.video_lost));
         chips.push_back({text, false});
     }
+    appendCameraTemperatureChips(chips);
     return chips;
 }
 

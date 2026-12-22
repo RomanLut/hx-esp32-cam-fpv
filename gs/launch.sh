@@ -105,7 +105,6 @@ cd ${HOME_DIRECTORY}
 
 cd esp32-cam-fpv
 cd gs
-sudo airmon-ng check kill
 stop_console_getty_while_gs_runs
 trap restore_console_getty_after_gs EXIT
 
@@ -115,14 +114,15 @@ run_gs() {
         video_driver_env=(SDL_VIDEODRIVER=kmsdrm)
     fi
 
-    sudo -E env LD_LIBRARY_PATH=/usr/local/lib "${video_driver_env[@]}" ./gs
+    # Arguments of launch.sh go to gs (for example -w 1920 -h 1080).
+    sudo -E env LD_LIBRARY_PATH=/usr/local/lib "${video_driver_env[@]}" ./gs "$@"
 }
 
 if is_desktop_running; then
-    DISPLAY=:0 run_gs
+    DISPLAY=:0 run_gs "$@"
     GS_EXIT_STATUS=$?
 else
-    run_gs
+    run_gs "$@"
     GS_EXIT_STATUS=$?
 fi
 
@@ -132,9 +132,6 @@ fi
 if ! ip -4 addr show dev eth0 2>/dev/null | grep -q 'inet '; then
     sudo systemctl start dhcpcd &
 fi
-
-#reconnect wlan0 to access point
-sudo wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf
 
 # Preserve the GS result so the transient unit restarts crashes but considers
 # Exit To Shell successful after the console has been restored by the EXIT trap.

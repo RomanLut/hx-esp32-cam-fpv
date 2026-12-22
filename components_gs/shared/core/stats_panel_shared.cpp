@@ -57,8 +57,8 @@ void textAirValue(bool valid, const char* format, double value)
 
 //===================================================================================
 //===================================================================================
-// The OpenIPC panel: per-second graphs on the left, the mode's name/value rows on the
-// right, at the places of the esp32 panel.
+// The OpenIPC panel: the mode's per-second graphs on the left, its name/value rows on
+// the right, at the places of the esp32 panel.
 void drawOpenIpcStatsPanel(const FullscreenStatsSnapshot& snapshot)
 {
     const OpenIpcStats& stats = snapshot.openipc_stats;
@@ -70,29 +70,25 @@ void drawOpenIpcStatsPanel(const FullscreenStatsSnapshot& snapshot)
     ImGui::PushItemWidth(ImGui::GetWindowWidth() * 0.25f);
 
     // The scale follows the largest value of the minute, so a quiet link still shows.
-    const auto graph = [osd_scale](const char* label, const Stats& values, const char* overlay, float minimum_scale)
+    for (const OpenIpcStatsGraph& graph : stats.graphs)
     {
-        const float scale = std::max(minimum_scale, values.max() * 1.25f);
-        ImGui::PlotHistogram(label, Stats::getter, const_cast<Stats*>(&values), values.count(), 0, overlay, 0, scale, ImVec2(0, 60.0f * osd_scale));
-    };
-    const auto last = [](const Stats& values)
-    {
-        return static_cast<int>(Stats::getter(const_cast<Stats*>(&values), values.count() - 1));
-    };
-    char overlay[64];
-    std::snprintf(overlay, sizeof(overlay), "%.1f Mbit/s", last(stats.bitrate_quarter_mbit) / 4.0f);
-    graph("Bitrate", stats.bitrate_quarter_mbit, overlay, 8.0f);
-    std::snprintf(overlay, sizeof(overlay), "%d fps", last(stats.fps));
-    graph("FPS", stats.fps, overlay, 10.0f);
-    std::snprintf(overlay, sizeof(overlay), "%d/s", last(stats.packets_tens) * 10);
-    graph("Packets", stats.packets_tens, overlay, 10.0f);
-    std::snprintf(overlay, sizeof(overlay), "%d/s", last(stats.fec_fixed));
-    graph("FEC fixed", stats.fec_fixed, overlay, 5.0f);
-    std::snprintf(overlay, sizeof(overlay), "%d/s", last(stats.lost));
-    graph("Lost", stats.lost, overlay, 5.0f);
+        const float scale = std::max(graph.minimum_scale, graph.values.max() * 1.25f);
+        ImGui::PlotHistogram(graph.label.c_str(),
+                             Stats::getter,
+                             const_cast<Stats*>(&graph.values),
+                             graph.values.count(),
+                             0,
+                             graph.overlay.c_str(),
+                             0,
+                             scale,
+                             ImVec2(0, 60.0f * osd_scale));
+    }
     ImGui::PopItemWidth();
 
-    const float table_width = 420.0f * osd_scale;
+    // The value column (the table minus the name column) is five characters wider than
+    // the esp32 one, so values such as
+    // "Joined ch165 20 MHz" or the camera's reply fit on one line.
+    const float table_width = 420.0f * osd_scale + ImGui::CalcTextSize("00000").x;
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - table_width);
     ImGui::SetCursorPosY(start_y);
     if (ImGui::BeginTable("openipc_stats", 2, 0, ImVec2(table_width, 24.0f * osd_scale)))

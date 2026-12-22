@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -18,6 +19,7 @@
 #include "gs_openipc_config.h"
 #include "gs_runtime_core.h"
 #include "gs_shared_runtime.h"
+#include "gs_shared_state.h"
 #include "openipc_telemetry.h"
 #include "settings_storage.h"
 
@@ -208,6 +210,9 @@ void OpenIpcApfpvTransport::activate()
         m_bssid_known = false;
     }
     m_rssi_dbm.store(0);
+    m_rssi_sum.store(0);
+    m_rssi_count.store(0);
+    m_rssi_average_dbm.store(0);
     m_station_status.clear();
     m_connected_channel = 0;
     m_last_recoveries = 0;
@@ -418,8 +423,11 @@ void OpenIpcApfpvTransport::onStationRx(const Packet& packet)
     }
     const int dbm0 = AndroidRawBroadcastTransport::rssiDbm(generation, packet.RxAtrib.rssi[0]);
     const int dbm1 = AndroidRawBroadcastTransport::rssiDbm(generation, packet.RxAtrib.rssi[1]);
-    m_rssi_dbm.store(std::max(dbm0, dbm1));
+    const int dbm = std::max(dbm0, dbm1);
+    m_rssi_dbm.store(dbm);
     m_rssi_ms.store(steadyMs());
+    m_rssi_sum.fetch_add(dbm);
+    m_rssi_count.fetch_add(1);
     std::lock_guard<std::mutex> lock(m_bssid_mutex);
     std::memcpy(m_bssid.data(), frame.data() + 10, 6);
     m_bssid_known = true;
@@ -709,26 +717,46 @@ void OpenIpcApfpvTransport::process()
     {
         return;
     }
+    const std::shared_ptr<StaLink> sta = station();
     const Clock::time_point now = Clock::now();
     if (now - m_last_rate_tp >= std::chrono::seconds(1))
     {
         const uint64_t bytes = m_udp_bytes.load();
         const float seconds = std::chrono::duration<float>(now - m_last_rate_tp).count();
-        m_data_rate = m_last_rate_tp != Clock::time_point{} && seconds > 0.0f
+        const bool have_interval = m_last_rate_tp != Clock::time_point{} && seconds > 0.0f;
+        m_data_rate = have_interval
                           ? static_cast<size_t>(static_cast<float>(bytes - m_last_udp_bytes) / seconds)
                           : 0;
         m_last_udp_bytes = bytes;
         m_last_rate_tp = now;
+        // A frame landing between the two exchanges moves one sample to the next second.
+        const uint32_t rssi_count = m_rssi_count.exchange(0);
+        const int64_t rssi_sum = m_rssi_sum.exchange(0);
+        m_rssi_average_dbm.store(rssi_count > 0
+                                     ? static_cast<int>(std::lround(static_cast<double>(rssi_sum) / rssi_count))
+                                     : 0);
+        // The only takeStats() caller here: the counters reset with each call.
+        const StaLink::Stats counts = sta ? sta->takeStats() : StaLink::Stats{};
+        const auto perSecond = [have_interval, seconds](uint32_t count)
+        {
+            return have_interval ? static_cast<uint32_t>(static_cast<float>(count) / seconds + 0.5f) : 0u;
+        };
+        m_station_rates.rx_data = perSecond(counts.rx_data);
+        m_station_rates.rx_udp = perSecond(counts.rx_udp);
+        m_station_rates.rx_dropped = perSecond(counts.rx_dropped);
+        m_station_rates.tx_frames = perSecond(counts.tx_frames);
     }
 
-    const std::shared_ptr<StaLink> sta = station();
     if (!sta)
     {
         m_station_status.clear();
+        m_station_state = static_cast<int>(StaLink::State::Searching);
+        m_station_rates = {};
         m_connected_channel = 0;
         return;
     }
     m_station_status = sta->statusText();
+    m_station_state = static_cast<int>(sta->state());
     const int connected_channel = sta->connectedChannel();
     if (connected_channel != 0 && connected_channel != s_openipcConfig.apfpv_channel)
     {
@@ -896,10 +924,10 @@ size_t OpenIpcApfpvTransport::get_data_rate() const
 
 //===================================================================================
 //===================================================================================
-// Signal of the camera's recent frames to us, 0 when none.
+// Average signal of the camera's frames to us over the last second, 0 when none.
 int OpenIpcApfpvTransport::get_input_dBm() const
 {
-    return steadyMs() - m_rssi_ms.load() < kRssiFreshMs ? m_rssi_dbm.load() : 0;
+    return m_rssi_average_dbm.load();
 }
 
 //===================================================================================
@@ -998,17 +1026,14 @@ std::string OpenIpcApfpvTransport::openIpcSearchProgress() const
 
 //===================================================================================
 //===================================================================================
-// Short link status lines for the main menu and the Link page: adapters and RSSI, the
-// join state and the camera's reply to the last command.
+// Short link status lines for the main menu and the Link page: the search progress
+// until joined and the camera's reply to the last command. No adapter count (the
+// station runs on one adapter only), no RSSI (the top overlay shows it) and no "joined"
+// line (the menu already shows the channel).
 std::vector<std::string> OpenIpcApfpvTransport::openIpcStatusLines() const
 {
     std::vector<std::string> lines;
-    lines.push_back(adapterStatusLine(get_input_dBm()));
-    if (m_connected_channel != 0)
-    {
-        lines.push_back("Joined on channel " + std::to_string(m_connected_channel));
-    }
-    else
+    if (m_connected_channel == 0)
     {
         lines.push_back(openIpcSearchProgress());
     }
@@ -1022,32 +1047,124 @@ std::vector<std::string> OpenIpcApfpvTransport::openIpcStatusLines() const
 
 //===================================================================================
 //===================================================================================
-// Rows of the Statistics overlay: the camera's access point and addresses, the join
-// state, adapters, video and counters.
+// Rows of the Statistics overlay: the station (state, channel and width, adapter, its
+// per-second 802.11 counters), the video and its decoder, the render path, telemetry and
+// the camera's last reply. RSSI, bitrate and fps are graphs (openIpcStatsGraphs).
 std::vector<OpenIpcStatsRow> OpenIpcApfpvTransport::openIpcStatsRows() const
 {
     std::vector<OpenIpcStatsRow> rows;
-    rows.push_back({"SSID", s_openipcConfig.apfpv_ssid});
-    rows.push_back({"GS IP", s_openipcConfig.apfpv_own_ip});
-    rows.push_back({"Camera IP", s_openipcConfig.apfpv_camera_ip});
-    rows.push_back({"Camera", m_camera_key.empty() ? std::string("-") : m_camera_key});
-    rows.push_back({"Channel",
-                    m_connected_channel != 0 ? std::to_string(m_connected_channel) : openIpcSearchProgress()});
-    rows.push_back({"Adapters", std::to_string(m_raw.activeUsbAdapterCount())});
+    char text[96];
+    if (m_station_status.empty())
+    {
+        rows.push_back({"Station", "-"});
+    }
+    else if (static_cast<StaLink::State>(m_station_state) == StaLink::State::Searching)
+    {
+        rows.push_back({"Station", openIpcSearchProgress()});
+    }
+    else
+    {
+        // statusText(): "APFPV: <state> "<ssid>" ch <n>/<w>MHz <bssid> rssi <n>"; the last
+        // " ch " is ours (an SSID cannot follow it).
+        const StaLink::State station_state = static_cast<StaLink::State>(m_station_state);
+        const char* state = station_state == StaLink::State::Authenticating ? "Authenticating"
+                            : station_state == StaLink::State::Associating  ? "Associating"
+                                                                            : "Joined";
+        int channel = 0;
+        int width = 0;
+        const size_t ch = m_station_status.rfind(" ch ");
+        if (ch != std::string::npos &&
+            std::sscanf(m_station_status.c_str() + ch, " ch %d/%dMHz", &channel, &width) == 2)
+        {
+            std::snprintf(text, sizeof(text), "%s ch%d %d MHz", state, channel, width);
+        }
+        else
+        {
+            std::snprintf(text, sizeof(text), "%s", state);
+        }
+        rows.push_back({"Station", text});
+    }
     {
         std::lock_guard<std::mutex> lock(m_rx_mutex);
-        rows.push_back({"Station adapter", m_station ? std::to_string(m_station_slot) : "-"});
+        rows.push_back({"Adapter", m_station ? OpenIpcConfig::apfpvAdapterLabel(m_station_slot) : std::string("-")});
     }
-    char text[64];
-    std::snprintf(text, sizeof(text), "%d dBm", get_input_dBm());
-    rows.push_back({"RSSI", text});
-    appendVideoStatsRows(rows);
-    rows.push_back({"Packets", std::to_string(m_status.link.video_packets)});
-    rows.push_back({"Lost", std::to_string(m_status.link.video_lost)});
+    rows.push_back({"802.11 data", std::to_string(m_station_rates.rx_data) + "/s"});
+    rows.push_back({"UDP forwarded", std::to_string(m_station_rates.rx_udp) + "/s"});
+    // Data frames the station could not use: IP/802.11 fragments, protected, non-IPv4.
+    rows.push_back({"Unusable frames", std::to_string(m_station_rates.rx_dropped) + "/s"});
+    rows.push_back({"TX frames", std::to_string(m_station_rates.tx_frames) + "/s"});
+    if (m_status.video_width > 0 && m_status.video_height > 0)
+    {
+        std::snprintf(text,
+                      sizeof(text),
+                      "%s %dx%d",
+                      m_status.video_h265 ? "H265" : "H264",
+                      m_status.video_width,
+                      m_status.video_height);
+        rows.push_back({"Video", text});
+    }
+    else
+    {
+        rows.push_back({"Video", "-"});
+    }
+    rows.push_back({"Decoder", m_status.video_decoder.empty() ? std::string("-") : m_status.video_decoder});
+    if (!m_pipeline.gpu_path.empty())
+    {
+        rows.push_back({"GPU path", m_pipeline.gpu_path});
+    }
+    rows.push_back({"Stabilization", s_imageStabilizationState.enabled ? "On" : "Off"});
+    appendCameraTemperatureRow(rows);
+    rows.push_back({"Lost packets", std::to_string(m_status.link.video_lost)});
+    // Frames the worker queue had no room for (the receive side is too slow).
+    rows.push_back({"RX drops", std::to_string(m_status.dropped_frames)});
     appendTelemetryStatsRows(rows);
     const std::string command_result = commandResult();
     rows.push_back({"Camera reply", command_result.empty() ? std::string("-") : command_result});
     return rows;
+}
+
+//===================================================================================
+//===================================================================================
+// APFPV graphs: bitrate, decoded/shown fps, RSSI, lost packets and the longest render
+// frame interval (no FEC: the camera sends plain RTP).
+std::vector<OpenIpcStatsGraph> OpenIpcApfpvTransport::openIpcStatsGraphs() const
+{
+    std::vector<OpenIpcStatsGraph> graphs;
+    char overlay[64];
+    std::snprintf(overlay, sizeof(overlay), "%.1f Mbit/s", lastValue(m_history.bitrate_quarter_mbit) / 4.0f);
+    graphs.push_back({"Bitrate", m_history.bitrate_quarter_mbit, overlay, 8.0f});
+    if (m_pipeline.shown_fps >= 0)
+    {
+        std::snprintf(overlay,
+                      sizeof(overlay),
+                      "%d decoded / %d shown",
+                      lastValue(m_history.fps),
+                      lastValue(m_history.shown_fps));
+    }
+    else
+    {
+        std::snprintf(overlay, sizeof(overlay), "%d fps", lastValue(m_history.fps));
+    }
+    graphs.push_back({"FPS", m_history.fps, overlay, 10.0f});
+    const int rssi = lastValue(m_history.rssi_plus_100);
+    if (rssi > 0)
+    {
+        std::snprintf(overlay, sizeof(overlay), "%d dBm", rssi - 100);
+    }
+    else
+    {
+        std::snprintf(overlay, sizeof(overlay), "no signal");
+    }
+    // Fixed scale: -100..0 dBm.
+    graphs.push_back({"RSSI", m_history.rssi_plus_100, overlay, 100.0f});
+    std::snprintf(overlay, sizeof(overlay), "%d/s", lastValue(m_history.lost));
+    graphs.push_back({"Lost", m_history.lost, overlay, 5.0f});
+    if (m_pipeline.max_frame_interval_ms > 0.0f)
+    {
+        std::snprintf(overlay, sizeof(overlay), "max %d ms", lastValue(m_history.max_frame_interval_ms));
+        graphs.push_back({"Frame time", m_history.max_frame_interval_ms, overlay, 34.0f});
+    }
+    return graphs;
 }
 
 //===================================================================================
@@ -1116,12 +1233,11 @@ OpenIpcCameraSettings OpenIpcApfpvTransport::openIpcCameraSettings() const
 
 //===================================================================================
 //===================================================================================
-// Status chips for the top overlay.
+// Status chips for the top overlay: channel, RSSI, video and losses (no mode label).
 std::vector<gs::imgui::ExternalLinkChip> OpenIpcApfpvTransport::overlayChips() const
 {
     std::vector<gs::imgui::ExternalLinkChip> chips;
     char text[64];
-    chips.push_back({"OpenIPC AP", false});
     std::snprintf(text, sizeof(text), "CH%d", openIpcSearchChannel());
     chips.push_back({text, m_connected_channel == 0});
     const int rssi = get_input_dBm();
@@ -1136,6 +1252,7 @@ std::vector<gs::imgui::ExternalLinkChip> OpenIpcApfpvTransport::overlayChips() c
         std::snprintf(text, sizeof(text), "Lost %llu", static_cast<unsigned long long>(m_status.link.video_lost));
         chips.push_back({text, false});
     }
+    appendCameraTemperatureChips(chips);
     return chips;
 }
 

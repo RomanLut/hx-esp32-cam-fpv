@@ -63,6 +63,12 @@ See also: Installing fan control service [/doc/installing_fan_control_service.md
 
   ```sudo apt install --no-install-recommends -y libdrm-dev libgbm-dev libgles2-mesa-dev libpcap-dev libturbojpeg0-dev libts-dev libfreetype6-dev build-essential autoconf automake libtool libasound2-dev libudev-dev libdbus-1-dev libxext-dev libsdl2-dev dkms git aircrack-ng cmake```
 
+  ```sudo apt install --no-install-recommends -y ninja-build libusb-1.0-0-dev libsodium-dev libavcodec-dev libavutil-dev libswscale-dev librockchip-mpp-dev librga-dev```
+
+  The first five packages build Devourer and the OpenIPC backend. The last two decode OpenIPC H.265/H.264 video in the Rockchip hardware decoder; without them GS decodes in software, which the Radxa ZERO 3 cannot do for 1080p (~11 fps).
+
+  Debian 11 security updates moved to archive.debian.org after the end of its LTS. If the install fails with `404 Not Found` for `deb.debian.org/debian-security` packages, point `/etc/apt/sources.list.d/bullseye-security.list` to `https://archive.debian.org/debian-security` and run `sudo apt-get update` again.
+
 * Install and compile SDL 2.32.10. The SDL 2.0.14 package included in the Radxa RubyFPV image accepts a disabled swap interval, but its KMSDRM backend can still wait for page flips and limit presentation frame rate. SDL 2.32.10 supports asynchronous DRM page flips when the driver provides them.
 
   ```cd /home/radxa```

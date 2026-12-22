@@ -24,7 +24,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\sync_changed_gs_target.ps1 `
 
 This command already:
 
-- syncs only selected trees via `rsync` (`gs`, `components_gs`, `components/common`, `assets_gs`, `scripts`, and OpenCV trees),
+- syncs only selected trees via `rsync` (`gs`, `components_gs`, `components/common`, `external/PixelPilot` (built by the Devourer/OpenIPC radio backend), `assets_gs`, `scripts`, and OpenCV trees),
 - preserves the project excludes for `gs/build`, runtime artifacts, and OpenCV prebuilt/build outputs,
 - converts remote script line endings to LF under `scripts/` and `gs/` (excluding `gs/build`),
 - restores executable bits on remote scripts.

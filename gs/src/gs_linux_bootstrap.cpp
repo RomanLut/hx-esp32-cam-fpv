@@ -6,7 +6,7 @@
 #include <string>
 
 #include "avi.h"
-#include "linux_raw_broadcast_transport.h"
+#include "Log.h"
 #include "PI_HAL.h"
 #include "crc.h"
 #include "gpio_buttons.h"
@@ -32,15 +32,15 @@ namespace
 int printLinuxHelp()
 {
     printf("gs -option val -option val\n");
-    printf("-rx <rx_interface1> <rx_interface2>, f.e. wlan1 or wlan1 wlan2 default: auto\n");
-    printf("-tx <tx_interface>, f.e. wlan1 default: first rx interface\n");
+    printf("-rx <rx_interface1> <rx_interface2>, USB ports (5-1.2), USB paths or network names, default: auto\n");
+    printf("-tx <tx_interface>, f.e. 5-1.2 or wlan1 default: first rx interface\n");
     printf("-p <gd_ip>, default: disabled\n");
     printf("-ch <wifi_channel>, default: 7\n");
     printf("-w <width>, default: GS Display -> Screen -> Video Mode (1280)\n");
     printf("-h <height>, default: GS Display -> Screen -> Video Mode (720)\n");
     printf("-fullscreen <1/0>, default: 1\n");
     printf("-vsync <1/0>, default: 1\n");
-    printf("-sm <1/0>, skip setting monitor mode with pcap, default: 1\n");
+    printf("-sm <1/0>, legacy option, ignored by Devourer\n");
     printf("-serial <serial_port>, serial port for telemetry, default:");
     printf(isRadxaZero3() ? "/dev/ttyUSB0(if exists), /dev/ttyS3" : "/dev/ttyUSB0(if exists), /dev/serial0");
     printf("\n");
@@ -173,8 +173,8 @@ int initializeLinuxConfig(gs::core::RXDescriptor& rx_descriptor,
     {
         if (!findLinuxRXInterfaces(rx_descriptor))
         {
-            printf("Unable to find RX interfaces\n");
-            return 0;
+            LOGE("No supported Devourer USB adapter found");
+            return -1;
         }
     }
 
@@ -196,11 +196,16 @@ int initializeLinuxConfig(gs::core::RXDescriptor& rx_descriptor,
                 break;
             }
         }
+        if (s_groundstation_config.txInterface.rfind("RTL USB Adapter ", 0) == 0)
+        {
+            tx_descriptor.interface = s_groundstation_config.txInterface;
+            found = true;
+        }
         if (!found)
         {
             tx_descriptor.interface = rx_descriptor.interfaces[0];
         }
-        printf("Using TX interface %s\n", tx_descriptor.interface.c_str());
+        LOGI("Using TX interface {}", tx_descriptor.interface);
     }
 
     s_runtimeCore.session.setConfigPacket(config);
@@ -239,10 +244,13 @@ int initializeLinuxConfig(gs::core::RXDescriptor& rx_descriptor,
         return -1;
     }
 
-    performAirUnpair(s_groundstation_config.deviceId, *s_transport);
     s_isDual = rx_descriptor.interfaces.size() > 1;
-    s_transport->setChannel(s_groundstation_config.wifi_channel);
-    s_transport->setTxPower(s_groundstation_config.txPower);
+    if (!gs::core::isOpenIpcTransportKind(s_groundstation_config.transportKind))
+    {
+        performAirUnpair(s_groundstation_config.deviceId, *s_transport);
+        s_transport->setChannel(s_groundstation_config.wifi_channel);
+        s_transport->setTxPower(s_groundstation_config.txPower);
+    }
 
     return 1;
 }

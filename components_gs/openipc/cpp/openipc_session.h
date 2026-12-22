@@ -85,6 +85,8 @@ public:
         int video_height = 0;
         bool video_h265 = false;
         bool decoder_configured = false;
+        // Decoder in use ("Rockchip MPP", "FFmpeg hevc", "MediaCodec"), empty before one.
+        std::string video_decoder;
         uint32_t video_kbps = 0;
         uint32_t frames_per_second = 0;
         int rssi_dbm = 0;

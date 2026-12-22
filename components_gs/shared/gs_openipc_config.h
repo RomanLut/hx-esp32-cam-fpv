@@ -141,22 +141,27 @@ struct OpenIpcStatsRow
 
 //===================================================================================
 //===================================================================================
+// One graph of the OpenIPC Statistics overlay: the last minute of per-second values in
+// the graph's own unit (each capped at 255) and the text drawn over it.
+struct OpenIpcStatsGraph
+{
+    std::string label;
+    Stats values;
+    std::string overlay;
+    // The scale follows the largest value of the minute, but is at least this.
+    float minimum_scale = 1.0f;
+};
+
+//===================================================================================
+//===================================================================================
 // OpenIPC statistics for the Statistics overlay (Debugging menu) and the MCP snapshot:
-// link, video and counter rows (counters since the session started) and the last minute
-// of per-second values for the graphs, each capped at 255.
+// link, video and counter rows (counters since the session started) and the graphs.
+// Each mode chooses its own rows and graphs (APFPV has no FEC, WFB-ng no station).
 struct OpenIpcStats
 {
     std::vector<OpenIpcStatsRow> rows;
-    // Video bitrate in 0.25 Mbit/s steps.
-    Stats bitrate_quarter_mbit;
-    // Video packets received, in tens.
-    Stats packets_tens;
-    // Video packets restored by FEC.
-    Stats fec_fixed;
-    // Video packets lost (FEC could not restore them).
-    Stats lost;
-    // Decoded frames.
-    Stats fps;
+    // Drawn from top to bottom.
+    std::vector<OpenIpcStatsGraph> graphs;
 };
 
 //===================================================================================
@@ -294,8 +299,8 @@ public:
     virtual std::string openIpcSearchProgress() const = 0;
     // Result of the last channel search, empty before one finished.
     virtual std::string openIpcSearchResult() const = 0;
-    // Short link status lines for the main menu and the Link page (key error, adapters
-    // and RSSI, APFPV join state); the counters are in openIpcStats().
+    // Short link status lines for the main menu and the Link page (key error, WFB-ng
+    // adapter count, APFPV search progress); the counters are in openIpcStats().
     virtual std::vector<std::string> openIpcStatusLines() const = 0;
     // Rows and graphs of the Statistics overlay.
     virtual OpenIpcStats openIpcStats() const = 0;

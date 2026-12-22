@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -23,13 +24,13 @@ struct libusb_device_handle;
 
 //===================================================================================
 //===================================================================================
-// Implements the Android raw-broadcast transport using up to two USB Wi-Fi adapters.
+// Implements the Android and Linux raw-broadcast transport using up to two USB Wi-Fi adapters.
 // Devourer's IRadio interface is chip-family-agnostic: the same code below drives
 // Realtek Jaguar1 (RTL8812AU/8811AU/8821AU/8814AU), Jaguar2 (RTL8822BU/8812BU/8811CU/
 // 8821CU), Jaguar3 (RTL8812CU/8822CU/8812EU/8822EU), RTL8731BU/8733BU, Kestrel
 // (RTL8852BU/8832BU/8852CU/8832CU) and MediaTek MT7612U/MT7662U adapters; the chip
 // family is detected from the hardware at WiFiDriver::CreateRadio() time.
-class AndroidRawBroadcastTransport final : public gs::core::TransportBase
+class AndroidRawBroadcastTransport : public gs::core::TransportBase
 {
 public:
     using TransportPacketSink =
@@ -108,7 +109,7 @@ public:
         ReEnumerating = 2,
     };
 
-    UsbAdapterStartResult startUsbAdapter(int fd, bool reset_before_init, int station_slot);
+    UsbAdapterStartResult startUsbAdapter(int fd, bool reset_before_init, int slot);
     static void setUsbLockDirectory(const std::string& directory);
     static void setMt7612uFirmwareDirectory(const std::string& directory);
     // Builds the devourer construction-time config shared by every Android transport
@@ -179,7 +180,7 @@ private:
         std::atomic<int> applied_width_mhz = {0};
         std::atomic<int> requested_tx_power = {-1};
         std::atomic<int> applied_tx_power = {-1};
-        libusb_context* libusb_context = nullptr;
+        struct libusb_context* libusb_context = nullptr;
         libusb_device_handle* usb_handle = nullptr;
         // Devourer's exclusive per-adapter lock file, held from claim until teardown.
         std::shared_ptr<devourer::UsbDeviceLock> usb_lock;
@@ -187,6 +188,13 @@ private:
         int fd = -1;
         size_t index = 0;
         Clock::time_point channel_change_ready_time = Clock::time_point::min();
+        bool split_init = false;
+        std::atomic<bool> phy_ready = false;
+
+        bool ready(Clock::time_point now) const
+        {
+            return split_init ? phy_ready.load() : now >= channel_change_ready_time;
+        }
         std::shared_ptr<ChannelChangeCoordinator> channel_change_coordinator;
         std::atomic<uint32_t> all_frame_count = {0};
         std::atomic<uint32_t> filtered_frame_count = {0};
@@ -226,7 +234,10 @@ private:
     size_t m_packet_header_offset = 0;
     size_t m_payload_offset = 0;
     size_t m_transport_packet_size = 0;
-    uint32_t m_next_block_index = 1;
+    // Air discards the previous 100 block numbers as duplicates. Start each process
+    // at a fresh point in the 24-bit sequence and keep it across USB mode changes.
+    uint32_t m_next_block_index = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count()) & 0x00ffffffu;
     std::atomic<int> m_best_input_dbm = {0};
     std::atomic<int> m_latched_input_dbm = {0};
     std::atomic<size_t> m_data_stats_rate = {0};

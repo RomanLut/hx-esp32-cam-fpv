@@ -60,6 +60,29 @@ void popButtonStyle()
 
 //===================================================================================
 //===================================================================================
+// Draws a button whose caption is shrunk to fit its width when it would be clipped.
+// Some captions carry runtime names, e.g. "RAW TX Interface: RTL USB Adapter 2" and
+// "RTL USB Adapter 1: available (TX)", that are wider than a menu line at full size.
+// Call between pushButtonStyle() and popButtonStyle(), whose padding it accounts for.
+bool drawFittedButton(const char* caption, const ImVec2& size)
+{
+    const float available = size.x - 2.0f * ImGui::GetStyle().FramePadding.x;
+    const float text_width = ImGui::CalcTextSize(caption, nullptr, true).x;
+    const bool shrink = available > 0.0f && text_width > available;
+    if (shrink)
+    {
+        ImGui::SetWindowFontScale(available / text_width);
+    }
+    const bool clicked = ImGui::Button(caption, size);
+    if (shrink)
+    {
+        ImGui::SetWindowFontScale(1.0f);
+    }
+    return clicked;
+}
+
+//===================================================================================
+//===================================================================================
 // Returns the status/graph width that fits between both menu-window padding edges.
 float getVisibleStatusWidth(const MenuFrameLayout& layout)
 {
@@ -134,7 +157,7 @@ void endMenuWindow()
 void drawMenuTitle(const char* caption, const MenuFrameLayout& layout)
 {
     pushButtonStyle(ImColor(97, 137, 105), layout);
-    ImGui::Button(caption, ImVec2(layout.title_width, layout.button_height));
+    drawFittedButton(caption, ImVec2(layout.title_width, layout.button_height));
     popButtonStyle();
 }
 
@@ -146,7 +169,7 @@ bool drawMenuItem(const char* caption, const MenuFrameLayout& layout, bool selec
 {
     ImGui::Indent();
     pushButtonStyle(selected ? ImColor(77, 137, 205) : ImColor(37, 51, 88), layout);
-    const bool clicked = ImGui::Button(caption, ImVec2(layout.item_width, layout.button_height));
+    const bool clicked = drawFittedButton(caption, ImVec2(layout.item_width, layout.button_height));
     popButtonStyle();
     ImGui::Unindent();
     return clicked;
@@ -169,7 +192,7 @@ bool drawMenuKey(const char* caption, float width, const MenuFrameLayout& layout
 void drawMenuStatus(const char* caption, const MenuFrameLayout& layout)
 {
     pushButtonStyle(ImColor(48, 48, 48), layout);
-    ImGui::Button(caption, ImVec2(getVisibleStatusWidth(layout), layout.button_height));
+    drawFittedButton(caption, ImVec2(getVisibleStatusWidth(layout), layout.button_height));
     popButtonStyle();
 }
 
@@ -179,7 +202,7 @@ void drawMenuStatus(const char* caption, const MenuFrameLayout& layout)
 void drawMenuStatusError(const char* caption, const MenuFrameLayout& layout)
 {
     pushButtonStyle(ImColor(176, 44, 44), layout);
-    ImGui::Button(caption, ImVec2(getVisibleStatusWidth(layout), layout.button_height));
+    drawFittedButton(caption, ImVec2(getVisibleStatusWidth(layout), layout.button_height));
     popButtonStyle();
 }
 

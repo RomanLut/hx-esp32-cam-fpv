@@ -12,6 +12,7 @@
 #include "fec.h"
 #include "Log.h"
 #include "gs_runtime_core.h"
+#include "gs_runtime_state.h"
 #include "gs_shared_state.h"
 #include "structures.h"
 #include "wifi_channels.h"
@@ -608,13 +609,15 @@ int AndroidRawBroadcastTransport::rssiDbm(devourer::ChipGeneration generation, u
 // reset_before_init lets devourer reset the adapter to its power-on state first, on
 // the chips where devourer allows a reset (see below); the caller passes false for a
 // node that just re-enumerated because of that reset.
+// slot (1-based) pins the adapter to "RTL USB Adapter <slot>"; 0 numbers it by open
+// order. Android pins only APFPV station slots; Linux pins every adapter by USB port.
 // Devourer reports USB I/O failures by throwing (std::ios_base::failure from rtw_read),
 // so device creation is guarded here: this runs on a Kotlin coroutine thread through
 // JNI and an escaping exception would abort the whole GS process.
 AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport::startUsbAdapter(
     int fd,
     bool reset_before_init,
-    int station_slot)
+    int slot)
 {
     std::lock_guard<std::mutex> stop_lock(m_stop_mutex);
     if (fd < 0)
@@ -643,10 +646,11 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             return UsbAdapterStartResult::Failed;
         }
         adapter->fd = fd;
-        // APFPV reserves slots before USB reset. A replacement node may open out of order.
-        adapter->index = m_frame_mode.load() == FrameMode::OpenIpcStation &&
-                         station_slot >= 1 && station_slot <= static_cast<int>(kAndroidRawAdapterCount)
-                             ? static_cast<size_t>(station_slot - 1)
+        // A pinned slot keeps the adapter's menu number when another adapter fails to
+        // open or opens out of order (Android APFPV reserves slots before a USB reset, so
+        // a replacement node may open late; Linux numbers adapters by USB port).
+        adapter->index = slot >= 1 && slot <= static_cast<int>(kAndroidRawAdapterCount)
+                             ? static_cast<size_t>(slot - 1)
                              : m_usb_adapters.size();
     }
 
@@ -773,7 +777,6 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             {
                 resetTxAssemblerLocked();
                 m_tx_block_packets.clear();
-                m_next_block_index = 1;
             }
             adapter->requested_tx_power.store(m_tx_power);
             adapter->applied_tx_power.store(m_tx_power);
@@ -787,11 +790,15 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             adapter->requested_channel.store(start_channel);
             adapter->applied_channel.store(start_channel);
             adapter->applied_width_mhz.store(start_width);
-            // Devourer Init() runs on the RX thread started below and has no externally
-            // visible readiness state. The bring-up barrier starts now, after the USB setup
-            // above, and is set before the adapter is published so neither TX, a
-            // menu-triggered retune nor a search dwell races the initial monitor/channel
-            // setup.
+            // On WSL USB/IP, Jaguar2 PHY programming takes several seconds. The
+            // old one-second guard allowed TX and retunes during table loading.
+            // Use Devourer's split TX+RX API to signal actual completion instead.
+            adapter->split_init = adapter->generation == devourer::ChipGeneration::Jaguar3;
+#ifndef __ANDROID__
+            adapter->split_init |= adapter->generation == devourer::ChipGeneration::Jaguar2;
+#endif
+            // Station mode owns bring-up and channel changes through StaLink.
+            adapter->split_init &= m_frame_mode.load() != FrameMode::OpenIpcStation;
             adapter->channel_change_ready_time = Clock::now() + std::chrono::seconds(1);
             m_usb_adapters.push_back(adapter);
         }
@@ -865,13 +872,12 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             };
 
             const SelectedChannel initial_channel = makeSelectedChannel(start_channel, start_width);
-            if (adapter->generation == devourer::ChipGeneration::Jaguar3)
+            if (adapter->split_init)
             {
-                // Jaguar3/RTL8812EU requires the TX-oriented bring-up with RX enabled,
-                // followed by a separate RX loop. Jaguar1/2 must retain their RX-first
-                // Init path; applying the Jaguar3 sequence globally prevents monitor
-                // frames from reaching bulk-IN on RTL8812AU.
+                // Both paths enable monitor RX with TX. Jaguar1 still needs the
+                // RX-first Init path for bulk-IN to deliver frames.
                 adapter->device->InitWrite(initial_channel);
+                adapter->phy_ready.store(true);
                 adapter->device->StartRxLoop(receive_packet);
             }
             else
@@ -900,7 +906,7 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
     {
         while (!adapter->channel_worker_stop.load())
         {
-            if (Clock::now() < adapter->channel_change_ready_time)
+            if (!adapter->ready(Clock::now()))
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
@@ -997,7 +1003,13 @@ void AndroidRawBroadcastTransport::stopUsbAdapter()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         resetTxAssemblerLocked();
-        m_tx_block_packets.clear();
+        if (!m_tx_block_packets.empty())
+        {
+            // A partial block already sent its first data packet. Never reuse that
+            // packet index for a different control command after a station handoff.
+            ++m_next_block_index;
+            m_tx_block_packets.clear();
+        }
     }
 
     LOGI("Stopped {} RTL adapter(s)", adapters.size());
@@ -1091,7 +1103,7 @@ bool AndroidRawBroadcastTransport::isOnChannel(int channel) const
         [channel, now](const std::shared_ptr<UsbAdapter>& adapter)
         {
             return adapter && adapter->device && !adapter->should_stop.load() &&
-                   now >= adapter->channel_change_ready_time &&
+                   adapter->ready(now) &&
                    !adapter->channel_change_in_progress.load() &&
                    adapter->applied_channel.load() == channel &&
                    adapter->applied_width_mhz.load() == adapter->channel_width_mhz.load();
@@ -1140,7 +1152,7 @@ std::shared_ptr<AndroidRawBroadcastTransport::UsbAdapter> AndroidRawBroadcastTra
         return adapter->device &&
                !adapter->should_stop.load() &&
                adapter.get() != excluded_adapter &&
-               now >= adapter->channel_change_ready_time;
+               adapter->ready(now);
     };
 
     const std::string selected_tx_interface =
@@ -1356,6 +1368,32 @@ void AndroidRawBroadcastTransport::queueReceivedPacket(const std::shared_ptr<Usb
 
     const PacketFilter::PacketFilterResult filter_result =
         m_packet_filter.filter_packet(transport_packet, transport_size, m_rx_descriptor.mtu);
+#ifndef __ANDROID__
+    // Android records these counters in its bridge. Linux receives filtered packets
+    // directly, so record the pre-filter header here while it is still available.
+    {
+        const auto& header = *reinterpret_cast<const Packet_Header*>(transport_packet);
+        std::lock_guard<std::mutex> lock(s_gs_stats_mutex);
+        ++s_runtimeCore.transport_packets_seen;
+        s_runtimeCore.last_transport_block = header.block_index;
+        s_runtimeCore.last_transport_packet_index = header.packet_index;
+        s_runtimeCore.last_transport_payload_size = header.size;
+        s_runtimeCore.last_transport_from = header.fromDeviceId;
+        s_runtimeCore.last_transport_to = header.toDeviceId;
+        if (filter_result == PacketFilter::PacketFilterResult::Pass)
+        {
+            ++s_runtimeCore.transport_packets_passed_filter;
+        }
+        else
+        {
+            ++s_runtimeCore.transport_packets_filtered;
+            if (filter_result == PacketFilter::PacketFilterResult::WrongVersion)
+            {
+                s_incompatibleFirmwareTime = Clock::now();
+            }
+        }
+    }
+#endif
     if (filter_result != PacketFilter::PacketFilterResult::Pass)
     {
         return;

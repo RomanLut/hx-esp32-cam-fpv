@@ -16,7 +16,7 @@ enum class TransportKind
     // builds only; other builds fall back to RawBroadcast when it is loaded).
     OpenIpcWfb = 4,
     // OpenIPC apfpv camera: the USB adapter joins the camera's open Wi-Fi access point
-    // as a station (GS_ENABLE_OPENIPC Android builds only, same fallback as OpenIpcWfb).
+    // as a station (GS_ENABLE_OPENIPC builds only, same fallback as OpenIpcWfb).
     OpenIpcApfpv = 5,
     Count = 6
 };

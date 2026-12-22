@@ -10,6 +10,8 @@
 #include "android_raw_broadcast_transport.h"
 #include "core/transport_base.h"
 #include "gs_openipc_config.h"
+#include "openipc_camera_control.h"
+#include "gs_runtime_platform_services.h"
 #include "gs_recordings_storage.h"
 #include "gs_top_overlay_shared.h"
 #include "openipc_session.h"
@@ -143,14 +145,57 @@ protected:
     // Rows of the Statistics overlay for the mode (link, adapters, counters); built from
     // the helpers below.
     virtual std::vector<OpenIpcStatsRow> openIpcStatsRows() const = 0;
-    // "Adapters: 1  RSSI: -39 dBm", the short link line of the menus.
-    std::string adapterStatusLine(int rssi_dbm) const;
+    // Graphs of the Statistics overlay for the mode, from m_history. The default is the
+    // WFB-ng set: bitrate, decoded fps, packets, FEC fixed, lost.
+    virtual std::vector<OpenIpcStatsGraph> openIpcStatsGraphs() const;
+    // The last per-second value of one graph's history.
+    static int lastValue(const Stats& values);
+
+    //===================================================================================
+    //===================================================================================
+    // Last minute of per-second values behind the graphs, each capped at 255.
+    struct StatsHistory
+    {
+        // Video bitrate in 0.25 Mbit/s steps.
+        Stats bitrate_quarter_mbit;
+        // Video packets received, in tens.
+        Stats packets_tens;
+        // Video packets restored by FEC.
+        Stats fec_fixed;
+        // Video packets lost (FEC could not restore them, or RTP gaps without FEC).
+        Stats lost;
+        // Decoded frames.
+        Stats fps;
+        // Frames shown by the renderer (0 where the platform does not count them).
+        Stats shown_fps;
+        // RSSI + 100 (0 = -100 dBm or no signal).
+        Stats rssi_plus_100;
+        // Longest render-loop frame interval, in ms.
+        Stats max_frame_interval_ms;
+    };
+    StatsHistory m_history;
+    // The latest render-side facts, refreshed with the history once per second.
+    RuntimeVideoPipelineInfo m_pipeline;
+    // "Adapters: 2", the short link line of the menus (RSSI is on the top line).
+    std::string adapterStatusLine() const;
     // Video format, frame rate, bitrate and decoder rows.
     void appendVideoStatsRows(std::vector<OpenIpcStatsRow>& rows) const;
     // Telemetry protocol and byte counter rows.
     void appendTelemetryStatsRows(std::vector<OpenIpcStatsRow>& rows) const;
     // Chips shared by both modes after the mode-specific ones (bitrate, format, fps).
     void appendVideoChips(std::vector<gs::imgui::ExternalLinkChip>& chips) const;
+    // The mode's camera control (temperature reads, camera settings); nullptr if none.
+    virtual OpenIpcCameraControl* cameraControl() const
+    {
+        return nullptr;
+    }
+    // Camera chip temperature in C, 0 when unknown.
+    int cameraTemperature() const;
+    // "Air:NNC" from kAirTemperatureChipC and "OVERHEAT!" from kAirOverheatC, as the
+    // esp32 mode shows its air unit's temperature (last chips of the line).
+    void appendCameraTemperatureChips(std::vector<gs::imgui::ExternalLinkChip>& chips) const;
+    // The camera temperature row of the Statistics overlay.
+    void appendCameraTemperatureRow(std::vector<OpenIpcStatsRow>& rows) const;
 
     AndroidRawBroadcastTransport& m_raw;
     OpenIpcSession m_session;
@@ -171,7 +216,6 @@ private:
     // Per-second history of the Statistics overlay graphs, and the counters of the last
     // sample ({} until the first status of the session).
     void sampleStatsHistory(Clock::time_point now);
-    OpenIpcStats m_history;
     Clock::time_point m_history_tp = {};
     uint64_t m_history_packets = 0;
     uint64_t m_history_fec_fixed = 0;

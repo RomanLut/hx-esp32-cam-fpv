@@ -22,7 +22,9 @@ namespace gs::openipc
 // Basic auth as root). Changes go to POST /api/v1/config (OpenIpcCameraApi::Majestic),
 // or on APFPV firmware to air_man_ap's video modes and the web UI's flip page. The
 // bytes travel through exchange (the tunnel TCP client in WFB-ng mode, the station's
-// TCP client in APFPV mode); the class only builds requests and reads replies.
+// TCP client in APFPV mode); the class only builds requests and reads replies. While
+// asked to (pollTemperature), the idle worker also reads the chip temperature from
+// majestic's /metrics every few seconds.
 class OpenIpcCameraControl
 {
 public:
@@ -53,6 +55,14 @@ public:
     // in flight and forgets the values (state Idle).
     void reset();
     OpenIpcCameraSettings settings() const;
+    // Called by the UI thread while the camera can answer (video arrives): the worker
+    // reads the temperature when idle, at most every kTemperaturePeriodMs.
+    void pollTemperature();
+    // Camera chip temperature in C from the last read, 0 when unknown or older than
+    // kTemperatureFreshMs.
+    int temperature() const;
+    // node_hwmon_temp_celsius of majestic's /metrics text; false when missing.
+    static bool parseTemperature(const std::string& metrics, int& celsius);
 
     // Value at a dotted path ("video0.size") of a JSON document: strings unescaped,
     // numbers and literals as written. False when the path is missing.
@@ -126,6 +136,10 @@ private:
                 std::string& error);
     // Replaces the settings shown unless reset() came in meanwhile.
     void publish(uint64_t generation, const OpenIpcCameraSettings& settings);
+    // Reads the temperature once (worker, no job running).
+    void runTemperature(uint64_t generation);
+    // Starts the worker if needed (m_mutex held).
+    void startWorkerLocked();
 
     const OpenIpcCameraApi m_api;
     Exchange m_exchange;
@@ -138,6 +152,11 @@ private:
     std::atomic<bool> m_cancel{false};
     bool m_stop = false;
     std::thread m_thread;
+    // Temperature reads are due (pollTemperature) and when the last one started.
+    bool m_temperature_wanted = false;
+    int64_t m_temperature_poll_ms = 0;
+    std::atomic<int> m_temperature_c{0};
+    std::atomic<int64_t> m_temperature_ms{0};
 };
 
 }

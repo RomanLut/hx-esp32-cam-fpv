@@ -1,4 +1,4 @@
-# OpenIPC (wfb-ng / PixelPilot) support for the Android ground station apps.
+# OpenIPC (wfb-ng / PixelPilot) support for the Android and Linux ground stations.
 #
 # Included by components_gs/android_shared/cmake/gs_android_native.cmake when
 # GS_ENABLE_OPENIPC is ON. Defines:
@@ -31,7 +31,7 @@ endif()
 
 # PixelPilot's sources include devourer by relative path ("devourer/src/IRtlDevice.h"),
 # which a compiler resolves next to the including file first, i.e. in PixelPilot's own
-# (pinned, older) devourer submodule when somebody checked it out. Byte-identical copies
+# (pinned, older) devourer submodule when somebody checked it out. Build-tree copies
 # in the build tree make those includes go through the include path, where compat/ maps
 # the old names onto the vendored devourer. CONFIGURE_DEPENDS re-globs on every build, and
 # configure_file only rewrites a copy whose source changed.
@@ -39,7 +39,19 @@ file(GLOB GS_PP_WFB_FILES CONFIGURE_DEPENDS ${GS_PP_WFB}/*.cpp ${GS_PP_WFB}/*.h 
 set(GS_PP_COPY ${CMAKE_BINARY_DIR}/openipc_pixelpilot)
 foreach(f ${GS_PP_WFB_FILES})
     get_filename_component(name ${f} NAME)
-    configure_file(${f} ${GS_PP_COPY}/${name} COPYONLY)
+    if(NOT ANDROID AND name STREQUAL "TxFrame.cpp")
+        # Bionic's internal headers redeclare glibc's pollfd, timeval and iovec.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${f}")
+        file(READ "${f}" tx)
+        string(REPLACE "<asm-generic/poll.h>" "<poll.h>" tx "${tx}")
+        string(REPLACE "<bits/ioctl.h>" "<sys/ioctl.h>" tx "${tx}")
+        string(REPLACE "<linux/time.h>" "<sys/time.h>" tx "${tx}")
+        string(REPLACE "<linux/uio.h>" "<sys/uio.h>" tx "${tx}")
+        string(REPLACE "<sys/endian.h>" "<endian.h>" tx "${tx}")
+        file(GENERATE OUTPUT "${GS_PP_COPY}/${name}" CONTENT "${tx}")
+    else()
+        configure_file(${f} ${GS_PP_COPY}/${name} COPYONLY)
+    endif()
 endforeach()
 
 add_library(openipc_pixelpilot STATIC
@@ -67,33 +79,47 @@ target_compile_definitions(openipc_pixelpilot PRIVATE
     __WFB_RX_SHARED_LIBRARY__
     PREINCLUDE_FILE=<${GS_PP_WFB}/wfb_log.h>
     ZFEX_UNROLL_ADDMUL_SIMD=8
-    ZFEX_USE_ARM_NEON
     ZFEX_INLINE_ADDMUL
     ZFEX_INLINE_ADDMUL_SIMD
 )
 set_property(TARGET openipc_pixelpilot PROPERTY CXX_STANDARD 20)
-target_compile_options(openipc_pixelpilot PRIVATE
-    -fno-omit-frame-pointer
-    $<$<COMPILE_LANGUAGE:CXX>:-fexperimental-library>
-    -Wno-everything)
+if(ANDROID OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)")
+    target_compile_definitions(openipc_pixelpilot PRIVATE ZFEX_USE_ARM_NEON)
+endif()
+if(ANDROID)
+    target_compile_options(openipc_pixelpilot PRIVATE
+        -fno-omit-frame-pointer
+        $<$<COMPILE_LANGUAGE:CXX>:-fexperimental-library>
+        -Wno-everything)
 
-add_library(openipc_sodium_prebuilt SHARED IMPORTED)
-set_target_properties(openipc_sodium_prebuilt PROPERTIES
-    IMPORTED_LOCATION ${GS_PP_WFB}/libs/${ANDROID_ABI}/libsodium.so)
+    add_library(openipc_sodium_prebuilt SHARED IMPORTED)
+    set_target_properties(openipc_sodium_prebuilt PROPERTIES
+        IMPORTED_LOCATION ${GS_PP_WFB}/libs/${ANDROID_ABI}/libsodium.so)
 
-find_library(openipc-log-lib log)
-target_link_libraries(openipc_pixelpilot PUBLIC devourer openipc_sodium_prebuilt ${openipc-log-lib})
+    find_library(openipc-log-lib log)
+    target_link_libraries(openipc_pixelpilot PUBLIC devourer openipc_sodium_prebuilt ${openipc-log-lib})
+else()
+    # Select PixelPilot's quiet queue diagnostics and forward warnings to GS.
+    # Its desktop fallback writes several lines to stderr per RTP packet.
+    set(queue_header ${GS_PP_VIDEO}/BufferedPacketQueue.h)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${queue_header})
+    file(READ ${queue_header} queue)
+    string(REPLACE "defined(__ANDROID__) || defined(__ANDROID_API__)" "1" queue "${queue}")
+    file(GENERATE OUTPUT ${GS_PP_COPY}/LinuxBufferedPacketQueue.h CONTENT "${queue}")
+    target_include_directories(openipc_pixelpilot PUBLIC ${GS_OPENIPC_DIR}/compat/linux)
+    target_link_libraries(openipc_pixelpilot PUBLIC devourer sodium)
+endif()
 
 set(GS_OPENIPC_INCLUDE_DIRS ${GS_OPENIPC_DIR}/cpp)
 set(GS_OPENIPC_GLUE_SOURCES
     ${GS_OPENIPC_DIR}/cpp/openipc_wfb_frame.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_wfb_link.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_access_unit.cpp
-    ${GS_OPENIPC_DIR}/cpp/openipc_video_decoder.cpp
+    $<$<BOOL:${ANDROID}>:${GS_OPENIPC_DIR}/cpp/openipc_video_decoder.cpp>
     ${GS_OPENIPC_DIR}/cpp/openipc_telemetry.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_mp4_recorder.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_fmp4_reader.cpp
-    ${GS_OPENIPC_DIR}/cpp/openipc_mp4_playback.cpp
+    $<$<BOOL:${ANDROID}>:${GS_OPENIPC_DIR}/cpp/openipc_mp4_playback.cpp>
     ${GS_OPENIPC_DIR}/cpp/openipc_session.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_tunnel_tcp.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_camera_control.cpp

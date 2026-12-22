@@ -2620,19 +2620,26 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
     this->drawMenuTitle( "Menu -> GS Display" );
     drawSpacing();
 
-    if ( this->drawMenuItem( "Screen...##screen", 0) )
+    int next_screen_item_index = 0;
+    if ( this->drawMenuItem( "Screen...##screen", next_screen_item_index++) )
     {
         this->goForward( OSDMenuId::GSDisplayScreen, 0 );
         return;
     }
 
-    if ( this->drawMenuItem( "Postprocessing...##postprocessing", 1) )
+    // Postprocessing (deblocking, dithering) applies to ESP32 JPEG video only: OpenIPC
+    // H.264/H.265 video gets lens correction and stabilization only, so hide the entry.
+    if (!gs::core::isOpenIpcTransportKind(currentTransportKind()))
     {
-        this->goForward( OSDMenuId::GSPostprocessing, 0 );
-        return;
+        if ( this->drawMenuItem( "Postprocessing...##postprocessing", next_screen_item_index) )
+        {
+            this->goForward( OSDMenuId::GSPostprocessing, 0 );
+            return;
+        }
+        next_screen_item_index++;
     }
 
-    if ( this->drawMenuItem( "Image Stabilization...##image_stabilization", 2) )
+    if ( this->drawMenuItem( "Image Stabilization...##image_stabilization", next_screen_item_index++) )
     {
         this->m_image_stabilization_draft = s_imageStabilizationState;
         this->m_image_stabilization_original = s_imageStabilizationState;
@@ -2643,7 +2650,6 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
     }
 
 #ifndef GS_HEADSET
-    int next_screen_item_index = 3;
     {
         char buf[256];
         sprintf(buf, "VR Mode...##vr_mode");
@@ -2655,7 +2661,6 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
         next_screen_item_index++;
     }
 #else
-    int next_screen_item_index = 3;
     if ( this->drawMenuItem( "VR Settings...##vr_settings", next_screen_item_index++) )
     {
         this->goForward( OSDMenuId::GSVRSettings, 0 );
@@ -2784,16 +2789,14 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
 
 //===================================================================================
 //===================================================================================
-// Draws GS video postprocessing controls.
+// Draws GS video postprocessing controls (ESP32 JPEG video only: GS Display hides the
+// entry in OpenIPC modes, whose decoder video gets lens correction and stabilization only).
 void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& config)
 {
     (void)config;
     this->drawMenuTitle( "GS Screen -> Postprocessing" );
     drawSpacing();
     int item_index = 0;
-    // OpenIPC video is decoded by MediaCodec straight into a GPU texture: the JPEG
-    // pipeline, JPEG deblocking and CPU postprocessing do not apply to it.
-    const bool jpeg_video = !gs::core::isOpenIpcTransportKind(currentTransportKind());
 
     const char* level_names[] = { "OFF", "LOW", "MED", "HIGH" };
     const auto next_level = [](uint8_t level)
@@ -2802,8 +2805,7 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
     };
 
 #ifndef GS_HEADSET
-    if (jpeg_video &&
-        s_RuntimePlatformServices != nullptr &&
+    if (s_RuntimePlatformServices != nullptr &&
         s_RuntimePlatformServices->supportsPipelineModeSelection())
     {
         const bool is_rgb565 = s_postprocessingState.pipeline_mode == PostprocessingState::PipelineMode::RGB565;
@@ -2821,7 +2823,6 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
     }
 #endif
 
-    if (jpeg_video)
     {
         char buf[256];
         sprintf(buf,
@@ -2835,8 +2836,7 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
         }
     }
 
-    if (jpeg_video &&
-        s_RuntimePlatformServices != nullptr &&
+    if (s_RuntimePlatformServices != nullptr &&
         s_RuntimePlatformServices->supportsCpuPostprocessing())
     {
         char buf[256];
@@ -4653,7 +4653,7 @@ void OSDMenuController::drawOpenIpcMainMenu(Ground2Air_Config_Packet& /*config*/
 
     if (s_openipcControl != nullptr)
     {
-        // Short lines (key error, adapters and RSSI, APFPV join state); the counters are
+        // Short lines (key error, WFB-ng adapter count, APFPV search progress); the counters are
         // on the Statistics overlay.
         const std::vector<std::string> lines = s_openipcControl->openIpcStatusLines();
         for (size_t i = 0; i < lines.size(); i++)
@@ -4855,8 +4855,17 @@ void OSDMenuController::drawOpenIpcApfpvLinkRows()
     auto& oc = s_openipcConfig;
     char buf[96];
     bool adjusted = false;
+
+    const std::string adapter = OpenIpcConfig::apfpvAdapterLabel(oc.apfpv_adapter);
+    snprintf(buf, sizeof(buf), "APFPV Adapter: %s##openipc_apfpv_adapter", adapter.c_str());
+    if (this->drawMenuItem(buf, 0))
+    {
+        this->goForward(OSDMenuId::OpenIpcApfpvAdapter, oc.apfpv_adapter);
+        return;
+    }
+
     const int old_tx_power = oc.tx_power;
-    if (adjustSelectedValue(0, oc.tx_power, gs::menu::kMinTxPower, gs::menu::kMaxTxPower))
+    if (adjustSelectedValue(1, oc.tx_power, gs::menu::kMinTxPower, gs::menu::kMaxTxPower))
     {
         adjusted = true;
         if (oc.tx_power != old_tx_power)
@@ -4865,20 +4874,13 @@ void OSDMenuController::drawOpenIpcApfpvLinkRows()
         }
     }
     snprintf(buf, sizeof(buf), "<>GS TX Power: %d##openipc_apfpv_txp", oc.tx_power);
-    this->drawMenuItem(buf, 0);
+    this->drawMenuItem(buf, 1);
 
     snprintf(buf, sizeof(buf), "Full Scan on Loss: %s##openipc_apfpv_scan", oc.apfpv_full_scan ? "On" : "Off");
-    if (this->drawMenuItem(buf, 1))
+    if (this->drawMenuItem(buf, 2))
     {
         oc.apfpv_full_scan = !oc.apfpv_full_scan;
         commitOpenIpcConfig();
-    }
-
-    const std::string adapter = OpenIpcConfig::apfpvAdapterLabel(oc.apfpv_adapter);
-    snprintf(buf, sizeof(buf), "APFPV Adapter: %s##openipc_apfpv_adapter", adapter.c_str());
-    if (this->drawMenuItem(buf, 2))
-    {
-        this->goForward(OSDMenuId::OpenIpcApfpvAdapter, oc.apfpv_adapter);
     }
 
     // Addresses, packets and the other counters are on the Statistics overlay.
@@ -4953,15 +4955,6 @@ void OSDMenuController::drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& 
             s_openipcControl->applyOpenIpcCameraSetting(OpenIpcCameraSetting::FlipImage, flipped ? "false" : "true");
         }
         this->drawOpenIpcCameraRecordsItem(values, 4);
-        drawSpacing();
-        const std::string bitrate = "Bitrate: " +
-                                    openIpcCameraValueLabel(OpenIpcCameraSetting::Bitrate,
-                                                            std::to_string(values.bitrate_kbps)) +
-                                    " (aalink)##openipc_cam_bitrate";
-        this->drawStatus(bitrate.c_str());
-        const std::string codec =
-            "Codec: " + openIpcCameraValueLabel(OpenIpcCameraSetting::Codec, values.codec) + "##openipc_cam_codec";
-        this->drawStatus(codec.c_str());
     }
     else if (supported && camera.loaded)
     {

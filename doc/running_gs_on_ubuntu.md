@@ -5,9 +5,7 @@ This instruction describes steps for running Ground Station software on Ubuntu d
 
 ## Notebook 
 
-Ground Station software still requires a Wi-Fi adapter that supports monitor mode and packet injection (rtl8812ua, ar9271).
-
-Internal wifi card may work or may not. It works for me with **Intel 6300 AGN card**.
+ESP32 RAW Broadcast, OpenIPC and Wi-Fi scan use a supported Realtek USB adapter through Devourer. ESP32 APFPV uses a managed Linux network interface.
 
 If you want to run software on the existing system, just skip following steps untill "Install required packages".
 
@@ -38,17 +36,7 @@ Tested with Ubuntu Desktop which can be downloaded here https://github.com/Joshu
 
 # Steps 
 
-* Install required packages: ```sudo apt install --no-install-recommends -y git libdrm-dev libgbm-dev libgles2-mesa-dev libpcap-dev libturbojpeg0-dev libts-dev libfreetype6-dev build-essential autoconf automake libtool libasound2-dev libudev-dev libdbus-1-dev libxext-dev libsdl2-dev dkms aircrack-ng cmake```
-
-* Install rtl8812au driver:
-
-  ```cd ~```
-
-  ```git clone -b v5.2.20-rssi-fix-but-sometimes-crash https://github.com/svpcom/rtl8812au/```
-
-  ```cd rtl8812au```
-
-  ```sudo ./dkms-install.sh```
+* Install required packages: ```sudo apt install --no-install-recommends -y git libdrm-dev libgbm-dev libgles-dev libusb-1.0-0-dev usbutils libturbojpeg0-dev libts-dev libfreetype6-dev build-essential autoconf automake libtool libasound2-dev libudev-dev libdbus-1-dev libxext-dev libsdl2-dev cmake ninja-build libsodium-dev libavcodec-dev libavutil-dev libswscale-dev```
 
 * Download **esp32-cam-fpv** repository:
  
@@ -60,42 +48,16 @@ Tested with Ubuntu Desktop which can be downloaded here https://github.com/Joshu
 
   ```cd ~```
 
-  ```BUILD_JOBS=4 bash OpenCV/OpenCVWrapper/scripts/build_linux.sh```
-
   ```cd esp32-cam-fpv```
+
+  ```BUILD_JOBS=4 bash OpenCV/OpenCVWrapper/scripts/build_linux.sh```
 
   ```cd gs```
 
   ```make -j4```
 
-* Check name of Wifi card interface:
+* Check the USB radio with `lsusb` and launch GS with `sudo ./gs -fullscreen 1`. Devourer claims the radio and sets its channel. Keep the system's network connection on a different adapter.
 
-  ```sudo airmon-ng```
-
-   Note name of Wifi card **Interface**, f.e. **wlp3s0**
-
-* Launch Ground Station software:
-
-  Kill NetworkManager:
-  
-   ```sudo airmon-ng check kill```
-
-   OR request NetworkManager to do not manage your adapter:
-
-   ```nmcli dev set wlp3s0 managed no```
-
-  Switch interface into monitor mode:  
-
-  ```sudo airmon-ng start wlp3s0```
-
-     (on this step interface may be renamed to wlan0mon. If it does, use wlan0mon in the next steps)
-
-  Run GS software:
-  
-   ```sudo ./gs -rx wlp3s0 -tx wlp3s0 -fullscreen 1```
-
-* If it prints "Interface does not support monitor mode", try with  ```-sm 1``` parameter:
-
-   ```sudo ./gs -rx wlp3s0 -tx wlp3s0 -fullscreen 1 -sm 1```
+* To select a specific radio, use its current USB path or kernel interface name, for example `sudo ./gs -rx /dev/bus/usb/001/002 -fullscreen 1`.
 
 Use ```./gs -help``` to see available command line parameters.

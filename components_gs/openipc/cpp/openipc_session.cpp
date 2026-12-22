@@ -2,11 +2,16 @@
 
 #include <algorithm>
 
-#include "BufferedPacketQueue.h"
 #include "Log.h"
 #include "openipc_mp4_recorder.h"
 #include "openipc_telemetry.h"
+#ifdef __ANDROID__
+#include "BufferedPacketQueue.h"
 #include "openipc_video_decoder.h"
+#else
+#include "LinuxBufferedPacketQueue.h"
+#include "linux_openipc_video_decoder.h"
+#endif
 #include "parser/H26XParser.h"
 
 namespace gs::openipc
@@ -781,6 +786,7 @@ void OpenIpcSession::periodicWork(std::chrono::steady_clock::time_point now)
         status.video_height = decoder.height;
         status.video_h265 = decoder.h265;
         status.decoder_configured = decoder.configured;
+        status.video_decoder = decoder.configured ? decoder.backend : std::string();
     }
     m_video_bytes_window = 0;
     m_frames_window = 0;

@@ -12,7 +12,7 @@
 #include <vector>
 #include <unistd.h>
 
-#include "linux_raw_broadcast_transport.h"
+#include "gs_linux_transport_manager.h"
 #include "PI_HAL.h"
 #include "cpu_temp.h"
 #include "flight_osd.h"
@@ -32,6 +32,7 @@
 #include "gs_runtime_menu_ui.h"
 #include "gs_shared_state.h"
 #include "gs_camera_calibration_shared.h"
+#include "gs_openipc_config.h"
 #include "gs_runtime_platform_services.h"
 #include "gs_runtime_state.h"
 #include "gs_runtime_sync.h"
@@ -58,6 +59,12 @@ namespace
 {
 
 std::thread s_comms_thread;
+// Longest render-loop frame interval of the current second, and of the last full one
+// (for the OpenIPC Statistics overlay). Render thread only.
+Clock::duration s_frame_interval_window_max = {};
+float s_last_max_frame_interval_ms = 0.0f;
+// Termination signal waiting for the main loop (0 = none); written by signalHandler().
+volatile std::sig_atomic_t s_exit_signal = 0;
 
 
 //===================================================================================
@@ -218,6 +225,11 @@ void comms_thread_proc()
                 video_fps,
                 s_runtimeCore.session.connectedAirDeviceId(), s_groundstation_config.deviceId);
 
+            {
+                std::lock_guard<std::mutex> transport_lock(s_transport_mutex);
+                std::lock_guard<std::mutex> stats_lock(s_gs_stats_mutex);
+                s_transport->contributeGroundStats(s_gs_stats);
+            }
             s_total_data = periodic_stats.total_data;
             s_noPing = link_status.no_ping;
             {
@@ -229,6 +241,7 @@ void comms_thread_proc()
                 s_gs_stats.rssiDbm[0] = rssi0;
                 s_gs_stats.rssiDbm[1] = rssi1;
                 s_gs_stats.noiseFloorDbm = noise_floor;
+                s_gs_stats.outPacketCounter = static_cast<uint16_t>(periodic_stats.sent_count);
                 s_gs_stats.pingMinMS = link_status.ping_min_ms;
                 s_gs_stats.pingMaxMS = link_status.ping_max_ms;
                 s_gs_stats.receivedCompletedFrames = periodic_stats.received_completed_frames;
@@ -263,7 +276,8 @@ void comms_thread_proc()
         if (Clock::now() - last_comms_sent_tp >= std::chrono::milliseconds(500))
         {
             std::vector<uint8_t> control_payload;
-            if (tryBuildControlPacketPayload(s_groundstation_config.deviceId, control_payload))
+            if (!gs::core::isOpenIpcTransportKind(currentTransportKind()) &&
+                tryBuildControlPacketPayload(s_groundstation_config.deviceId, control_payload))
             {
 #if defined(GS_ENABLE_DCT_CALIBRATION)
                 if (control_payload.size() == sizeof(Ground2Air_Config_Packet))
@@ -310,11 +324,18 @@ void comms_thread_proc()
             std::unique_lock<std::mutex> transport_lock(s_transport_mutex, std::try_to_lock);
             if (transport_lock.owns_lock())
             {
-                s_runtimeCore.session.processIncomingTelemetry(
-                    s_groundstation_config.deviceId,
-                    *s_transport,
-                    s_gs_stats_mutex,
-                    s_gs_stats);
+                if (gs::core::isOpenIpcTransportKind(currentTransportKind()))
+                {
+                    getLinuxTransportManager().forwardTelemetry();
+                }
+                else
+                {
+                    s_runtimeCore.session.processIncomingTelemetry(
+                        s_groundstation_config.deviceId,
+                        *s_transport,
+                        s_gs_stats_mutex,
+                        s_gs_stats);
+                }
             }
         }
 
@@ -330,6 +351,11 @@ void comms_thread_proc()
                     break;
                 }
 
+                // OpenIPC updates menu and OSD state on the render thread.
+                if (gs::core::isOpenIpcTransportKind(currentTransportKind()))
+                {
+                    break;
+                }
                 s_transport->process();
                 rx_data.size = rx_data.data.size();
                 if (!s_transport->receive(rx_data.data.data(), rx_data.size, restoredByFEC))
@@ -388,7 +414,7 @@ void comms_thread_proc()
                     {
                         // Latency trace: the Linux FEC decoder has no per-packet RX time at its
                         // output, so the packet's processing time stands in for its arrival.
-                        // This hides the pcap->comms polling delay (the thread sleeps 1 ms when idle).
+                        // This hides the USB-to-comms polling delay (the thread sleeps 1 ms when idle).
                         gs::latency::markVideoPart(video_event.frame_index,
                                                    processed_packet.processed_tp,
                                                    processed_packet.processed_tp);
@@ -450,17 +476,31 @@ void comms_thread_proc()
 
 //===================================================================================
 //===================================================================================
-// Handles SIGTERM, SIGINT and SIGHUP signals to perform graceful application shutdown.
+// Records SIGTERM, SIGINT and SIGHUP; the main loop then exits through exitApp().
 // SIGHUP arrives when the controlling terminal goes away (e.g. `tmux kill-session` of a
-// GS started in tmux); exiting through exitApp() also restores the GPU clock lock.
+// GS started in tmux). The handler does not exit itself: exitApp() stops Devourer,
+// which takes locks and joins threads, and the interrupted thread may hold those locks.
 void signalHandler(int signal)
 {
     if (signal == SIGTERM || signal == SIGINT || signal == SIGHUP)
     {
-        std::cout << "Received termination signal. Exiting gracefully..." << std::endl;
-        cleanupLinuxSingleInstancePidFile();
-        s_RuntimePlatformServices->exitApp();
+        s_exit_signal = signal;
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Serves a termination signal on the main thread: removes the pid file and exits
+// through exitApp(), which powers the radios down and restores the GPU clock lock.
+void serveExitSignal()
+{
+    if (s_exit_signal == 0)
+    {
+        return;
+    }
+    LOGI("Received termination signal {}. Exiting gracefully...", static_cast<int>(s_exit_signal));
+    cleanupLinuxSingleInstancePidFile();
+    s_RuntimePlatformServices->exitApp();
 }
 
 } // namespace
@@ -514,6 +554,12 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             overlay_stats_snapshot.frame_quality_stats = frame_stats.frame_quality_stats;
             overlay_stats_snapshot.data_size_stats = s_dataSize_stats;
             overlay_stats_snapshot.queue_usage_stats = frame_stats.queue_usage_stats;
+            // The OpenIPC modes have their own statistics (the esp32 values stay unset).
+            if (gs::core::isOpenIpcTransportKind(currentTransportKind()) && s_openipcControl != nullptr)
+            {
+                overlay_stats_snapshot.openipc = true;
+                overlay_stats_snapshot.openipc_stats = s_openipcControl->openIpcStats();
+            }
         }
         frame_ui.menu_footer.clear();
         frame_ui.screen_mode = s_groundstation_config.screenAspectRatio;
@@ -593,6 +639,7 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             input.gs_temp_celsius = s_RuntimePlatformServices->getCpuTemperatureCelsius();
             input.osd_font_error = s_flightOSD.isFontError();
             input.incompatible_firmware_time = s_incompatibleFirmwareTime;
+            getLinuxTransportManager().populateRadioOverlay(input);
             input.transport_message = s_transport != nullptr ? s_transport->getTransportMessage() : "";
 
             // Wi-Fi Scan renders its own full-screen channel graph. RAW link status
@@ -705,8 +752,12 @@ void processLinuxFrameTick(size_t& video_frame_count,
     }
 
     video_frame_count += count;
-    s_hal->set_video_channel(s_decoder.get_video_texture_id());
+    s_hal->set_video_channel(s_decoder.get_video_texture_id(), s_decoder.isVideoTextureExternal());
 
+    if (gs::core::isOpenIpcTransportKind(currentTransportKind()))
+    {
+        s_transport->process();
+    }
     s_hal->process();
 
     if (Clock::now() - last_stats_tp >= std::chrono::milliseconds(1000))
@@ -716,12 +767,24 @@ void processLinuxFrameTick(size_t& video_frame_count,
         s_lost_frame_count = s_runtimeCore.session.consumeLostFrameCount();
         had_loss = s_lost_frame_count != 0;
         video_frame_count = 0;
+        s_last_max_frame_interval_ms =
+            std::chrono::duration<float, std::milli>(s_frame_interval_window_max).count();
+        s_frame_interval_window_max = {};
     }
 
     Clock::time_point now = Clock::now();
     Clock::duration dt = now - last_tp;
     last_tp = now;
+    s_frame_interval_window_max = std::max(s_frame_interval_window_max, dt);
     io.DeltaTime = std::chrono::duration_cast<std::chrono::duration<float>>(dt).count();
+}
+
+//===================================================================================
+//===================================================================================
+// Longest render-loop frame interval of the last full second, in ms.
+float linuxMaxFrameIntervalMs()
+{
+    return s_last_max_frame_interval_ms;
 }
 
 //===================================================================================
@@ -755,6 +818,7 @@ int runLinuxRuntimeLoop(char* argv[])
     while (true)
     {
         processLinuxFrameTick(video_frame_count, last_stats_tp, last_tp, io);
+        serveExitSignal();
     }
 
     return 0;

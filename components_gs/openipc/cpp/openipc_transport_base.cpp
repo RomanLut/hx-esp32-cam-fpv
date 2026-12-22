@@ -10,12 +10,17 @@
 #include "gs_playback_manager.h"
 #include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
+#include "gs_runtime_platform_services.h"
 #include "gs_shared_runtime.h"
 #include "openipc_telemetry.h"
 
+#ifdef __ANDROID__
 // Implemented in android_gs_native_bridge.cpp: MediaStore recording file descriptors.
 int createRecordingFdFromNative(const std::string& path);
 void finalizeRecordingFdFromNative();
+#else
+#include <fcntl.h>
+#endif
 
 namespace gs::openipc
 {
@@ -24,6 +29,11 @@ namespace
 {
 
 constexpr auto kStatusPeriod = std::chrono::milliseconds(250);
+// Camera chip (SigmaStar SoC) temperatures that show the top-line chips. Chosen below
+// typical SoC junction limits (~105-125 C); a camera without enough cooling drops its
+// video long before it reports a fault.
+constexpr int kAirTemperatureChipC = 85;
+constexpr int kAirOverheatC = 100;
 // No decoded picture for this long: show the "no video" banner.
 constexpr int64_t kNoVideoBannerMs = 1500;
 
@@ -180,6 +190,12 @@ void OpenIpcTransportBase::process()
     {
         return;
     }
+    // The camera answers web requests only while its link works: read its temperature
+    // while video arrives.
+    if (OpenIpcCameraControl* control = cameraControl(); control != nullptr && !videoMissing())
+    {
+        control->pollTemperature();
+    }
 
     // A playing recording owns the video surface; live video keeps being received and
     // recorded, and takes the surface back when the playback ends.
@@ -273,6 +289,13 @@ void OpenIpcTransportBase::sampleStatsHistory(Clock::time_point now)
     m_history.lost.add(perSecond(link.video_lost, m_history_lost, 1.0));
     m_history.bitrate_quarter_mbit.add(static_cast<uint8_t>(std::min<uint32_t>(255, (m_status.video_kbps + 125) / 250)));
     m_history.fps.add(static_cast<uint8_t>(std::min<uint32_t>(255, m_status.frames_per_second)));
+    const int rssi = get_input_dBm();
+    m_history.rssi_plus_100.add(static_cast<uint8_t>(rssi < 0 ? std::clamp(rssi + 100, 0, 100) : 0));
+    m_pipeline = s_RuntimePlatformServices != nullptr ? s_RuntimePlatformServices->getVideoPipelineInfo()
+                                                      : RuntimeVideoPipelineInfo{};
+    m_history.shown_fps.add(static_cast<uint8_t>(std::clamp(m_pipeline.shown_fps, 0, 255)));
+    m_history.max_frame_interval_ms.add(
+        static_cast<uint8_t>(std::clamp(static_cast<int>(m_pipeline.max_frame_interval_ms + 0.5f), 0, 255)));
     m_history_tp = now;
     m_history_packets = link.video_packets;
     m_history_fec_fixed = link.video_fec_recovered;
@@ -281,12 +304,41 @@ void OpenIpcTransportBase::sampleStatsHistory(Clock::time_point now)
 
 //===================================================================================
 //===================================================================================
-// Statistics overlay: the mode's rows and the graphs' history.
+// Statistics overlay: the mode's rows and graphs.
 OpenIpcStats OpenIpcTransportBase::openIpcStats() const
 {
-    OpenIpcStats stats = m_history;
+    OpenIpcStats stats;
     stats.rows = openIpcStatsRows();
+    stats.graphs = openIpcStatsGraphs();
     return stats;
+}
+
+//===================================================================================
+//===================================================================================
+// The last per-second value of one graph's history.
+int OpenIpcTransportBase::lastValue(const Stats& values)
+{
+    return static_cast<int>(Stats::getter(const_cast<Stats*>(&values), values.count() - 1));
+}
+
+//===================================================================================
+//===================================================================================
+// WFB-ng graphs: bitrate, decoded fps, packets, FEC fixed, lost.
+std::vector<OpenIpcStatsGraph> OpenIpcTransportBase::openIpcStatsGraphs() const
+{
+    std::vector<OpenIpcStatsGraph> graphs;
+    char overlay[64];
+    std::snprintf(overlay, sizeof(overlay), "%.1f Mbit/s", lastValue(m_history.bitrate_quarter_mbit) / 4.0f);
+    graphs.push_back({"Bitrate", m_history.bitrate_quarter_mbit, overlay, 8.0f});
+    std::snprintf(overlay, sizeof(overlay), "%d fps", lastValue(m_history.fps));
+    graphs.push_back({"FPS", m_history.fps, overlay, 10.0f});
+    std::snprintf(overlay, sizeof(overlay), "%d/s", lastValue(m_history.packets_tens) * 10);
+    graphs.push_back({"Packets", m_history.packets_tens, overlay, 10.0f});
+    std::snprintf(overlay, sizeof(overlay), "%d/s", lastValue(m_history.fec_fixed));
+    graphs.push_back({"FEC fixed", m_history.fec_fixed, overlay, 5.0f});
+    std::snprintf(overlay, sizeof(overlay), "%d/s", lastValue(m_history.lost));
+    graphs.push_back({"Lost", m_history.lost, overlay, 5.0f});
+    return graphs;
 }
 
 //===================================================================================
@@ -338,12 +390,16 @@ void OpenIpcTransportBase::contributeGroundStats(GSStats& stats)
 
 //===================================================================================
 //===================================================================================
-// Creates the MediaStore file and starts recording the received stream into it.
+// Creates the output file and starts recording the received stream into it.
 bool OpenIpcTransportBase::startExternalRecording(const std::string& path)
 {
     std::lock_guard<std::mutex> lock(m_recording_mutex);
     finishRecordingLocked();
+#ifdef __ANDROID__
     const int fd = createRecordingFdFromNative(path);
+#else
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+#endif
     if (fd < 0)
     {
         return false;
@@ -351,7 +407,9 @@ bool OpenIpcTransportBase::startExternalRecording(const std::string& path)
     // The recorder owns the descriptor from here on, also when start fails.
     if (!m_session.startRecording(fd, path))
     {
+#ifdef __ANDROID__
         finalizeRecordingFdFromNative();
+#endif
         return false;
     }
     m_recording_transaction = true;
@@ -360,7 +418,7 @@ bool OpenIpcTransportBase::startExternalRecording(const std::string& path)
 
 //===================================================================================
 //===================================================================================
-// Finishes the MP4 and publishes it in MediaStore.
+// Finishes the MP4 and publishes it in MediaStore on Android.
 void OpenIpcTransportBase::stopExternalRecording()
 {
     std::lock_guard<std::mutex> lock(m_recording_mutex);
@@ -377,7 +435,9 @@ void OpenIpcTransportBase::finishRecordingLocked()
         return;
     }
     m_session.stopRecording();
+#ifdef __ANDROID__
     finalizeRecordingFdFromNative();
+#endif
     m_recording_transaction = false;
 }
 
@@ -452,16 +512,10 @@ void OpenIpcTransportBase::sendTelemetryUplink(const uint8_t* data, size_t size)
 
 //===================================================================================
 //===================================================================================
-// "Adapters: 1  RSSI: -39 dBm", the short link line of the menus.
-std::string OpenIpcTransportBase::adapterStatusLine(int rssi_dbm) const
+// "Adapters: 2", the short link line of the menus (RSSI is on the top line).
+std::string OpenIpcTransportBase::adapterStatusLine() const
 {
-    char text[64];
-    std::snprintf(text,
-                  sizeof(text),
-                  "Adapters: %u  RSSI: %d dBm",
-                  static_cast<unsigned>(m_raw.activeUsbAdapterCount()),
-                  rssi_dbm);
-    return text;
+    return "Adapters: " + std::to_string(m_raw.activeUsbAdapterCount());
 }
 
 //===================================================================================
@@ -490,6 +544,42 @@ void OpenIpcTransportBase::appendVideoStatsRows(std::vector<OpenIpcStatsRow>& ro
     rows.push_back({"Decoded frames", std::to_string(m_status.decoded_frames)});
     // Frames the worker queue had no room for (the receive side is too slow).
     rows.push_back({"RX drops", std::to_string(m_status.dropped_frames)});
+}
+
+//===================================================================================
+//===================================================================================
+// Camera chip temperature in C, 0 when unknown.
+int OpenIpcTransportBase::cameraTemperature() const
+{
+    const OpenIpcCameraControl* control = cameraControl();
+    return control != nullptr ? control->temperature() : 0;
+}
+
+//===================================================================================
+//===================================================================================
+// "Air:NNC" from kAirTemperatureChipC and "OVERHEAT!" from kAirOverheatC.
+void OpenIpcTransportBase::appendCameraTemperatureChips(std::vector<gs::imgui::ExternalLinkChip>& chips) const
+{
+    const int celsius = cameraTemperature();
+    if (celsius >= kAirTemperatureChipC)
+    {
+        char text[32];
+        std::snprintf(text, sizeof(text), "Air:%02dC", celsius);
+        chips.push_back({text, true});
+    }
+    if (celsius >= kAirOverheatC)
+    {
+        chips.push_back({"OVERHEAT!", true});
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The camera temperature row of the Statistics overlay.
+void OpenIpcTransportBase::appendCameraTemperatureRow(std::vector<OpenIpcStatsRow>& rows) const
+{
+    const int celsius = cameraTemperature();
+    rows.push_back({"Camera temperature", celsius > 0 ? std::to_string(celsius) + "C" : std::string("-")});
 }
 
 //===================================================================================

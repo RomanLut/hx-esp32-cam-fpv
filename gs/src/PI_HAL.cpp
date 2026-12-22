@@ -61,6 +61,11 @@ namespace
 {
 
 static GLuint g_VideoTexture;
+// Target of g_VideoTexture, latched with it in set_video_channel(). Do not read the
+// decoder's isVideoTextureExternal() at draw time: a menu transport switch runs in the
+// render callbacks of the same frame and invalidates the decoder texture, so a live
+// read paired the stale external id with GL_TEXTURE_2D (GL_INVALID_OPERATION).
+static bool g_VideoTextureExternal = false;
 static gs::render::VideoShaderRenderer g_VideoShaderRenderer;
 
 //===================================================================================
@@ -300,6 +305,24 @@ void drawVideoInViewport(int quad_x,
     const float image_brightness = gs::menu::g_osdMenuController.isVisible()
         ? kRuntimeMenuImageBrightness
         : 1.0f;
+    if (g_VideoTextureExternal)
+    {
+        // OpenIPC decoder buffer sampled in place: lens correction and stabilization only.
+        g_VideoShaderRenderer.drawExternal(g_VideoTexture,
+                                           quad,
+                                           static_cast<float>(clip_x),
+                                           static_cast<float>(y),
+                                           static_cast<float>(width),
+                                           static_cast<float>(height),
+                                           surface_width,
+                                           surface_height,
+                                           frame_width,
+                                           frame_height,
+                                           lens_params,
+                                           stabilization_transform,
+                                           image_brightness);
+        return;
+    }
     g_VideoShaderRenderer.draw(g_VideoTexture,
                                quad,
                                static_cast<float>(clip_x),
@@ -524,10 +547,13 @@ bool PI_HAL::init_display_dispmanx()
     return true;
 }
 
-///////////////////////////////////////////////////////////////////////////////////////////////////
-void PI_HAL::set_video_channel(unsigned int id)
+//===================================================================================
+//===================================================================================
+// Sets the video texture drawn by the following frames and whether it is external.
+void PI_HAL::set_video_channel(unsigned int id, bool external)
 {
-    g_VideoTexture = id;   
+    g_VideoTexture = id;
+    g_VideoTextureExternal = external;
 }
 
 //===================================================================================
@@ -1001,8 +1027,21 @@ bool PI_HAL::update_display()
     const bool has_uploaded_frame = s_decoder.get_uploaded_frame_id(uploaded_frame_id);
     const bool new_video_frame = has_uploaded_frame &&
         (!m_impl->has_swapped_video_frame || m_impl->last_swapped_video_frame_id != uploaded_frame_id);
-    void* present_fence = new_video_frame ? gs::linux_present::createGpuFence() : nullptr;
+    // KMS page flips exist only on KMSDRM. On WSLg the GL loader can return
+    // non-null dispatch stubs for EGL names, yielding an invalid extension string.
+    static const bool kms = SDL_GetCurrentVideoDriver() &&
+        SDL_strcasecmp(SDL_GetCurrentVideoDriver(), "KMSDRM") == 0;
+    void* present_fence = kms && new_video_frame ? gs::linux_present::createGpuFence() : nullptr;
 
+    // The swap blocks until the flip, so its time is GPU work plus the wait for the next
+    // vblank. The render loop is paced by decoded frames, not by vblanks, so with a 30 fps
+    // camera on a 60 Hz panel a swap over 16.7 ms does not mean a dropped frame or a lower
+    // loop rate: the frame-to-vblank phase drifts slowly, and 2 s medians move between
+    // ~18 and ~28 ms. Count frames with the LATENCY trace (draws/displayed).
+    // Radxa ZERO 3, Mali-G52 at 400 MHz: GPU time measured by glFinish
+    // (GS_RENDER_TIMING_GL_FINISH=1) is ~5.2 ms per frame at 1280x720 and ~8.5 ms at
+    // 1920x1080. It is the same for ESP32 RGB and OpenIPC dma-buf frames, and it does
+    // not change with CPU postprocessing off.
     const Clock::time_point swap_begin = Clock::now();
     SDL_GL_SwapWindow(m_impl->window);
     const Clock::time_point swap_end = Clock::now();
@@ -1012,7 +1051,18 @@ bool PI_HAL::update_display()
     }
     if (new_video_frame)
     {
-        gs::linux_present::trackSwap(uploaded_frame_id, swap_end, present_fence);
+        if (kms)
+        {
+            gs::linux_present::trackSwap(uploaded_frame_id, swap_end, present_fence);
+        }
+        else
+        {
+            gs::latency::markDisplayed(uploaded_frame_id, swap_end, swap_end);
+        }
+        if (s_decoder.isExternalFrame())
+        {
+            gs::mcp::noteExternalVideoFrameShown();
+        }
         m_impl->last_swapped_video_frame_id = uploaded_frame_id;
         m_impl->has_swapped_video_frame = true;
     }

@@ -10,8 +10,8 @@ namespace gs::render
 //===================================================================================
 // Copies a GL_TEXTURE_EXTERNAL_OES image (MediaCodec output latched by a SurfaceTexture)
 // into a regular RGBA 2D texture, top row first like the CPU-uploaded video frames, so
-// the unchanged VideoShaderRenderer passes (lens correction, stabilization, dithering,
-// brightness, VR) can sample it. Must be used on the GL thread that owns the context.
+// the unchanged VideoShaderRenderer passes (lens correction, stabilization, brightness,
+// VR) can sample it. Must be used on the GL thread that owns the context.
 class OesBlitter
 {
 public:

@@ -80,6 +80,15 @@ sudo apt update
 
 sudo apt install --no-install-recommends -y libdrm-dev libgbm-dev libgles2-mesa-dev libpcap-dev libts-dev libfreetype6-dev build-essential autoconf automake libtool libasound2-dev libudev-dev libdbus-1-dev libxext-dev libsdl2-dev dkms git aircrack-ng cmake
 
+# Devourer (userspace RTL USB driver) and the OpenIPC WFB-ng/video backend.
+sudo apt install --no-install-recommends -y ninja-build libusb-1.0-0-dev libsodium-dev libavcodec-dev libavutil-dev libswscale-dev
+
+if [ "$IS_RADXA" = true ]; then
+    # Hardware H.265/H.264 decoding of OpenIPC video (from the Radxa apt repository):
+    # the ZERO 3 CPU decodes 1080p H.265 in software at only ~11 fps.
+    sudo apt install --no-install-recommends -y librockchip-mpp-dev librga-dev
+fi
+
 if [ "$IS_RADXA" = false ]; then
     sudo apt install --no-install-recommends -y raspberrypi-kernel-headers
 fi

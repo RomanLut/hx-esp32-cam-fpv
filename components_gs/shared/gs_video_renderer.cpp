@@ -1866,7 +1866,9 @@ bool GsVideoRenderer::latchExternalVideoFrameLocked(uint32_t frames)
     m_locked_frame.height = height;
     m_locked_frame.pixel_format = PixelFormat::RGBA8888;
     m_locked_frame.frame_id = ++m_external_frame_id;
-    m_locked_frame.postprocessing_params = gs::render::buildExternalVideoPostprocessingParams();
+    // Decoder video (OpenIPC H.264/H.265) is deblocked in-loop: no JPEG deblocking or
+    // dithering, only lens correction and stabilization, as on Linux.
+    m_locked_frame.postprocessing_params = {};
     m_frame_width = width;
     m_frame_height = height;
     m_has_uploaded_frame = true;

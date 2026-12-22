@@ -80,6 +80,11 @@ public:
 
 protected:
     std::vector<OpenIpcStatsRow> openIpcStatsRows() const override;
+    std::vector<OpenIpcStatsGraph> openIpcStatsGraphs() const override;
+    OpenIpcCameraControl* cameraControl() const override
+    {
+        return m_camera_control.get();
+    }
 
 private:
     // The camera's reply to the last command, empty before one.
@@ -157,6 +162,12 @@ private:
     // Signal of the camera's frames to us (RX thread), with the time it was taken.
     std::atomic<int> m_rssi_dbm = {0};
     std::atomic<int64_t> m_rssi_ms = {0};
+    // Sum and count of those signals since the last second ended (RX thread), and their
+    // average over that second (UI thread, 0 without frames): what the GS shows, since
+    // single frames jump by several dB.
+    std::atomic<int64_t> m_rssi_sum = {0};
+    std::atomic<uint32_t> m_rssi_count = {0};
+    std::atomic<int> m_rssi_average_dbm = {0};
     // The access point's BSSID, learned from its data frames to us (RX thread).
     mutable std::mutex m_bssid_mutex;
     std::array<uint8_t, 6> m_bssid = {};
@@ -164,6 +175,19 @@ private:
 
     // UI-thread snapshot of the station.
     std::string m_station_status;
+    // StaLink::State of the running station (kept as int: StaLink is only declared here).
+    int m_station_state = 0;
+    //===================================================================================
+    //===================================================================================
+    // The station's counters of the last second (StaLink::takeStats), per second.
+    struct StationRates
+    {
+        uint32_t rx_data = 0;
+        uint32_t rx_udp = 0;
+        uint32_t rx_dropped = 0;
+        uint32_t tx_frames = 0;
+    };
+    StationRates m_station_rates = {};
     int m_connected_channel = 0;
     uint32_t m_last_recoveries = 0;
     std::string m_camera_key;

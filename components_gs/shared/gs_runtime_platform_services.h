@@ -6,6 +6,20 @@
 
 //===================================================================================
 //===================================================================================
+// Render-side video facts for the OpenIPC Statistics overlay.
+struct RuntimeVideoPipelineInfo
+{
+    // How decoded pictures reach the GPU ("dma-buf import", "RGB upload"); empty when
+    // the platform does not report it.
+    std::string gpu_path;
+    // Pictures shown in the last second, -1 when the platform does not count them.
+    int shown_fps = -1;
+    // Longest render-loop frame interval of the last second, 0 when not measured.
+    float max_frame_interval_ms = 0.0f;
+};
+
+//===================================================================================
+//===================================================================================
 // Exposes platform-specific runtime services needed by shared UI and menu code.
 class IRuntimePlatformServices
 {
@@ -20,6 +34,8 @@ public:
     // True when the platform opens the display in GroundStationConfig::videoModeWidth/Height
     // at start, so the Screen menu offers "Video Mode" (Linux GS).
     virtual bool supportsVideoModeSelection() const { return false; }
+    // Render-side video facts for the OpenIPC Statistics overlay; {} when unknown.
+    virtual RuntimeVideoPipelineInfo getVideoPipelineInfo() const { return {}; }
     virtual bool supportsCustomScreenAspectModes() const = 0;
     virtual bool supportsPipelineModeSelection() const { return false; }
     // True when the video decoder can deblock and dither on the CPU

@@ -143,6 +143,7 @@ function Start-WslGsMcpInstance {
     # disappear immediately. Keep GS in its own visible WSL console so SDL/WSLg stay
     # attached to an interactive session, while the helper polls MCP separately.
     $gsCommand = New-WslGsCommand -GsDir $GsDir -InterfacesText $InterfacesText
+    $gsCommand += ' > /tmp/gs-wsl-mcp.log 2>&1'
     $cmdLine = "/c start """" wsl.exe -d $DistroName -u root -- bash -lc ""$gsCommand"""
     $process = Start-Process -FilePath 'cmd.exe' -ArgumentList $cmdLine -PassThru
 
@@ -188,6 +189,11 @@ function Ensure-WindowsMcpProxy {
         [int]$Port = 17654
     )
 
+    # WSL's built-in localhost forwarding usually serves MCP without admin rights.
+    if (Test-NetConnection 127.0.0.1 -Port $Port -InformationLevel Quiet -WarningAction SilentlyContinue)
+    {
+        return $true
+    }
     & sc.exe start iphlpsvc | Out-Null
     Remove-WindowsMcpProxy -Port $Port
     & netsh interface portproxy add v4tov4 listenaddress=127.0.0.1 listenport=$Port connectaddress=$ConnectAddress connectport=$Port | Out-Null

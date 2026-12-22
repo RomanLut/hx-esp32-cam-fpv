@@ -6,15 +6,19 @@
 #include "imgui.h"
 #include "core/video_frame_assembler.h"
 #include "gs_jpeg_stream_decoder.h"
+#include "gs_linux_dmabuf_frame.h"
 #include "gs_video_shader_renderer.h"
 
 class IHAL;
+struct Output;
 
 //===================================================================================
 //===================================================================================
 // Linux video decoder: decodes JPEG frames with the shared streaming libjpeg-turbo decoder
 // (live frames while they arrive) into RGB888 outputs, and uploads the next output to a
-// GL texture on the render thread (lock_output).
+// GL texture on the render thread (lock_output). OpenIPC video arrives already decoded,
+// either as RGB (publishRgb) or as a hardware decoder's YUV DMA buffer (publishDmabuf),
+// which the render thread imports as an external texture without any upload.
 class gs_linux_video_decoder : public gs::jpeg::FrameSink
 {
 public:
@@ -24,6 +28,20 @@ public:
     bool decode_data(gs::core::VideoFrameAssembler::FrameBufferPtr jpeg_buffer, uint32_t frame_id);
     void append_stream_part(uint32_t frame_id, uint8_t part_index, const uint8_t* data, size_t size, bool last_part);
     void accumulate_stats();
+    void publishRgb(std::vector<uint8_t>& pixels,
+                    int width,
+                    int height,
+                    uint32_t frame_id,
+                    const gs::stabilization::StabilizationTransform& stabilization_transform);
+    void publishDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame,
+                       uint32_t frame_id,
+                       const gs::stabilization::StabilizationTransform& stabilization_transform);
+    // False once the render thread failed to import a DMA buffer (no EGL dma-buf import
+    // or external textures on this GPU): decoders then publish RGB instead.
+    bool dmabufImportAvailable() const
+    {
+        return !m_dmabuf_import_failed.load();
+    }
 
     bool init(IHAL& hal);
 
@@ -37,6 +55,16 @@ public:
     void invalidate_displayed_frame();
 
     bool isAspect16x9();
+    bool isExternalFrame() const
+    {
+        return m_external;
+    }
+    // True while the video texture is a GL_TEXTURE_EXTERNAL_OES import of a decoder
+    // buffer, which must be drawn with VideoShaderRenderer::drawExternal.
+    bool isVideoTextureExternal() const
+    {
+        return m_texture_external;
+    }
     // Frame id of the texture last uploaded by lock_output(); false before the first upload.
     bool get_uploaded_frame_id(uint32_t& frame_id) const;
 
@@ -51,6 +79,12 @@ public:
 
 private:
 
+    bool uploadRgbOutput(Output& output);
+    bool importDmabufOutput(Output& output);
+
+    bool m_external = false;
+    bool m_texture_external = false;
+    std::atomic<bool> m_dmabuf_import_failed = false;
     IHAL* m_hal = nullptr;
     std::atomic<bool> m_exit = false;
     ImVec2 m_resolution;

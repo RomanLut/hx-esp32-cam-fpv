@@ -34,9 +34,7 @@ SRCS := src/main.cpp \
 	src/gs_linux_playback_manager.cpp \
 	src/gs_linux_render_helpers.cpp \
 	src/gs_linux_runtime_loop.cpp \
-	src/gs_linux_transport_manager.cpp \
 	src/linux_apfpv_transport.cpp \
-	src/linux_wifi_scan_transport.cpp \
 	src/gs_linux_startup.cpp \
 	src/gs_linux_runtime_sink.cpp \
 	src/gs_linux_udp_broadcast.cpp \
@@ -62,7 +60,6 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_latency_trace.cpp \
 	../components_gs/shared/gs_jpeg_stream_decoder.cpp \
 	../components_gs/shared/gs_jpeg_cpu_deblock.cpp \
-	src/linux_raw_broadcast_transport.cpp \
 	src/gs_linux_video_decoder.cpp \
 	src/dct_calibration.cpp \
 	../components_gs/utils/radiotap/radiotap.cpp \
@@ -143,7 +140,7 @@ INCLUDE  := -Isrc \
 DEBUG_FLAGS := -g -O0 -UNDEBUG
 
 # C++ flags
-CXXFLAGS := -std=c++17 `sdl2-config --cflags` -ffast-math -funroll-loops -Wall $(INCLUDE)
+CXXFLAGS := -DGS_ENABLE_OPENIPC -std=c++17 `sdl2-config --cflags` -ffast-math -funroll-loops -Wall $(INCLUDE)
 ifdef DEBUG
 CXXFLAGS += $(DEBUG_FLAGS)
 else
@@ -161,7 +158,7 @@ CFLAGS = $(CXXFLAGS)
 #LDFLAGS := -L/usr/lib -L=/opt/vc/lib -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lmmal_core -lmmal_util -lmmal_vc_client -lvcos -lbcm_host -lbrcmGLESv2 -lbrcmEGL -lts
 #LDFLAGS := -L/usr/lib -L=/opt/vc/lib -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lSDL2 -lGLESv2 -lturbojpeg -lmmal_core -lmmal_util -lmmal_vc_client -lvcos -lepoxy
 LDFLAGS := -L/usr/lib/aarch64-linux-gnu/ -L/usr/lib/ -L/opt/vc/lib/ 
-LDLIBS := -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lSDL2 -lpcap -lGLESv2 -lstdc++fs -ldl
+LDLIBS := -lstdc++ -lm -lpthread -lz -lrt -lfreetype -lSDL2 -lGLESv2 -lstdc++fs -ldl
 
 # GCC implements 64-bit atomics through libatomic on 32-bit ARM targets.
 ifneq ($(filter armv6l armv7l,$(shell uname -m)),)
@@ -192,7 +189,7 @@ dist: $(DISTFILES)
 
 .PHONY: clean
 clean:
-	$(RM) -r $(OBJDIR) $(DEPDIR) $(LJT_BUILD_DIR)
+	$(RM) -r $(RADIO_DIR) $(OBJDIR) $(DEPDIR) $(LJT_BUILD_DIR)
 
 .PHONY: distclean
 distclean: clean
@@ -218,8 +215,24 @@ debug: CXXFLAGS += $(DEBUG_FLAGS)
 debug: CFLAGS += $(DEBUG_FLAGS)
 debug: all
 
-$(BIN): $(OBJS) $(LJT_LIB)
-	$(LINK.o) $^ $(LDLIBS)
+# Rockchip MPP (hardware H.265/H.264 decoder) and RGA (NV12 -> RGB) are used for OpenIPC
+# video when both development packages are installed (Radxa: librockchip-mpp-dev,
+# librga-dev). A Radxa ZERO 3 decodes 1080p H.265 in software at only ~11 fps.
+ROCKCHIP_MPP_LIBS := $(shell pkg-config --exists rockchip_mpp librga 2>/dev/null && pkg-config --libs rockchip_mpp librga)
+
+# Keep the C++20 Devourer and PixelPilot dependencies local to the radio backend.
+RADIO_DIR := build/usb
+RADIO_LIBS := $(RADIO_DIR)/libgs_radio.a $(RADIO_DIR)/libopenipc_pixelpilot.a $(RADIO_DIR)/devourer/libdevourer.a
+.PHONY: radio
+radio:
+	cmake -G Ninja -S radio -B $(RADIO_DIR) -DCMAKE_BUILD_TYPE=Release -DGS_ROCKCHIP_MPP=$(if $(ROCKCHIP_MPP_LIBS),ON,OFF)
+	cmake --build $(RADIO_DIR) --target gs_radio --parallel 8
+
+# Refresh make's cached archive timestamps after Ninja updates them in place.
+$(RADIO_LIBS): radio
+	@test -f $@
+$(BIN): $(OBJS) $(LJT_LIB) $(RADIO_LIBS)
+	$(LINK.o) $^ $(LDLIBS) -lusb-1.0 -lsodium -lavcodec -lavutil -lswscale $(ROCKCHIP_MPP_LIBS)
 
 # Cortex-A55 instruction scheduling for the CPU deblocker on 64-bit ARM: the Radxa ZERO 3's
 # in-order cores run its NEON loops ~20% faster with it (25 -> 20 ms per 1280x720 frame).
