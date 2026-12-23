@@ -4,7 +4,7 @@
 #include "fec.h"
 #include "wifi_channels.h"
 
-#define FW_VERSION "0.6"
+#define FW_VERSION "0.7"
 
 #define FEC_K 6
 #define FEC_N 12
