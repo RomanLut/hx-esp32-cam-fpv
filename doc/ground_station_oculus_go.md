@@ -12,7 +12,7 @@ The GS menu is controlled with the **Oculus Go controller** (see [Controls](#con
 > **Raw Broadcast** mode works only with one of the [supported USB adapters](/README.md#androidoculus-questoculus-go-supported-network-cards). The Go's built-in Wi-Fi (Qualcomm QCA6174) cannot receive raw Wi-Fi packets: its monitor mode cannot be tuned to a channel and has no packet injection.
 
 > [!WARNING]
-> Connect the Wi-Fi adapter through a **powered USB OTG hub**. The Go's built-in USB power chip cannot supply enough current for an RTL8812AU-class adapter: it overheats, and the Oculus Go then refuses to turn on for a while.
+> Connect the Wi-Fi adapter through a **powered USB OTG hub**. The Go's built-in USB power chip cannot supply enough current for an RTL8812AU-class adapter: it overheats, and the Oculus Go then refuses to turn on for a while. To build the adapter into the headset, see [Installing Wi-Fi adapters inside the headset](#installing-wi-fi-adapters-inside-the-headset).
 
 # Oculus Go services situation
 
@@ -132,3 +132,17 @@ adb shell settings put secure accessibility_enabled 1
 **Refresh rate** switches the Go display between 60 Hz (default) and 72 Hz. At 72 Hz video reaches the eye about 5 ms sooner, but 30 fps video no longer divides the refresh rate evenly: frames are shown for two and three refreshes in turn, which can look like slight judder. Choose the one you prefer.
 
 The 800x456 video mode is drawn as 800x450 (3 rows trimmed at the top and at the bottom) so that it fills the 16:9 screen exactly; the camera rounds the 16:9 height up to the JPEG 8-row grid.
+
+# Installing Wi-Fi adapters inside the headset
+
+The Go's micro-USB port cannot provide enough power for a Wi-Fi adapter, so a powered USB hub is required. When the adapter (or several) is installed inside the headset, the hub can be powered from the Go's own battery:
+
+![alt text](/doc/images/oculus_go_usb_hub_power_sch.png "Powering the USB hub from the Oculus Go battery")
+
+The 5 V on the micro-USB port is used only as a signal to switch the hub on. When it appears, Q2 pulls the gate of Q1 low, and Q1 connects the battery to the TPS61088 boost converter, which supplies 5 V to the hub. When it disappears, R1 turns Q1 off and the hub is disconnected from the battery.
+
+- **Tie the ID pin of the micro-USB connector to GND** (not shown on the schematic). This switches the Go's port to host mode.
+- **Do not connect micro-USB VBUS to the hub's +5V.** VBUS goes only to R2.
+- **Q1 is required.** The EN pin of the TPS61088 stops only the boost: battery voltage still passes to the output, so EN cannot power the hub down.
+- **Q1 must have a low voltage drop at 1 A with only 2.5 V between gate and source.** The gate is driven from the battery voltage, which falls as the battery discharges. Choose a logic-level P-channel MOSFET with on-resistance specified at V<sub>GS</sub> = -2.5 V. The FDS6679 on the schematic is specified only down to -4.5 V, and its gate threshold can be as high as -3 V, so some parts may not turn on fully from a low battery.
+- **Q1 and the battery wires carry more current than the hub draws**, because the converter raises the voltage: 1 A at 5 V takes about 1.6 A from a 3.5 V battery.
