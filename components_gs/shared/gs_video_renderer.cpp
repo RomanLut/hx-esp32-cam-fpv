@@ -51,7 +51,8 @@ bool sameFrameUiState(const RuntimeFrameUiState& a, const RuntimeFrameUiState& b
            a.screen_mode == b.screen_mode &&
            a.vsync == b.vsync &&
            a.vr_mode == b.vr_mode &&
-           a.screen_flip_v == b.screen_flip_v &&
+           a.image_flip == b.image_flip &&
+           a.osd_flip == b.osd_flip &&
            a.flight_osd_is_16x9 == b.flight_osd_is_16x9 &&
            a.screen_zoom == b.screen_zoom &&
            a.vr_separation == b.vr_separation;
@@ -611,6 +612,13 @@ GsVideoRenderer::MenuAction GsVideoRenderer::dispatchTap(float x, float y)
     if (m_imgui_context == nullptr)
     {
         return {};
+    }
+
+    // OSD Flip turned the finished picture, both VR eyes included: turn the tap back first.
+    if (m_frame_ui_state.osd_flip)
+    {
+        x = static_cast<float>(m_surface_width) - x;
+        y = static_cast<float>(m_surface_height) - y;
     }
 
     // In VR mode the right half mirrors the left half; translate right-half taps
@@ -1404,7 +1412,7 @@ void GsVideoRenderer::renderDrawDataWithVrReplication(ImDrawData* draw_data, flo
 
     struct SavedList
     {
-        std::vector<float> x_positions;
+        std::vector<ImVec2> positions;
         std::vector<ImVec4> clip_rects;
     };
 
@@ -1412,10 +1420,10 @@ void GsVideoRenderer::renderDrawDataWithVrReplication(ImDrawData* draw_data, flo
     for (int n = 0; n < draw_data->CmdListsCount; n++)
     {
         const ImDrawList* cmd_list = draw_data->CmdLists[n];
-        saved[n].x_positions.resize(cmd_list->VtxBuffer.Size);
+        saved[n].positions.resize(cmd_list->VtxBuffer.Size);
         for (int i = 0; i < cmd_list->VtxBuffer.Size; i++)
         {
-            saved[n].x_positions[i] = cmd_list->VtxBuffer[i].pos.x;
+            saved[n].positions[i] = cmd_list->VtxBuffer[i].pos;
         }
 
         saved[n].clip_rects.resize(cmd_list->CmdBuffer.Size);
@@ -1432,7 +1440,8 @@ void GsVideoRenderer::renderDrawDataWithVrReplication(ImDrawData* draw_data, flo
             ImDrawList* cmd_list = draw_data->CmdLists[n];
             for (int i = 0; i < cmd_list->VtxBuffer.Size; i++)
             {
-                cmd_list->VtxBuffer[i].pos.x = saved[n].x_positions[i] + dx;
+                cmd_list->VtxBuffer[i].pos.x = saved[n].positions[i].x + dx;
+                cmd_list->VtxBuffer[i].pos.y = saved[n].positions[i].y;
             }
 
             for (int i = 0; i < cmd_list->CmdBuffer.Size; i++)
@@ -1456,6 +1465,11 @@ void GsVideoRenderer::renderDrawDataWithVrReplication(ImDrawData* draw_data, flo
                     clip.z = std::clamp(source_clip.z + dx, x_min, x_max);
                 }
             }
+        }
+
+        if (m_frame_ui_state.osd_flip)
+        {
+            rotateDrawData180(draw_data, surface_width, static_cast<float>(m_surface_height));
         }
     };
 
@@ -1487,6 +1501,7 @@ void GsVideoRenderer::drawVideoShaderLocked(float quad_x,
                                    m_frame_height,
                                    m_screen_mode);
     std::swap(quad.v0, quad.v1);
+    quad.rotated_180 = m_frame_ui_state.image_flip;
 
     if (m_zoom != 1.0f)
     {
@@ -1616,6 +1631,12 @@ void GsVideoRenderer::drawOverlayLocked()
         }
         else
         {
+            if (m_frame_ui_state.osd_flip)
+            {
+                rotateDrawData180(draw_data,
+                                  static_cast<float>(m_surface_width),
+                                  static_cast<float>(m_surface_height));
+            }
             ImGui_ImplOpenGL3_RenderDrawData(draw_data);
         }
     }

@@ -202,7 +202,7 @@ private:
     void ensureTextureLocked();
     void ensureOffscreenTargetLocked();
     void submitPendingFrame(PendingFrame&& frame);
-    static void renderDrawDataWithVrReplication(ImDrawData* draw_data, float surface_width, float vr_separation);
+    void renderDrawDataWithVrReplication(ImDrawData* draw_data, float surface_width, float vr_separation);
     void drawOverlayLocked();
     void drawVideoShaderLocked(float quad_x, float clip_x, float viewport_width, float viewport_height);
     void handleImGuiKeysLocked();

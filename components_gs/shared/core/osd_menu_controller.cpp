@@ -2740,17 +2740,27 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         this->drawMenuItem( buf, zoom_item_index);
     }
 
-#ifndef GS_HEADSET
     {
         char buf[256];
-        sprintf(buf, "Vertical Flip: %s##4", gs_config.screenFlipV ? "ON" : "OFF");
+        sprintf(buf, "Image Flip: %s##4", gs_config.imageFlip ? "ON" : "OFF");
         if ( this->drawMenuItem( buf, next_screen_item_index++) )
         {
-            gs_config.screenFlipV = !gs_config.screenFlipV;
+            gs_config.imageFlip = !gs_config.imageFlip;
             s_settingsStorage.saveGroundStationConfig();
         }
     }
 
+    {
+        char buf[256];
+        sprintf(buf, "OSD Flip: %s##6", gs_config.osdFlip ? "ON" : "OFF");
+        if ( this->drawMenuItem( buf, next_screen_item_index++) )
+        {
+            gs_config.osdFlip = !gs_config.osdFlip;
+            s_settingsStorage.saveGroundStationConfig();
+        }
+    }
+
+#ifndef GS_HEADSET
     {
         char buf[256];
         sprintf(buf, "Vertical Sync: %s##3", gs_config.vsync ? "Enabled" :"Disabled");

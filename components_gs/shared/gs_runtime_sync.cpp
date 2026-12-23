@@ -214,7 +214,8 @@ RuntimeSyncState collectRuntimeSyncState(GsRuntimeCore& core,
     state.frame_ui_state.screen_mode = core.groundstation_config.screenAspectRatio;
     state.frame_ui_state.vsync = core.groundstation_config.vsync;
     state.frame_ui_state.vr_mode = core.groundstation_config.vrMode;
-    state.frame_ui_state.screen_flip_v = core.groundstation_config.screenFlipV;
+    state.frame_ui_state.image_flip = core.groundstation_config.imageFlip;
+    state.frame_ui_state.osd_flip = core.groundstation_config.osdFlip;
     state.frame_ui_state.screen_zoom = core.groundstation_config.screenZoom;
     state.frame_ui_state.vr_separation = core.groundstation_config.screenVrSeparation;
     state.build_info = params.build_info;

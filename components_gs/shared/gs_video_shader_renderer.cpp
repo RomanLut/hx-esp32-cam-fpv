@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 namespace
 {
@@ -791,10 +792,17 @@ bool VideoShaderRenderer::drawTexture(unsigned int texture,
         return false;
     }
 
-    const float x1 = quad.x;
-    const float y1 = quad.y;
-    const float x2 = quad.x + quad.width;
-    const float y2 = quad.y + quad.height;
+    // (x1, y1) is where the picture's own top left corner goes. For a rotated picture that
+    // is the bottom right corner of the quad.
+    float x1 = quad.x;
+    float y1 = quad.y;
+    float x2 = quad.x + quad.width;
+    float y2 = quad.y + quad.height;
+    if (quad.rotated_180)
+    {
+        std::swap(x1, x2);
+        std::swap(y1, y2);
+    }
     const GLfloat vertices[] = {
         screenToNdcX(x1, surface_width), screenToNdcY(y1, surface_height), quad.u0, quad.v0,
         screenToNdcX(x2, surface_width), screenToNdcY(y1, surface_height), quad.u1, quad.v0,

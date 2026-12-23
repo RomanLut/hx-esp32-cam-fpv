@@ -122,45 +122,12 @@ void pushInjectedSdlKeyTransition()
 
 //===================================================================================
 //===================================================================================
-// Flips final ImGui draw data as one whole-screen image, including video and menus.
-void applyScreenFlipToDrawData(ImDrawData* draw_data, float surface_width, float surface_height)
-{
-    if (draw_data == nullptr)
-    {
-        return;
-    }
-
-    for (int n = 0; n < draw_data->CmdListsCount; n++)
-    {
-        ImDrawList* cmd_list = draw_data->CmdLists[n];
-        for (ImDrawVert& vertex : cmd_list->VtxBuffer)
-        {
-            vertex.pos.x = surface_width - vertex.pos.x;
-            vertex.pos.y = surface_height - vertex.pos.y;
-        }
-
-        for (ImDrawCmd& cmd : cmd_list->CmdBuffer)
-        {
-            const float x1 = cmd.ClipRect.x;
-            const float y1 = cmd.ClipRect.y;
-            const float x2 = cmd.ClipRect.z;
-            const float y2 = cmd.ClipRect.w;
-            cmd.ClipRect.x = surface_width - x2;
-            cmd.ClipRect.y = surface_height - y2;
-            cmd.ClipRect.z = surface_width - x1;
-            cmd.ClipRect.w = surface_height - y1;
-        }
-    }
-}
-
-//===================================================================================
-//===================================================================================
 // Renders one canonical left-eye ImGui frame into both VR eye regions.
 void renderDrawDataWithVrReplication(ImDrawData* draw_data,
                                      float surface_width,
                                      float surface_height,
                                      float vr_separation,
-                                     bool screen_flip)
+                                     bool osd_flip)
 {
     if (draw_data == nullptr || surface_width <= 0.0f)
     {
@@ -229,9 +196,9 @@ void renderDrawDataWithVrReplication(ImDrawData* draw_data,
             }
         }
 
-        if (screen_flip)
+        if (osd_flip)
         {
-            applyScreenFlipToDrawData(draw_data, surface_width, surface_height);
+            rotateDrawData180(draw_data, surface_width, surface_height);
         }
     };
 
@@ -298,6 +265,7 @@ void drawVideoInViewport(int quad_x,
     const gs::render::DisplayFrameWindow window = gs::render::getDisplayFrameWindow(frame_width, frame_height);
     quad.v0 = window.v_top;
     quad.v1 = window.v_bottom;
+    quad.rotated_180 = s_groundstation_config.imageFlip;
 
     const gs::render::LensCorrectionParams lens_params =
         gs::render::buildLensCorrectionParams(s_lensCorrectionState);
@@ -366,7 +334,7 @@ void mirrorDrawDataVertically(ImDrawData* draw_data, float surface_height)
 //===================================================================================
 //===================================================================================
 // Whether the video layer can show this frame: not when the picture needs something the
-// display controller cannot do (warps, the two VR eyes, 180 degree flip, GPU postprocessing)
+// display controller cannot do (warps, the two VR eyes, Image Flip, GPU postprocessing)
 // or is not in a buffer it can read (OpenIPC video decoded to RGB).
 bool canUseVideoLayer()
 {
@@ -374,7 +342,7 @@ bool canUseVideoLayer()
         (s_postprocessingState.jpeg_deblocking_enabled || s_postprocessingState.adaptive_dithering_level > 0);
     return s_decoder.isVideoLayerFrame() &&
         !s_groundstation_config.vrMode &&
-        !s_groundstation_config.screenFlipV &&
+        !s_groundstation_config.imageFlip &&
         !gpu_postprocessing &&
         !gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState)) &&
         !gs::stabilization::isEnabled() &&
@@ -1004,6 +972,10 @@ bool PI_HAL::update_display()
         glClearColor(0, 0, 0, dim);
         glClear(GL_COLOR_BUFFER_BIT);
         ImDrawData* osd_draw_data = ImGui::GetDrawData();
+        if (s_groundstation_config.osdFlip)
+        {
+            rotateDrawData180(osd_draw_data, io.DisplaySize.x, io.DisplaySize.y);
+        }
         mirrorDrawDataVertically(osd_draw_data, io.DisplaySize.y);
         ImGui_ImplOpenGL3_RenderDrawData(osd_draw_data);
         gs::kms::VideoLayerLayout layout;
@@ -1083,13 +1055,13 @@ bool PI_HAL::update_display()
                                         io.DisplaySize.x,
                                         io.DisplaySize.y,
                                         s_groundstation_config.screenVrSeparation,
-                                        s_groundstation_config.screenFlipV);
+                                        s_groundstation_config.osdFlip);
     }
     else
     {
-        if (s_groundstation_config.screenFlipV)
+        if (s_groundstation_config.osdFlip)
         {
-            applyScreenFlipToDrawData(draw_data, io.DisplaySize.x, io.DisplaySize.y);
+            rotateDrawData180(draw_data, io.DisplaySize.x, io.DisplaySize.y);
         }
         ImGui_ImplOpenGL3_RenderDrawData(draw_data);
     }

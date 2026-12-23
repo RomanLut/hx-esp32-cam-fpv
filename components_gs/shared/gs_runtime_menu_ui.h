@@ -1,5 +1,7 @@
 #pragma once
 
+struct ImDrawData;
+
 constexpr float kRuntimeMenuImageBrightness = 0.60f;
 
 struct RuntimeMenuUiState
@@ -16,3 +18,5 @@ struct RuntimeMenuUiState
 void drawRuntimeMenuOverlay(const RuntimeMenuUiState& state);
 void drawRuntimeMenuTouchNav(const RuntimeMenuUiState& state);
 void drawPlaybackProgressOverlay(float overlay_width, float surface_height);
+// OSD Flip: turns finished draw data by 180 degrees within the surface.
+void rotateDrawData180(ImDrawData* draw_data, float surface_width, float surface_height);

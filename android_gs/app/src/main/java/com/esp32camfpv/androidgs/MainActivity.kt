@@ -73,8 +73,7 @@ class MainActivity : GsActivityBase()
                         thermalStatusProvider = { currentThermalStatusValue() },
                         batteryPercentProvider = { currentBatteryPercentValue() },
                         onUserInteraction = { applyImmersiveFullscreen() },
-                        onExitApp = { exitFromRuntimeMenu() },
-                        onScreenFlipVChanged = { flipV -> applyScreenFlipV(flipV) }
+                        onExitApp = { exitFromRuntimeMenu() }
                     )
                 }
             }
@@ -114,8 +113,7 @@ private fun AndroidGsApp(
     thermalStatusProvider: () -> Int,
     batteryPercentProvider: () -> Int,
     onUserInteraction: () -> Unit,
-    onExitApp: () -> Unit,
-    onScreenFlipVChanged: (Boolean) -> Unit = {}
+    onExitApp: () -> Unit
 )
 {
     val nativeHandle = remember(gsDeviceId) { NativeCore.createHandle(gsDeviceId) }
@@ -125,8 +123,7 @@ private fun AndroidGsApp(
             nativeHandle = nativeHandle,
             buildInfo = buildInfo,
             thermalStatusProvider = thermalStatusProvider,
-            batteryPercentProvider = batteryPercentProvider,
-            onScreenFlipVChanged = onScreenFlipVChanged
+            batteryPercentProvider = batteryPercentProvider
         )
     }
 

@@ -103,8 +103,7 @@ class MainActivity : GsActivityBase()
                         onHandleChanged = { inputNativeHandle = it },
                         thermalStatusProvider = { currentThermalStatusValue() },
                         batteryPercentProvider = { currentBatteryPercentValue() },
-                        onExitApp = { exitFromRuntimeMenu() },
-                        onScreenFlipVChanged = { flipV -> applyScreenFlipV(flipV) }
+                        onExitApp = { exitFromRuntimeMenu() }
                     )
                 }
             }
@@ -200,8 +199,7 @@ private fun AndroidGsApp(
     onHandleChanged: (Long) -> Unit,
     thermalStatusProvider: () -> Int,
     batteryPercentProvider: () -> Int,
-    onExitApp: () -> Unit,
-    onScreenFlipVChanged: (Boolean) -> Unit = {}
+    onExitApp: () -> Unit
 )
 {
     val nativeHandle = remember(gsDeviceId) { NativeCore.createHandle(gsDeviceId) }
@@ -211,8 +209,7 @@ private fun AndroidGsApp(
             nativeHandle = nativeHandle,
             buildInfo = buildInfo,
             thermalStatusProvider = thermalStatusProvider,
-            batteryPercentProvider = batteryPercentProvider,
-            onScreenFlipVChanged = onScreenFlipVChanged
+            batteryPercentProvider = batteryPercentProvider
         )
     }
 

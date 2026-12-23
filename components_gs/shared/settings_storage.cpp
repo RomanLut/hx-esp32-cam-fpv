@@ -177,11 +177,12 @@ void SettingsStorage::loadGroundStationConfig()
     }
 
     {
-        std::string& temp = (*this)["gs"]["screen_flip_v"];
-        if (!temp.empty())
-        {
-            s_groundstation_config.screenFlipV = std::atoi(temp.c_str()) != 0;
-        }
+        // Up to v0.6.5 one setting, "screen_flip_v", turned the whole screen.
+        const std::string whole_screen = (*this)["gs"]["screen_flip_v"];
+        const std::string image = (*this)["gs"]["image_flip"];
+        const std::string osd = (*this)["gs"]["osd_flip"];
+        s_groundstation_config.imageFlip = std::atoi((image.empty() ? whole_screen : image).c_str()) != 0;
+        s_groundstation_config.osdFlip = std::atoi((osd.empty() ? whole_screen : osd).c_str()) != 0;
     }
 
     {
@@ -464,7 +465,9 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["vsync"] = std::to_string(s_groundstation_config.vsync ? 1 : 0);
     (*this)["gs"]["video_mode"] = std::to_string(s_groundstation_config.videoModeWidth) + "x" +
         std::to_string(s_groundstation_config.videoModeHeight);
-    (*this)["gs"]["screen_flip_v"] = std::to_string(s_groundstation_config.screenFlipV ? 1 : 0);
+    (*this)["gs"].remove("screen_flip_v");
+    (*this)["gs"]["image_flip"] = std::to_string(s_groundstation_config.imageFlip ? 1 : 0);
+    (*this)["gs"]["osd_flip"] = std::to_string(s_groundstation_config.osdFlip ? 1 : 0);
     (*this)["gs"]["screen_zoom"] = std::to_string(s_groundstation_config.screenZoom);
     (*this)["gs"]["vr_separation"] = std::to_string(s_groundstation_config.screenVrSeparation);
     (*this)["gs"]["vr_distance"] = std::to_string(s_groundstation_config.screenVrDistance);

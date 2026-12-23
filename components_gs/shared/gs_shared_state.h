@@ -107,7 +107,9 @@ struct TGroundstationConfig
     // Display mode requested at the next start (Linux GS only; -w / -h override it).
     int videoModeWidth = 1280;
     int videoModeHeight = 720;
-    bool screenFlipV = false;
+    // 180 degree rotation of the video, and of everything drawn over it (OSD, menu).
+    bool imageFlip = false;
+    bool osdFlip = false;
     float screenZoom = 1.0f;
     float screenVrSeparation = 0.0f; // -30%...+30%, default 0
     float screenVrDistance = 1.5f; // meters, 1.0...3.0, used by the headset VR quad layer

@@ -36,6 +36,21 @@ OSD Menu can be navigated with **GPIO Joystick**, keyboard or mouse.
 | Joystick Down, Arrow Down                              | Select next menu item |
 | Joystick Left, Arrow Left, Esc                         | Exit to previous menu |
 
+## Image Flip and OSD Flip
+
+Two items in ```Menu -> Ground Station Settings -> Display Settings -> Screen``` turn the picture by 180 degrees. They work on every GS, including the headsets:
+
+* ```Image Flip``` turns only the video. Use it when the camera is mounted upside down.
+* ```OSD Flip``` turns only the OSD and the menu. Touch input follows the turned menu.
+
+Enable both when the display itself is mounted upside down.
+
+The flips affect only the GS screen. DVR recordings keep the original orientation.
+
+On Radxa, Image Flip draws the video with the GPU instead of the display layer, which adds some latency. OSD Flip does not.
+
+These items replace ```Vertical Flip```. If it was enabled, both new items are enabled after the update.
+
 ## GPIO Joystick button mapping
 
 GPIO Joystick and buttons are mapped to keys.

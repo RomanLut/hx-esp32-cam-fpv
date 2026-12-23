@@ -115,7 +115,7 @@ void handleLinuxPointerTap(float tap_x, float tap_y)
         return;
     }
 
-    if (s_groundstation_config.screenFlipV)
+    if (s_groundstation_config.osdFlip)
     {
         tap_x = display_size.x - tap_x;
         tap_y = display_size.y - tap_y;

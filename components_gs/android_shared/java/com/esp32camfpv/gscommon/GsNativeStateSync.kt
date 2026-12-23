@@ -16,9 +16,8 @@ import kotlinx.coroutines.withContext
 // Periodic Kotlin -> native state sync shared by every Android-family GS app.
 //
 // Pushes screen mode, VR mode, thermal status, battery level and the overlay build
-// info into the native handle, reports the vertical-flip setting back to the activity,
-// and watches for the native "exit app" request. Native calls run on
-// Dispatchers.Default; onScreenFlipVChanged is therefore invoked from that dispatcher.
+// info into the native handle and watches for the native "exit app" request. Native
+// calls run on Dispatchers.Default.
 //
 // The sync owns its coroutine (start / stopAndWait) because the native handle must not
 // be destroyed while one of its native calls is still running. Cancelling a coroutine
@@ -31,8 +30,7 @@ class GsNativeStateSync(
     private val nativeHandle: Long,
     private val buildInfo: String,
     private val thermalStatusProvider: () -> Int,
-    private val batteryPercentProvider: () -> Int,
-    private val onScreenFlipVChanged: (Boolean) -> Unit
+    private val batteryPercentProvider: () -> Int
 )
 {
     // Runs entirely on Dispatchers.Default, so stopAndWait() can block the main thread
@@ -51,7 +49,6 @@ class GsNativeStateSync(
         NativeCore.setThermalStatus(nativeHandle, thermalStatusProvider())
         NativeCore.setBatteryPercent(nativeHandle, batteryPercentProvider())
         NativeCore.syncRendererOverlay(nativeHandle, buildInfo)
-        onScreenFlipVChanged(NativeCore.isScreenFlipVEnabled(nativeHandle))
     }
 
     //===================================================================================

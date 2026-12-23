@@ -92,9 +92,7 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
             nativeHandle = nativeHandle,
             buildInfo = NativeCore.getBuildInfo(),
             thermalStatusProvider = { currentThermalStatusValue() },
-            batteryPercentProvider = { currentBatteryPercentValue() },
-            // GS_HEADSET forces vertical flip off; the headset has no screen orientation.
-            onScreenFlipVChanged = {}
+            batteryPercentProvider = { currentBatteryPercentValue() }
         )
         stateSync.start { exitFromRuntimeMenu() }
         nativeStateSync = stateSync

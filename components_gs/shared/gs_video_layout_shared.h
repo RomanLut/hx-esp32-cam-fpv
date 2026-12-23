@@ -28,6 +28,10 @@ struct VideoQuad
     float v0 = 1.0f;
     float u1 = 1.0f;
     float v1 = 0.0f;
+    // Image Flip: drawn turned by 180 degrees around the quad's centre. The texture
+    // coordinates stay those of the unturned picture, because lens correction and
+    // stabilization work in camera coordinates.
+    bool rotated_180 = false;
 };
 
 //===================================================================================

@@ -244,3 +244,34 @@ void drawRuntimeMenuTouchNav(const RuntimeMenuUiState& state)
     ImGui::PopStyleVar(2);
 #endif
 }
+
+//===================================================================================
+//===================================================================================
+// Turns finished ImGui draw data by 180 degrees within the surface (OSD Flip). Taps have to
+// be turned the same way before they are matched with what was drawn.
+void rotateDrawData180(ImDrawData* draw_data, float surface_width, float surface_height)
+{
+    if (draw_data == nullptr)
+    {
+        return;
+    }
+
+    for (int n = 0; n < draw_data->CmdListsCount; n++)
+    {
+        ImDrawList* cmd_list = draw_data->CmdLists[n];
+        for (ImDrawVert& vertex : cmd_list->VtxBuffer)
+        {
+            vertex.pos.x = surface_width - vertex.pos.x;
+            vertex.pos.y = surface_height - vertex.pos.y;
+        }
+
+        for (ImDrawCmd& cmd : cmd_list->CmdBuffer)
+        {
+            const ImVec4 clip = cmd.ClipRect;
+            cmd.ClipRect = ImVec4(surface_width - clip.z,
+                                  surface_height - clip.w,
+                                  surface_width - clip.x,
+                                  surface_height - clip.y);
+        }
+    }
+}

@@ -207,17 +207,6 @@ abstract class GsActivityBase : ComponentActivity()
 
     //===================================================================================
     //===================================================================================
-    // Switches between landscape and reverse landscape for the GS "Vertical Flip" setting.
-    protected fun applyScreenFlipV(flipV: Boolean)
-    {
-        requestedOrientation = if (flipV)
-            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-        else
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-    }
-
-    //===================================================================================
-    //===================================================================================
     // Starts the APFPV Wi-Fi controller and, unless disabled, the USB controllers.
     // Safe to call repeatedly (onCreate and every onResume).
     protected fun startGsControllers(startUsbControllers: Boolean = true)

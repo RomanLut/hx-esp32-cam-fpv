@@ -224,13 +224,11 @@ struct NativeHandle
         s_runtimeCore.resetState(gs_device_id_value);
         loadSharedSettings(gs_device_id_value);
 #if defined(GS_HEADSET)
-        // The headset compositor samples an RGB888 texture, and a headset has no
-        // screen orientation of its own: VR mode and vertical flip are properties of
-        // the phone/tablet presentation path only and must stay off here regardless
-        // of what the persisted settings contain.
+        // The headset compositor samples an RGB888 texture and shows it to both eyes
+        // itself: VR mode (two eyes side by side) belongs to the phone/tablet path only
+        // and must stay off here regardless of what the persisted settings contain.
         s_postprocessingState.pipeline_mode = PostprocessingState::PipelineMode::RGB888;
         s_groundstation_config.vrMode = false;
-        s_groundstation_config.screenFlipV = false;
 #endif
         prepAviBuffers();
         s_recordingsStorage->refreshGroundStorageStatus();
@@ -2069,20 +2067,6 @@ Java_com_esp32camfpv_gscommon_NativeCore_isVrModeEnabled(JNIEnv* /* env */,
     }
 
     return s_runtimeCore.groundstation_config.vrMode ? JNI_TRUE : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_esp32camfpv_gscommon_NativeCore_isScreenFlipVEnabled(JNIEnv* /* env */,
-                                                               jobject /* thiz */,
-                                                               jlong handle)
-{
-    NativeHandle* native_handle = fromJLong(handle);
-    if (native_handle == nullptr)
-    {
-        return JNI_FALSE;
-    }
-
-    return s_runtimeCore.groundstation_config.screenFlipV ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
