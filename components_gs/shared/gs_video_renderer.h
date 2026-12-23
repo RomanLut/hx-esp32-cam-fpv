@@ -212,6 +212,12 @@ private:
     void releaseFrameRefLocked(PendingFrame& frame);
     void syncExternalVideoLocked();
     void syncDirectVideoLocked();
+    bool isDirectVideoAllowedLocked() const;
+    void syncDirectFramesLocked();
+    bool createDirectFrameSurfaceLocked();
+    void destroyDirectFrameSurfaceLocked();
+    void drawDirectFrameLocked();
+    void releaseDirectFramesLocked();
     void destroyExternalVideoLocked();
     bool latchExternalVideoFrameLocked(uint32_t frames);
     bool uploadExternalVideoFrameLocked();
@@ -268,8 +274,16 @@ private:
     // Texture transform of the image latched in m_external_oes_texture.
     float m_external_transform[16] = {};
     bool m_external_video_active = false;
-    // The decoder renders for the headset compositor; this renderer draws only the OSD.
+    // The video is on the headset compositor's own layer; m_offscreen_tex holds only the OSD.
     bool m_direct_video = false;
+    // The compositor's window while this renderer draws uploaded (ESP32) frames into it, and
+    // the EGL surface on it, of the size of those frames.
+    void* m_direct_frame_window = nullptr;
+    void* m_direct_frame_surface = nullptr;
+    int m_direct_frame_width = 0;
+    int m_direct_frame_height = 0;
+    // Drawing into the window failed: the normal path is used until the source changes.
+    bool m_direct_frames_failed = false;
     uint64_t m_external_generation = 0;
     uint32_t m_external_frame_id = 0;
     Clock::time_point m_external_retry_tp = Clock::time_point::min();

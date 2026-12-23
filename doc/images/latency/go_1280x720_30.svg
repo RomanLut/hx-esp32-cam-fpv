@@ -1,25 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="360" height="200" viewBox="0 0 360 200" font-family="sans-serif" font-size="11">
-<text x="180.0" y="14" text-anchor="middle" font-size="12" font-weight="bold" fill="#888888">Oculus Go, 1280x720 30 fps</text>
-<text x="180.0" y="27" text-anchor="middle" fill="#888888">n=161, median 68.0 ms</text>
+<text x="180.0" y="14" text-anchor="middle" font-size="12" font-weight="bold" fill="#888888">Go 60 Hz, 1280x720 30 fps, lens correction off</text>
+<text x="180.0" y="27" text-anchor="middle" fill="#888888">n=120, median 65.9 ms</text>
 <rect x="34.5" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="52.1" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="69.6" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="87.2" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
-<rect x="104.7" y="150.9" width="16.6" height="15.1" fill="#4a90d9"/>
-<rect x="122.3" y="150.9" width="16.6" height="15.1" fill="#4a90d9"/>
-<rect x="139.8" y="113.2" width="16.6" height="52.8" fill="#4a90d9"/>
-<rect x="157.4" y="79.3" width="16.6" height="86.7" fill="#4a90d9"/>
-<rect x="174.9" y="90.6" width="16.6" height="75.4" fill="#4a90d9"/>
-<rect x="192.5" y="71.7" width="16.6" height="94.3" fill="#4a90d9"/>
-<rect x="210.1" y="34.0" width="16.6" height="132.0" fill="#4a90d9"/>
-<rect x="227.6" y="79.3" width="16.6" height="86.7" fill="#4a90d9"/>
-<rect x="245.2" y="132.1" width="16.6" height="33.9" fill="#4a90d9"/>
-<rect x="262.7" y="154.7" width="16.6" height="11.3" fill="#4a90d9"/>
-<rect x="280.3" y="162.2" width="16.6" height="3.8" fill="#4a90d9"/>
+<rect x="104.7" y="159.7" width="16.6" height="6.3" fill="#4a90d9"/>
+<rect x="122.3" y="153.4" width="16.6" height="12.6" fill="#4a90d9"/>
+<rect x="139.8" y="46.6" width="16.6" height="119.4" fill="#4a90d9"/>
+<rect x="157.4" y="78.0" width="16.6" height="88.0" fill="#4a90d9"/>
+<rect x="174.9" y="34.0" width="16.6" height="132.0" fill="#4a90d9"/>
+<rect x="192.5" y="59.1" width="16.6" height="106.9" fill="#4a90d9"/>
+<rect x="210.1" y="65.4" width="16.6" height="100.6" fill="#4a90d9"/>
+<rect x="227.6" y="103.1" width="16.6" height="62.9" fill="#4a90d9"/>
+<rect x="245.2" y="96.9" width="16.6" height="69.1" fill="#4a90d9"/>
+<rect x="262.7" y="134.6" width="16.6" height="31.4" fill="#4a90d9"/>
+<rect x="280.3" y="140.9" width="16.6" height="25.1" fill="#4a90d9"/>
 <rect x="297.8" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="315.4" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
 <rect x="332.9" y="166.0" width="16.6" height="0.0" fill="#4a90d9"/>
-<line x1="202.6" y1="34" x2="202.6" y2="166" stroke="#e0662f" stroke-width="1.5" stroke-dasharray="3,2"/>
+<line x1="195.1" y1="34" x2="195.1" y2="166" stroke="#e0662f" stroke-width="1.5" stroke-dasharray="3,2"/>
 <line x1="34" y1="166" x2="350" y2="166" stroke="#888888"/>
 <text x="34.0" y="179" text-anchor="middle" fill="#888888">20</text>
 <text x="69.1" y="179" text-anchor="middle" fill="#888888">30</text>
@@ -32,6 +32,6 @@
 <text x="314.9" y="179" text-anchor="middle" fill="#888888">100</text>
 <text x="350.0" y="179" text-anchor="middle" fill="#888888">110</text>
 <text x="180.0" y="196" text-anchor="middle" fill="#888888">ms</text>
-<text x="30" y="38" text-anchor="end" fill="#888888">35</text>
+<text x="30" y="38" text-anchor="end" fill="#888888">21</text>
 <text x="30" y="166" text-anchor="end" fill="#888888">0</text>
 </svg>

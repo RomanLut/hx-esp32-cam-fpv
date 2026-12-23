@@ -63,20 +63,36 @@ void getExternalVideoBufferSize(int& width, int& height);
 // compositor offers a window; elsewhere direct video is never used.
 //
 // Every switch gives the decoder another window, so it restarts at the next keyframe.
+//
+// ESP32 video has no such decoder: its JPEG frames are decoded on the CPU and uploaded by
+// the renderer. The renderer then draws them into the compositor's window itself (last
+// group below), which saves the same wait. The window has one producer at a time, and an
+// attached decoder goes first: it gets the window only after the renderer returned it.
 
 // Compositor side. The window is offered once isDirectVideoWanted() asks for it, and
 // withdrawn (nullptr) before the compositor stops showing it. Withdrawing returns after
-// the decoder has released the window.
+// the decoder or the renderer has released the window.
 void setDirectVideoWindow(ANativeWindow* window);
 bool isDirectVideoWanted();
 // Renderer side: false while the picture needs the renderer (stabilization, lens
 // correction, calibration).
 void setDirectVideoAllowed(bool allowed);
-// Whether the decoder renders into the compositor's window. Never blocks.
+// Whether the video is in the compositor's window. Never blocks.
 bool isDirectVideo();
 // Brightness of the direct video (the menu darkens the video), set by the renderer.
 void setDirectVideoBrightness(float brightness);
 float getDirectVideoBrightness();
+
+// Renderer side, for frames the renderer draws itself (renderer thread only).
+// Tells whether the renderer has such frames to show directly. Returns true while it may
+// take or keep the window; on false it must return a window it holds.
+bool wantRendererDirectVideo(bool wanted);
+// Takes the window, or returns nullptr if it is not available.
+ANativeWindow* takeRendererDirectWindow();
+// The window holds its first picture: direct video is on.
+void showRendererDirectVideo();
+// The renderer no longer uses the window.
+void returnRendererDirectWindow();
 
 //===================================================================================
 //===================================================================================

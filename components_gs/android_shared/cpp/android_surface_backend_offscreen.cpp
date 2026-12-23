@@ -179,9 +179,12 @@ bool GsGlSurfaceBackend::initEgl(bool vsync_enabled)
         return false;
     }
 
+    // Window support: the renderer also draws ESP32 frames into a window of the headset
+    // compositor with this context (GsVideoRenderer::createDirectFrameSurfaceLocked), and
+    // a context and its surfaces must have compatible configs.
     constexpr EGLint config_attribs[] = {
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_WINDOW_BIT,
         EGL_RED_SIZE, 8,
         EGL_GREEN_SIZE, 8,
         EGL_BLUE_SIZE, 8,

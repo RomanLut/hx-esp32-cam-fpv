@@ -37,6 +37,12 @@ bool s_direct_allowed = false;
 // s_registry_mutex while a decoder is being stopped under it.
 std::atomic<bool> s_direct_wanted = {false};
 std::atomic<bool> s_direct_active = {false};
+// The same for frames the renderer draws into the direct window itself, and the window
+// while it holds it (guarded by s_registry_mutex; s_renderer_returned signals its return).
+std::atomic<bool> s_renderer_direct_wanted = {false};
+std::atomic<bool> s_renderer_direct_active = {false};
+ANativeWindow* s_renderer_direct_window = nullptr;
+std::condition_variable s_renderer_returned;
 std::atomic<float> s_direct_brightness = {1.0f};
 std::function<void()> s_renderer_wake;
 // Atomics, not s_registry_mutex: the decoder output thread reports the size, and a
@@ -94,12 +100,13 @@ void runCallback(const std::function<void()>& callback)
 //===================================================================================
 // Picks the window for the attached consumer and publishes the direct video state.
 // The renderer's window is required for direct video too: without it the renderer has no
-// GL context and draws no OSD.
+// GL context and draws no OSD. While the renderer still holds the direct window for its
+// own frames the decoder does not get it; returnRendererDirectWindow() chooses again.
 ANativeWindow* chooseWindowLocked()
 {
     const bool wanted = s_direct_allowed && s_renderer_window != nullptr &&
                         s_consumer != nullptr && s_consumer->isLiveVideo();
-    const bool direct = wanted && s_direct_window != nullptr;
+    const bool direct = wanted && s_direct_window != nullptr && s_renderer_direct_window == nullptr;
     s_direct_wanted.store(wanted);
     s_direct_active.store(direct);
     return direct ? s_direct_window : s_renderer_window;
@@ -336,7 +343,10 @@ void publishExternalVideoWindow(ANativeWindow* window)
 
 //===================================================================================
 //===================================================================================
-// Offers the compositor's window for direct video, or withdraws it (nullptr).
+// Offers the compositor's window for direct video, or withdraws it (nullptr). A decoder
+// releases it inside updateWindowLocked(). The renderer releases it on its own thread, so
+// this waits for that: it wakes at least every 50 ms, and every path that ends its GL
+// context returns the window first. It never waits for the compositor thread itself.
 void setDirectVideoWindow(ANativeWindow* window)
 {
     std::function<void()> wake;
@@ -351,6 +361,14 @@ void setDirectVideoWindow(ANativeWindow* window)
         }
     }
     runCallback(wake);
+    if (window == nullptr)
+    {
+        std::unique_lock<std::mutex> lock(s_registry_mutex);
+        s_renderer_returned.wait(lock, []
+        {
+            return s_renderer_direct_window == nullptr;
+        });
+    }
 }
 
 //===================================================================================
@@ -358,7 +376,7 @@ void setDirectVideoWindow(ANativeWindow* window)
 // Reports whether direct video would be used if the compositor offered a window.
 bool isDirectVideoWanted()
 {
-    return s_direct_wanted.load();
+    return s_direct_wanted.load() || s_renderer_direct_wanted.load();
 }
 
 //===================================================================================
@@ -377,10 +395,58 @@ void setDirectVideoAllowed(bool allowed)
 
 //===================================================================================
 //===================================================================================
-// Reports whether the decoder renders into the compositor's window.
+// Reports whether the decoder or the renderer draws the video into the compositor's window.
 bool isDirectVideo()
 {
-    return s_direct_active.load();
+    return s_direct_active.load() || s_renderer_direct_active.load();
+}
+
+//===================================================================================
+//===================================================================================
+// Stores whether the renderer has frames of its own to show directly and tells whether it
+// may use the compositor's window for them.
+bool wantRendererDirectVideo(bool wanted)
+{
+    std::lock_guard<std::mutex> lock(s_registry_mutex);
+    wanted = wanted && s_consumer == nullptr;
+    s_renderer_direct_wanted.store(wanted);
+    return wanted && s_direct_window != nullptr &&
+           (s_renderer_direct_window == nullptr || s_renderer_direct_window == s_direct_window);
+}
+
+//===================================================================================
+//===================================================================================
+// Gives the compositor's window to the renderer. It is marked as taken under the same lock
+// that withdraws it, so a withdrawal either prevents this or waits for the return.
+ANativeWindow* takeRendererDirectWindow()
+{
+    std::lock_guard<std::mutex> lock(s_registry_mutex);
+    if (s_consumer != nullptr || s_renderer_direct_window != nullptr)
+    {
+        return nullptr;
+    }
+    s_renderer_direct_window = s_direct_window;
+    return s_renderer_direct_window;
+}
+
+//===================================================================================
+//===================================================================================
+// Turns direct video on once the renderer's first picture is in the window.
+void showRendererDirectVideo()
+{
+    s_renderer_direct_active.store(true);
+}
+
+//===================================================================================
+//===================================================================================
+// Takes the window back from the renderer; a decoder waiting for it gets it here.
+void returnRendererDirectWindow()
+{
+    std::lock_guard<std::mutex> lock(s_registry_mutex);
+    s_renderer_direct_active.store(false);
+    s_renderer_direct_window = nullptr;
+    updateWindowLocked();
+    s_renderer_returned.notify_all();
 }
 
 //===================================================================================

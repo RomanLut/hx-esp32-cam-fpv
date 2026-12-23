@@ -9,9 +9,9 @@
 //   - every display frame samples the renderer's 1280x720 texture into a VrApi swapchain
 //     and submits it as a head-locked screen, flat (projection layer) or curved
 //     (cylinder layer) as selected in VR Settings;
-//   - for live OpenIPC video gives the decoder a compositor surface to render into and
-//     shows it on a second layer below the renderer's picture (direct video, see
-//     android_external_video.h);
+//   - for live video gives the OpenIPC decoder, or the renderer for ESP32 frames, a
+//     compositor surface to draw into and shows it on a second layer below the renderer's
+//     picture (direct video, see android_external_video.h);
 //   - reads the Go controller through the VrApi input API and forwards ImGui keys to the
 //     renderer through the bridge's key queue.
 //
@@ -640,7 +640,8 @@ private:
     ovrTextureSwapChain* m_swapchain = nullptr;
     int m_swapchain_length = 0;
     // Android surface swapchain for direct video, created when first wanted and kept
-    // until shutdown. Its window is offered to the decoder only while in VR mode.
+    // until shutdown. Its window is offered to the decoder or the renderer only while in
+    // VR mode.
     ovrTextureSwapChain* m_video_chain = nullptr;
     ANativeWindow* m_video_window = nullptr;
     bool m_video_chain_failed = false;
@@ -1181,7 +1182,7 @@ void GoVrApiRuntime::leaveVrMode()
 {
     if (m_ovr != nullptr)
     {
-        // Outside VR mode nothing takes pictures from the video surface: the decoder
+        // Outside VR mode nothing takes pictures from the video surface: a decoder
         // would block on it. It moves back to the renderer until VR mode is entered again.
         withdrawDirectVideo();
         vrapi_LeaveVrMode(m_ovr);
@@ -1231,9 +1232,9 @@ void GoVrApiRuntime::applyRefreshRateSetting()
 
 //===================================================================================
 //===================================================================================
-// Offers the compositor's video surface to the decoder when direct video is wanted. Test
-// hook for A/B measurements: `adb shell setprop debug.gs.no_direct_video 1` shows all
-// video through the renderer; 0 restores direct video.
+// Offers the compositor's video surface (see setDirectVideoWindow) when direct video is
+// wanted. Test hook for A/B measurements: `adb shell setprop debug.gs.no_direct_video 1`
+// shows all video through the renderer; 0 restores direct video.
 void GoVrApiRuntime::updateDirectVideo()
 {
     const double now_vr = vrapi_GetTimeInSeconds();
@@ -1253,7 +1254,7 @@ void GoVrApiRuntime::updateDirectVideo()
     }
     if (m_video_window == nullptr)
     {
-        // The size is only the default; the decoder sets the size of its pictures.
+        // The size is only the default; the producer sets the size of its pictures.
         m_video_chain = vrapi_CreateAndroidSurfaceSwapChain(k_panel_width, k_panel_height);
         jobject surface = m_video_chain != nullptr ? vrapi_GetTextureSwapChainAndroidSurface(m_video_chain) : nullptr;
         m_video_window = surface != nullptr ? ANativeWindow_fromSurface(m_java.Env, surface) : nullptr;
@@ -1271,7 +1272,7 @@ void GoVrApiRuntime::updateDirectVideo()
 
 //===================================================================================
 //===================================================================================
-// Takes the video surface back; the decoder has released it when this returns.
+// Takes the video surface back; the decoder or the renderer has released it on return.
 void GoVrApiRuntime::withdrawDirectVideo()
 {
     if (m_video_window_offered)
@@ -1290,7 +1291,7 @@ void GoVrApiRuntime::withdrawDirectVideo()
 // centred on the head. Each eye gets its own mapping at the configured distance, tilt and
 // curvature, so the screen has correct stereo depth, like the Quest build's head-locked
 // quad / cylinder layers.
-// With direct video the decoder's surface is a layer of the same shape below it, and the
+// With direct video the video surface is a layer of the same shape below it, and the
 // renderer's texture holds only the OSD. The compositor takes the newest decoded picture
 // by itself at every refresh, later than any copy made here could.
 void GoVrApiRuntime::renderFrame()
@@ -1425,7 +1426,7 @@ void GoVrApiRuntime::renderFrame()
     uint32_t layer_count = 0;
     int video_width = 0;
     int video_height = 0;
-    // The size is unknown until the decoder's first picture (also after a restart).
+    // The size is unknown until the first picture (also after a decoder restart).
     const bool show_direct_video = direct_video && m_video_chain != nullptr &&
                                    gs::video::getExternalVideoFrameSize(video_width, video_height);
     if (show_direct_video)

@@ -204,18 +204,33 @@ Stream | Trials | min | **median** | mean | max
 
 ### Oculus Go GS, ESP32 RAW Broadcast
 
-Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Display refresh rate 60 Hz, sensor on the lens.
+Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Curved screen, sensor on the lens, image stabilization disabled.
 
-Stream | Trials | min | **median** | mean | max
------- | ------ | --- | ---------- | ---- | ---
-1280x720 30 fps | 162 | 43.6 ms | **68.1 ms** | 67.3 ms | 116.7 ms
-800x456 30 fps  | 161 | 41.8 ms | **68.6 ms** | 68.3 ms | 95.4 ms
-800x456 50 fps (Higher FPS Modes) | 168 | 40.5 ms | **58.7 ms** | 59.5 ms | 111.0 ms
+Display refresh rate | Stream | Lens correction | Trials | min | **median** | mean | max
+-------------------- | ------ | --------------- | ------ | --- | ---------- | ---- | ---
+60 Hz | 1280x720 30 fps                    | disabled | 120 | 44.7 ms | **65.9 ms** | 66.9 ms | 92.2 ms
+60 Hz | 1280x720 30 fps                    | enabled  | 120 | 48.1 ms | **74.3 ms** | 73.9 ms | 94.5 ms
+60 Hz | 800x456 30 fps                     | disabled | 120 | 43.0 ms | **66.9 ms** | 67.3 ms | 123.7 ms
+60 Hz | 800x456 30 fps                     | enabled  | 120 | 46.1 ms | **69.9 ms** | 72.3 ms | 114.9 ms
+60 Hz | 800x456 50 fps (Higher FPS Modes)  | disabled | 121 | 39.4 ms | **52.9 ms** | 54.4 ms | 82.1 ms
+60 Hz | 800x456 50 fps (Higher FPS Modes)  | enabled  | 121 | 42.1 ms | **60.1 ms** | 59.9 ms | 78.9 ms
+72 Hz | 1280x720 30 fps                    | disabled | 120 | 40.0 ms | **63.6 ms** | 63.5 ms | 86.9 ms
+72 Hz | 1280x720 30 fps                    | enabled  | 121 | 46.9 ms | **69.8 ms** | 69.8 ms | 98.9 ms
+72 Hz | 800x456 30 fps                     | disabled | 120 | 39.7 ms | **60.4 ms** | 62.1 ms | 113.9 ms
+72 Hz | 800x456 30 fps                     | enabled  | 120 | 40.5 ms | **63.4 ms** | 64.5 ms | 92.0 ms
+72 Hz | 800x456 50 fps (Higher FPS Modes)  | disabled | 120 | 32.0 ms | **49.6 ms** | 49.6 ms | 71.2 ms
+72 Hz | 800x456 50 fps (Higher FPS Modes)  | enabled  | 120 | 38.2 ms | **54.6 ms** | 55.6 ms | 84.4 ms
+
+Lens correction adds 3-8 ms to the median. For the lowest latency, keep it disabled and use the 72 Hz refresh rate.
 
 | | |
 |---|---|
-| ![1280x720 30 fps](/doc/images/latency/go_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/go_800x456_30.svg) |
-| ![800x456 50 fps](/doc/images/latency/go_800x456_50.svg) | |
+| ![60 Hz, 1280x720 30 fps, lens correction disabled](/doc/images/latency/go_1280x720_30.svg) | ![60 Hz, 1280x720 30 fps, lens correction enabled](/doc/images/latency/go_lens_1280x720_30.svg) |
+| ![60 Hz, 800x456 30 fps, lens correction disabled](/doc/images/latency/go_800x456_30.svg) | ![60 Hz, 800x456 30 fps, lens correction enabled](/doc/images/latency/go_lens_800x456_30.svg) |
+| ![60 Hz, 800x456 50 fps, lens correction disabled](/doc/images/latency/go_800x456_50.svg) | ![60 Hz, 800x456 50 fps, lens correction enabled](/doc/images/latency/go_lens_800x456_50.svg) |
+| ![72 Hz, 1280x720 30 fps, lens correction disabled](/doc/images/latency/go_72hz_1280x720_30.svg) | ![72 Hz, 1280x720 30 fps, lens correction enabled](/doc/images/latency/go_72hz_lens_1280x720_30.svg) |
+| ![72 Hz, 800x456 30 fps, lens correction disabled](/doc/images/latency/go_72hz_800x456_30.svg) | ![72 Hz, 800x456 30 fps, lens correction enabled](/doc/images/latency/go_72hz_lens_800x456_30.svg) |
+| ![72 Hz, 800x456 50 fps, lens correction disabled](/doc/images/latency/go_72hz_800x456_50.svg) | ![72 Hz, 800x456 50 fps, lens correction enabled](/doc/images/latency/go_72hz_lens_800x456_50.svg) |
 
 ### Oculus Go GS, OpenIPC WFB-ng
 

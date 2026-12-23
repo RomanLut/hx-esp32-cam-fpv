@@ -172,7 +172,7 @@ std::string formatStorageLine(const char* label,
     {
         out << suffix;
     }
-    out << ' ' << std::fixed << std::setprecision(2) << free_gb << "GB/" << total_gb << "GB";
+    out << ' ' << std::fixed << std::setprecision(2) << free_gb << "GB of " << total_gb << "GB";
     return out.str();
 }
 

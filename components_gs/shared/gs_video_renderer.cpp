@@ -3,6 +3,7 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
+#include <android/native_window.h>
 
 #include "Log.h"
 #include "core/osd_menu_controller.h"
@@ -778,6 +779,7 @@ void GsVideoRenderer::run()
 
         applyVsyncLocked();
         syncExternalVideoLocked();
+        syncDirectFramesLocked();
         syncDirectVideoLocked();
         // Always consume the count, also without an active surface: frames counted for a
         // surface that went away must not be latched from the next one, and a non-zero
@@ -1107,6 +1109,10 @@ void GsVideoRenderer::uploadFrameLocked()
     {
     }
     m_has_uploaded_frame = true;
+    if (m_direct_frame_window != nullptr)
+    {
+        drawDirectFrameLocked();
+    }
     drawFrameLocked();
 }
 
@@ -1814,6 +1820,12 @@ void GsVideoRenderer::syncExternalVideoLocked()
 {
     m_external_video_dirty.store(false);
     const bool wanted = gs::video::hasExternalVideoConsumer();
+    if (wanted)
+    {
+        // Returned before the decoder gets its first window below, so it can start in the
+        // compositor's window at once instead of moving there and restarting.
+        releaseDirectFramesLocked();
+    }
     if (!wanted)
     {
         if (m_external_video_active)
@@ -1868,17 +1880,18 @@ void GsVideoRenderer::syncExternalVideoLocked()
 // the video is direct nor after it, until the decoder delivers one here again.
 void GsVideoRenderer::syncDirectVideoLocked()
 {
-    // Lens correction, stabilization and calibration need the picture in this renderer.
-    gs::video::setDirectVideoAllowed(
-        !gs::stabilization::isEnabled() &&
-        !gs::calibration::isActive() &&
-        !gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState)));
+    gs::video::setDirectVideoAllowed(isDirectVideoAllowedLocked());
 
     const bool direct = gs::video::isDirectVideo();
     if (direct != m_direct_video)
     {
         m_direct_video = direct;
-        m_has_uploaded_frame = false;
+        if (gs::video::hasExternalVideoConsumer())
+        {
+            // The decoder restarts, and m_texture has an old picture. An ESP32 frame stays
+            // valid: m_texture always has the newest one, on both paths.
+            m_has_uploaded_frame = false;
+        }
         m_external_image_held = false;
         LOGI("renderer: direct video {}", direct ? "on" : "off");
     }
@@ -1894,9 +1907,188 @@ void GsVideoRenderer::syncDirectVideoLocked()
 
 //===================================================================================
 //===================================================================================
-// Detaches the decoder (synchronously) and releases the SurfaceTexture and OES texture.
+// Lens correction, stabilization and calibration need the picture in this renderer.
+bool GsVideoRenderer::isDirectVideoAllowedLocked() const
+{
+    return !gs::stabilization::isEnabled() &&
+           !gs::calibration::isActive() &&
+           !gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState));
+}
+
+//===================================================================================
+//===================================================================================
+// Moves uploaded (ESP32) frames to the headset compositor's window while they can be shown
+// directly, and back. Called after syncExternalVideoLocked(): from then on
+// m_has_uploaded_frame without a decoder means that m_texture holds an ESP32 frame.
+void GsVideoRenderer::syncDirectFramesLocked()
+{
+    const bool wanted = m_has_uploaded_frame && !m_external_video_active && isDirectVideoAllowedLocked();
+    if (!wanted)
+    {
+        m_direct_frames_failed = false;
+    }
+    if (!gs::video::wantRendererDirectVideo(wanted && !m_direct_frames_failed))
+    {
+        releaseDirectFramesLocked();
+        return;
+    }
+    if (m_direct_frame_window != nullptr)
+    {
+        return;
+    }
+    ANativeWindow* window = gs::video::takeRendererDirectWindow();
+    if (window == nullptr)
+    {
+        return;
+    }
+    ANativeWindow_acquire(window);
+    m_direct_frame_window = window;
+    // The frame on screen now, so the picture does not blink until the next one arrives.
+    drawDirectFrameLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// Creates the EGL surface for frames of the current size on the compositor's window.
+bool GsVideoRenderer::createDirectFrameSurfaceLocked()
+{
+    destroyDirectFrameSurfaceLocked();
+    const EGLDisplay display = eglGetCurrentDisplay();
+    const EGLContext context = eglGetCurrentContext();
+    const EGLSurface pbuffer = eglGetCurrentSurface(EGL_DRAW);
+    EGLint config_id = 0;
+    eglQueryContext(display, context, EGL_CONFIG_ID, &config_id);
+    const EGLint attribs[] = {EGL_CONFIG_ID, config_id, EGL_NONE};
+    EGLConfig config = nullptr;
+    EGLint config_count = 0;
+    if (eglChooseConfig(display, attribs, &config, 1, &config_count) != EGL_TRUE || config_count != 1)
+    {
+        LOGE("renderer: no EGL config for direct frames: 0x{:X}", eglGetError());
+        return false;
+    }
+    ANativeWindow* window = static_cast<ANativeWindow*>(m_direct_frame_window);
+    ANativeWindow_setBuffersGeometry(window, m_frame_width, m_frame_height, WINDOW_FORMAT_RGBA_8888);
+    const EGLSurface surface = eglCreateWindowSurface(display, config, window, nullptr);
+    if (surface == EGL_NO_SURFACE)
+    {
+        LOGE("renderer: no EGL surface for direct frames: 0x{:X}", eglGetError());
+        return false;
+    }
+    m_direct_frame_surface = surface;
+    m_direct_frame_width = m_frame_width;
+    m_direct_frame_height = m_frame_height;
+    if (eglMakeCurrent(display, surface, surface, context) != EGL_TRUE)
+    {
+        LOGE("renderer: direct frame surface not usable: 0x{:X}", eglGetError());
+        return false;
+    }
+    // The interval belongs to the current surface. 0: a new picture replaces one the
+    // compositor has not taken yet, and eglSwapBuffers never waits for the display.
+    eglSwapInterval(display, 0);
+    eglMakeCurrent(display, pbuffer, pbuffer, context);
+    LOGI("renderer: direct frames {}x{}", m_direct_frame_width, m_direct_frame_height);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Destroys the EGL surface on the compositor's window, which disconnects it: a decoder can
+// connect to the window afterwards.
+void GsVideoRenderer::destroyDirectFrameSurfaceLocked()
+{
+    if (m_direct_frame_surface != nullptr)
+    {
+        eglDestroySurface(eglGetCurrentDisplay(), static_cast<EGLSurface>(m_direct_frame_surface));
+        m_direct_frame_surface = nullptr;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Draws the uploaded frame into the compositor's window with the normal video shader. The
+// whole frame is drawn, unflipped and at its own size: letterbox, zoom, Image Flip, the
+// rows cut from 800x456 (buildScreenTextureMap) and the menu's dimming are applied by the
+// compositor's layer.
+void GsVideoRenderer::drawDirectFrameLocked()
+{
+    const bool same_size = m_direct_frame_width == m_frame_width && m_direct_frame_height == m_frame_height;
+    bool drawn = (m_direct_frame_surface != nullptr && same_size) || createDirectFrameSurfaceLocked();
+    if (drawn)
+    {
+        const EGLDisplay display = eglGetCurrentDisplay();
+        const EGLContext context = eglGetCurrentContext();
+        const EGLSurface pbuffer = eglGetCurrentSurface(EGL_DRAW);
+        const EGLSurface surface = static_cast<EGLSurface>(m_direct_frame_surface);
+        drawn = eglMakeCurrent(display, surface, surface, context) == EGL_TRUE;
+        if (drawn)
+        {
+            const float width = static_cast<float>(m_frame_width);
+            const float height = static_cast<float>(m_frame_height);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, m_frame_width, m_frame_height);
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            gs::render::VideoQuad quad;
+            quad.width = width;
+            quad.height = height;
+            std::swap(quad.v0, quad.v1);
+            m_video_shader_renderer.draw(m_texture,
+                                         quad,
+                                         0.0f,
+                                         0.0f,
+                                         width,
+                                         height,
+                                         width,
+                                         height,
+                                         m_frame_width,
+                                         m_frame_height,
+                                         gs::render::LensCorrectionParams(),
+                                         gs::stabilization::StabilizationTransform(),
+                                         m_locked_frame.postprocessing_params,
+                                         1.0f);
+            drawn = eglSwapBuffers(display, surface) == EGL_TRUE;
+        }
+        if (!drawn)
+        {
+            LOGE("renderer: drawing a direct frame failed: 0x{:X}", eglGetError());
+        }
+        eglMakeCurrent(display, pbuffer, pbuffer, context);
+    }
+    if (!drawn)
+    {
+        m_direct_frames_failed = true;
+        releaseDirectFramesLocked();
+        return;
+    }
+    gs::video::setExternalVideoBufferSize(m_frame_width, m_frame_height);
+    gs::video::setExternalVideoFrameSize(m_frame_width, m_frame_height);
+    gs::video::showRendererDirectVideo();
+}
+
+//===================================================================================
+//===================================================================================
+// Stops drawing into the compositor's window and returns it.
+void GsVideoRenderer::releaseDirectFramesLocked()
+{
+    if (m_direct_frame_window == nullptr)
+    {
+        return;
+    }
+    destroyDirectFrameSurfaceLocked();
+    ANativeWindow_release(static_cast<ANativeWindow*>(m_direct_frame_window));
+    m_direct_frame_window = nullptr;
+    // The size belongs to these frames; a decoder reports its own.
+    gs::video::setExternalVideoFrameSize(0, 0);
+    gs::video::returnRendererDirectWindow();
+}
+
+//===================================================================================
+//===================================================================================
+// Detaches the decoder (synchronously) and releases the SurfaceTexture and OES texture, and
+// the compositor's window if this renderer draws into it. Called before the GL context goes.
 void GsVideoRenderer::destroyExternalVideoLocked()
 {
+    releaseDirectFramesLocked();
     if (!m_external_video_active)
     {
         return;
