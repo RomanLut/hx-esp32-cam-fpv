@@ -368,6 +368,7 @@ void AndroidWifiScanTransport::channelSwitchLoop()
 
 //===================================================================================
 //===================================================================================
+// Stops the worker threads, destroys the radio, then releases its USB/libusb resources.
 void AndroidWifiScanTransport::stopUsbAdapter()
 {
     std::lock_guard<std::mutex> stopLock(m_stop_mutex);
@@ -433,6 +434,12 @@ void AndroidWifiScanTransport::stopUsbAdapter()
         m_device        = nullptr;
         m_active_usb_fd = -1;
     }
+    // Destroy the radio here, before its USB handle and libusb context are released: its
+    // destructor powers the chip down with register writes. When this local reference kept
+    // it alive until the end of the function, those writes ran on the context libusb_exit()
+    // had already freed and never returned. The menu switches modes on the render thread, so
+    // leaving Wi-Fi scan mode froze the whole GS.
+    dev.reset();
 
     if (m_usb_handle != nullptr)
     {

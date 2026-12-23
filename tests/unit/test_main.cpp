@@ -36,7 +36,8 @@ void reportFailure(const char* file, int line, const std::string& message)
 
 //===================================================================================
 //===================================================================================
-// Runs every registered test, or only those whose "suite.name" contains argv[1].
+// Runs every registered test, or only those whose "suite.name" contains argv[1]. Exit code
+// 2 when none matches: run_host_tests.sh passes one filter to several test programs.
 int main(int argc, char** argv)
 {
     const char* filter = argc > 1 ? argv[1] : nullptr;
@@ -63,5 +64,9 @@ int main(int argc, char** argv)
         }
     }
     std::printf("\n%d tests, %d failed, %d failed checks\n", run, failed, s_total_failures);
-    return failed == 0 && run > 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (run == 0)
+    {
+        return 2;
+    }
+    return failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

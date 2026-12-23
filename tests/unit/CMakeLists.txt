@@ -31,3 +31,6 @@ if(ANDROID)
     target_compile_options(gs_unit_tests PRIVATE -fno-sanitize=all)
     target_link_options(gs_unit_tests PRIVATE -fno-sanitize=all)
 endif()
+
+# Switching the GS mode on fake USB radios (its own program: it links the whole transport stack).
+include(${CMAKE_CURRENT_LIST_DIR}/mode_switch.cmake)

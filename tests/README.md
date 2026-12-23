@@ -3,7 +3,9 @@
 ## Unit tests (`tests/unit`)
 
 Host tests for shared air/GS code. Linux or WSL with CMake, Ninja and a C++20 compiler;
-they build with AddressSanitizer and UndefinedBehaviorSanitizer.
+they build with AddressSanitizer and UndefinedBehaviorSanitizer. The mode switch tests
+also need `libsodium-dev`, `libusb-1.0-0-dev`, `pkg-config` and the `external/PixelPilot`
+submodule; without them they are left out and the script says so.
 
 ```sh
 wsl -d Ubuntu -- sh tests/unit/run_host_tests.sh            # all tests
@@ -24,9 +26,18 @@ wsl -d Ubuntu -- sh tests/unit/run_host_tests.sh OpenIpcMp4  # name filter
 | `test_openipc_camera_control.cpp` | Tunnel TCP client against a scripted camera on its own thread (request/reply, lost SYN, request and reply segments, end at Content-Length, refusal, timeout, cancel); majestic config.json parsing, setting bodies, HTTP requests and replies, Basic auth; the camera password order, wrong and unreachable cases, a change read back, a change the camera ignored; the APFPV firmware's controls (settings each API takes, air_man_ap video modes, the flip page) against a fake camera |
 | `test_compositor_pacer.cpp` | Live video frame skipping: 60/120 fps on a 120 Hz compositor with late latch reports, backlog, jitter, missing timing |
 | `test_screen_texture_map.cpp` | Placing decoder video on the headset screen without the renderer (direct video): letterbox, stretch, crop, zoom, codec padding rows, Image Flip |
+| `test_mode_switch.cpp` | Switching the GS mode, without a camera or a USB adapter: every mode to every other with and without a receiving adapter, many switches in one session, an adapter unplugged before the switch, the saved mode; a step that hangs ends the run with its name |
 | `test_menu_keyboard.cpp` | On-screen keyboard: column-by-column walk with wrap-around, typing, Aa, Space, Del, OK, length limit, unique keys |
 
 `suites.cmake` adds the OpenIPC and playback suites and the sources they test.
+
+`mode_switch.cmake` builds `test_mode_switch.cpp` as a program of its own
+(`gs_mode_switch_tests`): the menu's `switchActiveTransport()` with the Android transport
+manager and every transport of the app. Only libusb, Devourer's radios
+(`fake_usb_radio.cpp`) and the platform side (`mode_switch_platform.cpp`) are fakes. A fake
+radio records register writes after its USB connection was closed: on a real adapter such a
+write never returns, which froze the GS when leaving Wi-Fi Channel Scan. Linux uses the same
+transports, but its transport manager (USB ports, kernel drivers) is not covered.
 
 ## Device tests (`tests/device`)
 
