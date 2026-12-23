@@ -9,6 +9,9 @@
 //   - every display frame samples the renderer's 1280x720 texture into a VrApi swapchain
 //     and submits it as a head-locked screen, flat (projection layer) or curved
 //     (cylinder layer) as selected in VR Settings;
+//   - for live OpenIPC video gives the decoder a compositor surface to render into and
+//     shows it on a second layer below the renderer's picture (direct video, see
+//     android_external_video.h);
 //   - reads the Go controller through the VrApi input API and forwards ImGui keys to the
 //     renderer through the bridge's key queue.
 //
@@ -37,9 +40,11 @@
 #include <thread>
 
 #include "Log.h"
+#include "android_external_video.h"
 #include "android_jni_shared.h"
 #include "headset_compositor_bridge.h"
 #include "gs_shared_state.h"
+#include "gs_video_layout_shared.h"
 #include "gs_latency_trace.h"
 #include "imgui.h"
 #include "mcp/gs_mcp_server.h"
@@ -468,6 +473,106 @@ ovrMatrix4f cylinderTextureMatrix(float arc_rad)
 
 //===================================================================================
 //===================================================================================
+// One head-locked screen layer: what it shows and how it is blended over the layers below.
+struct ScreenLayer
+{
+    ovrTextureSwapChain* chain = nullptr;
+    int chain_index = 0;
+    gs::render::ScreenTextureMap map;
+    float brightness = 1.0f;
+    bool blended = false;
+};
+
+//===================================================================================
+//===================================================================================
+// Shape and place of the virtual screen, from VR Settings.
+struct ScreenPose
+{
+    bool curved = false;
+    float distance = 0.0f;
+    float tilt_rad = 0.0f;
+    float arc_rad = 0.0f;
+    float ipd = 0.0f;
+};
+
+//===================================================================================
+//===================================================================================
+// Storage of one submitted layer; only the type for the selected screen shape is used.
+struct LayerStorage
+{
+    ovrLayerProjection2 flat = vrapi_DefaultLayerProjection2();
+    ovrLayerCylinder2 cylinder = vrapi_DefaultLayerCylinder2();
+};
+
+//===================================================================================
+//===================================================================================
+// Fills a VrApi layer: a projection layer mapping a flat screen, or a cylinder layer
+// centred on the head. Both are FIXED_TO_VIEW (head-locked); CLIP_TO_TEXTURE_RECT shows
+// nothing outside the texture rectangle instead of repeating its edge pixels. The
+// texture map is applied after the screen's own mapping: in the projection layer's
+// homography (s, t, q) and in the cylinder layer's TextureMatrix.
+const ovrLayerHeader2* fillScreenLayer(LayerStorage& storage,
+                                       const ScreenLayer& layer,
+                                       const ScreenPose& pose,
+                                       const ovrRigidBodyPosef& head_pose)
+{
+    const gs::render::ScreenTextureMap& map = layer.map;
+    const ovrRectf rect = {map.rect_x, map.rect_y, map.rect_width, map.rect_height};
+    for (int eye = 0; eye < VRAPI_FRAME_LAYER_EYE_MAX; eye++)
+    {
+        const float eye_x = (eye == VRAPI_EYE_LEFT ? -0.5f : 0.5f) * pose.ipd;
+        if (pose.curved)
+        {
+            ovrMatrix4f matrix = cylinderTextureMatrix(pose.arc_rad);
+            matrix.M[0][0] *= map.scale_u;
+            matrix.M[0][2] = map.scale_u * matrix.M[0][2] + map.offset_u;
+            matrix.M[1][1] *= map.scale_v;
+            matrix.M[1][2] = map.scale_v * matrix.M[1][2] + map.offset_v;
+            auto& texture = storage.cylinder.Textures[eye];
+            texture.ColorSwapChain = layer.chain;
+            texture.SwapChainIndex = layer.chain_index;
+            texture.TexCoordsFromTanAngles = cylinderTexCoordsFromTanAngles(pose.distance, pose.tilt_rad, eye_x);
+            texture.TextureMatrix = matrix;
+            texture.TextureRect = rect;
+        }
+        else
+        {
+            ovrMatrix4f matrix = panelTexCoordsFromTanAngles(pose.distance, pose.tilt_rad, eye_x);
+            for (int col = 0; col < 4; col++)
+            {
+                matrix.M[0][col] = map.scale_u * matrix.M[0][col] + map.offset_u * matrix.M[2][col];
+                matrix.M[1][col] = map.scale_v * matrix.M[1][col] + map.offset_v * matrix.M[2][col];
+            }
+            auto& texture = storage.flat.Textures[eye];
+            texture.ColorSwapChain = layer.chain;
+            texture.SwapChainIndex = layer.chain_index;
+            texture.TexCoordsFromTanAngles = matrix;
+            texture.TextureRect = rect;
+        }
+    }
+
+    ovrLayerHeader2& header = pose.curved ? storage.cylinder.Header : storage.flat.Header;
+    header.Flags |= VRAPI_FRAME_LAYER_FLAG_FIXED_TO_VIEW | VRAPI_FRAME_LAYER_FLAG_CLIP_TO_TEXTURE_RECT;
+    header.ColorScale = {layer.brightness, layer.brightness, layer.brightness, 1.0f};
+    if (layer.blended)
+    {
+        // Premultiplied alpha.
+        header.SrcBlend = VRAPI_FRAME_LAYER_BLEND_ONE;
+        header.DstBlend = VRAPI_FRAME_LAYER_BLEND_ONE_MINUS_SRC_ALPHA;
+    }
+    if (pose.curved)
+    {
+        storage.cylinder.HeadPose = head_pose;
+    }
+    else
+    {
+        storage.flat.HeadPose = head_pose;
+    }
+    return &header;
+}
+
+//===================================================================================
+//===================================================================================
 // Auto-repeat state for one controller input mapped to an ImGui key.
 struct KeyRepeat
 {
@@ -501,6 +606,8 @@ private:
     void leaveVrMode();
     void renderFrame();
     void applyRefreshRateSetting();
+    void updateDirectVideo();
+    void withdrawDirectVideo();
     void syncControllerInputs();
     void handleRepeat(bool current, KeyRepeat& repeat, ImGuiKey key);
     void shutdown();
@@ -532,6 +639,14 @@ private:
 
     ovrTextureSwapChain* m_swapchain = nullptr;
     int m_swapchain_length = 0;
+    // Android surface swapchain for direct video, created when first wanted and kept
+    // until shutdown. Its window is offered to the decoder only while in VR mode.
+    ovrTextureSwapChain* m_video_chain = nullptr;
+    ANativeWindow* m_video_window = nullptr;
+    bool m_video_chain_failed = false;
+    bool m_video_window_offered = false;
+    double m_direct_video_check_vr = 0.0;
+    bool m_direct_video_disabled = false;
     GLuint m_blit_fbo = 0;
     GLuint m_blit_program = 0;
     GLint m_blit_loc_tex = -1;
@@ -1066,6 +1181,9 @@ void GoVrApiRuntime::leaveVrMode()
 {
     if (m_ovr != nullptr)
     {
+        // Outside VR mode nothing takes pictures from the video surface: the decoder
+        // would block on it. It moves back to the renderer until VR mode is entered again.
+        withdrawDirectVideo();
         vrapi_LeaveVrMode(m_ovr);
         m_ovr = nullptr;
         m_in_vr_mode.store(false);
@@ -1113,6 +1231,58 @@ void GoVrApiRuntime::applyRefreshRateSetting()
 
 //===================================================================================
 //===================================================================================
+// Offers the compositor's video surface to the decoder when direct video is wanted. Test
+// hook for A/B measurements: `adb shell setprop debug.gs.no_direct_video 1` shows all
+// video through the renderer; 0 restores direct video.
+void GoVrApiRuntime::updateDirectVideo()
+{
+    const double now_vr = vrapi_GetTimeInSeconds();
+    if (now_vr - m_direct_video_check_vr >= 1.0)
+    {
+        m_direct_video_check_vr = now_vr;
+        m_direct_video_disabled = readDebugPropertyNumber("debug.gs.no_direct_video") != 0.0;
+    }
+    if (m_direct_video_disabled)
+    {
+        withdrawDirectVideo();
+        return;
+    }
+    if (m_video_window_offered || m_video_chain_failed || !gs::video::isDirectVideoWanted())
+    {
+        return;
+    }
+    if (m_video_window == nullptr)
+    {
+        // The size is only the default; the decoder sets the size of its pictures.
+        m_video_chain = vrapi_CreateAndroidSurfaceSwapChain(k_panel_width, k_panel_height);
+        jobject surface = m_video_chain != nullptr ? vrapi_GetTextureSwapChainAndroidSurface(m_video_chain) : nullptr;
+        m_video_window = surface != nullptr ? ANativeWindow_fromSurface(m_java.Env, surface) : nullptr;
+        if (m_video_window == nullptr)
+        {
+            LOGE("VrApi: no Android surface swapchain, all video goes through the renderer");
+            m_video_chain_failed = true;
+            return;
+        }
+        LOGI("VrApi: direct video surface ready");
+    }
+    m_video_window_offered = true;
+    gs::video::setDirectVideoWindow(m_video_window);
+}
+
+//===================================================================================
+//===================================================================================
+// Takes the video surface back; the decoder has released it when this returns.
+void GoVrApiRuntime::withdrawDirectVideo()
+{
+    if (m_video_window_offered)
+    {
+        gs::video::setDirectVideoWindow(nullptr);
+        m_video_window_offered = false;
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Waits until the late-latch moment (the adaptive lead before this frame's display time),
 // then copies the renderer's latest texture into the next swapchain image and submits it as
 // a FIXED_TO_VIEW (head-locked) layer: a projection layer mapping a flat virtual screen,
@@ -1120,6 +1290,9 @@ void GoVrApiRuntime::applyRefreshRateSetting()
 // centred on the head. Each eye gets its own mapping at the configured distance, tilt and
 // curvature, so the screen has correct stereo depth, like the Quest build's head-locked
 // quad / cylinder layers.
+// With direct video the decoder's surface is a layer of the same shape below it, and the
+// renderer's texture holds only the OSD. The compositor takes the newest decoded picture
+// by itself at every refresh, later than any copy made here could.
 void GoVrApiRuntime::renderFrame()
 {
     const double display_time = vrapi_GetPredictedDisplayTime(m_ovr, m_frame_index);
@@ -1128,6 +1301,7 @@ void GoVrApiRuntime::renderFrame()
     const double frame_start_vr = vrapi_GetTimeInSeconds();
     m_latch.tick(&m_java, frame_start_vr);
     applyRefreshRateSetting();
+    updateDirectVideo();
 
     // Late latch. vrapi_SubmitFrame2 releases this thread about 40 ms before the next
     // frame's predicted display time (VrApi "Prd=40ms" on the Go), and the display time
@@ -1164,8 +1338,10 @@ void GoVrApiRuntime::renderFrame()
     }
     // Latency trace: which video frame the renderer texture holds at the moment it is
     // sampled, and the VrApi clock at that moment to convert the predicted display time.
+    // Direct video is not in that texture and is not traced.
+    const bool direct_video = gs::video::isDirectVideo();
     uint32_t traced_frame_id = 0;
-    const bool traced = have_renderer_tex && gs::latency::renderedFrameId(traced_frame_id);
+    const bool traced = have_renderer_tex && !direct_video && gs::latency::renderedFrameId(traced_frame_id);
     const TimePoint blit_tp = Clock::now();
     const double blit_vr_time = vrapi_GetTimeInSeconds();
     // Whether the copy will have to wait for the renderer's GPU work (LATCH log only).
@@ -1222,67 +1398,62 @@ void GoVrApiRuntime::renderFrame()
 
     // Settings are read every frame so menu changes apply immediately (the Quest runtime
     // reads the same fields from its compositor thread the same way).
-    const float distance = std::clamp(s_groundstation_config.screenVrDistance,
-                                      k_panel_distance_min_m, k_panel_distance_max_m);
-    const float tilt_rad = std::clamp(s_groundstation_config.screenVrTiltDeg,
-                                      -k_panel_tilt_max_deg, k_panel_tilt_max_deg) *
-                           static_cast<float>(M_PI) / 180.0f;
-    float ipd = vrapi_GetInterpupillaryDistance(&tracking);
-    if (!(ipd > 0.04f && ipd < 0.09f))
+    ScreenPose pose;
+    pose.curved = s_groundstation_config.screenVrCurved;
+    pose.distance = std::clamp(s_groundstation_config.screenVrDistance,
+                               k_panel_distance_min_m, k_panel_distance_max_m);
+    pose.tilt_rad = std::clamp(s_groundstation_config.screenVrTiltDeg,
+                               -k_panel_tilt_max_deg, k_panel_tilt_max_deg) *
+                    static_cast<float>(M_PI) / 180.0f;
+    pose.arc_rad = std::clamp(s_groundstation_config.screenVrCurvatureAngleDeg,
+                              k_panel_curvature_min_deg, k_panel_curvature_max_deg) *
+                   static_cast<float>(M_PI) / 180.0f;
+    pose.ipd = vrapi_GetInterpupillaryDistance(&tracking);
+    if (!(pose.ipd > 0.04f && pose.ipd < 0.09f))
     {
-        ipd = k_default_ipd_m;
+        pose.ipd = k_default_ipd_m;
     }
 
-    const bool curved = s_groundstation_config.screenVrCurved;
-    if (curved != m_last_curved)
+    if (pose.curved != m_last_curved)
     {
-        LOGI("VrApi: screen shape {}", curved ? "curved (cylinder layer)" : "flat (projection layer)");
-        m_last_curved = curved;
+        LOGI("VrApi: screen shape {}", pose.curved ? "curved (cylinder layer)" : "flat (projection layer)");
+        m_last_curved = pose.curved;
     }
 
-    // Both layers are FIXED_TO_VIEW (head-locked). CLIP_TO_TEXTURE_RECT makes everything
-    // outside the image black instead of repeating its edge pixels.
-    const uint32_t layer_flags = VRAPI_FRAME_LAYER_FLAG_FIXED_TO_VIEW | VRAPI_FRAME_LAYER_FLAG_CLIP_TO_TEXTURE_RECT;
-    ovrLayerProjection2 flat_layer = vrapi_DefaultLayerProjection2();
-    ovrLayerCylinder2 cylinder_layer = vrapi_DefaultLayerCylinder2();
-    const ovrLayerHeader2* layer_header = nullptr;
-    if (curved)
+    LayerStorage storage[2];
+    const ovrLayerHeader2* layers[2] = {};
+    uint32_t layer_count = 0;
+    int video_width = 0;
+    int video_height = 0;
+    // The size is unknown until the decoder's first picture (also after a restart).
+    const bool show_direct_video = direct_video && m_video_chain != nullptr &&
+                                   gs::video::getExternalVideoFrameSize(video_width, video_height);
+    if (show_direct_video)
     {
-        const float arc_rad = std::clamp(s_groundstation_config.screenVrCurvatureAngleDeg,
-                                         k_panel_curvature_min_deg, k_panel_curvature_max_deg) *
-                              static_cast<float>(M_PI) / 180.0f;
-        const ovrMatrix4f texture_matrix = cylinderTextureMatrix(arc_rad);
-        cylinder_layer.HeadPose = tracking.HeadPose;
-        cylinder_layer.Header.Flags |= layer_flags;
-        for (int eye = 0; eye < VRAPI_FRAME_LAYER_EYE_MAX; eye++)
-        {
-            const float eye_x = (eye == VRAPI_EYE_LEFT ? -0.5f : 0.5f) * ipd;
-            cylinder_layer.Textures[eye].ColorSwapChain = m_swapchain;
-            cylinder_layer.Textures[eye].SwapChainIndex = image_index;
-            cylinder_layer.Textures[eye].TexCoordsFromTanAngles = cylinderTexCoordsFromTanAngles(distance, tilt_rad, eye_x);
-            cylinder_layer.Textures[eye].TextureMatrix = texture_matrix;
-        }
-        layer_header = &cylinder_layer.Header;
+        int buffer_width = 0;
+        int buffer_height = 0;
+        gs::video::getExternalVideoBufferSize(buffer_width, buffer_height);
+        ScreenLayer video;
+        video.chain = m_video_chain;
+        video.map = gs::render::buildScreenTextureMap(
+            k_panel_width, k_panel_height, video_width, video_height, buffer_width, buffer_height,
+            std::clamp(static_cast<int>(s_groundstation_config.screenAspectRatio), 0, 2),
+            s_groundstation_config.screenZoom, s_groundstation_config.imageFlip);
+        video.brightness = gs::video::getDirectVideoBrightness();
+        layers[layer_count] = fillScreenLayer(storage[layer_count], video, pose, tracking.HeadPose);
+        layer_count++;
     }
-    else
-    {
-        flat_layer.HeadPose = tracking.HeadPose;
-        flat_layer.Header.Flags |= layer_flags;
-        for (int eye = 0; eye < VRAPI_FRAME_LAYER_EYE_MAX; eye++)
-        {
-            const float eye_x = (eye == VRAPI_EYE_LEFT ? -0.5f : 0.5f) * ipd;
-            flat_layer.Textures[eye].ColorSwapChain = m_swapchain;
-            flat_layer.Textures[eye].SwapChainIndex = image_index;
-            flat_layer.Textures[eye].TexCoordsFromTanAngles = panelTexCoordsFromTanAngles(distance, tilt_rad, eye_x);
-        }
-        layer_header = &flat_layer.Header;
-    }
-    const ovrLayerHeader2* layers[] = {layer_header};
+    ScreenLayer panel;
+    panel.chain = m_swapchain;
+    panel.chain_index = image_index;
+    panel.blended = show_direct_video;
+    layers[layer_count] = fillScreenLayer(storage[layer_count], panel, pose, tracking.HeadPose);
+    layer_count++;
     ovrSubmitFrameDescription2 frame_desc{};
     frame_desc.SwapInterval = 1;
     frame_desc.FrameIndex = static_cast<uint64_t>(m_frame_index);
     frame_desc.DisplayTime = display_time;
-    frame_desc.LayerCount = 1;
+    frame_desc.LayerCount = layer_count;
     frame_desc.Layers = layers;
     const ovrResult result = vrapi_SubmitFrame2(m_ovr, &frame_desc);
     if (result != ovrSuccess)
@@ -1434,6 +1605,16 @@ void GoVrApiRuntime::shutdown()
             glDeleteFramebuffers(1, &m_blit_fbo);
             m_blit_fbo = 0;
         }
+    }
+    if (m_video_window != nullptr)
+    {
+        ANativeWindow_release(m_video_window);
+        m_video_window = nullptr;
+    }
+    if (m_video_chain != nullptr)
+    {
+        vrapi_DestroyTextureSwapChain(m_video_chain);
+        m_video_chain = nullptr;
     }
     if (m_swapchain != nullptr)
     {

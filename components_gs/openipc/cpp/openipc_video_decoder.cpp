@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "Log.h"
+#include "mcp/gs_mcp_server.h"
 
 namespace gs::openipc
 {
@@ -445,6 +446,11 @@ void OpenIpcVideoDecoder::runOutput(AMediaCodec* codec, RenderGate gate)
             if (render)
             {
                 m_decoded_frames.fetch_add(1);
+                if (gs::video::isDirectVideo())
+                {
+                    // Shown by the compositor; the renderer counts all other pictures.
+                    gs::mcp::noteExternalVideoFrameShown();
+                }
             }
             if ((info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0)
             {
@@ -458,6 +464,7 @@ void OpenIpcVideoDecoder::runOutput(AMediaCodec* codec, RenderGate gate)
             int32_t height = 0;
             AMediaFormat_getInt32(format, AMEDIAFORMAT_KEY_WIDTH, &width);
             AMediaFormat_getInt32(format, AMEDIAFORMAT_KEY_HEIGHT, &height);
+            gs::video::setExternalVideoBufferSize(width, height);
             int32_t crop_left = 0;
             int32_t crop_top = 0;
             int32_t crop_right = 0;

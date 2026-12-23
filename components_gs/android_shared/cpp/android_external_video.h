@@ -25,9 +25,10 @@ public:
     // nullptr call the consumer must stop rendering into the old window and release its
     // reference: the SurfaceTexture behind it is released right after.
     virtual void onExternalVideoWindow(ANativeWindow* window) = 0;
-    // True for live video, where the renderer may skip a picture to keep latency low.
-    // Playback paces its own pictures and wants all of them. Called with the registry
-    // locked, from the renderer thread: must not block.
+    // True for live video, where the renderer may skip a picture to keep latency low and
+    // which may be shown as direct video (below). Playback paces its own pictures and
+    // wants all of them. Fixed while attached. Called with the registry locked: must not
+    // block.
     virtual bool isLiveVideo() const = 0;
 };
 
@@ -50,6 +51,32 @@ void publishExternalVideoWindow(ANativeWindow* window);
 // Coded picture size reported by the attached decoder (the blit target size).
 void setExternalVideoFrameSize(int width, int height);
 bool getExternalVideoFrameSize(int& width, int& height);
+// Size of the decoder's buffers, which can have rows below the picture (1920x1088 for
+// 1920x1080). Only direct video needs it: a SurfaceTexture's transform hides those rows.
+void setExternalVideoBufferSize(int width, int height);
+void getExternalVideoBufferSize(int& width, int& height);
+
+// Direct video: the decoder of live video renders into a window of the headset compositor
+// instead of the renderer's SurfaceTexture. The compositor shows it on a layer of its own
+// below the renderer's picture, which then holds only the OSD on a transparent
+// background. This saves the renderer's pass (~8 ms on the Oculus Go). Only the Go's
+// compositor offers a window; elsewhere direct video is never used.
+//
+// Every switch gives the decoder another window, so it restarts at the next keyframe.
+
+// Compositor side. The window is offered once isDirectVideoWanted() asks for it, and
+// withdrawn (nullptr) before the compositor stops showing it. Withdrawing returns after
+// the decoder has released the window.
+void setDirectVideoWindow(ANativeWindow* window);
+bool isDirectVideoWanted();
+// Renderer side: false while the picture needs the renderer (stabilization, lens
+// correction, calibration).
+void setDirectVideoAllowed(bool allowed);
+// Whether the decoder renders into the compositor's window. Never blocks.
+bool isDirectVideo();
+// Brightness of the direct video (the menu darkens the video), set by the renderer.
+void setDirectVideoBrightness(float brightness);
+float getDirectVideoBrightness();
 
 //===================================================================================
 //===================================================================================

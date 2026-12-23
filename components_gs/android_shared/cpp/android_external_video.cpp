@@ -28,12 +28,23 @@ gs::video::IExternalVideoConsumer* s_consumer = nullptr;
 // When the attached consumer detaches, the newest displaced one gets the window back, so
 // live video returns after playback however quickly the playback came and went.
 std::vector<gs::video::IExternalVideoConsumer*> s_displaced;
+// The window handed to the attached consumer: one of the two below or nullptr.
 ANativeWindow* s_window = nullptr;
+ANativeWindow* s_renderer_window = nullptr;
+ANativeWindow* s_direct_window = nullptr;
+bool s_direct_allowed = false;
+// Atomics: read by the compositor thread every display frame, which must not wait for
+// s_registry_mutex while a decoder is being stopped under it.
+std::atomic<bool> s_direct_wanted = {false};
+std::atomic<bool> s_direct_active = {false};
+std::atomic<float> s_direct_brightness = {1.0f};
 std::function<void()> s_renderer_wake;
 // Atomics, not s_registry_mutex: the decoder output thread reports the size, and a
 // consumer detach joins that thread while holding s_registry_mutex.
 std::atomic<int> s_frame_width = {0};
 std::atomic<int> s_frame_height = {0};
+std::atomic<int> s_buffer_width = {0};
+std::atomic<int> s_buffer_height = {0};
 
 std::mutex s_listener_mutex;
 uint64_t s_listener_generation = 0;
@@ -77,6 +88,51 @@ void runCallback(const std::function<void()>& callback)
         callback();
         endCallback();
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Picks the window for the attached consumer and publishes the direct video state.
+// The renderer's window is required for direct video too: without it the renderer has no
+// GL context and draws no OSD.
+ANativeWindow* chooseWindowLocked()
+{
+    const bool wanted = s_direct_allowed && s_renderer_window != nullptr &&
+                        s_consumer != nullptr && s_consumer->isLiveVideo();
+    const bool direct = wanted && s_direct_window != nullptr;
+    s_direct_wanted.store(wanted);
+    s_direct_active.store(direct);
+    return direct ? s_direct_window : s_renderer_window;
+}
+
+//===================================================================================
+//===================================================================================
+// Hands the chosen window to a consumer that has none (just attached, or its window was
+// taken away).
+void giveWindowLocked()
+{
+    s_window = chooseWindowLocked();
+    if (s_consumer != nullptr && s_window != nullptr)
+    {
+        s_consumer->onExternalVideoWindow(s_window);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Moves the attached consumer to another window if the choice changed. When this returns
+// the consumer has released the old window.
+void updateWindowLocked()
+{
+    if (chooseWindowLocked() == s_window)
+    {
+        return;
+    }
+    if (s_consumer != nullptr && s_window != nullptr)
+    {
+        s_consumer->onExternalVideoWindow(nullptr);
+    }
+    giveWindowLocked();
 }
 
 //===================================================================================
@@ -194,10 +250,7 @@ void attachExternalVideoConsumer(IExternalVideoConsumer* consumer)
         s_consumer = consumer;
         s_frame_width = 0;
         s_frame_height = 0;
-        if (s_consumer != nullptr && s_window != nullptr)
-        {
-            s_consumer->onExternalVideoWindow(s_window);
-        }
+        giveWindowLocked();
         wake = s_renderer_wake;
         if (wake)
         {
@@ -233,11 +286,8 @@ void detachExternalVideoConsumer(IExternalVideoConsumer* consumer)
             s_displaced.pop_back();
             s_frame_width = 0;
             s_frame_height = 0;
-            if (s_window != nullptr)
-            {
-                s_consumer->onExternalVideoWindow(s_window);
-            }
         }
+        giveWindowLocked();
         wake = s_renderer_wake;
         if (wake)
         {
@@ -280,19 +330,91 @@ void setExternalVideoRendererWake(std::function<void()> wake)
 void publishExternalVideoWindow(ANativeWindow* window)
 {
     std::lock_guard<std::mutex> lock(s_registry_mutex);
-    if (s_window == window)
+    s_renderer_window = window;
+    updateWindowLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// Offers the compositor's window for direct video, or withdraws it (nullptr).
+void setDirectVideoWindow(ANativeWindow* window)
+{
+    std::function<void()> wake;
+    {
+        std::lock_guard<std::mutex> lock(s_registry_mutex);
+        s_direct_window = window;
+        updateWindowLocked();
+        wake = s_renderer_wake;
+        if (wake)
+        {
+            beginCallback();
+        }
+    }
+    runCallback(wake);
+}
+
+//===================================================================================
+//===================================================================================
+// Reports whether direct video would be used if the compositor offered a window.
+bool isDirectVideoWanted()
+{
+    return s_direct_wanted.load();
+}
+
+//===================================================================================
+//===================================================================================
+// Tells whether the picture can be shown without the renderer.
+void setDirectVideoAllowed(bool allowed)
+{
+    std::lock_guard<std::mutex> lock(s_registry_mutex);
+    if (s_direct_allowed == allowed)
     {
         return;
     }
-    if (s_consumer != nullptr && s_window != nullptr)
-    {
-        s_consumer->onExternalVideoWindow(nullptr);
-    }
-    s_window = window;
-    if (s_consumer != nullptr && s_window != nullptr)
-    {
-        s_consumer->onExternalVideoWindow(s_window);
-    }
+    s_direct_allowed = allowed;
+    updateWindowLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// Reports whether the decoder renders into the compositor's window.
+bool isDirectVideo()
+{
+    return s_direct_active.load();
+}
+
+//===================================================================================
+//===================================================================================
+// Stores the brightness of the direct video.
+void setDirectVideoBrightness(float brightness)
+{
+    s_direct_brightness.store(brightness);
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the brightness of the direct video.
+float getDirectVideoBrightness()
+{
+    return s_direct_brightness.load();
+}
+
+//===================================================================================
+//===================================================================================
+// Stores the size of the decoder's buffers.
+void setExternalVideoBufferSize(int width, int height)
+{
+    s_buffer_width.store(width);
+    s_buffer_height.store(height);
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the size of the decoder's buffers (0 while unknown).
+void getExternalVideoBufferSize(int& width, int& height)
+{
+    width = s_buffer_width.load();
+    height = s_buffer_height.load();
 }
 
 //===================================================================================

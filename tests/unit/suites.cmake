@@ -17,12 +17,14 @@ target_sources(gs_unit_tests PRIVATE
     test_menu_keyboard.cpp
     test_playback_speed.cpp
     test_compositor_pacer.cpp
+    test_screen_texture_map.cpp
     ${CC}/avi.cpp
     ${CC}/hx_mavlink_parser.cpp
     ${GS_SHARED}/core/transport_kind.cpp
     ${GS_SHARED}/gs_openipc_config.cpp
     ${GS_SHARED}/gs_playback_manager.cpp
     ${GS_SHARED}/gs_compositor_pacer.cpp
+    ${GS_SHARED}/gs_video_layout_shared.cpp
     ${GS_OPENIPC}/cpp/openipc_wfb_frame.cpp
     ${GS_OPENIPC}/cpp/openipc_access_unit.cpp
     ${GS_OPENIPC}/cpp/openipc_telemetry.cpp

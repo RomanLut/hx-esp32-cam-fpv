@@ -41,6 +41,8 @@ VrApi rules:
 
 architecture notes:
 - same renderer/bridge split as the Quest build: the renderer draws into a 1280×720 offscreen FBO in the VrApi thread's EGL share group, the VrApi thread samples it into its swapchain each frame; the glue is `components_gs/android_shared/cpp/headset_compositor_bridge.{h,cpp}` (namespace `gs::headset`), only `vrapi_go_runtime.cpp` uses the VrApi API
+- direct video: live OpenIPC video skips the renderer; the decoder renders into a `vrapi_CreateAndroidSurfaceSwapChain` surface shown on its own layer below the renderer's texture, which then holds only the OSD on a transparent background. The registry in `components_gs/android_shared/cpp/android_external_video.{h,cpp}` picks the path (normal path for lens correction, stabilization, calibration, MP4 playback, ESP32 video); every switch restarts the decoder at the next keyframe. The compositor ignores the buffer's crop and SurfaceTexture transform, so `buildScreenTextureMap()` cuts the codec's padding rows. The surface is offered only in VR mode: outside it nothing consumes the pictures and the decoder would block
+- `adb shell setprop debug.gs.no_direct_video 1` shows all video through the renderer (A/B latency measurements); 0 restores direct video
 - the content view is a bare `SurfaceView` because VrApi needs an Android window surface to present to; nothing is drawn into it by Android
 - `MainActivity` lifecycle order matters: `configureNativeCore()` (first `NativeCore` use) → `GoVrApi.start()` (publishes the EGL share context) → native handle render surface
 - exiting from the runtime menu kills the process: the bridge keeps process-global state that does not survive Activity recreation (same rule as the Quest build)

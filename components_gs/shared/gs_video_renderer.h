@@ -211,6 +211,7 @@ private:
     RuntimeMenuUiState drawRuntimeTouchControlsLocked(bool visible, bool draw_controls);
     void releaseFrameRefLocked(PendingFrame& frame);
     void syncExternalVideoLocked();
+    void syncDirectVideoLocked();
     void destroyExternalVideoLocked();
     bool latchExternalVideoFrameLocked(uint32_t frames);
     bool uploadExternalVideoFrameLocked();
@@ -267,6 +268,8 @@ private:
     // Texture transform of the image latched in m_external_oes_texture.
     float m_external_transform[16] = {};
     bool m_external_video_active = false;
+    // The decoder renders for the headset compositor; this renderer draws only the OSD.
+    bool m_direct_video = false;
     uint64_t m_external_generation = 0;
     uint32_t m_external_frame_id = 0;
     Clock::time_point m_external_retry_tp = Clock::time_point::min();

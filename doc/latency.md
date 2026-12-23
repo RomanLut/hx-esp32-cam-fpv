@@ -219,33 +219,31 @@ Stream | Trials | min | **median** | mean | max
 
 ### Oculus Go GS, OpenIPC WFB-ng
 
-Air unit: RunCam WiFiLink (SSC338Q + IMX415), OpenIPC WFB-ng mode, H.265, channel 161, 20 MHz. Display refresh rate 72 Hz, sensor on the lens. Lens correction and image stabilization disabled.
+Air unit: RunCam WiFiLink (SSC338Q + IMX415), OpenIPC WFB-ng mode, H.265, channel 161, 20 MHz. Curved screen, sensor on the lens, image stabilization disabled.
 
-Stream | Trials | min | **median** | mean | max
------- | ------ | --- | ---------- | ---- | ---
-1280x720 60 fps  | 165 | 53.8 ms | **69.5 ms** | 69.5 ms | 134.9 ms
-1280x720 120 fps | 165 | 48.2 ms | **59.8 ms** | 61.1 ms | 99.5 ms
+Display refresh rate | Stream | Lens correction | Trials | min | **median** | mean | max
+-------------------- | ------ | --------------- | ------ | --- | ---------- | ---- | ---
+60 Hz | 1280x720 60 fps  | disabled | 120 | 48.0 ms | **67.7 ms** | 71.3 ms | 220.1 ms
+60 Hz | 1280x720 60 fps  | enabled  | 120 | 57.2 ms | **75.2 ms** | 76.0 ms | 228.2 ms
+60 Hz | 1280x720 120 fps | disabled | 120 | 45.8 ms | **57.2 ms** | 59.4 ms | 184.9 ms
+60 Hz | 1280x720 120 fps | enabled  | 120 | 54.1 ms | **65.0 ms** | 65.7 ms | 102.4 ms
+72 Hz | 1280x720 60 fps  | disabled | 120 | 48.8 ms | **63.9 ms** | 65.9 ms | 197.6 ms
+72 Hz | 1280x720 60 fps  | enabled  | 120 | 53.4 ms | **69.0 ms** | 70.2 ms | 135.6 ms
+72 Hz | 1280x720 120 fps | disabled | 120 | 44.0 ms | **53.0 ms** | 55.1 ms | 130.2 ms
+72 Hz | 1280x720 120 fps | enabled  | 120 | 48.8 ms | **58.7 ms** | 59.9 ms | 88.5 ms
+
+Lens correction adds 5-8 ms to the median. For the lowest latency, keep it disabled and use the 72 Hz refresh rate.
+
+| | |
+|---|---|
+| ![60 Hz, 1280x720 60 fps, lens correction disabled](/doc/images/latency/go_wfbng_60hz_1280x720_60.svg) | ![60 Hz, 1280x720 60 fps, lens correction enabled](/doc/images/latency/go_wfbng_60hz_lens_1280x720_60.svg) |
+| ![60 Hz, 1280x720 120 fps, lens correction disabled](/doc/images/latency/go_wfbng_60hz_1280x720_120.svg) | ![60 Hz, 1280x720 120 fps, lens correction enabled](/doc/images/latency/go_wfbng_60hz_lens_1280x720_120.svg) |
+| ![72 Hz, 1280x720 60 fps, lens correction disabled](/doc/images/latency/go_wfbng_1280x720_60.svg) | ![72 Hz, 1280x720 60 fps, lens correction enabled](/doc/images/latency/go_wfbng_lens_1280x720_60.svg) |
+| ![72 Hz, 1280x720 120 fps, lens correction disabled](/doc/images/latency/go_wfbng_1280x720_120.svg) | ![72 Hz, 1280x720 120 fps, lens correction enabled](/doc/images/latency/go_wfbng_lens_1280x720_120.svg) |
 
 The camera saw only the LED in the dark, so the stream was below 1 Mbit/s. A detailed scene at the full bitrate adds transmission time. The camera settings were changed for the test in the same way as for the Radxa WFB-ng measurements above.
 
-| | |
-|---|---|
-| ![1280x720 60 fps](/doc/images/latency/go_wfbng_1280x720_60.svg) | ![1280x720 120 fps](/doc/images/latency/go_wfbng_1280x720_120.svg) |
-
-**Direct video layer (test build, not in the released app).** Normally the GS draws the decoded video together with the OSD, and the VR compositor then shows that picture. In the test build the decoder writes straight into a surface of the VR compositor (`vrapi_CreateAndroidSurfaceSwapChain`), and the OSD is a second, transparent layer on top. Both paths were measured in the same session, taking turns.
-
-Stream | Video path | Trials | min | **median** | mean | max
------- | ---------- | ------ | --- | ---------- | ---- | ---
-1280x720 60 fps  | normal       | 120 | 51.9 ms | **69.5 ms** | 70.1 ms | 144.5 ms
-1280x720 60 fps  | direct + OSD | 120 | 48.2 ms | **62.7 ms** | 62.5 ms | 78.0 ms
-1280x720 120 fps | normal       | 120 | 48.1 ms | **60.1 ms** | 60.4 ms | 79.0 ms
-1280x720 120 fps | direct + OSD | 121 | 41.6 ms | **52.8 ms** | 54.9 ms | 234.2 ms
-
-| | |
-|---|---|
-| ![Direct 1280x720 60 fps](/doc/images/latency/go_wfbng_direct_1280x720_60.svg) | ![Direct 1280x720 120 fps](/doc/images/latency/go_wfbng_direct_1280x720_120.svg) |
-
-The rare trials above 100 ms happen on both paths and come from the radio link, not from the display. When a packet is lost, WFB-ng holds the following packets until the FEC block can be repaired. The camera's adaptive link used blocks of 10+5 packets, and this dark scene needs only 1-2 packets per frame, so one block spans up to about 10 frames. 18 of 19 recorded video gaps matched such a wait. With 2+1 blocks the longest gap fell from 332 ms (80 s recorded) to 99 ms (65 s recorded), but small blocks protect less against several lost packets in a row.
+The rare trials above 100 ms happen with lens correction enabled and disabled, and come from the radio link, not from the display. When a packet is lost, WFB-ng holds the following packets until the FEC block can be repaired. The camera's adaptive link used blocks of 10+5 packets, and this dark scene needs only 1-2 packets per frame, so one block spans up to about 10 frames. In a separate recording, 18 of 19 video gaps matched such a wait. With 2+1 blocks the longest gap fell from 332 ms (80 s recorded) to 99 ms (65 s recorded), but small blocks protect less against several lost packets in a row.
 
 ### Oculus Quest 2 GS, ESP32 RAW Broadcast
 

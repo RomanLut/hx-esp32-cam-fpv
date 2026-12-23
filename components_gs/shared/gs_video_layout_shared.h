@@ -81,6 +81,35 @@ VideoQuad buildVideoQuad(float rect_x,
 
 //===================================================================================
 //===================================================================================
+// Places a decoder picture on a screen for a compositor that maps screen positions to
+// texture coordinates: u = scale_u * s + offset_u, v = scale_v * t + offset_v, where s
+// runs 0..1 from left to right and t 0..1 from the bottom to the top of the screen.
+// The picture's top row is at v = 0. Only the part of the texture inside the rectangle
+// (in texture coordinates) may be shown; everything else on the screen is black.
+struct ScreenTextureMap
+{
+    float scale_u = 1.0f;
+    float offset_u = 0.0f;
+    float scale_v = 1.0f;
+    float offset_v = 0.0f;
+    float rect_x = 0.0f;
+    float rect_y = 0.0f;
+    float rect_width = 1.0f;
+    float rect_height = 1.0f;
+};
+
+ScreenTextureMap buildScreenTextureMap(float screen_width,
+                                       float screen_height,
+                                       int frame_width,
+                                       int frame_height,
+                                       int buffer_width,
+                                       int buffer_height,
+                                       int screen_mode,
+                                       float zoom,
+                                       bool rotated_180);
+
+//===================================================================================
+//===================================================================================
 // Axis-aligned ROI rectangle in the same screen pixel space as VideoQuad x/y.
 struct StabilizationRoiScreenRect
 {

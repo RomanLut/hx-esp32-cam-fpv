@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace
 {
@@ -195,6 +196,65 @@ VideoQuad buildVideoQuad(float rect_x,
     }
 
     return quad;
+}
+
+//===================================================================================
+//===================================================================================
+// Builds the map of a picture placed like buildVideoQuad() and the screen zoom place it.
+// buffer_width/height is the texture size when it is larger than the picture (rows added
+// by the codec, 1080 -> 1088); they are cut off. 0 means the same size.
+ScreenTextureMap buildScreenTextureMap(float screen_width,
+                                       float screen_height,
+                                       int frame_width,
+                                       int frame_height,
+                                       int buffer_width,
+                                       int buffer_height,
+                                       int screen_mode,
+                                       float zoom,
+                                       bool rotated_180)
+{
+    ScreenTextureMap map;
+    if (frame_width <= 0 || frame_height <= 0 || screen_width <= 0.0f || screen_height <= 0.0f || zoom <= 0.0f)
+    {
+        return map;
+    }
+
+    const VideoQuad quad = buildVideoQuad(0.0f, 0.0f, screen_width, screen_height, frame_width, frame_height, screen_mode);
+    const float crop_u = buffer_width > frame_width ? static_cast<float>(frame_width) / buffer_width : 1.0f;
+    const float crop_v = buffer_height > frame_height ? static_cast<float>(frame_height) / buffer_height : 1.0f;
+    float u_left = quad.u0 * crop_u;
+    float u_right = quad.u1 * crop_u;
+    float v_top = quad.v1 * crop_v;
+    float v_bottom = quad.v0 * crop_v;
+    if (rotated_180)
+    {
+        std::swap(u_left, u_right);
+        std::swap(v_top, v_bottom);
+    }
+
+    // The zoomed quad in screen units (0..1, y down).
+    const float width = quad.width * zoom / screen_width;
+    const float height = quad.height * zoom / screen_height;
+    const float left = (quad.x + quad.width * 0.5f) / screen_width - width * 0.5f;
+    const float top = (quad.y + quad.height * 0.5f) / screen_height - height * 0.5f;
+
+    map.scale_u = (u_right - u_left) / width;
+    map.offset_u = u_left - left * map.scale_u;
+    map.scale_v = -(v_bottom - v_top) / height;
+    map.offset_v = v_top - (1.0f - top) * map.scale_v;
+
+    // Zoomed in, the picture is larger than the screen: only the part on the screen.
+    const auto [screen_u_min, screen_u_max] = std::minmax({map.offset_u, map.offset_u + map.scale_u});
+    const auto [screen_v_min, screen_v_max] = std::minmax({map.offset_v, map.offset_v + map.scale_v});
+    const float u_min = std::max(std::min(u_left, u_right), screen_u_min);
+    const float u_max = std::min(std::max(u_left, u_right), screen_u_max);
+    const float v_min = std::max(std::min(v_top, v_bottom), screen_v_min);
+    const float v_max = std::min(std::max(v_top, v_bottom), screen_v_max);
+    map.rect_x = u_min;
+    map.rect_y = v_min;
+    map.rect_width = u_max - u_min;
+    map.rect_height = v_max - v_min;
+    return map;
 }
 
 namespace

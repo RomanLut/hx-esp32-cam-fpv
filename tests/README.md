@@ -23,6 +23,7 @@ wsl -d Ubuntu -- sh tests/unit/run_host_tests.sh OpenIpcMp4  # name filter
 | `test_playback_speed.cpp` | Playback speed bounds: the speed table, and an ended MP4 staying at 0x |
 | `test_openipc_camera_control.cpp` | Tunnel TCP client against a scripted camera on its own thread (request/reply, lost SYN, request and reply segments, end at Content-Length, refusal, timeout, cancel); majestic config.json parsing, setting bodies, HTTP requests and replies, Basic auth; the camera password order, wrong and unreachable cases, a change read back, a change the camera ignored; the APFPV firmware's controls (settings each API takes, air_man_ap video modes, the flip page) against a fake camera |
 | `test_compositor_pacer.cpp` | Live video frame skipping: 60/120 fps on a 120 Hz compositor with late latch reports, backlog, jitter, missing timing |
+| `test_screen_texture_map.cpp` | Placing decoder video on the headset screen without the renderer (direct video): letterbox, stretch, crop, zoom, codec padding rows, Image Flip |
 | `test_menu_keyboard.cpp` | On-screen keyboard: column-by-column walk with wrap-around, typing, Aa, Space, Del, OK, length limit, unique keys |
 
 `suites.cmake` adds the OpenIPC and playback suites and the sources they test.

@@ -777,6 +777,7 @@ void GsVideoRenderer::run()
 
         applyVsyncLocked();
         syncExternalVideoLocked();
+        syncDirectVideoLocked();
         // Always consume the count, also without an active surface: frames counted for a
         // surface that went away must not be latched from the next one, and a non-zero
         // count keeps the wait predicate true (the thread would spin holding m_mutex).
@@ -802,6 +803,11 @@ void GsVideoRenderer::run()
             external_frame = true;
         }
         m_external_image_held = false;
+        if (m_direct_video)
+        {
+            // A picture queued before the decoder moved to the compositor's window.
+            external_frame = false;
+        }
         if (external_frame)
         {
             external_frame = uploadExternalVideoFrameLocked();
@@ -1666,10 +1672,23 @@ void GsVideoRenderer::drawFrameLocked()
     }
 
     glViewport(0, 0, m_surface_width, m_surface_height);
-    glClearColor(0.04f, 0.05f, 0.08f, 1.0f);
+    if (m_direct_video)
+    {
+        // The compositor blends this picture over the video as premultiplied alpha, which
+        // is what ImGui's blending leaves on a transparent background.
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    else
+    {
+        glClearColor(0.04f, 0.05f, 0.08f, 1.0f);
+    }
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (m_vr_mode)
+    if (m_direct_video)
+    {
+        gs::video::setDirectVideoBrightness(m_menu_visible ? kRuntimeMenuImageBrightness : 1.0f);
+    }
+    else if (m_vr_mode)
     {
         const float half_w = static_cast<float>(m_surface_width) * 0.5f;
         const float offset = m_vr_separation * half_w;
@@ -1833,6 +1852,37 @@ void GsVideoRenderer::syncExternalVideoLocked()
     m_external_image_held = false;
     LOGI("renderer: external video surface ready (generation {})", m_external_generation);
     gs::video::publishExternalVideoWindow(m_external_surface->window());
+}
+
+//===================================================================================
+//===================================================================================
+// Decides whether live video may bypass this renderer (direct video, headset compositor
+// only) and follows the switch: the texture then holds no current picture, neither while
+// the video is direct nor after it, until the decoder delivers one here again.
+void GsVideoRenderer::syncDirectVideoLocked()
+{
+    // Lens correction, stabilization and calibration need the picture in this renderer.
+    gs::video::setDirectVideoAllowed(
+        !gs::stabilization::isEnabled() &&
+        !gs::calibration::isActive() &&
+        !gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState)));
+
+    const bool direct = gs::video::isDirectVideo();
+    if (direct != m_direct_video)
+    {
+        m_direct_video = direct;
+        m_has_uploaded_frame = false;
+        m_external_image_held = false;
+        LOGI("renderer: direct video {}", direct ? "on" : "off");
+    }
+    int width = 0;
+    int height = 0;
+    if (direct && gs::video::getExternalVideoFrameSize(width, height))
+    {
+        // The OSD layout follows the video size.
+        m_frame_width = width;
+        m_frame_height = height;
+    }
 }
 
 //===================================================================================
