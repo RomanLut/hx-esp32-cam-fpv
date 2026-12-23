@@ -1368,6 +1368,12 @@ Java_com_esp32camfpv_gscommon_NativeCore_createHandle(JNIEnv* /* env */,
                             handle->raw_transport_packet_queue_mutex);
                         handle->raw_transport_packet_queue.clear();
                     }
+                    // The app polls this mode only four times a second. A scan dwell of 0.3 s
+                    // would last 0.75 s then, and a sweep of both bands half a minute.
+                    if (handle->transport_manager.activeKind() == gs::core::TransportKind::WifiChannelScan)
+                    {
+                        handle->transport_manager.activeTransport().process();
+                    }
                     // Drain incoming serial telemetry (USB-UART or HXRC BLE, merged with
                     // the BLE telemetry share client's packets) and forward it to the air
                     // side. Mirrors the Linux GS runtime loop. OpenIPC cameras have no

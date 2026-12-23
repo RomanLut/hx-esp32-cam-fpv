@@ -21,8 +21,8 @@ struct libusb_device_handle;
 //
 // Uses the devourer userspace Wi-Fi driver (any chip it supports) to count raw
 // 802.11 packets in monitor mode.  A packet callback is registered on the device; the callback
-// simply increments an atomic counter that consumeReceivedPacketCount() reads and
-// resets each second.  Channel switching uses SetMonitorChannel() on the device.
+// adds the airtime to an atomic counter that consumeReceivedPacketCount() reads and
+// resets after each dwell.  Channel switching uses SetMonitorChannel() on the device.
 //
 // The transport must be activated via startUsbAdapter(fd) after init(), exactly
 // like AndroidRawBroadcastTransport. Worker threads are owned and joined during
@@ -47,6 +47,7 @@ public:
 
 protected:
     void setMonitorChannel(int channel) override;
+    bool isListening() const override;
 
     void channelSwitchLoop();
 
@@ -71,7 +72,8 @@ private:
     std::shared_ptr<devourer::UsbDeviceLock> m_usb_lock;
     int                         m_active_usb_fd   = -1;
     std::atomic<int>            m_nextChannel     = {0};
-    Clock::time_point           m_channel_switch_ready_time = Clock::time_point::max();
+    // Counts the requests, so that asking for the same channel again is answered too.
+    std::atomic<uint32_t>       m_channelRequest  = {0};
     std::atomic<bool>           m_chSwitchStop    = {false};
     std::thread                 m_chSwitchThread;
 };

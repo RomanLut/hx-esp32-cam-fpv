@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace gs::menu::imgui
@@ -59,6 +60,11 @@ enum class MenuItemMark
 // already loaded for it. Call before ImGui_ImplOpenGL3_NewFrame() with the GL context
 // current.
 void prepareFonts(float surface_height);
+
+// Text in the menu font for other parts of the screen. size is the em size in surface
+// pixels; middle_y is the vertical middle of the text line.
+float menuTextWidth(const std::string& text, float size);
+void drawMenuText(ImDrawList& draw_list, float x, float middle_y, const std::string& text, float size, ImU32 color);
 
 MenuFrameLayout buildMenuFrameLayout(float surface_width, float surface_height);
 void beginMenuWindow(const char* window_name, const MenuFrameLayout& layout, ImGuiWindowFlags extra_flags = 0);

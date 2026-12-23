@@ -1,6 +1,7 @@
 #ifndef IRADIO_H
 #define IRADIO_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -102,6 +103,14 @@ public:
    * owner's join() cannot hang on a USB hot-unplug. The consequence: once
    * stopped, an object cannot run RX again; create a new device instead. */
   virtual void StopRxLoop() {}
+
+  /* esp32-cam-fpv local patch: true from the moment bring-up is over and the RX
+   * loop starts. Init() blocks for the life of that loop, so its caller cannot
+   * see the end of bring-up, and a SetMonitorChannel() before it lands in the
+   * middle of the chip's calibration. Bring-up takes 1.7 s on an Oculus Go and
+   * longer over USB/IP, so no fixed delay is safe. */
+  bool RxLoopStarted() const { return _rx_loop_started.load(); }
+
   virtual void SetMonitorChannel(SelectedChannel channel) = 0;
 
   /* Lean intra-band, same-bandwidth channel retune for hop/sweep dwells: the RF
@@ -830,6 +839,9 @@ public:
 
 
 protected:
+  /* esp32-cam-fpv local patch: set by every backend's start_rx_loop(). */
+  std::atomic<bool> _rx_loop_started{false};
+
   /* Emit the `tx.report` event and hand the report to the sink, if any. */
   void DeliverTxReport(devourer::EventSink &events, const devourer::TxReport &r,
                        const char *fmt) {

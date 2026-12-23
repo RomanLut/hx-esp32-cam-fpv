@@ -45,6 +45,7 @@ std::vector<std::string> s_violations;
 std::set<int> s_unplugged;
 fakeusb::Counters s_counters;
 int s_live_contexts = 0;
+std::atomic<int> s_bring_up_ms = {0};
 
 //===================================================================================
 //===================================================================================
@@ -91,6 +92,9 @@ public:
     void InitWrite(SelectedChannel channel) override
     {
         registerWrite("InitWrite");
+        m_bringing_up = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(s_bring_up_ms.load()));
+        m_bringing_up = false;
         setSelected(channel);
     }
 
@@ -100,6 +104,7 @@ public:
     {
         m_loops++;
         const LoopGuard guard{m_loops};
+        _rx_loop_started = true;
         std::vector<uint8_t> frame(64, 0xff);
         frame[0] = 0x08;
         Packet packet = {};
@@ -133,6 +138,10 @@ public:
     void SetMonitorChannel(SelectedChannel channel) override
     {
         registerWrite("SetMonitorChannel");
+        if (m_bringing_up.load())
+        {
+            violation("SetMonitorChannel during the bring-up");
+        }
         setSelected(channel);
         std::lock_guard<std::mutex> lock(s_mutex);
         s_counters.channel_changes++;
@@ -227,6 +236,7 @@ private:
     libusb_context* m_context;
     std::shared_ptr<devourer::UsbDeviceLock> m_usb_lock;
     std::atomic<bool> m_stop = {false};
+    std::atomic<bool> m_bringing_up = {false};
     std::atomic<int> m_loops = {0};
     SelectedChannel m_channel = {};
 };
@@ -245,6 +255,15 @@ void reset()
     s_violations.clear();
     s_unplugged.clear();
     s_counters = {};
+    s_bring_up_ms = 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Sets how long InitWrite() takes from now on.
+void setBringUpTime(int milliseconds)
+{
+    s_bring_up_ms = milliseconds;
 }
 
 //===================================================================================

@@ -58,6 +58,7 @@ add_executable(gs_mode_switch_tests
     ${GS_SHARED}/gs_test_transport.cpp
     ${GS_SHARED}/gs_video_layout_shared.cpp
     ${GS_SHARED}/gs_wifi_scan_transport.cpp
+    ${GS_SHARED}/gs_wifi_scan_model.cpp
     ${GS_SHARED}/settings_storage.cpp
     ${GS_ROOT}/fmt/format.cc
     ${GS_ROOT}/utils/lodepng.cpp

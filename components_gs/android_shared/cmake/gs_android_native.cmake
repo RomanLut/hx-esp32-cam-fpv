@@ -137,6 +137,8 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_stub_transport.cpp
         ${CG}/shared/gs_test_transport.cpp
         ${CG}/shared/gs_wifi_scan_transport.cpp
+        ${CG}/shared/gs_wifi_scan_model.cpp
+        ${CG}/shared/gs_wifi_scan_screen.cpp
         ${CG}/shared/settings_storage.cpp
         ${CG}/shared/gs_openipc_config.cpp
         ${CG}/shared/fontwalksnail.cpp

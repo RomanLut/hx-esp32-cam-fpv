@@ -224,6 +224,7 @@ void Mt76x0uRadio::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
 
 void Mt76x0uRadio::start_rx_loop(Action_ParsedRadioPacket packetProcessor,
                                  bool clear_stale) {
+  _rx_loop_started = true; /* esp32-cam-fpv local patch: see IRadio */
   if (g_devourer_should_stop)
     return;
 

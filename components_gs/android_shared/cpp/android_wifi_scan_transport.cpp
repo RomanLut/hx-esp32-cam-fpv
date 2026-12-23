@@ -299,15 +299,10 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
         }
     });
 
-    // Devourer Init() is blocking and has no queryable "monitor mode ready"
-    // state. Delay external retunes long enough for its initial channel setup
-    // to finish, otherwise SetMonitorChannel() can race driver bring-up.
-    m_channel_switch_ready_time = Clock::now() + std::chrono::seconds(1);
-
     // Channel-switch thread: applies m_nextChannel requests asynchronously so
     // that setMonitorChannel() never blocks the GS processing / render thread.
     m_chSwitchStop.store(false);
-    m_nextChannel.store(0);
+    // The new thread answers the last request again: the channel the scan is waiting for.
     m_chSwitchThread = std::thread(&AndroidWifiScanTransport::channelSwitchLoop, this);
 
     return true;
@@ -317,26 +312,24 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
 //===================================================================================
 void AndroidWifiScanTransport::channelSwitchLoop()
 {
-    int appliedChannel = 0;
+    uint32_t appliedRequest = 0;
 
     while (!m_chSwitchStop.load(std::memory_order_relaxed))
     {
-        const Clock::time_point now = Clock::now();
-        const int wanted = m_nextChannel.load(std::memory_order_relaxed);
-        if (now < m_channel_switch_ready_time)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            continue;
-        }
-
-        if (wanted != 0 && wanted != appliedChannel)
+        // The request is read before its channel and written after it, so a channel stored
+        // in between is applied now and once more, never missed.
+        const uint32_t request = m_channelRequest.load();
+        const int wanted = m_nextChannel.load();
+        if (request != appliedRequest)
         {
             std::shared_ptr<IRadio> dev;
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 dev = m_device;
             }
-            if (dev && !m_device_should_stop.load())
+            // A retune during the driver's bring-up would land in the middle of the chip's
+            // calibration.
+            if (dev && dev->RxLoopStarted() && !m_device_should_stop.load())
             {
                 try
                 {
@@ -344,7 +337,8 @@ void AndroidWifiScanTransport::channelSwitchLoop()
                     // std::ios_base::failure when register reads fail on the dead
                     // USB handle, so stop scanning instead of aborting the process.
                     dev->SetMonitorChannel(makeSelectedChannel(wanted));
-                    appliedChannel = wanted;
+                    appliedRequest = request;
+                    channelTuned(wanted);
                 }
                 catch (const std::exception& ex)
                 {
@@ -387,6 +381,7 @@ void AndroidWifiScanTransport::stopUsbAdapter()
             LOGW("Skipping self-join of channel switch thread during stop");
         }
     }
+    channelLost();
 
     std::shared_ptr<IRadio> dev;
     {
@@ -477,5 +472,16 @@ int AndroidWifiScanTransport::activeUsbFd() const
 // Non-blocking: just store the target channel; channelSwitchLoop() applies it.
 void AndroidWifiScanTransport::setMonitorChannel(int channel)
 {
-    m_nextChannel.store(channel, std::memory_order_relaxed);
+    m_nextChannel.store(channel);
+    m_channelRequest++;
+}
+
+//===================================================================================
+//===================================================================================
+// True from the end of the adapter's bring-up until it is stopped or unplugged. Channels
+// "measured" during the bring-up would look free.
+bool AndroidWifiScanTransport::isListening() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_device != nullptr && m_device->RxLoopStarted() && !m_device_should_stop.load();
 }

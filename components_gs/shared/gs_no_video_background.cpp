@@ -9,6 +9,7 @@
 #include "gs_playback_manager.h"
 #include "gs_runtime_config.h"
 #include "gs_runtime_menu_ui.h"
+#include "gs_wifi_scan_screen.h"
 #include "imgui.h"
 
 namespace gs::imgui
@@ -364,8 +365,9 @@ void drawFieldBackground(ImDrawList& draw_list, float width, float height, float
 //===================================================================================
 // Fills the picture area behind all ImGui windows while there is no video to show: after
 // start or a mode switch, and in the Wi-Fi channel scan. The scan mode streams a plain blue
-// picture as its video, so there the background covers it, except while a recording plays.
-// It is dimmed under the menu like the video, and under the white scan graph.
+// picture as its video, so there the background covers it and carries the channel graph,
+// except while a recording plays. It is dimmed under the menu like the video, and always
+// under the graph.
 void drawNoVideoBackground(float width, float height, bool have_video, bool menu_visible)
 {
     const bool scan = currentTransportKind() == gs::core::TransportKind::WifiChannelScan &&
@@ -378,5 +380,9 @@ void drawNoVideoBackground(float width, float height, bool have_video, bool menu
                         width,
                         height,
                         menu_visible || scan ? kRuntimeMenuImageBrightness : 1.0f);
+    if (scan)
+    {
+        drawWifiScanScreen(*ImGui::GetBackgroundDrawList(), width, height, menu_visible);
+    }
 }
 }

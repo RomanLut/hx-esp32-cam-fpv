@@ -28,6 +28,8 @@ int liveRadios();
 int liveContexts();
 // Misuse in the order it happened, for example a register write after libusb_exit().
 std::vector<std::string> violations();
+// How long the bring-up of a radio takes, as in Devourer's blocking Init(); 0 after reset().
+void setBringUpTime(int milliseconds);
 // The adapter behind fd disappears: its register I/O throws from now on, as Devourer's
 // does, and its RX loop ends with an exception.
 void unplug(int fd);

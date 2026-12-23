@@ -395,4 +395,5 @@ void LinuxWifiScanTransport::setMonitorChannel(int channel)
         }
     }
 
+    channelTuned(channel);
 }

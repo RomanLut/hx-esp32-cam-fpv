@@ -375,6 +375,23 @@ void prepareFonts(float surface_height)
 
 //===================================================================================
 //===================================================================================
+// Width of a text in the menu font, in surface pixels.
+float menuTextWidth(const std::string& text, float size)
+{
+    return textWidth(text, size);
+}
+
+//===================================================================================
+//===================================================================================
+// Draws a text in the menu font, vertically centered at middle_y.
+void drawMenuText(ImDrawList& draw_list, float x, float middle_y, const std::string& text, float size, ImU32 color)
+{
+    const float font_size = size * kRobotoLineHeight;
+    draw_list.AddText(menuFont(), font_size, ImVec2(x, std::round(middle_y - font_size * 0.5f)), color, text.c_str());
+}
+
+//===================================================================================
+//===================================================================================
 // Computes the menu layout for a surface: horizontally centered, with its top edge at a
 // quarter of the surface height.
 MenuFrameLayout buildMenuFrameLayout(float surface_width, float surface_height)

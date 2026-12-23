@@ -1611,13 +1611,19 @@ void GsVideoRenderer::drawOverlayLocked()
     if (overlay_window_open)
     {
         s_flightOSD.draw(static_cast<int>(overlay_width), m_surface_height, m_frame_width, m_frame_height, m_screen_mode);
-        if (s_groundstation_config.osdTopStatusLine)
+        // The Wi-Fi scan has no link: the link status would be meaningless and cover the graph,
+        // which shows the transport message itself.
+        const bool show_link_overlays = currentTransportKind() != gs::core::TransportKind::WifiChannelScan;
+        if (show_link_overlays && s_groundstation_config.osdTopStatusLine)
         {
             gs::imgui::drawTopOverlayStatus(m_overlay_input, overlay_width);
         }
-        gs::imgui::drawLinkQualityGauges(m_overlay_input,
-                                         overlay_width,
-                                         static_cast<float>(m_surface_height));
+        if (show_link_overlays)
+        {
+            gs::imgui::drawLinkQualityGauges(m_overlay_input,
+                                             overlay_width,
+                                             static_cast<float>(m_surface_height));
+        }
         if (m_frame_ui_state.overlay_stats_visible)
         {
             gs::stats::drawFullscreenStatsPanel(m_overlay_stats_snapshot);

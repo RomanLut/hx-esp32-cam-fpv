@@ -48,6 +48,9 @@ resync, then check whether upstream has fixed the underlying issue.
 4. `src/UsbTransport.cpp` (`bulk_send`): the per-frame success line is logged at debug
    instead of info. The GS runs devourer's logger at Info, and the OpenIPC uplink
    (adaptive link and tunnel, ~50 frames/s) flooded logcat with one line per frame.
+5. `src/IRadio.h` and `start_rx_loop()` of every backend: `RxLoopStarted()` tells when the
+   bring-up inside the blocking `Init()` is over. The Wi-Fi channel scan retuned after a
+   fixed second instead, in the middle of the RTL8812AU's calibration.
 
 Not carried over from the previous vendored copy (fixed upstream): composite-device
 interface selection in `UsbTransport`, and the Jaguar2 RCR `APP_FCS` bit. The old

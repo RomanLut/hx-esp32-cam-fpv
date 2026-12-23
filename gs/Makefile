@@ -21,6 +21,8 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_stub_transport.cpp \
 	../components_gs/shared/gs_test_transport.cpp \
 	../components_gs/shared/gs_wifi_scan_transport.cpp \
+	../components_gs/shared/gs_wifi_scan_model.cpp \
+	../components_gs/shared/gs_wifi_scan_screen.cpp \
 	../components_gs/shared/gs_link_quality_sampler.cpp \
 	../components_gs/shared/gs_top_overlay_shared.cpp \
 	../components_gs/shared/gs_no_video_background.cpp \

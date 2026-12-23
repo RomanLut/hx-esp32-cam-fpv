@@ -28,6 +28,7 @@
 #include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "gs_shared_runtime.h"
+#include "gs_wifi_scan_model.h"
 #include "settings_storage.h"
 
 using gs::core::TransportKind;
@@ -367,6 +368,48 @@ TEST(ModeSwitch, LeavingWifiScanEndsTheRadioBeforeItsUsbConnection)
     CHECK_EQ(fakeusb::liveRadios(), 0);
     CHECK_EQ(fakeusb::liveContexts(), 0);
     checkNoViolations("leaving Wi-Fi scan");
+}
+
+// Silence without a radio would make every channel look free: the scan measures only while
+// its adapter works, not during the bring-up, and says so otherwise.
+TEST(ModeSwitch, WifiScanMeasuresOnlyWithAdapter)
+{
+    s_groundstation_config.wifiBand = GS_WIFI_BAND_2_4_GHZ;
+    {
+        RunningGs gs(TransportKind::APFPV);
+        REQUIRE(gs.chooseMode(TransportKind::WifiChannelScan));
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        gs::scan::WifiScanSnapshot scan = gs::scan::copyWifiScan();
+        CHECK(!scan.listening);
+        CHECK(!scan.message.empty());
+        CHECK_EQ(scan.measured_channels, 0);
+
+        // Longer than the fixed second the scan once waited before its first retune.
+        fakeusb::setBringUpTime(1200);
+        const int fd = gs.openAdapter();
+        REQUIRE(fd >= 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        CHECK(!gs::scan::copyWifiScan().listening);
+        CHECK(waitUntil([]() { return gs::scan::copyWifiScan().measured_channels >= 1; }));
+        scan = gs::scan::copyWifiScan();
+        CHECK(scan.listening);
+        CHECK(scan.channels[0].load > 0.0f);
+
+        // Dual band starts on the same channel again: the request must still be answered.
+        s_groundstation_config.wifiBand = GS_WIFI_BAND_DUAL;
+        CHECK(waitUntil([]()
+        {
+            const gs::scan::WifiScanSnapshot state = gs::scan::copyWifiScan();
+            return state.channels.size() == WIFI_CHANNELS_COUNT && state.measured_channels >= 2;
+        }));
+
+        fakeusb::unplug(fd);
+        CHECK(waitUntil([]() { return !gs::scan::copyWifiScan().listening; }));
+        const int measured = gs::scan::copyWifiScan().measured_channels;
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        CHECK_EQ(gs::scan::copyWifiScan().measured_channels, measured);
+    }
+    checkNoViolations("Wi-Fi scan");
 }
 
 TEST(ModeSwitch, ManySwitchesInOneSession)
