@@ -117,6 +117,26 @@ bool GsGlSurfaceBackend::presentTimeNs(uint64_t frame_id, int64_t& present_ns, b
 
 //===================================================================================
 //===================================================================================
+// See nextFrameId(): nothing is presented by this backend.
+bool GsGlSurfaceBackend::latchTimeNs(uint64_t frame_id, int64_t& latch_ns, bool& final_result)
+{
+    (void)frame_id;
+    (void)latch_ns;
+    final_result = true;
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
+// See nextFrameId(): nothing is presented by this backend.
+bool GsGlSurfaceBackend::compositeIntervalNs(int64_t& interval_ns)
+{
+    (void)interval_ns;
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
 bool GsGlSurfaceBackend::isReady() const
 {
     return m_egl_display != nullptr && m_egl_surface != nullptr && m_egl_context != nullptr;

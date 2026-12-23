@@ -258,6 +258,15 @@ bool hasExternalVideoConsumer()
 
 //===================================================================================
 //===================================================================================
+// Reports whether the attached decoder shows live video.
+bool isExternalVideoLive()
+{
+    std::lock_guard<std::mutex> lock(s_registry_mutex);
+    return s_consumer != nullptr && s_consumer->isLiveVideo();
+}
+
+//===================================================================================
+//===================================================================================
 // Installs the renderer's wake-up used when the consumer set changes.
 void setExternalVideoRendererWake(std::function<void()> wake)
 {

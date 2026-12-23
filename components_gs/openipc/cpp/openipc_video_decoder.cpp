@@ -390,6 +390,7 @@ bool OpenIpcVideoDecoder::hasWindow() const
 void OpenIpcVideoDecoder::setRenderGate(RenderGate gate)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_has_render_gate.store(static_cast<bool>(gate));
     m_render_gate = std::move(gate);
 }
 

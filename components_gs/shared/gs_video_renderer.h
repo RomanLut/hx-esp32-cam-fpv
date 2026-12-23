@@ -7,6 +7,7 @@
 #include "gs_top_overlay_shared.h"
 #include "gs_video_shader_renderer.h"
 #include "gs_oes_blit.h"
+#include "gs_compositor_pacer.h"
 
 #include <condition_variable>
 #include <cstddef>
@@ -212,7 +213,9 @@ private:
     void syncExternalVideoLocked();
     void destroyExternalVideoLocked();
     bool latchExternalVideoFrameLocked(uint32_t frames);
+    bool uploadExternalVideoFrameLocked();
     void analyzeExternalVideoFrameLocked(const float st_transform[16], int width, int height);
+    void applyVsyncLocked();
     void notifyExternalVideo();
     void notifyExternalVideoFrame(uint64_t generation);
 
@@ -234,6 +237,8 @@ private:
 
     int m_screen_mode = 1;
     bool m_vsync = true;
+    // Setting the current surface runs with (render thread only).
+    bool m_applied_vsync = true;
     bool m_vr_mode = false;
     float m_zoom = 1.0f;
     float m_vr_separation = 0.0f;
@@ -259,6 +264,8 @@ private:
     unsigned int m_analysis_texture = 0;
     std::vector<uint8_t> m_analysis_pixels;
     unsigned int m_external_oes_texture = 0;
+    // Texture transform of the image latched in m_external_oes_texture.
+    float m_external_transform[16] = {};
     bool m_external_video_active = false;
     uint64_t m_external_generation = 0;
     uint32_t m_external_frame_id = 0;
@@ -286,6 +293,15 @@ private:
     uint32_t m_last_swapped_video_frame_id = 0;
     bool m_have_swapped_video_frame = false;
     void trackPresentTimesLocked();
+    // Live decoder video skips a picture that would queue behind an earlier one
+    // (window builds with frame timestamps; see CompositorPacer).
+    gs::render::CompositorPacer m_pacer;
+    // The latched image was skipped: the next one is drawn instead, or this one at
+    // m_held_until if none comes.
+    bool m_external_image_held = false;
+    TimePoint m_held_until{};
+    void updatePacerLocked();
+    bool shouldSkipExternalFrameLocked();
     gs::imgui::TopOverlayData m_overlay_input;
     RuntimeFrameUiState m_frame_ui_state;
     bool m_frame_ui_state_applied = false;

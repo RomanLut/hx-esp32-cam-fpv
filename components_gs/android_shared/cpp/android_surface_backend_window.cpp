@@ -77,7 +77,7 @@ bool GsGlSurfaceBackend::applyPendingSurface(bool vsync_enabled)
 
 //===================================================================================
 //===================================================================================
-// Enables or disables vertical synchronization for buffer swaps
+// Enables or disables vertical synchronization for buffer swaps (render thread only)
 void GsGlSurfaceBackend::setVsync(bool enabled)
 {
     const EGLDisplay display = static_cast<EGLDisplay>(m_egl_display);
@@ -122,10 +122,51 @@ bool GsGlSurfaceBackend::nextFrameId(uint64_t& frame_id)
 
 //===================================================================================
 //===================================================================================
-// Returns the display present time of an earlier swapped frame. present_ns is
-// CLOCK_MONOTONIC, the clock std::chrono::steady_clock uses on Android. final_result is
-// set when no time will ever arrive for that frame (dropped, or too old to query).
+// Returns the display present time of an earlier swapped frame (see frameTimeNs()).
 bool GsGlSurfaceBackend::presentTimeNs(uint64_t frame_id, int64_t& present_ns, bool& final_result)
+{
+    return frameTimeNs(frame_id, EGL_DISPLAY_PRESENT_TIME_ANDROID, present_ns, final_result);
+}
+
+//===================================================================================
+//===================================================================================
+// Returns when the compositor took an earlier swapped frame (see frameTimeNs()).
+bool GsGlSurfaceBackend::latchTimeNs(uint64_t frame_id, int64_t& latch_ns, bool& final_result)
+{
+    return frameTimeNs(frame_id, EGL_COMPOSITION_LATCH_TIME_ANDROID, latch_ns, final_result);
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the time between two compositor runs, which follows the display refresh rate.
+bool GsGlSurfaceBackend::compositeIntervalNs(int64_t& interval_ns)
+{
+    if (!isReady() || m_get_compositor_timing == nullptr)
+    {
+        return false;
+    }
+    const EGLint names[] = {EGL_COMPOSITE_INTERVAL_ANDROID};
+    EGLnsecsANDROID values[1] = {0};
+    const auto get_timing = reinterpret_cast<PFNEGLGETCOMPOSITORTIMINGANDROIDPROC>(m_get_compositor_timing);
+    if (get_timing(static_cast<EGLDisplay>(m_egl_display),
+                   static_cast<EGLSurface>(m_egl_surface),
+                   1,
+                   names,
+                   values) != EGL_TRUE ||
+        values[0] <= 0)
+    {
+        return false;
+    }
+    interval_ns = static_cast<int64_t>(values[0]);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns one timestamp of an earlier swapped frame. time_ns is CLOCK_MONOTONIC, the
+// clock std::chrono::steady_clock uses on Android. final_result is set when no time will
+// ever arrive for that frame (dropped, or too old to query).
+bool GsGlSurfaceBackend::frameTimeNs(uint64_t frame_id, int32_t timestamp_name, int64_t& time_ns, bool& final_result)
 {
     final_result = false;
     if (!isReady() || m_get_frame_timestamps == nullptr)
@@ -133,7 +174,7 @@ bool GsGlSurfaceBackend::presentTimeNs(uint64_t frame_id, int64_t& present_ns, b
         final_result = true;
         return false;
     }
-    const EGLint names[] = {EGL_DISPLAY_PRESENT_TIME_ANDROID};
+    const EGLint names[] = {timestamp_name};
     EGLnsecsANDROID values[1] = {EGL_TIMESTAMP_PENDING_ANDROID};
     const auto get_timestamps = reinterpret_cast<PFNEGLGETFRAMETIMESTAMPSANDROIDPROC>(m_get_frame_timestamps);
     if (get_timestamps(static_cast<EGLDisplay>(m_egl_display),
@@ -156,7 +197,7 @@ bool GsGlSurfaceBackend::presentTimeNs(uint64_t frame_id, int64_t& present_ns, b
         final_result = true;
         return false;
     }
-    present_ns = static_cast<int64_t>(values[0]);
+    time_ns = static_cast<int64_t>(values[0]);
     final_result = true;
     return true;
 }
@@ -252,12 +293,14 @@ bool GsGlSurfaceBackend::initEgl(bool vsync_enabled)
     // queue, composition and scanout).
     m_get_next_frame_id = nullptr;
     m_get_frame_timestamps = nullptr;
+    m_get_compositor_timing = nullptr;
     const char* extensions = eglQueryString(display, EGL_EXTENSIONS);
     if (extensions != nullptr && std::strstr(extensions, "EGL_ANDROID_get_frame_timestamps") != nullptr &&
         eglSurfaceAttrib(display, surface, EGL_TIMESTAMPS_ANDROID, EGL_TRUE) == EGL_TRUE)
     {
         m_get_next_frame_id = reinterpret_cast<void*>(eglGetProcAddress("eglGetNextFrameIdANDROID"));
         m_get_frame_timestamps = reinterpret_cast<void*>(eglGetProcAddress("eglGetFrameTimestampsANDROID"));
+        m_get_compositor_timing = reinterpret_cast<void*>(eglGetProcAddress("eglGetCompositorTimingANDROID"));
     }
 
     m_surface_width = ANativeWindow_getWidth(asNativeWindow(m_window));
@@ -300,6 +343,7 @@ void GsGlSurfaceBackend::destroyEgl()
     m_egl_context = nullptr;
     m_get_next_frame_id = nullptr;
     m_get_frame_timestamps = nullptr;
+    m_get_compositor_timing = nullptr;
     m_surface_width = 0;
     m_surface_height = 0;
 }

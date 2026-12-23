@@ -25,6 +25,10 @@ public:
     // nullptr call the consumer must stop rendering into the old window and release its
     // reference: the SurfaceTexture behind it is released right after.
     virtual void onExternalVideoWindow(ANativeWindow* window) = 0;
+    // True for live video, where the renderer may skip a picture to keep latency low.
+    // Playback paces its own pictures and wants all of them. Called with the registry
+    // locked, from the renderer thread: must not block.
+    virtual bool isLiveVideo() const = 0;
 };
 
 //===================================================================================
@@ -36,6 +40,8 @@ void attachExternalVideoConsumer(IExternalVideoConsumer* consumer);
 // window returns to the consumer it displaced; a displaced one is just forgotten.
 void detachExternalVideoConsumer(IExternalVideoConsumer* consumer);
 bool hasExternalVideoConsumer();
+// True if the attached consumer shows live video (see IExternalVideoConsumer).
+bool isExternalVideoLive();
 
 // Renderer side.
 void setExternalVideoRendererWake(std::function<void()> wake);

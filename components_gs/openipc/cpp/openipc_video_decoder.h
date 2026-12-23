@@ -91,6 +91,11 @@ public:
     }
     bool hasWindow() const;
     void setRenderGate(RenderGate gate);
+    // Only MP4 playback installs a render gate.
+    bool isLiveVideo() const override
+    {
+        return !m_has_render_gate.load();
+    }
     // True once the output thread saw the end-of-stream flag.
     bool reachedEndOfStream() const
     {
@@ -120,6 +125,7 @@ private:
     std::vector<uint8_t> m_configured_parameter_sets;
     int64_t m_retry_after_us = 0;
     RenderGate m_render_gate;
+    std::atomic<bool> m_has_render_gate = {false};
 
     std::atomic<uint64_t> m_access_units = {0};
     std::atomic<uint64_t> m_decoded_frames = {0};

@@ -35,6 +35,7 @@ public:
     // null means "tear down".
     void setSurface(void* surface_handle);
     bool applyPendingSurface(bool vsync_enabled);
+    // Render thread only: eglSwapInterval() needs the context current on the caller.
     void setVsync(bool enabled);
     bool swapBuffers();
     // Present-time measurement (EGL_ANDROID_get_frame_timestamps). nextFrameId()
@@ -44,6 +45,10 @@ public:
     // implementation presents nothing and always returns false.
     bool nextFrameId(uint64_t& frame_id);
     bool presentTimeNs(uint64_t frame_id, int64_t& present_ns, bool& final_result);
+    // Same contract as presentTimeNs(): when the compositor took the frame.
+    bool latchTimeNs(uint64_t frame_id, int64_t& latch_ns, bool& final_result);
+    // Compositor period, false when unknown (always for the offscreen implementation).
+    bool compositeIntervalNs(int64_t& interval_ns);
     bool isReady() const;
     int surfaceWidth() const;
     int surfaceHeight() const;
@@ -51,6 +56,7 @@ public:
 private:
     bool initEgl(bool vsync_enabled);
     void destroyEgl();
+    bool frameTimeNs(uint64_t frame_id, int32_t timestamp_name, int64_t& time_ns, bool& final_result);
 
     // Currently applied ANativeWindow. Unused by the offscreen implementation,
     // which never creates a window surface.
@@ -62,6 +68,7 @@ private:
     // EGL_ANDROID_get_frame_timestamps entry points (window implementation only).
     void* m_get_next_frame_id = nullptr;
     void* m_get_frame_timestamps = nullptr;
+    void* m_get_compositor_timing = nullptr;
     int m_surface_width = 0;
     int m_surface_height = 0;
 };

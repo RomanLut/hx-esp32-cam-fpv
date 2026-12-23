@@ -313,10 +313,50 @@ void GsVideoRenderer::trackPresentTimesLocked()
 
 //===================================================================================
 //===================================================================================
+// Feeds the compositor's reported latch times and current period to the pacer.
+void GsVideoRenderer::updatePacerLocked()
+{
+    int64_t interval_ns = 0;
+    m_pacer.setInterval(m_surface_backend.compositeIntervalNs(interval_ns) ? interval_ns : 0);
+    // Newest first: a reported frame settles all earlier ones.
+    const std::deque<uint64_t> frames = m_pacer.unreportedFrames();
+    for (auto it = frames.rbegin(); it != frames.rend(); ++it)
+    {
+        int64_t latch_ns = 0;
+        bool final_result = false;
+        if (m_surface_backend.latchTimeNs(*it, latch_ns, final_result))
+        {
+            m_pacer.onLatched(*it, latch_ns);
+            break;
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Decides whether a new live picture is left undrawn because it would only wait behind an
+// earlier one. Never while something else has to be drawn: its wake flag stays set and the
+// render loop would spin.
+bool GsVideoRenderer::shouldSkipExternalFrameLocked()
+{
+    if (!m_external_video_active || m_frame_dirty.load() || m_mode_dirty || m_overlay_dirty ||
+        !m_pending_key_presses.empty() || !gs::video::isExternalVideoLive() ||
+        (m_external_image_held && Clock::now() >= m_held_until))
+    {
+        return false;
+    }
+    updatePacerLocked();
+    return m_pacer.wouldQueue(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+}
+
+//===================================================================================
+//===================================================================================
 // Enables or disables vertical sync for rendering. In headset builds (compositor
 // bridge present) the SurfaceView is never visible, so we always force vsync off —
 // otherwise eglSwapBuffers blocks on SurfaceFlinger throttling and pins the
-// renderer thread to a few FPS.
+// renderer thread to a few FPS. Only stores the setting; the render thread applies it
+// (see applyVsyncLocked()).
 void GsVideoRenderer::setVsync(bool enabled)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -325,7 +365,21 @@ void GsVideoRenderer::setVsync(bool enabled)
         enabled = false;
     }
     m_vsync = enabled;
-    m_surface_backend.setVsync(enabled);
+}
+
+//===================================================================================
+//===================================================================================
+// Render thread: applies a changed vsync setting to the current surface.
+// eglSwapInterval() acts on the context that is current on the calling thread. Called
+// from the UI thread it has no effect, and the setting then stays unused until the
+// surface is recreated.
+void GsVideoRenderer::applyVsyncLocked()
+{
+    if (m_vsync != m_applied_vsync)
+    {
+        m_surface_backend.setVsync(m_vsync);
+        m_applied_vsync = m_vsync;
+    }
 }
 
 //===================================================================================
@@ -424,7 +478,6 @@ void GsVideoRenderer::setFrameUiState(const RuntimeFrameUiState& frame_ui_state)
     m_zoom = frame_ui_state.screen_zoom;
     m_vr_separation = frame_ui_state.vr_separation;
     m_menu_footer = frame_ui_state.menu_footer;
-    m_surface_backend.setVsync(m_vsync);
     m_overlay_dirty = true;
     m_cv.notify_all();
 }
@@ -669,7 +722,15 @@ void GsVideoRenderer::run()
         // during a draw, so they surface with the next frame or tick.
         // Cap the idle wait at 50 ms so the menu/UI keeps ticking at >= 20 FPS
         // even when no video frames are arriving. Mirrors processLinuxFrameTick().
-        m_cv.wait_for(lock, std::chrono::milliseconds(50), [this] {
+        // A skipped picture that no newer one replaces is drawn at m_held_until.
+        auto idle_wait = std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(50));
+        if (m_external_image_held)
+        {
+            idle_wait = std::clamp(std::chrono::duration_cast<Clock::duration>(m_held_until - Clock::now()),
+                                   Clock::duration::zero(),
+                                   idle_wait);
+        }
+        m_cv.wait_for(lock, idle_wait, [this] {
             return m_exit ||
                    m_surface_dirty ||
                    m_external_frames_pending.load() != 0 ||
@@ -706,6 +767,7 @@ void GsVideoRenderer::run()
             continue;
         }
 
+        applyVsyncLocked();
         syncExternalVideoLocked();
         // Always consume the count, also without an active surface: frames counted for a
         // surface that went away must not be latched from the next one, and a non-zero
@@ -713,10 +775,28 @@ void GsVideoRenderer::run()
         // Late callbacks of an old surface are not counted (notifyExternalVideoFrame
         // checks the generation).
         const uint32_t external_frames_pending = m_external_frames_pending.exchange(0);
-        bool external_frame = false;
-        if (m_external_video_active && external_frames_pending != 0)
+        bool external_frame = m_external_image_held;
+        if (m_external_video_active && external_frames_pending != 0 &&
+            latchExternalVideoFrameLocked(external_frames_pending))
         {
-            external_frame = latchExternalVideoFrameLocked(external_frames_pending);
+            // The image is latched before the decision, also when it is skipped: while one
+            // waits in the SurfaceTexture, newer ones replace it without a frame-available
+            // callback, and the next picture would come only at m_held_until.
+            if (shouldSkipExternalFrameLocked())
+            {
+                if (!m_external_image_held)
+                {
+                    m_held_until = Clock::now() + std::chrono::milliseconds(25);
+                }
+                m_external_image_held = true;
+                continue;
+            }
+            external_frame = true;
+        }
+        m_external_image_held = false;
+        if (external_frame)
+        {
+            external_frame = uploadExternalVideoFrameLocked();
         }
 
         if (external_frame)
@@ -830,6 +910,8 @@ void GsVideoRenderer::applyPendingSurfaceLocked()
 
     if (m_surface_backend.applyPendingSurface(m_vsync))
     {
+        m_applied_vsync = m_vsync;
+        m_pacer.reset();
         glGenTextures(1, &m_texture);
         glBindTexture(GL_TEXTURE_2D, m_texture);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -1598,6 +1680,11 @@ void GsVideoRenderer::drawFrameLocked()
     // compositor sampled without sync.
     m_surface_backend.swapBuffers();
     const auto swap_end = Clock::now();
+    if (have_egl_frame_id)
+    {
+        m_pacer.onSubmitted(egl_frame_id,
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(swap_end.time_since_epoch()).count());
+    }
     if (m_has_uploaded_frame)
     {
         // Latency trace: the output now holds m_locked_frame. Headset builds report the
@@ -1722,6 +1809,7 @@ void GsVideoRenderer::syncExternalVideoLocked()
     }
     m_external_video_active = true;
     m_external_frames_pending.store(0);
+    m_external_image_held = false;
     LOGI("renderer: external video surface ready (generation {})", m_external_generation);
     gs::video::publishExternalVideoWindow(m_external_surface->window());
 }
@@ -1757,6 +1845,7 @@ void GsVideoRenderer::destroyExternalVideoLocked()
     m_analysis_pixels.shrink_to_fit();
     m_external_video_active = false;
     m_external_frames_pending.store(0);
+    m_external_image_held = false;
     // The last external picture must not stay on screen after its source went away.
     m_has_uploaded_frame = false;
     LOGI("renderer: external video surface released");
@@ -1826,22 +1915,29 @@ void GsVideoRenderer::analyzeExternalVideoFrameLocked(const float st_transform[1
 
 //===================================================================================
 //===================================================================================
-// Latches the newest of the frames pending decoded images (the older ones are consumed
-// and skipped) and copies it into the video texture; the regular shader passes then
-// draw it like a CPU-uploaded frame.
+// Latches the newest of the frames pending decoded images into the OES texture (the older
+// ones are consumed and skipped).
 bool GsVideoRenderer::latchExternalVideoFrameLocked(uint32_t frames)
 {
     if (!m_external_surface || m_texture == 0)
     {
         return false;
     }
-    const auto upload_begin = Clock::now();
-    float transform[16];
     int64_t timestamp_ns = 0;
-    if (!m_external_surface->latch(frames, transform, timestamp_ns))
+    return m_external_surface->latch(frames, m_external_transform, timestamp_ns);
+}
+
+//===================================================================================
+//===================================================================================
+// Copies the latched decoder image into the video texture; the regular shader passes then
+// draw it like a CPU-uploaded frame.
+bool GsVideoRenderer::uploadExternalVideoFrameLocked()
+{
+    if (!m_external_video_active || m_texture == 0)
     {
         return false;
     }
+    const auto upload_begin = Clock::now();
     int width = 0;
     int height = 0;
     if (!gs::video::getExternalVideoFrameSize(width, height))
@@ -1852,7 +1948,7 @@ bool GsVideoRenderer::latchExternalVideoFrameLocked(uint32_t frames)
     const bool allocate = m_uploaded_width != width ||
                           m_uploaded_height != height ||
                           m_uploaded_pixel_format != PixelFormat::RGBA8888;
-    if (!m_oes_blitter.blit(m_external_oes_texture, transform, m_texture, width, height, allocate))
+    if (!m_oes_blitter.blit(m_external_oes_texture, m_external_transform, m_texture, width, height, allocate))
     {
         return false;
     }
@@ -1872,7 +1968,7 @@ bool GsVideoRenderer::latchExternalVideoFrameLocked(uint32_t frames)
     m_frame_width = width;
     m_frame_height = height;
     m_has_uploaded_frame = true;
-    analyzeExternalVideoFrameLocked(transform, width, height);
+    analyzeExternalVideoFrameLocked(m_external_transform, width, height);
 
     const uint32_t duration_ms = static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - upload_begin).count());

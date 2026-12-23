@@ -5,7 +5,7 @@
 Stage | Adds
 ----- | ----
 Sensor readout and JPEG encoding | About one camera frame period. The air unit starts sending before the frame is complete
-WiFi transmission and FEC | A few ms. FEC waits for a full block of packets
+WiFi transmission and FEC | A few ms. FEC waits for a full block of packets. After a lost packet, all later frames wait for the rest of the block; with large blocks and a low bitrate this can take over 100 ms
 WiFi output queue | 0 to ~15 ms. Grows when frames are larger than the link can carry (GS stats: Wifi Load near 100%)
 JPEG decoding on the GS | A few ms, depends on the platform and resolution
 Waiting for display refresh | 0 to 1 refresh period (16.7 ms at 60 Hz)
@@ -17,11 +17,13 @@ Camera frames and display refreshes are not synchronized, so the latency varies 
 
 ## Measurements
 
+All results and graphs below are glass-to-glass latency measured with the [Latency Measurement Tool](/doc/latency_meter.md), a small device based on an ESP8266 board (WeMos D1 mini, [source code](/tools/latency_meter_d1mini)). A white LED is placed in front of the air unit camera and a light sensor (SFH 5711) is placed on the ground station screen. The device turns the LED on and measures the time until the sensor sees the screen become bright.
+
+Each graph is a histogram of all trials of one measurement. The dashed line is the median.
+
 ### Samsung Galaxy S20 FE GS, ESP32 RAW Broadcast
 
 Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Sensor in the middle of the screen.
-
-Measured with the [Latency Measurement Tool](/doc/latency_meter.md), LED on -> screen bright:
 
 Stream | Trials | min | **median** | mean | max
 ------ | ------ | --- | ---------- | ---- | ---
@@ -78,6 +80,43 @@ Stream | Trials | min | **median** | mean | max
 |---|---|
 | ![640x480 30 fps](/doc/images/latency/esp32cam_s20fe_640x480_30.svg) | ![800x456 30 fps](/doc/images/latency/esp32cam_s20fe_800x456_30.svg) |
 | ![800x456 40 fps](/doc/images/latency/esp32cam_s20fe_800x456_40.svg) | |
+
+### Samsung Galaxy S20 FE GS, ESP32 APFPV
+
+Air unit: ESP32-C5 + OV5640, ESP32 APFPV mode, WiFi rate Auto, FEC Weak (6/8). Sensor in the middle of the screen.
+
+Stream | Trials | min | **median** | mean | max
+------ | ------ | --- | ---------- | ---- | ---
+1280x720 30 fps | 170 | 37.3 ms | **54.5 ms** | 55.1 ms | 75.1 ms
+800x456 30 fps  | 166 | 38.5 ms | **55.2 ms** | 56.0 ms | 80.9 ms
+800x456 50 fps (Higher FPS Modes) | 175 | 30.0 ms | **45.5 ms** | 45.4 ms | 59.6 ms
+
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/s20fe_apfpv_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/s20fe_apfpv_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/s20fe_apfpv_800x456_50.svg) | |
+
+### Samsung Galaxy S20 FE GS, OpenIPC WFB-ng
+
+Air unit: RunCam WiFiLink (SSC338Q + IMX415), OpenIPC WFB-ng mode, H.265, channel 161, 20 MHz. RTL8812AU USB adapter. Display refresh rate 120 Hz, sensor in the middle of the screen. Lens correction and image stabilization disabled.
+
+Stream | Vertical Sync | Trials | min | **median** | mean | max
+------ | ------------- | ------ | --- | ---------- | ---- | ---
+1920x1080 60 fps | Enabled  | 165 | 35.0 ms | **48.5 ms** | 49.6 ms | 123.5 ms
+1280x720 60 fps  | Enabled  | 167 | 29.4 ms | **43.2 ms** | 45.7 ms | 159.8 ms
+1280x720 120 fps | Enabled  | 165 | 27.7 ms | **37.7 ms** | 39.0 ms | 85.5 ms
+1280x720 120 fps | Disabled | 166 | 28.6 ms | **37.2 ms** | 38.2 ms | 77.3 ms
+
+1280x720 120 fps has the lowest latency. Vertical Sync makes no difference.
+
+At 120 fps the GS skips a frame when it would only wait behind an earlier one, because a 120 Hz display has no free refresh to catch up after a delay. About 13% of the frames were skipped, so about 104 frames per second were shown. Without skipping (earlier versions) the median was 62.3 ms, or 48.9 ms with Vertical Sync disabled.
+
+The camera saw only the LED in the dark, so the stream was below 1 Mbit/s. A detailed scene at the full bitrate adds transmission time. The camera settings were changed for the test in the same way as for the Radxa WFB-ng measurements below.
+
+| | |
+|---|---|
+| ![1920x1080 60 fps](/doc/images/latency/s20fe_wfbng_1920x1080_60.svg) | ![1280x720 60 fps](/doc/images/latency/s20fe_wfbng_1280x720_60.svg) |
+| ![1280x720 120 fps](/doc/images/latency/s20fe_wfbng_1280x720_120.svg) | ![1280x720 120 fps, Vertical Sync disabled](/doc/images/latency/s20fe_wfbng_1280x720_120_novsync.svg) |
 
 ### Radxa ZERO 3W GS, ESP32 RAW Broadcast, Monitor
 
@@ -178,6 +217,36 @@ Stream | Trials | min | **median** | mean | max
 | ![1280x720 30 fps](/doc/images/latency/go_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/go_800x456_30.svg) |
 | ![800x456 50 fps](/doc/images/latency/go_800x456_50.svg) | |
 
+### Oculus Go GS, OpenIPC WFB-ng
+
+Air unit: RunCam WiFiLink (SSC338Q + IMX415), OpenIPC WFB-ng mode, H.265, channel 161, 20 MHz. Display refresh rate 72 Hz, sensor on the lens. Lens correction and image stabilization disabled.
+
+Stream | Trials | min | **median** | mean | max
+------ | ------ | --- | ---------- | ---- | ---
+1280x720 60 fps  | 165 | 53.8 ms | **69.5 ms** | 69.5 ms | 134.9 ms
+1280x720 120 fps | 165 | 48.2 ms | **59.8 ms** | 61.1 ms | 99.5 ms
+
+The camera saw only the LED in the dark, so the stream was below 1 Mbit/s. A detailed scene at the full bitrate adds transmission time. The camera settings were changed for the test in the same way as for the Radxa WFB-ng measurements above.
+
+| | |
+|---|---|
+| ![1280x720 60 fps](/doc/images/latency/go_wfbng_1280x720_60.svg) | ![1280x720 120 fps](/doc/images/latency/go_wfbng_1280x720_120.svg) |
+
+**Direct video layer (test build, not in the released app).** Normally the GS draws the decoded video together with the OSD, and the VR compositor then shows that picture. In the test build the decoder writes straight into a surface of the VR compositor (`vrapi_CreateAndroidSurfaceSwapChain`), and the OSD is a second, transparent layer on top. Both paths were measured in the same session, taking turns.
+
+Stream | Video path | Trials | min | **median** | mean | max
+------ | ---------- | ------ | --- | ---------- | ---- | ---
+1280x720 60 fps  | normal       | 120 | 51.9 ms | **69.5 ms** | 70.1 ms | 144.5 ms
+1280x720 60 fps  | direct + OSD | 120 | 48.2 ms | **62.7 ms** | 62.5 ms | 78.0 ms
+1280x720 120 fps | normal       | 120 | 48.1 ms | **60.1 ms** | 60.4 ms | 79.0 ms
+1280x720 120 fps | direct + OSD | 121 | 41.6 ms | **52.8 ms** | 54.9 ms | 234.2 ms
+
+| | |
+|---|---|
+| ![Direct 1280x720 60 fps](/doc/images/latency/go_wfbng_direct_1280x720_60.svg) | ![Direct 1280x720 120 fps](/doc/images/latency/go_wfbng_direct_1280x720_120.svg) |
+
+The rare trials above 100 ms happen on both paths and come from the radio link, not from the display. When a packet is lost, WFB-ng holds the following packets until the FEC block can be repaired. The camera's adaptive link used blocks of 10+5 packets, and this dark scene needs only 1-2 packets per frame, so one block spans up to about 10 frames. 18 of 19 recorded video gaps matched such a wait. With 2+1 blocks the longest gap fell from 332 ms (80 s recorded) to 99 ms (65 s recorded), but small blocks protect less against several lost packets in a row.
+
 ### Oculus Quest 2 GS, ESP32 RAW Broadcast
 
 Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). Sensor on the lens.
@@ -211,18 +280,3 @@ Stream | Trials | min | **median** | mean | max
 |---|---|
 | ![1280x720 30 fps](/doc/images/latency/xa2u_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/xa2u_800x456_30.svg) |
 | ![800x456 50 fps](/doc/images/latency/xa2u_800x456_50.svg) | |
-
-### Samsung Galaxy S20 FE GS, ESP32 APFPV
-
-Air unit: ESP32-C5 + OV5640, ESP32 APFPV mode, WiFi rate Auto, FEC Weak (6/8). Sensor in the middle of the screen.
-
-Stream | Trials | min | **median** | mean | max
------- | ------ | --- | ---------- | ---- | ---
-1280x720 30 fps | 170 | 37.3 ms | **54.5 ms** | 55.1 ms | 75.1 ms
-800x456 30 fps  | 166 | 38.5 ms | **55.2 ms** | 56.0 ms | 80.9 ms
-800x456 50 fps (Higher FPS Modes) | 175 | 30.0 ms | **45.5 ms** | 45.4 ms | 59.6 ms
-
-| | |
-|---|---|
-| ![1280x720 30 fps](/doc/images/latency/s20fe_apfpv_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/s20fe_apfpv_800x456_30.svg) |
-| ![800x456 50 fps](/doc/images/latency/s20fe_apfpv_800x456_50.svg) | |
