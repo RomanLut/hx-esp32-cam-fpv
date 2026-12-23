@@ -84,6 +84,7 @@ public:
     bool supportsMenuSearchOrConnect() const override;
     bool supportsNetworkInterfaceStatus() const override { return false; }
     std::vector<std::string> copyInterfaceStatusLines() const override;
+    std::vector<std::string> copyInterfaceModels() const override;
     void process() override;
     void reset_rx_state() override;
     void send(const void* data, size_t size, bool flush) override;
@@ -187,6 +188,8 @@ private:
         int usb_interface_number = 0;
         int fd = -1;
         size_t index = 0;
+        // "RTL8812AU 0bda:881a", set before the adapter is published.
+        std::string model;
         Clock::time_point channel_change_ready_time = Clock::time_point::min();
         bool split_init = false;
         std::atomic<bool> phy_ready = false;
@@ -230,7 +233,8 @@ private:
     Clock::time_point m_last_adapter_transition_time = Clock::time_point::min();
     gs::core::TxFecBlockEncoder m_tx_fec_encoder;
     uint8_t m_tx_power = 0;
-    std::atomic<Clock::time_point::rep> m_last_rx_packet_tp {Clock::time_point::min().time_since_epoch().count()};
+    // Steady-clock epoch, not time_point::min(): now - min() overflows.
+    std::atomic<Clock::time_point::rep> m_last_rx_packet_tp {0};
     size_t m_packet_header_offset = 0;
     size_t m_payload_offset = 0;
     size_t m_transport_packet_size = 0;

@@ -74,7 +74,7 @@ struct OpenIpcConfig
     int apfpv_adapter = 0;
     static std::string apfpvAdapterLabel(int slot)
     {
-        return slot == 0 ? "Auto" : "RTL USB Adapter " + std::to_string(slot);
+        return slot == 0 ? "Auto" : "RTL Adapter " + std::to_string(slot);
     }
     int apfpvStationSlot() const
     {

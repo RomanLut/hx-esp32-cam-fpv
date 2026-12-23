@@ -15,6 +15,7 @@
 #include "gs_shared_state.h"
 #include "gs_runtime_menu_ui.h"
 #include "gs_top_overlay_shared.h"
+#include "gs_no_video_background.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_video_stabilization_shared.h"
 #include "gs_video_layout_shared.h"
@@ -1004,8 +1005,6 @@ bool GsVideoRenderer::initImGuiLocked()
     io.ConfigFlags |= ImGuiConfigFlags_IsTouchScreen;
     io.KeyRepeatDelay = 1.0f;
     io.KeyRepeatRate = 0.1f;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
     io.DisplaySize = ImVec2(static_cast<float>(m_surface_width), static_cast<float>(m_surface_height));
 
     ImGuiStyle& style = ImGui::GetStyle();
@@ -1573,12 +1572,20 @@ void GsVideoRenderer::drawOverlayLocked()
         io.AddKeyEvent(key, false);
     }
     m_pending_key_presses.clear();
+    gs::menu::imgui::prepareFonts(static_cast<float>(m_surface_height));
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
 
     const float overlay_width = m_vr_mode ? (static_cast<float>(m_surface_width) * 0.5f) : static_cast<float>(m_surface_width);
     // Video is drawn before ImGui so lens correction can run in the video shader.
     // Overlay draw data is still authored once and replayed into both eyes in VR.
+    // Direct video is shown below this picture by the headset compositor; an opaque
+    // background would cover it. Its size is unknown until the first decoded picture.
+    int direct_width = 0;
+    int direct_height = 0;
+    const bool have_video = m_direct_video ? gs::video::getExternalVideoFrameSize(direct_width, direct_height)
+                                           : m_has_uploaded_frame;
+    gs::imgui::drawNoVideoBackground(overlay_width, static_cast<float>(m_surface_height), have_video, m_menu_visible);
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(overlay_width, static_cast<float>(m_surface_height)), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);

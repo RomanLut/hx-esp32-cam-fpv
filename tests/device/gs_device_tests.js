@@ -1345,7 +1345,7 @@ const TESTS = [
                 const menu = await s.gs.enter('APFPV Adapter');
                 assert(menu.visible && menu.title.includes('APFPV Adapter'), 'adapter menu did not open');
                 assert(previous && Gs.selectedLine(menu) === Gs.findLine(menu, previous), 'wrong adapter highlighted');
-                const label = slot ? 'RTL USB Adapter ' + slot : 'Auto';
+                const label = slot ? 'RTL Adapter ' + slot : 'Auto';
                 await s.gs.enter(label);
                 await s.gs.waitFor('APFPV adapter setting', async () =>
                 {

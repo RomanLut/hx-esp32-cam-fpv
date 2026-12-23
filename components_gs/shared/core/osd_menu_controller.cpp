@@ -145,6 +145,20 @@ namespace
 {
 //===================================================================================
 //===================================================================================
+// Caption of one adapter to choose, with its model at the right end of the row. models is
+// ITransport::copyInterfaceModels().
+std::string adapterChoiceCaption(const std::string& name, size_t index, const std::vector<std::string>& models)
+{
+    std::string caption = name;
+    if (index < models.size())
+    {
+        caption += ": " + (models[index].empty() ? std::string("not connected") : models[index]);
+    }
+    return caption + "##adapter_choice_" + std::to_string(index);
+}
+
+//===================================================================================
+//===================================================================================
 // Builds one storage status line from already formatted label, state, and capacities.
 std::string formatStorageLine(const char* label,
                               const char* status,
@@ -373,16 +387,6 @@ gs::core::TransportKind OSDMenuController::getTransportKindForMenuIndex(int menu
         return gs::core::TransportKind::RawBroadcast;
     }
     return kinds[static_cast<size_t>(menu_index)];
-}
-
-//===================================================================================
-//===================================================================================
-// Offsets a menu layout horizontally while preserving its other metrics.
-gs::menu::imgui::MenuFrameLayout OSDMenuController::offsetMenuLayout(const gs::menu::imgui::MenuFrameLayout& layout, float origin_x)
-{
-    gs::menu::imgui::MenuFrameLayout shifted = layout;
-    shifted.window_x += origin_x;
-    return shifted;
 }
 
 //===================================================================================
@@ -704,28 +708,61 @@ void OSDMenuController::drawLargeGapIfTallScreen()
 // Draws a single menu item and returns true if it was activated this frame.
 bool OSDMenuController::drawMenuItem( const char* caption, int itemIndex, bool clip )
 {
+    // A page of choices has a tick on the option in use.
+    const bool current = this->menuId == m_choices_menu_id && itemIndex == m_choices_current_item;
+    return drawMarkedMenuItem(caption,
+                              itemIndex,
+                              clip,
+                              current ? gs::menu::imgui::MenuItemMark::Current : gs::menu::imgui::MenuItemMark::None);
+}
+
+//===================================================================================
+//===================================================================================
+// Draws a menu item that shows a setting and opens the page with its choices (see
+// goToChoices). Returns true if it was activated this frame.
+bool OSDMenuController::drawMenuChoiceItem( const char* caption, int itemIndex )
+{
+    return drawMarkedMenuItem(caption, itemIndex, false, gs::menu::imgui::MenuItemMark::Opens);
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the first visible row of a scrolled list: the selected row is in the middle,
+// except at both ends of the list, where the list stays filled.
+int OSDMenuController::firstVisibleItem() const
+{
+    // The length is known from the previous time this page was drawn. The very first frame
+    // of a page draws only the rows up to the end of a window around the selection.
+    const auto size = m_list_sizes.find(this->menuId);
+    const int first = std::max(0, this->selectedItem - kScrollableMenuVisibleItems / 2);
+    return size == m_list_sizes.end() ? first
+                                      : std::min(first, std::max(0, size->second - kScrollableMenuVisibleItems));
+}
+
+//===================================================================================
+//===================================================================================
+// Draws a menu item with a mark at its right end and handles its activation. A clipped
+// item outside the visible part of a scrolled list is only counted.
+bool OSDMenuController::drawMarkedMenuItem(const char* caption,
+                                           int itemIndex,
+                                           bool clip,
+                                           gs::menu::imgui::MenuItemMark mark)
+{
     // Count every item, even ones clipped out of the visible scroll window below,
     // so up/down wrapping spans the whole list instead of just the visible page.
     this->itemsCount = std::max(this->itemsCount, itemIndex + 1);
 
-    int d = itemIndex - this->selectedItem;
-    const int half_window = kScrollableMenuVisibleItems / 2;
-    // Keep the first pages top-aligned until the selection moves past the half-window.
-    const int top_bias = std::max(0, half_window - this->selectedItem);
-    const int d1 = half_window + top_bias;
-    const int d2 = -half_window;
     if (clip)
     {
-        m_has_clip_items = true;
         m_clip_total_items++;
-        if ((d > d1) || (d < d2))
+        if (itemIndex < m_clip_first_item || itemIndex >= m_clip_first_item + kScrollableMenuVisibleItems)
+        {
             return false;
+        }
 
-        const ImVec2 cursor_screen = ImGui::GetCursorScreenPos();
         if (!m_clip_y_started)
         {
-            m_clip_y_start = cursor_screen.y;
-            m_clip_item_right_x = cursor_screen.x + m_imgui_layout.item_indent + m_imgui_layout.item_width;
+            m_clip_y_start = ImGui::GetCursorScreenPos().y;
             m_clip_y_started = true;
         }
     }
@@ -742,14 +779,9 @@ bool OSDMenuController::drawMenuItem( const char* caption, int itemIndex, bool c
         res = focused && isMenuItemActivatePressed() && !this->keyHandled;
     }
 
-    if (gs::menu::imgui::drawMenuItem(caption, m_imgui_layout, focused))
+    if (gs::menu::imgui::drawMenuItem(caption, m_imgui_layout, focused, mark))
     {
         res = true;
-    }
-
-    if (clip)
-    {
-        m_clip_y_end = ImGui::GetCursorScreenPos().y;
     }
 
     this->keyHandled |= res;
@@ -784,28 +816,24 @@ void OSDMenuController::drawMenuWindow(const char* window_name,
         resetCapturedMenuBuffer();
     }
 
-    m_has_clip_items = false;
+    const OSDMenuId drawn_menu_id = this->menuId;
     m_clip_y_started = false;
-    m_force_scrollbar = false;
     m_clip_y_start = 0.0f;
-    m_clip_y_end = 0.0f;
-    m_clip_item_right_x = 0.0f;
     m_clip_total_items = 0;
+    m_clip_first_item = firstVisibleItem();
 
     gs::menu::imgui::beginMenuWindow(window_name, m_imgui_layout, extra_flags);
     drawCurrentMenu(config);
-    if (m_has_clip_items && m_clip_y_started &&
-        (m_clip_total_items > kScrollableMenuVisibleItems || m_force_scrollbar))
+    if (m_clip_y_started)
     {
-        const float sb_x = m_clip_item_right_x + 12.0f * m_imgui_layout.scale;
-        const float sb_width = 16.0f * m_imgui_layout.scale;
-        const float sb_height = static_cast<float>(kScrollableMenuVisibleItems) *
-                                (m_imgui_layout.button_height + m_imgui_layout.item_gap_y) - m_imgui_layout.item_gap_y;
-        gs::menu::imgui::drawScrollbar(sb_x, m_clip_y_start, sb_height,
-                                       this->selectedItem, m_clip_total_items, kScrollableMenuVisibleItems, sb_width,
-                                       m_force_scrollbar);
+        m_list_sizes[drawn_menu_id] = m_clip_total_items;
+        gs::menu::imgui::drawScrollbar(m_clip_y_start,
+                                       m_clip_first_item,
+                                       m_clip_total_items,
+                                       kScrollableMenuVisibleItems,
+                                       m_imgui_layout);
     }
-    gs::menu::imgui::endMenuWindow();
+    gs::menu::imgui::endMenuWindow(m_imgui_layout);
 
     this->m_draw_mode = DrawMode::Interactive;
     if (mode == DrawMode::Interactive)
@@ -897,9 +925,7 @@ void OSDMenuController::draw(Ground2Air_Config_Packet& config)
     ImVec2 screenSize = ImGui::GetIO().DisplaySize;
     const bool vr_mode = s_groundstation_config.vrMode;
     const float primary_width = vr_mode ? (screenSize.x * 0.5f) : screenSize.x;
-    const auto primary_layout = offsetMenuLayout(
-        gs::menu::imgui::buildMenuFrameLayout(primary_width, screenSize.y, true, 29.0f),
-        0.0f);
+    const auto primary_layout = gs::menu::imgui::buildMenuFrameLayout(primary_width, screenSize.y);
 
     const OSDMenuId drawn_menu_id = this->menuId;
     drawMenuWindow("OSD_MENU", primary_layout, config, DrawMode::Interactive);
@@ -1036,10 +1062,10 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
         sprintf(buf,
                 "Resolution: %s##0",
                 gs::menu::getResolutionSummary(config, s_isOV5640, s_isOV3660, s_isEsp32).c_str());
-        if ( this->drawMenuItem( buf, 1) )
+        if ( this->drawMenuChoiceItem( buf, 1) )
         {
             int item = gs::menu::getResolutionMenuIndex(config.camera.resolution);
-            this->goForward( OSDMenuId::Resolution, item );
+            this->goToChoices( OSDMenuId::Resolution, item );
         }
     }
 
@@ -1056,10 +1082,10 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
             channel = DEFAULT_WIFI_CHANNEL_5_8_GHZ;
         }
         sprintf(buf, "Wifi Channel: %d##1", channel);
-        if ( this->drawMenuItem( buf, 2) )
+        if ( this->drawMenuChoiceItem( buf, 2) )
         {
             int channelIndex = getBandAwareWifiChannelMenuIndex(channel, gs_config.wifiBand, apfpv);
-            this->goForward( OSDMenuId::WifiChannel, channelIndex);
+            this->goToChoices( OSDMenuId::WifiChannel, channelIndex);
         }
     }
 
@@ -1071,9 +1097,12 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
         // are intentionally unavailable until returning to RAW Broadcast transport.
         const std::string rate_summary = apfpv ? "Auto" : gs::menu::getWifiRateSummary(config);
         sprintf(buf, "Wifi Rate: %s##2", rate_summary.c_str());
-        if ( this->drawMenuItem( buf, 3) && !apfpv )
+        if ( apfpv ? this->drawMenuItem( buf, 3) : this->drawMenuChoiceItem( buf, 3) )
         {
-            this->goForward( OSDMenuId::WifiRate, i );
+            if ( !apfpv )
+            {
+                this->goToChoices( OSDMenuId::WifiRate, i );
+            }
         }
     }
 
@@ -1081,9 +1110,9 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
         char buf[256];
         int i = gs::menu::getFecMenuIndex(config);
         sprintf(buf, "FEC: %s##3", gs::menu::getFecSummary(config).c_str());
-        if ( this->drawMenuItem( buf, 4) )
+        if ( this->drawMenuChoiceItem( buf, 4) )
         {
-            this->goForward( OSDMenuId::FEC, i );
+            this->goToChoices( OSDMenuId::FEC, i );
         }
     }
 
@@ -1141,36 +1170,36 @@ void OSDMenuController::drawImageSettingsMenu(Ground2Air_Config_Packet& config)
     {
         char buf[256];
         sprintf(buf, "Brightness: %d##0", config.camera.brightness);
-        if ( this->drawMenuItem( buf, 0) )
+        if ( this->drawMenuChoiceItem( buf, 0) )
         {
-            this->goForward( OSDMenuId::Brightness, config.camera.brightness + 2 );
+            this->goToChoices( OSDMenuId::Brightness, config.camera.brightness + 2 );
         }
     }
 
     {
         char buf[256];
         sprintf(buf, "Contrast: %d##1", config.camera.contrast);
-        if ( this->drawMenuItem( buf, 1) )
+        if ( this->drawMenuChoiceItem( buf, 1) )
         {
-            this->goForward( OSDMenuId::Contrast, config.camera.contrast + 2 );
+            this->goToChoices( OSDMenuId::Contrast, config.camera.contrast + 2 );
         }
     }
 
     {
         char buf[256];
         sprintf(buf, "Exposure: %d##2", config.camera.ae_level);
-        if ( this->drawMenuItem( buf, 2) )
+        if ( this->drawMenuChoiceItem( buf, 2) )
         {
-            this->goForward( OSDMenuId::Exposure, config.camera.ae_level + 2);
+            this->goToChoices( OSDMenuId::Exposure, config.camera.ae_level + 2);
         }
     }
 
     {
         char buf[256];
         sprintf(buf, "Saturation: %d##3", config.camera.saturation);
-        if ( this->drawMenuItem( buf, 3) )
+        if ( this->drawMenuChoiceItem( buf, 3) )
         {
-            this->goForward( OSDMenuId::Saturation, config.camera.saturation + 2 );
+            this->goToChoices( OSDMenuId::Saturation, config.camera.saturation + 2 );
         }
     }
 
@@ -1178,9 +1207,9 @@ void OSDMenuController::drawImageSettingsMenu(Ground2Air_Config_Packet& config)
         char buf[256];
         const char* sharpnessLevels[] = {"Blur more", "Blur", "Normal", "Sharpen", "Sharpen more"};
         sprintf(buf, "Sharpness: %s##4", sharpnessLevels[clamp((int)config.camera.sharpness,-2,2)+2]);
-        if ( this->drawMenuItem( buf, 4) )
+        if ( this->drawMenuChoiceItem( buf, 4) )
         {
-            this->goForward( OSDMenuId::Sharpness, config.camera.sharpness + 2 );
+            this->goToChoices( OSDMenuId::Sharpness, config.camera.sharpness + 2 );
         }
     }
 
@@ -1237,9 +1266,9 @@ void OSDMenuController::drawCameraSettingsMenu(Ground2Air_Config_Packet& config)
     {
         char buf[256];
         sprintf(buf, "Mode: %s##0", config.misc.apfpv != 0 ? "APFPV" : "RAW Broadcast");
-        if ( this->drawMenuItem( buf, 0 ) )
+        if ( this->drawMenuChoiceItem( buf, 0 ) )
         {
-            this->goForward( OSDMenuId::CameraMode, config.misc.apfpv != 0 ? 1 : 0 );
+            this->goToChoices( OSDMenuId::CameraMode, config.misc.apfpv != 0 ? 1 : 0 );
         }
     }
 
@@ -1261,16 +1290,12 @@ void OSDMenuController::drawCameraSettingsMenu(Ground2Air_Config_Packet& config)
     {
         char buf[512];
         sprintf(buf, "OSD Font: %s", s_flightOSD.currentFontName().c_str());
-        if (strlen(buf) > 30 )
-        {
-            buf[28]='.'; buf[29]='.'; buf[30]='.'; buf[31]=0;
-        }
         strcat(buf, "##1");
-        if ( this->drawMenuItem( buf, 3) )
+        if ( this->drawMenuChoiceItem( buf, 3) )
         {
             const auto& fonts = s_OSDFontStorage->osdFontsList();
             auto it = std::find(fonts.begin(), fonts.end(), s_flightOSD.currentFontName());
-            this->goForward( OSDMenuId::OSDFont, it != fonts.end() ? static_cast<int>(std::distance(fonts.begin(), it)) : 0 );
+            this->goToChoices( OSDMenuId::OSDFont, it != fonts.end() ? static_cast<int>(std::distance(fonts.begin(), it)) : -1 );
         }
     }
 
@@ -1316,9 +1341,9 @@ void OSDMenuController::drawCameraRCMenu(Ground2Air_Config_Packet& config)
         {
             sprintf(buf, "Camera Off RC Channel: %d", (int)config.misc.cameraStopChannel );
         }
-        if ( this->drawMenuItem( buf, 0) )
+        if ( this->drawMenuChoiceItem( buf, 0) )
         {
-            this->goForward( OSDMenuId::CameraStopCH, (int)config.misc.cameraStopChannel );
+            this->goToChoices( OSDMenuId::CameraStopCH, (int)config.misc.cameraStopChannel );
         }
     }
 
@@ -1332,9 +1357,9 @@ void OSDMenuController::drawCameraRCMenu(Ground2Air_Config_Packet& config)
         {
             sprintf(buf, "Image Stabiliz. RC Ch.: %d", (int)config.misc.stabilizationChannel );
         }
-        if ( this->drawMenuItem( buf, 1) )
+        if ( this->drawMenuChoiceItem( buf, 1) )
         {
-            this->goForward(OSDMenuId::ImageStabilizationCH, (int)config.misc.stabilizationChannel);
+            this->goToChoices(OSDMenuId::ImageStabilizationCH, (int)config.misc.stabilizationChannel);
         }
     }
 
@@ -1374,9 +1399,9 @@ void OSDMenuController::drawCameraRCMenu(Ground2Air_Config_Packet& config)
             config.misc.mavlinkBaudrate : 0;
         char buf[256];
         sprintf(buf, "Mavlink Port Baudrate: %u", (unsigned int)kMavlinkBaudrates[setting]);
-        if (this->drawMenuItem(buf, 5))
+        if (this->drawMenuChoiceItem(buf, 5))
         {
-            this->goForward(OSDMenuId::MavlinkBaudrate, setting);
+            this->goToChoices(OSDMenuId::MavlinkBaudrate, setting);
         }
     }
 
@@ -1392,7 +1417,6 @@ void OSDMenuController::drawCameraRCMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawCameraModeMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle("Camera Settings -> Mode");
-    drawSpacing();
 
     if (this->drawMenuItem("RAW Broadcast", 0))
     {
@@ -1422,7 +1446,6 @@ void OSDMenuController::drawCameraModeMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawResolutionMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Menu -> Resolution" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
@@ -1506,7 +1529,6 @@ bool OSDMenuController::exitKeyPressed()
 void OSDMenuController::drawBrightnessMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Camera Settings -> Brightness" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
@@ -1558,7 +1580,6 @@ void OSDMenuController::drawBrightnessMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawContrastMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Camera Settings -> Contrast" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
@@ -1609,7 +1630,6 @@ void OSDMenuController::drawContrastMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawExposureMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Camera Settings -> Exposure" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
@@ -1660,7 +1680,6 @@ void OSDMenuController::drawExposureMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawSaturationMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Camera Settings -> Saturation" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
@@ -1711,11 +1730,10 @@ void OSDMenuController::drawSaturationMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawSharpnessMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Camera Settings -> Sharpness" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
-    if ( this->drawMenuItem( "Blue more", 0) )
+    if ( this->drawMenuItem( "Blur more", 0) )
     {
         config.camera.sharpness = -2;
         saveAndExit = true;
@@ -1762,7 +1780,6 @@ void OSDMenuController::drawSharpnessMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawExitToShellMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Exit To Shell ?" );
-    drawSpacing();
 
     if ( this->drawMenuItem( "Exit", 0) )
     {
@@ -1788,7 +1805,6 @@ void OSDMenuController::drawLetterboxMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "Screen -> Letterbox" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
@@ -1848,7 +1864,6 @@ void OSDMenuController::drawLetterboxMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawWifiRateMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Menu -> Wifi Rate" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
@@ -1907,7 +1922,6 @@ void OSDMenuController::drawWifiChannelMenu(Ground2Air_Config_Packet& config)
     auto& gs_config = s_groundstation_config;
     const bool apfpv = currentTransportKind() == gs::core::TransportKind::APFPV;
     this->drawMenuTitle( "Menu -> Wifi Channel" );
-    drawSpacing();
 
     bool bExit = false;
     int itemIndex = 0;
@@ -1949,7 +1963,6 @@ void OSDMenuController::drawWifiChannelMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawCameraStopCHMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Menu -> Camera Stop Channel" );
-    drawSpacing();
 
     bool bExit = false;
 
@@ -1983,7 +1996,6 @@ void OSDMenuController::drawCameraStopCHMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawImageStabilizationCHMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Menu -> Image Stabilization Channel" );
-    drawSpacing();
 
     bool bExit = false;
 
@@ -2019,7 +2031,6 @@ void OSDMenuController::drawImageStabilizationCHMenu(Ground2Air_Config_Packet& c
 void OSDMenuController::drawMavlinkBaudrateMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle("Menu -> Mavlink Port Baudrate");
-    drawSpacing();
 
     bool exit = false;
     for (int i = 0; i < static_cast<int>(sizeof(kMavlinkBaudrates) / sizeof(kMavlinkBaudrates[0])); i++)
@@ -2046,7 +2057,6 @@ void OSDMenuController::drawGSTxPowerMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "Menu -> Tx Power" );
-    drawSpacing();
 
     bool bExit = false;
 
@@ -2083,11 +2093,11 @@ void OSDMenuController::drawGSTxInterfaceMenu(Ground2Air_Config_Packet& config)
     this->drawMenuTitle( gs::core::isOpenIpcTransportKind(currentTransportKind())
                              ? "Link and Wifi Settings -> RAW TX Interface"
                              : "GS Settings -> RAW TX Interface" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
     const auto interfaces = copyCurrentTransportInterfaces();
+    const auto models = s_transport != nullptr ? s_transport->copyInterfaceModels() : std::vector<std::string>{};
 
     if ( this->drawMenuItem( "auto", 0) )
     {
@@ -2098,7 +2108,7 @@ void OSDMenuController::drawGSTxInterfaceMenu(Ground2Air_Config_Packet& config)
 
     for ( unsigned int i = 0; i < interfaces.size(); i++ )
     {
-        if ( this->drawMenuItem( interfaces[i].c_str(), i+1) )
+        if ( this->drawMenuItem( adapterChoiceCaption(adapterDisplayName(interfaces[i]), i, models).c_str(), i+1) )
         {
             gs_config.txInterface = interfaces[i];
             applySelectedTxInterfaceToTransport();
@@ -2124,7 +2134,6 @@ void OSDMenuController::drawGSApfpvInterfaceMenu(Ground2Air_Config_Packet& confi
 {
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "GS Settings -> APFPV Interface" );
-    drawSpacing();
 
     bool saveAndExit = false;
     const auto interfaces = copyCurrentTransportInterfaces();
@@ -2178,7 +2187,7 @@ int OSDMenuController::drawTelemetryLinkItems(int item_index)
             ? std::string(label)
             : getTelemetryUartDisplayLabel(uart);
         snprintf(buf, sizeof(buf), "Telemetry UART: %s##tu0", display.c_str());
-        if ( this->drawMenuItem( buf, item_index) )
+        if ( this->drawMenuChoiceItem( buf, item_index) )
         {
             // Pre-select the current item index in the submenu: 0=None, 1=Auto,
             // 2..N = available UARTs, with the saved value pre-selected when present.
@@ -2190,13 +2199,13 @@ int OSDMenuController::drawTelemetryLinkItems(int item_index)
             else if ( uart != "none" )
             {
                 const auto uarts = listAvailableTelemetryUarts();
-                preselect = 2; // fallback if saved value isn't currently visible
+                preselect = -1; // the saved UART is not present now
                 for ( size_t i = 0; i < uarts.size(); i++ )
                 {
                     if ( uarts[i] == uart ) { preselect = static_cast<int>(2 + i); break; }
                 }
             }
-            this->goForward( OSDMenuId::GSTelemetryUart, preselect );
+            this->goToChoices( OSDMenuId::GSTelemetryUart, preselect );
         }
         item_index++;
     }
@@ -2205,9 +2214,9 @@ int OSDMenuController::drawTelemetryLinkItems(int item_index)
     {
         char buf[64];
         snprintf(buf, sizeof(buf), "HXRC BLE Key: %d##hxk", (int)gs_config.hxrcBleKey);
-        if ( this->drawMenuItem( buf, item_index) )
+        if ( this->drawMenuChoiceItem( buf, item_index) )
         {
-            this->goForward( OSDMenuId::GSHxrcBleKey, gs_config.hxrcBleKey );
+            this->goToChoices( OSDMenuId::GSHxrcBleKey, gs_config.hxrcBleKey );
         }
         item_index++;
     }
@@ -2271,7 +2280,6 @@ static std::string formatTelemetryBytes(uint64_t bytes)
 void OSDMenuController::drawGSTelemetryMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle( "GS Settings -> Telemetry" );
-    drawSpacing();
 
     this->drawTelemetryLinkItems(0);
 
@@ -2325,7 +2333,6 @@ void OSDMenuController::drawGSTelemetryUartMenu(Ground2Air_Config_Packet& /*conf
     this->drawMenuTitle( gs::core::isOpenIpcTransportKind(currentTransportKind())
         ? "Telemetry -> Telemetry UART"
         : "GS Wifi Settings -> Telemetry UART" );
-    drawSpacing();
 
     bool saveAndExit = false;
     int item_index = 0;
@@ -2382,7 +2389,6 @@ void OSDMenuController::drawGSHxrcBleKeyMenu(Ground2Air_Config_Packet& /*config*
 {
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "Telemetry UART -> HXRC BLE Key" );
-    drawSpacing();
 
     bool bExit = false;
 
@@ -2415,7 +2421,6 @@ void OSDMenuController::drawGSHxrcBleKeyMenu(Ground2Air_Config_Packet& /*config*
 void OSDMenuController::drawFECMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "Menu -> FEC" );
-    drawSpacing();
 
     bool saveAndExit = false;
 
@@ -2455,7 +2460,6 @@ void OSDMenuController::drawGSSettingsMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "Menu -> GS Settings" );
-    drawSpacing();
 
     if ( this->drawMenuItem( "Playback...", 0) )
     {
@@ -2500,7 +2504,7 @@ void OSDMenuController::drawGSSettingsMenu(Ground2Air_Config_Packet& config)
         }
     }
 
-    if ( this->drawMenuItem( "Debuging...", next_item_index++) )
+    if ( this->drawMenuItem( "Debugging...", next_item_index++) )
     {
         this->goForward( OSDMenuId::Debug, 0 );
     }
@@ -2532,9 +2536,10 @@ void OSDMenuController::drawGSSettingsMenu(Ground2Air_Config_Packet& config)
     {
         char buf[256];
         sprintf(buf,
-                "IP: %s  ID: 0x%04X##status_ip",
-                s_RuntimePlatformServices->getSystemIPv4().c_str(),
-                s_runtimeCore.gs_device_id);
+                "IP: %s##status_ip",
+                s_RuntimePlatformServices->getSystemIPv4().c_str());
+        this->drawStatus( buf );
+        sprintf(buf, "ID: 0x%04X##status_id", s_runtimeCore.gs_device_id);
         this->drawStatus( buf );
     }
 
@@ -2551,7 +2556,6 @@ void OSDMenuController::drawGSOSDMenu(Ground2Air_Config_Packet& /*config*/)
 {
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "GS Settings -> GS OSD" );
-    drawSpacing();
 
     char buf[256];
     snprintf(buf,
@@ -2618,7 +2622,6 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
 {
     (void)config;
     this->drawMenuTitle( "Menu -> GS Display" );
-    drawSpacing();
 
     int next_screen_item_index = 0;
     if ( this->drawMenuItem( "Screen...##screen", next_screen_item_index++) )
@@ -2637,16 +2640,6 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
             return;
         }
         next_screen_item_index++;
-    }
-
-    if ( this->drawMenuItem( "Image Stabilization...##image_stabilization", next_screen_item_index++) )
-    {
-        this->m_image_stabilization_draft = s_imageStabilizationState;
-        this->m_image_stabilization_original = s_imageStabilizationState;
-        this->m_image_stabilization_draft_active = true;
-        this->resetImageStabilizationStepMultiplier();
-        this->goForward( OSDMenuId::GSImageStabilization, 0 );
-        return;
     }
 
 #ifndef GS_HEADSET
@@ -2668,6 +2661,16 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
     }
 #endif
 
+    if ( this->drawMenuItem( "Image Stabilization...##image_stabilization", next_screen_item_index++) )
+    {
+        this->m_image_stabilization_draft = s_imageStabilizationState;
+        this->m_image_stabilization_original = s_imageStabilizationState;
+        this->m_image_stabilization_draft_active = true;
+        this->resetImageStabilizationStepMultiplier();
+        this->goForward( OSDMenuId::GSImageStabilization, 0 );
+        return;
+    }
+
     if (this->exitKeyPressed())
     {
         this->goBack();
@@ -2683,7 +2686,6 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
     (void)config;
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "GS Display -> Screen" );
-    drawSpacing();
 
     int next_screen_item_index = 0;
     if (s_RuntimePlatformServices != nullptr && s_RuntimePlatformServices->supportsVideoModeSelection())
@@ -2707,9 +2709,9 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
     {
         char buf[256];
         sprintf(buf, "Letterbox: %s##1", getVisibleScreenAspectLabel(gs_config.screenAspectRatio));
-        if ( this->drawMenuItem( buf, next_screen_item_index++) )
+        if ( this->drawMenuChoiceItem( buf, next_screen_item_index++) )
         {
-            this->goForward( OSDMenuId::Letterbox, getVisibleScreenAspectSelection(gs_config.screenAspectRatio) );
+            this->goToChoices( OSDMenuId::Letterbox, getVisibleScreenAspectSelection(gs_config.screenAspectRatio) );
             return;
         }
     }
@@ -2805,7 +2807,6 @@ void OSDMenuController::drawGSPostprocessingMenu(Ground2Air_Config_Packet& confi
 {
     (void)config;
     this->drawMenuTitle( "GS Screen -> Postprocessing" );
-    drawSpacing();
     int item_index = 0;
 
     const char* level_names[] = { "OFF", "LOW", "MED", "HIGH" };
@@ -2885,7 +2886,6 @@ void OSDMenuController::drawGSVRModeMenu(Ground2Air_Config_Packet& config)
     (void)config;
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "Menu -> GS Screen -> VR Mode" );
-    drawSpacing();
 
     {
         char buf[256];
@@ -2990,7 +2990,6 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
     (void)config;
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "Menu -> GS Display -> VR Settings" );
-    drawSpacing();
 
     bool adjust_handled = false;
     // Items are numbered as they are drawn because some are compiled out per headset.
@@ -3094,7 +3093,7 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
     // Shown only when the headset runtime publishes more than one display refresh rate
     // (Oculus Go: 60 / 72 Hz, Quest 2: 60 / 72 / 80 / 90 / 120 Hz). Left/Right step through
     // the rates, Enter cycles them.
-    bool refresh_focused = false;
+    [[maybe_unused]] bool refresh_focused = false;
     {
         float rates[HeadsetDisplayInfo::kMaxRefreshRates] = {};
         const int rate_count = std::min(s_headsetDisplayInfo.refreshRateCount.load(std::memory_order_acquire),
@@ -3177,17 +3176,20 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
         {
             snprintf(buf, sizeof(buf), "Resolution: unknown##vr_resolution");
         }
-        drawSpacing();
+        drawLargeGapIfTallScreen();
         this->drawStatus(buf);
         // Measured on the Go: 72 Hz shows video ~5 ms sooner than 60 Hz (shorter display
         // pipeline), but 30 fps video no longer divides the refresh rate, so its frames
         // are shown for 2 and 3 refreshes in turn. Quest 2 at 30 fps (median/p95 last
         // packet -> display): 72 Hz 26/32 ms, 90 Hz 23/28 ms, 120 Hz 20/24 ms; 90 and
-        // 120 Hz divide 30 fps evenly.
+        // 120 Hz divide 30 fps evenly. The Go menu shows no hint; its guide explains the
+        // choice.
+#if defined(GS_HEADSET_PASSTHROUGH)
         if (refresh_focused)
         {
             this->drawStatus("Higher rate: lower latency, video may judder##vr_refresh_hint");
         }
+#endif
     }
 #endif
 
@@ -3213,7 +3215,6 @@ void OSDMenuController::drawGSImageStabilizationMenu(Ground2Air_Config_Packet& c
     }
 
     this->drawMenuTitle( "GS Screen -> Image Stabilization" );
-    drawSpacing();
 
     {
         char buf[256];
@@ -3274,7 +3275,6 @@ void OSDMenuController::drawGSImageStabilizationParametersMenu(Ground2Air_Config
     }
 
     this->drawMenuTitle( "Image Stabilization -> Parameters" );
-    drawSpacing();
 
     bool parameter_handled = false;
     auto draw_float_parameter = [&](const char* label,
@@ -3411,7 +3411,6 @@ void OSDMenuController::drawGSLensCorrectionMenu(Ground2Air_Config_Packet& confi
 {
     // Under Camera Settings in both the esp32 and the OpenIPC menu.
     this->drawMenuTitle( "Camera Settings -> Lens Correction" );
-    drawSpacing();
 
     {
         char buf[256];
@@ -3464,7 +3463,6 @@ void OSDMenuController::drawGSLensCorrectionCoefficientsMenu(Ground2Air_Config_P
     }
 
     this->drawMenuTitle( "Lens Correction -> Coefficients" );
-    drawSpacing();
 
     bool coefficient_handled = false;
     int coefficient_handled_item = -1;
@@ -3574,7 +3572,6 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "Menu -> GS Wifi Settings" );
-    drawSpacing();
     const auto interfaces = copyCurrentTransportInterfaces();
     int item_index = 0;
 
@@ -3609,18 +3606,18 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
     if (gs_config.transportKind == gs::core::TransportKind::RawBroadcast)
     {
         char buf[256];
-        sprintf(buf, "RAW TX Interface: %s##1", gs_config.txInterface.c_str());
-        if ( this->drawMenuItem( buf, item_index) )
+        sprintf(buf, "RAW TX Interface: %s##1", adapterDisplayName(gs_config.txInterface).c_str());
+        if ( this->drawMenuChoiceItem( buf, item_index) )
         {
-            size_t index = 0;
+            int index = gs_config.txInterface == "auto" ? 0 : -1;
             for( size_t i = 0; i < interfaces.size(); i++ )
             {
                 if ( interfaces[i] == gs_config.txInterface )
                 {
-                    index = i + 1;
+                    index = static_cast<int>(i) + 1;
                 }
             }
-            this->goForward( OSDMenuId::GSTxInterface, index );
+            this->goToChoices( OSDMenuId::GSTxInterface, index );
         }
         item_index++;
     }
@@ -3629,17 +3626,17 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
     {
         char buf[256];
         sprintf(buf, "APFPV Interface: %s##1", gs_config.apfpvInterface.c_str());
-        if ( this->drawMenuItem( buf, item_index) )
+        if ( this->drawMenuChoiceItem( buf, item_index) )
         {
-            size_t index = 0;
+            int index = gs_config.apfpvInterface == "auto" ? 0 : -1;
             for( size_t i = 0; i < interfaces.size(); i++ )
             {
                 if ( interfaces[i] == gs_config.apfpvInterface )
                 {
-                    index = i + 1;
+                    index = static_cast<int>(i) + 1;
                 }
             }
-            this->goForward( OSDMenuId::GSApfpvInterface, index );
+            this->goToChoices( OSDMenuId::GSApfpvInterface, index );
         }
         item_index++;
     }
@@ -3648,9 +3645,9 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
     {
         char buf[256];
         sprintf(buf, "TX Power: %d##2", gs_config.txPower);
-        if ( this->drawMenuItem( buf, item_index) )
+        if ( this->drawMenuChoiceItem( buf, item_index) )
         {
-            this->goForward( OSDMenuId::GSTxPower, gs_config.txPower - gs::menu::kMinTxPower);
+            this->goToChoices( OSDMenuId::GSTxPower, gs_config.txPower - gs::menu::kMinTxPower);
         }
         item_index++;
     }
@@ -3821,7 +3818,6 @@ static std::vector<OpenIpcCameraChoice> openIpcCameraChoices(OpenIpcCameraSettin
 void OSDMenuController::drawOSDFontMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle( "GS -> Displayport OSD Font" );
-    drawSpacing();
 
     bool bExit = false;
 
@@ -3830,10 +3826,6 @@ void OSDMenuController::drawOSDFontMenu(Ground2Air_Config_Packet& config)
     {
         char buf[512];
         sprintf(buf, "%s", fonts[i].c_str());
-        if (strlen(buf) > 30 )
-        {
-            buf[28]='.'; buf[29]='.'; buf[30]='.'; buf[31]=0;
-        }
         if ( this->drawMenuItem( buf, i, true) )
         {
             // In OpenIPC mode the stored per-camera choice is compared: the font shown
@@ -3881,14 +3873,13 @@ void OSDMenuController::drawConnectMenu(Ground2Air_Config_Packet& config)
     const bool uses_channel_search = gs::core::TransportManagerBase::transportKindUsesChannelSearch(transport_kind);
     const ApfpvCameraStateSnapshot apfpv_camera_state = copyApfpvCameraState();
     this->drawMenuTitle("Menu -> Connect");
-    drawSpacing();
 
     {
         char buf[256];
         sprintf(buf, "Mode: %s##0", gs::core::TransportManagerBase::transportModeLabel(transport_kind));
-        if (this->drawMenuItem(buf, 0))
+        if (this->drawMenuChoiceItem(buf, 0))
         {
-            this->goForward(OSDMenuId::SearchMode, getTransportModeMenuIndex(transport_kind));
+            this->goToChoices(OSDMenuId::SearchMode, getTransportModeMenuIndex(transport_kind));
             return;
         }
     }
@@ -4033,7 +4024,6 @@ void OSDMenuController::drawConnectMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawSearchModeMenu(Ground2Air_Config_Packet& config)
 {
     this->drawMenuTitle("Search -> Mode");
-    drawSpacing();
 
     const std::vector<gs::core::TransportKind> kinds = visibleTransportKinds();
     for (int item_index = 0; item_index < static_cast<int>(kinds.size()); ++item_index)
@@ -4165,7 +4155,8 @@ void OSDMenuController::drawSearchPacketGraph()
         const int current_channel_index = channel_it == m_search_packet_channels.end()
             ? -1
             : static_cast<int>(std::distance(m_search_packet_channels.begin(), channel_it));
-        gs::menu::imgui::drawMenuPacketHistogram(m_search_packet_rates,
+        gs::menu::imgui::drawMenuPacketHistogram(m_search_packet_channels,
+                                                  m_search_packet_rates,
                                                   current_channel_index,
                                                   m_imgui_layout);
     }
@@ -4183,7 +4174,6 @@ void OSDMenuController::drawSearchRunMenu(Ground2Air_Config_Packet& config)
     if (gs::core::isOpenIpcTransportKind(currentTransportKind()) && s_openipcControl != nullptr)
     {
         this->drawMenuTitle("Menu -> Search (OpenIPC)");
-        drawSpacing();
         char status[160];
         if (this->searchDone)
         {
@@ -4226,7 +4216,6 @@ void OSDMenuController::drawSearchRunMenu(Ground2Air_Config_Packet& config)
     {
         this->drawMenuTitle(is_apfpv ? "Menu -> Search" : "Menu -> Connect");
     }
-    drawSpacing();
 
     bool bExit = false;
     bool apfpv_permission_error = false;
@@ -4310,7 +4299,6 @@ void OSDMenuController::drawSearchRunMenu(Ground2Air_Config_Packet& config)
 void OSDMenuController::drawPlaybackMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle("Menu -> Playback");
-    drawSpacing();
 
     const auto recordings = s_recordingsStorage->listRecordings();
 
@@ -4318,8 +4306,6 @@ void OSDMenuController::drawPlaybackMenu(Ground2Air_Config_Packet& /*config*/)
     {
         this->drawStatus("No recordings found");
     }
-
-    m_force_scrollbar = !recordings.empty();
 
     for (unsigned int i = 0; i < recordings.size(); i++)
     {
@@ -4339,19 +4325,19 @@ void OSDMenuController::drawPlaybackMenu(Ground2Air_Config_Packet& /*config*/)
     {
         if (m_clip_y_started)
         {
-            const float row_h = m_imgui_layout.button_height + m_imgui_layout.item_gap_y;
+            const float row_h = m_imgui_layout.row_height + m_imgui_layout.row_gap;
             const float target_y = m_clip_y_start + static_cast<float>(kScrollableMenuVisibleItems) * row_h;
             const float current_y = ImGui::GetCursorScreenPos().y;
-            // Subtract one item_gap_y because ImGui adds ItemSpacing after the Dummy too,
+            // Subtract one row_gap because ImGui adds ItemSpacing after the Dummy too,
             // which would otherwise push the next item one gap below the 7-items baseline.
-            const float pad_y = target_y - current_y - m_imgui_layout.item_gap_y;
+            const float pad_y = target_y - current_y - m_imgui_layout.row_gap;
             if (pad_y > 0.0f)
             {
                 ImGui::Dummy(ImVec2(0.0f, pad_y));
             }
         }
         drawLargeGapIfTallScreen();
-        this->drawStatus("AIR REC - Delete file");
+        this->drawStatus("AIR REC: Delete file");
 
         {
             const auto gs_storage = s_recordingsStorage->groundStorageStatus();
@@ -4382,7 +4368,6 @@ void OSDMenuController::drawPlaybackMenu(Ground2Air_Config_Packet& /*config*/)
 void OSDMenuController::drawPlaybackDeleteMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle("Delete recording?");
-    drawSpacing();
 
     bool cancel = false;
 
@@ -4426,7 +4411,6 @@ void OSDMenuController::drawPlaybackDeleteMenu(Ground2Air_Config_Packet& /*confi
 void OSDMenuController::drawPlaybackRunMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle("Menu -> Playback");
-    drawSpacing();
 
     PlaybackStatus status = {};
     if (s_playbackManager != nullptr)
@@ -4460,7 +4444,6 @@ void OSDMenuController::drawDebugMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( "Menu -> Debugging" );
-    drawSpacing();
 
     {
         char buf[256];
@@ -4617,9 +4600,9 @@ void OSDMenuController::drawOpenIpcMainMenu(Ground2Air_Config_Packet& /*config*/
         const int channel = apfpv ? oc.apfpv_channel : oc.wifi_channel;
         char buf[64];
         snprintf(buf, sizeof(buf), "Wifi Channel: %d##openipc_ch", channel);
-        if (this->drawMenuItem(buf, 1))
+        if (this->drawMenuChoiceItem(buf, 1))
         {
-            this->goForward(OSDMenuId::OpenIpcChannel, std::max(0, getWifiChannelIndex(channel)));
+            this->goToChoices(OSDMenuId::OpenIpcChannel, getWifiChannelIndex(channel));
             return;
         }
     }
@@ -4693,7 +4676,6 @@ void OSDMenuController::drawOpenIpcMainMenu(Ground2Air_Config_Packet& /*config*/
 void OSDMenuController::drawOpenIpcChannelMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle("OpenIPC -> Wifi Channel");
-    drawSpacing();
 
     const bool apfpv = currentTransportKind() == gs::core::TransportKind::OpenIpcApfpv;
     bool exit = false;
@@ -4735,7 +4717,6 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
 {
     auto& oc = s_openipcConfig;
     this->drawMenuTitle("GS Settings -> Link and Wifi Settings");
-    drawSpacing();
 
     char buf[96];
     if (currentTransportKind() == gs::core::TransportKind::OpenIpcApfpv)
@@ -4748,13 +4729,15 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
     // The same GS setting as the RAW TX Interface of the esp32 RAW mode.
     {
         const std::string& tx_interface = s_groundstation_config.txInterface;
-        snprintf(buf, sizeof(buf), "RAW TX Interface: %s##openipc_tx_interface", tx_interface.c_str());
-        if (this->drawMenuItem(buf, 0))
+        snprintf(buf, sizeof(buf), "RAW TX Interface: %s##openipc_tx_interface", adapterDisplayName(tx_interface).c_str());
+        if (this->drawMenuChoiceItem(buf, 0))
         {
             const std::vector<std::string> interfaces = copyCurrentTransportInterfaces();
             const auto it = std::find(interfaces.begin(), interfaces.end(), tx_interface);
-            this->goForward(OSDMenuId::GSTxInterface,
-                            it != interfaces.end() ? static_cast<int>(std::distance(interfaces.begin(), it)) + 1 : 0);
+            this->goToChoices(OSDMenuId::GSTxInterface,
+                            it != interfaces.end() ? static_cast<int>(std::distance(interfaces.begin(), it)) + 1
+                              : tx_interface == "auto"  ? 0
+                                                        : -1);
         }
     }
 
@@ -4835,10 +4818,11 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
 void OSDMenuController::drawOpenIpcApfpvAdapterMenu()
 {
     this->drawMenuTitle("Link and Wifi Settings -> APFPV Adapter");
-    drawSpacing();
+    const auto models = s_transport != nullptr ? s_transport->copyInterfaceModels() : std::vector<std::string>{};
     for (int slot = 0; slot <= OpenIpcConfig::kApfpvAdapterCount; ++slot)
     {
-        const std::string label = OpenIpcConfig::apfpvAdapterLabel(slot);
+        const std::string name = OpenIpcConfig::apfpvAdapterLabel(slot);
+        const std::string label = slot == 0 ? name : adapterChoiceCaption(name, slot - 1, models);
         if (this->drawMenuItem(label.c_str(), slot))
         {
             if (s_openipcConfig.apfpv_adapter != slot)
@@ -4868,9 +4852,9 @@ void OSDMenuController::drawOpenIpcApfpvLinkRows()
 
     const std::string adapter = OpenIpcConfig::apfpvAdapterLabel(oc.apfpv_adapter);
     snprintf(buf, sizeof(buf), "APFPV Adapter: %s##openipc_apfpv_adapter", adapter.c_str());
-    if (this->drawMenuItem(buf, 0))
+    if (this->drawMenuChoiceItem(buf, 0))
     {
-        this->goForward(OSDMenuId::OpenIpcApfpvAdapter, oc.apfpv_adapter);
+        this->goToChoices(OSDMenuId::OpenIpcApfpvAdapter, oc.apfpv_adapter);
         return;
     }
 
@@ -4918,7 +4902,6 @@ void OSDMenuController::drawOpenIpcApfpvLinkRows()
 void OSDMenuController::drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle("OpenIPC -> Camera Settings");
-    drawSpacing();
 
     if (this->drawMenuItem("OSD...##openipc_osd", 0))
     {
@@ -4946,16 +4929,16 @@ void OSDMenuController::drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& 
                                      ? values.video_mode
                                      : values.size + " " + std::to_string(values.fps) + " fps";
         const std::string caption = "Video Mode: " + mode + "##openipc_cam_mode";
-        if (this->drawMenuItem(caption.c_str(), 2) && !camera.video_modes.empty())
+        if (this->drawMenuChoiceItem(caption.c_str(), 2) && !camera.video_modes.empty())
         {
             this->m_camera_choice_setting = OpenIpcCameraSetting::VideoMode;
             const std::vector<OpenIpcCameraChoice> options = openIpcCameraChoices(OpenIpcCameraSetting::VideoMode, camera);
-            int selected = 0;
+            int selected = -1;
             for (size_t i = 0; i < options.size(); i++)
             {
                 selected = options[i].value == values.video_mode ? static_cast<int>(i) : selected;
             }
-            this->goForward(OSDMenuId::OpenIpcCameraChoice, selected);
+            this->goToChoices(OSDMenuId::OpenIpcCameraChoice, selected);
             return;
         }
         const bool flipped = values.flip && values.mirror;
@@ -4979,17 +4962,17 @@ void OSDMenuController::drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& 
             const std::string caption = std::string(openIpcCameraSettingName(setting)) + ": " +
                                         openIpcCameraValueLabel(setting, openIpcCameraSettingValue(setting, values)) +
                                         "##openipc_cam_" + std::to_string(static_cast<int>(setting));
-            if (this->drawMenuItem(caption.c_str(), item))
+            if (this->drawMenuChoiceItem(caption.c_str(), item))
             {
                 this->m_camera_choice_setting = setting;
                 const std::vector<OpenIpcCameraChoice> options = openIpcCameraChoices(setting, camera);
                 const std::string current = openIpcCameraSettingValue(setting, values);
-                int selected = 0;
+                int selected = -1;
                 for (size_t i = 0; i < options.size(); i++)
                 {
                     selected = options[i].value == current ? static_cast<int>(i) : selected;
                 }
-                this->goForward(OSDMenuId::OpenIpcCameraChoice, selected);
+                this->goToChoices(OSDMenuId::OpenIpcCameraChoice, selected);
                 return;
             }
             item++;
@@ -5144,7 +5127,6 @@ void OSDMenuController::drawOpenIpcCameraChoiceMenu(Ground2Air_Config_Packet& /*
     const OpenIpcCameraSetting setting = this->m_camera_choice_setting;
     const std::string title = std::string("Camera Settings -> ") + openIpcCameraSettingName(setting);
     this->drawMenuTitle(title.c_str());
-    drawSpacing();
 
     const OpenIpcCameraSettings camera =
         s_openipcControl != nullptr ? s_openipcControl->openIpcCameraSettings() : OpenIpcCameraSettings();
@@ -5158,9 +5140,8 @@ void OSDMenuController::drawOpenIpcCameraChoiceMenu(Ground2Air_Config_Packet& /*
     bool exit = false;
     for (size_t i = 0; i < options.size(); i++)
     {
-        const std::string caption = openIpcCameraValueLabel(setting, options[i].value) +
-                                    (options[i].value == current ? " (current)" : "") + "##openipc_cam_choice" +
-                                    std::to_string(i);
+        const std::string caption =
+            openIpcCameraValueLabel(setting, options[i].value) + "##openipc_cam_choice" + std::to_string(i);
         if (this->drawMenuItem(caption.c_str(), static_cast<int>(i), true))
         {
             if (options[i].value != current)
@@ -5183,7 +5164,6 @@ void OSDMenuController::drawOpenIpcCameraChoiceMenu(Ground2Air_Config_Packet& /*
 void OSDMenuController::drawOpenIpcCameraPasswordMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle("Camera Settings -> Password");
-    drawSpacing();
 
     if (this->drawMenuItem("Yes, Enter the Password##openipc_cam_password_yes", 0))
     {
@@ -5217,7 +5197,6 @@ void OSDMenuController::drawOpenIpcCameraPasswordMenu(Ground2Air_Config_Packet& 
 void OSDMenuController::drawTextKeyboardMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle("Camera Settings -> Password");
-    drawSpacing();
     const std::string field = "Password: " + this->m_keyboard.text() + "_##keyboard_text";
     this->drawStatus(field.c_str());
     drawSpacing();
@@ -5226,9 +5205,8 @@ void OSDMenuController::drawTextKeyboardMenu(Ground2Air_Config_Packet& /*config*
     bool submit = false;
     const float gap = 3.0f * m_imgui_layout.scale;
     // Ten character columns and the command column, three keys wide for "Space".
-    const float key_width = (m_imgui_layout.item_width - gap * (MenuKeyboard::kColumns - 1)) /
+    const float key_width = (m_imgui_layout.row_width - gap * (MenuKeyboard::kColumns - 1)) /
                             static_cast<float>(MenuKeyboard::kColumns + 2);
-    ImGui::Indent();
     for (int row = 0; row < MenuKeyboard::kRows; row++)
     {
         for (int column = 0; column < MenuKeyboard::kColumns; column++)
@@ -5250,13 +5228,11 @@ void OSDMenuController::drawTextKeyboardMenu(Ground2Air_Config_Packet& /*config*
             ImGui::PopID();
         }
     }
-    ImGui::Unindent();
     if (interactive)
     {
         appendCapturedLine("    Key: " + this->m_keyboard.label(this->m_keyboard.column(), this->m_keyboard.row()));
     }
 
-    // Status lines hold about 33 characters of the monospace menu font.
     drawSpacing();
     this->drawStatus("Vol+ / Vol-: next / previous key##keyboard_help1");
     this->drawStatus("(down a column, then the next)##keyboard_help2");
@@ -5317,24 +5293,18 @@ void OSDMenuController::drawOpenIpcOsdMenu(Ground2Air_Config_Packet& /*config*/)
 {
     auto& oc = s_openipcConfig;
     this->drawMenuTitle("Camera Settings -> OSD");
-    drawSpacing();
 
     char buf[96];
     {
         // The font shown (MSP and MAVLink OSD) and chosen for this camera (stored with
         // its OSD settings); in esp32 mode it is on the esp32 Camera Settings page.
-        std::string font = s_flightOSD.currentFontName();
-        if (font.size() > 24)
-        {
-            font = font.substr(0, 21) + "...";
-        }
-        snprintf(buf, sizeof(buf), "OSD Font: %s##openipc_osd_font", font.c_str());
-        if (this->drawMenuItem(buf, 0))
+        const std::string font = "OSD Font: " + s_flightOSD.currentFontName() + "##openipc_osd_font";
+        if (this->drawMenuChoiceItem(font.c_str(), 0))
         {
             const auto& fonts = s_OSDFontStorage->osdFontsList();
             auto it = std::find(fonts.begin(), fonts.end(), s_flightOSD.currentFontName());
-            this->goForward(OSDMenuId::OSDFont,
-                            it != fonts.end() ? static_cast<int>(std::distance(fonts.begin(), it)) : 0);
+            this->goToChoices(OSDMenuId::OSDFont,
+                            it != fonts.end() ? static_cast<int>(std::distance(fonts.begin(), it)) : -1);
             return;
         }
     }
@@ -5373,7 +5343,6 @@ void OSDMenuController::drawOpenIpcOsdElementsMenu(Ground2Air_Config_Packet& /*c
 {
     auto& oc = s_openipcConfig;
     this->drawMenuTitle("OSD -> Mavlink Elements");
-    drawSpacing();
 
     char buf[96];
     const int element_count = static_cast<int>(OpenIpcOsdElement::Count);
@@ -5428,7 +5397,6 @@ void OSDMenuController::drawOpenIpcOsdElementMenu(Ground2Air_Config_Packet& /*co
     char buf[96];
     snprintf(buf, sizeof(buf), "Mavlink Elements -> %s", openIpcOsdElementName(static_cast<OpenIpcOsdElement>(index)));
     this->drawMenuTitle(buf);
-    drawSpacing();
 
     snprintf(buf, sizeof(buf), "Show: %s##openipc_el_show", element.show ? "On" : "Off");
     if (this->drawMenuItem(buf, 0))
@@ -5478,6 +5446,17 @@ void OSDMenuController::goForward(OSDMenuId newMenuId, int newItem)
 
     this->menuId = newMenuId;
     this->selectedItem = newItem;
+}
+
+//===================================================================================
+//===================================================================================
+// Opens the page with the choices of a setting, on the option in use, which gets a tick
+// there. current is -1 when the setting has none of the listed values.
+void OSDMenuController::goToChoices(OSDMenuId newMenuId, int current)
+{
+    m_choices_menu_id = newMenuId;
+    m_choices_current_item = current;
+    goForward(newMenuId, std::max(0, current));
 }
 
 //===================================================================================

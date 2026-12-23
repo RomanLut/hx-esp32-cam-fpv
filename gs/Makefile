@@ -23,6 +23,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_wifi_scan_transport.cpp \
 	../components_gs/shared/gs_link_quality_sampler.cpp \
 	../components_gs/shared/gs_top_overlay_shared.cpp \
+	../components_gs/shared/gs_no_video_background.cpp \
 	../components_gs/shared/gs_camera_calibration_shared.cpp \
 	../components_gs/shared/gs_video_stabilization_shared.cpp \
 	../components_gs/shared/gs_lens_correction_shared.cpp \

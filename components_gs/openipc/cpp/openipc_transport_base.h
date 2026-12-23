@@ -38,6 +38,14 @@ public:
 
     bool init(const gs::core::RXDescriptor& rx_descriptor,
               const gs::core::TXDescriptor& tx_descriptor) override;
+    // The raw transport's descriptor: its init() names the adapters ("RTL USB Adapter N"),
+    // and setTxInterface() accepts only those names. The descriptor stored by this class
+    // has no names on Android and USB ports on Linux, so the TX Interface menu built from
+    // it offered only "auto" or names that select nothing.
+    const gs::core::RXDescriptor& getRXDescriptor() const override
+    {
+        return m_raw.getRXDescriptor();
+    }
     bool usesChannelSearch() const override
     {
         return false;
@@ -55,6 +63,10 @@ public:
         return false;
     }
     std::vector<std::string> copyInterfaceStatusLines() const override;
+    std::vector<std::string> copyInterfaceModels() const override
+    {
+        return m_raw.copyInterfaceModels();
+    }
 
     // UI-thread tick: adapter statistics, recording state, playback hand-off, the OSD
     // grid and the status snapshot.

@@ -143,6 +143,7 @@ function(gs_add_android_native_library)
         ${CG}/shared/flight_osd.cpp
         ${CG}/shared/gs_link_quality_sampler.cpp
         ${CG}/shared/gs_top_overlay_shared.cpp
+        ${CG}/shared/gs_no_video_background.cpp
         ${CG}/shared/gs_camera_calibration_shared.cpp
         ${CG}/shared/gs_video_stabilization_shared.cpp
         ${CG}/shared/gs_lens_correction_shared.cpp

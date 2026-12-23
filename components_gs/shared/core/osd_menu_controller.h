@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -41,7 +42,6 @@ public:
     static int getTransportModeMenuIndex(gs::core::TransportKind kind);
     static int getVisibleScreenAspectSelection(ScreenAspectRatio ratio);
     static const char* getVisibleScreenAspectLabel(ScreenAspectRatio ratio);
-    static gs::menu::imgui::MenuFrameLayout offsetMenuLayout(const gs::menu::imgui::MenuFrameLayout& layout, float origin_x);
 
     bool visible;
 
@@ -106,13 +106,15 @@ private:
 
     gs::menu::imgui::MenuFrameLayout m_imgui_layout;
 
-    bool m_has_clip_items = false;
     bool m_clip_y_started = false;
-    bool m_force_scrollbar = false;
     float m_clip_y_start = 0.0f;
-    float m_clip_y_end = 0.0f;
-    float m_clip_item_right_x = 0.0f;
     int m_clip_total_items = 0;
+    int m_clip_first_item = 0;
+    // Number of rows of every scrolled list, from the last time it was drawn.
+    std::map<OSDMenuId, int> m_list_sizes;
+    // The page of choices opened last and its option in use (-1: none of them).
+    OSDMenuId m_choices_menu_id = OSDMenuId::Main;
+    int m_choices_current_item = -1;
     mutable std::mutex m_capture_mutex;
     CapturedMenuBuffer m_captured_menu_buffer = {};
     void resetCapturedMenuBuffer();
@@ -120,6 +122,9 @@ private:
     static std::string sanitizeCapturedCaption(const char* caption);
     void drawMenuTitle( const char* caption );
     bool drawMenuItem( const char* caption, int itemIndex, bool clip = false);
+    bool drawMenuChoiceItem( const char* caption, int itemIndex );
+    bool drawMarkedMenuItem(const char* caption, int itemIndex, bool clip, gs::menu::imgui::MenuItemMark mark);
+    int firstVisibleItem() const;
     void drawStatus( const char* caption );
     void drawStatusError( const char* caption );
     void drawSpacing();
@@ -149,6 +154,7 @@ private:
     static gs::core::TransportKind getTransportKindForMenuIndex(int menu_index);
 
     void goForward(OSDMenuId newMenuId, int newItem);
+    void goToChoices(OSDMenuId newMenuId, int current);
     void goBack();
 
     void drawMainMenu(Ground2Air_Config_Packet& config);

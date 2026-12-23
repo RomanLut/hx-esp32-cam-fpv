@@ -36,6 +36,40 @@ OSD Menu can be navigated with **GPIO Joystick**, keyboard or mouse.
 | Joystick Down, Arrow Down                              | Select next menu item |
 | Joystick Left, Arrow Left, Esc                         | Exit to previous menu |
 
+On **Oculus Go** the menu is operated with the headset volume buttons or with the controller.
+
+### Oculus Go volume buttons
+
+The whole menu can be used without the controller. The action depends on how long the button is held, and happens when the button is released:
+
+| Function                                          | Button   | Hold for |
+|---------------------------------------------------|----------|----------|
+| Open OSD menu                                     | Volume + or Volume − | 0.3–3 s |
+| Select next menu item                             | Volume + | short press, under 0.3 s |
+| Select previous menu item                         | Volume − | short press, under 0.3 s |
+| Select menu item, increase the value (Right)      | Volume + | 0.3–3 s |
+| Exit to previous menu, decrease the value (Left)  | Volume − | 0.3–3 s |
+| Start / stop air unit recording                   | Volume + | 3 s or longer |
+| Start / stop GS recording                         | Volume − | 3 s or longer |
+
+On rows with an adjustable value, Left and Right change the value. To leave such a page, move to another row first, then hold Volume −. In the main menu, holding Volume − closes the menu.
+
+The volume buttons do not change the sound volume while the GS is running.
+
+### Oculus Go controller
+
+| Function                                          | Control |
+|---------------------------------------------------|---------|
+| Open OSD menu, select menu item                   | Trigger |
+| Select previous / next menu item                  | Click the top / bottom of the touchpad |
+| Exit to previous menu, decrease the value (Left)  | Click the left side of the touchpad |
+| Select menu item, increase the value (Right)      | Click the right side of the touchpad |
+| Exit to previous menu, close OSD menu             | Back button |
+
+Press the touchpad until it clicks; swipes are not used. Holding it repeats the action. The Home button belongs to the headset system.
+
+See also [Oculus Go controls](/doc/ground_station_oculus_go.md#controls).
+
 ## Image Flip and OSD Flip
 
 Two items in ```Menu -> Ground Station Settings -> Display Settings -> Screen``` turn the picture by 180 degrees. They work on every GS, including the headsets:

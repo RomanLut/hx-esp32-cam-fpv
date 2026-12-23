@@ -413,6 +413,17 @@ std::vector<std::string> copyCurrentTransportInterfaces()
 
 //===================================================================================
 //===================================================================================
+// Returns the name the menus show for an interface: "RTL Adapter N" for a USB adapter. The
+// settings file and the transports keep "RTL USB Adapter N", so saved choices stay valid.
+std::string adapterDisplayName(const std::string& interface)
+{
+    const std::string stored_prefix = "RTL USB Adapter ";
+    return interface.rfind(stored_prefix, 0) == 0 ? "RTL Adapter " + interface.substr(stored_prefix.size())
+                                                  : interface;
+}
+
+//===================================================================================
+//===================================================================================
 // Applies the selected GS TX interface and the mode's TX power to the active transport
 // (Linux sets the power on the TX interface only).
 void applySelectedTxInterfaceToTransport()

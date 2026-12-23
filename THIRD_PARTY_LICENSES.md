@@ -20,6 +20,7 @@ own license; where the component ships a license file, it is the authoritative t
 | Component | Location | License |
 |---|---|---|
 | Dear ImGui (and its bundled fonts) | [components_gs/imgui](/components_gs/imgui) | MIT ([LICENSE.txt](/components_gs/imgui/LICENSE.txt)); the GLFW example library is zlib ([COPYING.txt](/components_gs/imgui/examples/libs/glfw/COPYING.txt)); the fonts in misc/fonts carry their own licenses (see imgui/docs/FONTS.md) |
+| Roboto Medium (menu font) | [components_gs/shared/core/roboto_medium_font.h](/components_gs/shared/core/roboto_medium_font.h), generated from [Roboto-Medium.ttf](/components_gs/imgui/misc/fonts/Roboto-Medium.ttf) | Apache-2.0, Copyright Google |
 | {fmt} | [components_gs/fmt](/components_gs/fmt) | MIT, Copyright (c) 2012 - present, Victor Zverovich (text in format.h) |
 | OpenCV 4.13.0 | [OpenCV/OpenCV](/OpenCV/OpenCV) (submodule), prebuilt libOpenCVWrapper.so in [OpenCV/OpenCVWrapper](/OpenCV/OpenCVWrapper) | Apache-2.0 |
 | libjpeg-turbo (built from OpenCV's 3rdparty) | [components_gs/libjpeg_turbo](/components_gs/libjpeg_turbo) | IJG License, BSD-3-Clause, zlib (OpenCV/OpenCV/3rdparty/libjpeg-turbo/LICENSE.md) |

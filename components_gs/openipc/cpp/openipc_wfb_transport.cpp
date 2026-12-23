@@ -6,6 +6,7 @@
 
 #include "Log.h"
 #include "gs_openipc_config.h"
+#include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "gs_shared_runtime.h"
 #include "openipc_telemetry.h"
@@ -515,7 +516,7 @@ std::vector<OpenIpcStatsRow> OpenIpcWfbTransport::openIpcStatsRows() const
                     m_status.link_ready ? std::string("loaded")
                                         : (m_status.link_error.empty() ? std::string("not loaded") : m_status.link_error)});
     rows.push_back({"Adapters", count(m_raw.activeUsbAdapterCount())});
-    rows.push_back({"TX adapter", s_groundstation_config.txInterface});
+    rows.push_back({"TX adapter", adapterDisplayName(s_groundstation_config.txInterface)});
     std::snprintf(text, sizeof(text), "%d dBm", m_raw.get_input_dBm());
     rows.push_back({"RSSI", text});
     appendVideoStatsRows(rows);

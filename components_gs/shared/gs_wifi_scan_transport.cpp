@@ -144,7 +144,8 @@ uint16_t rleEncode(const uint8_t grid[kOsdRows][kOsdCols], uint8_t* out, uint16_
 
 //===================================================================================
 //===================================================================================
-// Loads the blue scan-mode background JPEG from the GS asset bundle (wifi_scan_bg.jpg).
+// Loads the blue JPEG that the scan mode streams as its video (wifi_scan_bg.jpg). On screen
+// drawNoVideoBackground() covers it.
 bool GSWifiScanTransport::loadStaticJpeg()
 {
     return loadAssetJpeg("wifi_scan_bg.jpg", m_static_jpeg);

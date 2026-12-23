@@ -22,10 +22,12 @@
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
+#include "core/osd_menu_imgui_shared.h"
 #include "../../components/common/Clock.h"
 #include "../../components_gs/mcp/gs_mcp_server.h"
 #include "gs_runtime_state.h"
 #include "gs_runtime_menu_ui.h"
+#include "gs_no_video_background.h"
 #include "gs_shared_state.h"
 #include "core/osd_menu_controller.h"
 #include "gs_stats.h"
@@ -918,8 +920,17 @@ bool PI_HAL::update_display()
     const Clock::time_point ui_build_begin = Clock::now();
 
     // Start the Dear ImGui frame
+    gs::menu::imgui::prepareFonts(static_cast<float>(m_impl->height));
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL2_NewFrame();
+    // The backend divides the framebuffer size by the window size, and on x86 -ffast-math
+    // turns 1280 / 1280 into 0.9999999: ImGui then rendered into 1279x719 pixels and left the
+    // top row and the right column of the screen unpainted. Real HiDPI scales stay.
+    if (std::fabs(io.DisplayFramebufferScale.x - 1.0f) < 0.0001f &&
+        std::fabs(io.DisplayFramebufferScale.y - 1.0f) < 0.0001f)
+    {
+        io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+    }
     io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
     io.AddMouseButtonEvent(0, false);
     io.AddMouseButtonEvent(1, false);
@@ -944,6 +955,12 @@ bool PI_HAL::update_display()
     const ImVec2 frame_resolution = s_decoder.get_video_resolution();
     const int frame_width = static_cast<int>(frame_resolution.x);
     const int frame_height = static_cast<int>(frame_resolution.y);
+
+    uint32_t shown_frame_id = 0;
+    gs::imgui::drawNoVideoBackground(static_cast<float>(viewport_width),
+                                     static_cast<float>(display_height),
+                                     s_decoder.get_uploaded_frame_id(shown_frame_id),
+                                     gs::menu::g_osdMenuController.isVisible());
 
     for(auto &func:render_callbacks)
     {
@@ -1276,8 +1293,6 @@ bool PI_HAL::init()
     ImGui::StyleColorsDark();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_IsTouchScreen;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
     ImGuiStyle& style = ImGui::GetStyle();
     style.WindowBorderSize = 0.0f;
 

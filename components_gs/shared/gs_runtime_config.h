@@ -36,6 +36,7 @@ void advanceSelectedTransportSearchOrConnect(Ground2Air_Config_Packet& config,
 void cancelSelectedTransportSearchOrConnect();
 bool isSelectedTransportConnected();
 std::vector<std::string> copyCurrentTransportInterfaces();
+std::string adapterDisplayName(const std::string& interface);
 void applySelectedTxInterfaceToTransport();
 
 // Returns the list of UART identifiers currently visible to the platform.

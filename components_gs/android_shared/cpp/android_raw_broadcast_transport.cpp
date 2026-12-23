@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <limits>
@@ -11,6 +12,7 @@
 
 #include "fec.h"
 #include "Log.h"
+#include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_state.h"
 #include "gs_shared_state.h"
@@ -63,6 +65,26 @@ int rxRssiDbm(devourer::ChipGeneration generation, uint8_t raw)
 std::string rawUsbAdapterLabel(size_t index)
 {
     return "RTL USB Adapter " + std::to_string(index + 1);
+}
+
+//===================================================================================
+//===================================================================================
+// Names an adapter for the menu: the chip's sales name and the USB id. The id is always
+// there because different adapters often have the same chip (0bda:8812 and 0bda:881a are
+// both RTL8812AU). Devourer lists several sales names per chip; the first is the usual one.
+std::string usbAdapterModel(const devourer::AdapterCaps& caps, libusb_device_handle* handle)
+{
+    std::string model = caps.marketing_names != nullptr ? caps.marketing_names : "";
+    model = model.substr(0, model.find('/'));
+
+    libusb_device_descriptor descriptor = {};
+    if (libusb_get_device_descriptor(libusb_get_device(handle), &descriptor) == LIBUSB_SUCCESS)
+    {
+        char id[16];
+        std::snprintf(id, sizeof(id), "%04x:%04x", descriptor.idVendor, descriptor.idProduct);
+        model += (model.empty() ? "" : " ") + std::string(id);
+    }
+    return model.empty() ? "unknown model" : model;
 }
 
 //===================================================================================
@@ -215,12 +237,29 @@ std::vector<std::string> AndroidRawBroadcastTransport::copyInterfaceStatusLines(
             continue;
         }
 
-        const std::string label = rawUsbAdapterLabel(adapter->index);
+        const std::string label = adapterDisplayName(rawUsbAdapterLabel(adapter->index));
         const bool is_selected_tx = adapter.get() == tx_adapter;
         lines.push_back(label + ": available" + (is_selected_tx ? " (TX)" : ""));
     }
 
     return lines;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the model of the adapter in each menu slot, empty for a slot without one.
+std::vector<std::string> AndroidRawBroadcastTransport::copyInterfaceModels() const
+{
+    std::vector<std::string> models(kAndroidRawAdapterCount);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const std::shared_ptr<UsbAdapter>& adapter : m_usb_adapters)
+    {
+        if (adapter->device && !adapter->should_stop.load() && adapter->index < models.size())
+        {
+            models[adapter->index] = adapter->model;
+        }
+    }
+    return models;
 }
 
 //===================================================================================
@@ -755,7 +794,9 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
         std::lock_guard<std::mutex> lock(m_mutex);
         adapter->device = std::shared_ptr<IRadio>(created_device.release());
         // GetAdapterCaps is static (resolved at construction) and safe before Init.
-        adapter->generation = adapter->device->GetAdapterCaps().generation;
+        const devourer::AdapterCaps caps = adapter->device->GetAdapterCaps();
+        adapter->generation = caps.generation;
+        adapter->model = usbAdapterModel(caps, adapter->usb_handle);
         if (m_tx_power > 0)
         {
             try
@@ -809,9 +850,10 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
         return UsbAdapterStartResult::Failed;
     }
 
-    LOGI("Started adapter {} fd={} chip={} channel={} width={}",
+    LOGI("Started adapter {} fd={} model={} chip={} channel={} width={}",
          adapter->index,
          fd,
+         adapter->model,
          devourer::generation_name(adapter->generation),
          start_channel,
          start_width);

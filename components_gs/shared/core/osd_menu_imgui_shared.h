@@ -24,43 +24,62 @@ inline float calcOsdScale(float surface_height)
 
 //===================================================================================
 //===================================================================================
-// Scaled layout parameters for an ImGui OSD menu window and its items.
+// Place and sizes of the menu on the surface, in surface pixels. They depend on the
+// surface only, never on the page or its captions: every page has the same width and top.
 struct MenuFrameLayout
 {
     float scale = 1.0f;
     float window_x = 0.0f;
     float window_y = 0.0f;
-    float window_width = 500.0f;
-    float window_height = 600.0f;
-    float title_width = 500.0f;
-    float item_width = 442.0f;
-    float status_width = 500.0f;
-    float button_height = 35.0f;
-    float item_indent = 29.0f;
-    float item_gap_y = 4.0f;
-    float large_gap = 20.0f;
-    float small_gap = 8.0f;
+    float window_width = 0.0f;
+    float window_height = 0.0f;
+    // Space between the window edges and the rows.
+    float side_margin = 0.0f;
+    // Width of the title, the rows and the information lines.
+    float row_width = 0.0f;
+    float row_height = 0.0f;
+    float row_gap = 0.0f;
+    float large_gap = 0.0f;
+    float small_gap = 0.0f;
 };
 
-MenuFrameLayout buildMenuFrameLayout(float surface_width,
-                                     float surface_height,
-                                     bool scale_to_surface,
-                                     float item_indent);
+//===================================================================================
+//===================================================================================
+// Mark at the right end of a menu row.
+enum class MenuItemMark
+{
+    None,
+    // ">": the row opens a page.
+    Opens,
+    // Tick: the option in use on a page of choices.
+    Current,
+};
+
+// Builds the default and the menu font for the surface height; does nothing when they are
+// already loaded for it. Call before ImGui_ImplOpenGL3_NewFrame() with the GL context
+// current.
+void prepareFonts(float surface_height);
+
+MenuFrameLayout buildMenuFrameLayout(float surface_width, float surface_height);
 void beginMenuWindow(const char* window_name, const MenuFrameLayout& layout, ImGuiWindowFlags extra_flags = 0);
-void endMenuWindow();
+void endMenuWindow(const MenuFrameLayout& layout);
 void drawMenuTitle(const char* caption, const MenuFrameLayout& layout);
-bool drawMenuItem(const char* caption, const MenuFrameLayout& layout, bool selected);
-// One key of the on-screen keyboard: a menu item button of the given width.
+// Captions: "Name: value"; "<>Name: value" when Left/Right change the value; a trailing
+// "..." when the row opens a page (drawn as MenuItemMark::Opens).
+bool drawMenuItem(const char* caption, const MenuFrameLayout& layout, bool selected, MenuItemMark mark = MenuItemMark::None);
+// One key of the on-screen keyboard: a menu row of the given width.
 bool drawMenuKey(const char* caption, float width, const MenuFrameLayout& layout, bool selected);
+// Information lines, drawn by endMenuWindow().
 void drawMenuStatus(const char* caption, const MenuFrameLayout& layout);
 void drawMenuStatusError(const char* caption, const MenuFrameLayout& layout);
-void drawMenuPacketHistogram(const std::vector<float>& packet_rates,
+void drawMenuPacketHistogram(const std::vector<int>& channels,
+                             const std::vector<float>& packet_rates,
                              int current_channel_index,
                              const MenuFrameLayout& layout);
-void drawMenuFooterRight(const char* caption, const MenuFrameLayout& layout);
 void drawLargeGap(const MenuFrameLayout& layout);
 void drawSmallGap(const MenuFrameLayout& layout);
 void drawImageHistogram(const std::array<uint32_t, 256>& bins, const MenuFrameLayout& layout);
-void drawScrollbar(float x, float y_start, float track_height, int selected_item, int total_items, int visible_items, float width, bool force_show = false);
+// Scroll bar at the right of a list whose first row is at y_start.
+void drawScrollbar(float y_start, int first_item, int total_items, int visible_items, const MenuFrameLayout& layout);
 
 } // namespace gs::menu::imgui

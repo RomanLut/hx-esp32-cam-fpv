@@ -70,6 +70,9 @@ public:
     virtual bool supportsApfpvInterfaceSelection() const { return true; }
     virtual bool supportsNetworkInterfaceStatus() const { return true; }
     virtual std::vector<std::string> copyInterfaceStatusLines() const { return {}; }
+    // Model and USB id of the adapter behind each entry of getRXDescriptor().interfaces,
+    // empty text where none is connected. An empty list: the transport does not know them.
+    virtual std::vector<std::string> copyInterfaceModels() const { return {}; }
 
     virtual void setChannel(int ch) = 0;
     virtual void setTxPower(int txPower) = 0;
