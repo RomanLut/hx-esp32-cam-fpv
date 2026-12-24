@@ -46,8 +46,8 @@ struct TopOverlayData
     bool image_stabilization_enabled = false;
     bool no_ping = false;
     std::string transport_message;
-    // Non-empty while an OpenIPC mode is active: these replace the esp32 air-unit chips
-    // (air/GS RSSI, queue, resolution), which have no meaning for an OpenIPC camera.
+    // Non-empty while an OpenIPC mode or the analog mode is active: these replace the esp32
+    // air-unit chips (air/GS RSSI, queue, resolution), which have no meaning for these cameras.
     std::vector<ExternalLinkChip> external_link_chips;
     // 0..1 video link quality of an external link; negative: use the esp32 FEC sampler.
     float external_video_quality = -1.0f;

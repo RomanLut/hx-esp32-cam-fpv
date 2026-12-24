@@ -17,8 +17,8 @@ struct libusb_device_handle;
 
 //===================================================================================
 //===================================================================================
-// Android implementation of the WiFi channel scan transport. AndroidSpectrumTransport uses
-// its adapter handling for another kind of measurement.
+// Android implementation of the WiFi channel scan transport. AndroidSpectrumTransport and
+// AndroidAnalogTransport use its adapter handling for other purposes.
 //
 // Uses the devourer userspace Wi-Fi driver (any chip it supports) to count raw
 // 802.11 packets in monitor mode.  A packet callback is registered on the device; the callback
@@ -53,8 +53,13 @@ protected:
     // Driver settings for the adapter and the channel it starts on.
     virtual devourer::DeviceConfig deviceConfig() const;
     virtual SelectedChannel initialChannel() const;
+    // False: the driver does not bring the radio up and receives nothing by itself, controlLoop()
+    // does all that with openRadio().
+    virtual bool receivesPackets() const { return true; }
     // Every received frame, on the driver's receive thread.
     virtual void onFrame(const Packet& packet);
+    // Called on the thread that handles the USB events before it begins.
+    virtual void prepareEventThread() {}
     // Runs on the control thread from the start of the adapter until controlStopRequested():
     // the only thread that may tune the radio. Overriding classes stop the adapter in their
     // destructor, before their part of the object is gone.
@@ -63,6 +68,8 @@ protected:
     bool controlStopRequested() const { return m_chSwitchStop.load(std::memory_order_relaxed); }
     // The radio once its bring-up is over, nullptr before and after an unplug.
     std::shared_ptr<IRadio> readyRadio() const;
+    // The radio also before that.
+    std::shared_ptr<IRadio> openRadio() const;
     // Both valid on the control thread.
     libusb_context* usbContext() const { return m_libusb_context; }
     libusb_device_handle* usbHandle() const { return m_usb_handle; }

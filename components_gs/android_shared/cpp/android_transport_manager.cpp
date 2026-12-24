@@ -54,6 +54,9 @@ gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::Transp
     case gs::core::TransportKind::Spectrum:
         return m_spectrum_transport;
 
+    case gs::core::TransportKind::Analog:
+        return m_analog_transport;
+
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
         return m_openipc_wfb_transport;
@@ -96,6 +99,9 @@ bool AndroidTransportManager::isTransportInitialized(gs::core::TransportKind kin
 
     case gs::core::TransportKind::Spectrum:
         return m_spectrum_transport_initialized;
+
+    case gs::core::TransportKind::Analog:
+        return m_analog_transport_initialized;
 
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
@@ -145,6 +151,10 @@ void AndroidTransportManager::setTransportInitialized(gs::core::TransportKind ki
         m_spectrum_transport_initialized = initialized;
         break;
 
+    case gs::core::TransportKind::Analog:
+        m_analog_transport_initialized = initialized;
+        break;
+
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
         m_openipc_wfb_transport_initialized = initialized;
@@ -188,6 +198,9 @@ const gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::
     case gs::core::TransportKind::Spectrum:
         return m_spectrum_transport;
 
+    case gs::core::TransportKind::Analog:
+        return m_analog_transport;
+
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
         return m_openipc_wfb_transport;
@@ -211,7 +224,15 @@ const gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::
 
 //===================================================================================
 //===================================================================================
-// Returns the active transport that measures with the USB adapter, nullptr in other modes.
+// Returns the analog video transport for the native bridge (picture, overlay).
+AndroidAnalogTransport& AndroidTransportManager::analogTransport()
+{
+    return m_analog_transport;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the active transport with a USB adapter of its own, nullptr in other modes.
 AndroidWifiScanTransport* AndroidTransportManager::activeMeasurementTransport()
 {
     switch (activeKind())
@@ -221,6 +242,9 @@ AndroidWifiScanTransport* AndroidTransportManager::activeMeasurementTransport()
 
     case gs::core::TransportKind::Spectrum:
         return &m_spectrum_transport;
+
+    case gs::core::TransportKind::Analog:
+        return &m_analog_transport;
 
     default:
         return nullptr;
@@ -234,6 +258,7 @@ void AndroidTransportManager::stopMeasurementUsbAdapter()
 {
     m_wifi_scan_transport.stopUsbAdapter();
     m_spectrum_transport.stopUsbAdapter();
+    m_analog_transport.stopUsbAdapter();
 }
 
 #if defined(GS_ENABLE_OPENIPC)

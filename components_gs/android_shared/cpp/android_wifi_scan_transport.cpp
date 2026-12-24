@@ -195,6 +195,7 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
     // so teardown must join this thread before releasing libusb/device state.
     m_usb_event_thread = std::make_unique<std::thread>([this]()
     {
+        prepareEventThread();
         while (true)
         {
             std::shared_ptr<IRadio> dev;
@@ -219,11 +220,7 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
     // Receive thread: accumulate airtime from every received frame.
     m_rx_thread = std::make_unique<std::thread>([this]()
     {
-        std::shared_ptr<IRadio> dev;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            dev = m_device;
-        }
+        const std::shared_ptr<IRadio> dev = receivesPackets() ? openRadio() : nullptr;
         if (!dev)
         {
             return;
@@ -345,6 +342,14 @@ std::shared_ptr<IRadio> AndroidWifiScanTransport::readyRadio() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_device != nullptr && m_device->RxLoopStarted() && !m_device_should_stop.load() ? m_device : nullptr;
+}
+
+//===================================================================================
+//===================================================================================
+std::shared_ptr<IRadio> AndroidWifiScanTransport::openRadio() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_device != nullptr && !m_device_should_stop.load() ? m_device : nullptr;
 }
 
 //===================================================================================

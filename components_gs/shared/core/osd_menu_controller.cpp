@@ -16,6 +16,7 @@
 #include "gs_runtime_platform_services.h"
 #include "gs_shared_runtime.h"
 #include "gs_runtime_config.h"
+#include "gs_analog_radio.h"
 #include "gs_camera_calibration_shared.h"
 #include "core/transport_manager.h"
 #include "core/transport_manager_base.h"
@@ -86,6 +87,9 @@ std::vector<gs::core::TransportKind> visibleTransportKinds()
         kinds.push_back(gs::core::TransportKind::OpenIpcWfb);
         kinds.push_back(gs::core::TransportKind::OpenIpcApfpv);
     }
+#if defined(GS_ENABLE_ANALOG)
+    kinds.push_back(gs::core::TransportKind::Analog);
+#endif
     kinds.push_back(gs::core::TransportKind::WifiChannelScan);
 #if defined(GS_ENABLE_SPECTRUM)
     kinds.push_back(gs::core::TransportKind::Spectrum);
@@ -1012,6 +1016,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::OpenIpcCameraChoice: this->drawOpenIpcCameraChoiceMenu(config); break;
         case OSDMenuId::OpenIpcCameraPassword: this->drawOpenIpcCameraPasswordMenu(config); break;
         case OSDMenuId::TextKeyboard: this->drawTextKeyboardMenu(config); break;
+        case OSDMenuId::AnalogChannel: this->drawAnalogChannelMenu(); break;
     }
 
     if (isImageHistogramMenu(drawn_menu_id))
@@ -1030,6 +1035,11 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
         // OpenIPC cameras have nothing of the esp32 air-unit settings: the whole menu
         // structure is OpenIPC's, sharing Search & Connect and Ground Station.
         drawOpenIpcMainMenu(config);
+        return;
+    }
+    if (currentTransportKind() == gs::core::TransportKind::Analog)
+    {
+        drawAnalogMainMenu();
         return;
     }
     const auto& gs_config = s_groundstation_config;
@@ -2542,8 +2552,12 @@ void OSDMenuController::drawGSSettingsMenu(Ground2Air_Config_Packet& config)
                 "IP: %s##status_ip",
                 s_RuntimePlatformServices->getSystemIPv4().c_str());
         this->drawStatus( buf );
-        sprintf(buf, "ID: 0x%04X##status_id", s_runtimeCore.gs_device_id);
-        this->drawStatus( buf );
+        // The ESP32 air unit knows this ground station by its ID; an analog camera knows none.
+        if (currentTransportKind() != gs::core::TransportKind::Analog)
+        {
+            sprintf(buf, "GS ID: 0x%04X##status_id", s_runtimeCore.gs_device_id);
+            this->drawStatus( buf );
+        }
     }
 
     if ( this->exitKeyPressed())
@@ -2634,8 +2648,10 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
     }
 
     // Postprocessing (deblocking, dithering) applies to ESP32 JPEG video only: OpenIPC
-    // H.264/H.265 video gets lens correction and stabilization only, so hide the entry.
-    if (!gs::core::isOpenIpcTransportKind(currentTransportKind()))
+    // H.264/H.265 video and analog video get lens correction and stabilization only, so hide
+    // the entry.
+    if (!gs::core::isOpenIpcTransportKind(currentTransportKind()) &&
+        currentTransportKind() != gs::core::TransportKind::Analog)
     {
         if ( this->drawMenuItem( "Postprocessing...##postprocessing", next_screen_item_index) )
         {
@@ -3964,6 +3980,11 @@ void OSDMenuController::drawConnectMenu(Ground2Air_Config_Packet& config)
         }
     }
 
+    if (transport_kind == gs::core::TransportKind::Analog)
+    {
+        this->drawAnalogChannelItem(1);
+    }
+
     if (uses_channel_search)
     {
         {
@@ -4010,6 +4031,7 @@ void OSDMenuController::drawConnectMenu(Ground2Air_Config_Packet& config)
     if (!uses_channel_search &&
         transport_kind != gs::core::TransportKind::APFPV &&
         !gs::core::isOpenIpcTransportKind(transport_kind) &&
+        transport_kind != gs::core::TransportKind::Analog &&
         this->selectedItem > 0)
     {
         this->selectedItem = 0;
@@ -4572,6 +4594,79 @@ bool OSDMenuController::adjustSelectedValue(int item_index, int& value, int mini
     keyHandled = true;
     value = next;
     return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Row with the analog channel, which opens the list of them.
+void OSDMenuController::drawAnalogChannelItem(int item_index)
+{
+    const gs::analog::Channel& channel = gs::analog::channels()[static_cast<size_t>(gs::analog::selectedChannel())];
+    char buf[64];
+    snprintf(buf, sizeof(buf), "Channel: %s  %d MHz##analog_channel", channel.name.c_str(), channel.mhz);
+    if (this->drawMenuChoiceItem(buf, item_index))
+    {
+        this->goToChoices(OSDMenuId::AnalogChannel, gs::analog::selectedChannel());
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Top-level menu of the analog mode: the camera has no settings that could be changed from here.
+void OSDMenuController::drawAnalogMainMenu()
+{
+    {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Analog  (GS v%s.%d)##analog_title", FW_VERSION, PACKET_VERSION);
+        this->drawMenuTitle(buf);
+    }
+
+    if (this->drawMenuItem("Search & Connect...##analog_connect", 0))
+    {
+        this->goForward(OSDMenuId::Search, 0);
+        return;
+    }
+
+    this->drawAnalogChannelItem(1);
+
+    if (this->drawMenuItem("Ground Station Settings...##analog_gs", 2))
+    {
+        this->goForward(OSDMenuId::GSSettings, 0);
+        return;
+    }
+
+    if (this->exitKeyPressed())
+    {
+        this->visible = false;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Selection of the analog channel. The picture behind the menu changes with the choice.
+void OSDMenuController::drawAnalogChannelMenu()
+{
+    this->drawMenuTitle("Analog -> Channel");
+
+    bool exit = false;
+    const std::vector<gs::analog::Channel>& channels = gs::analog::channels();
+    for (int i = 0; i < static_cast<int>(channels.size()); i++)
+    {
+        const gs::analog::Channel& channel = channels[static_cast<size_t>(i)];
+        char buf[48];
+        snprintf(buf, sizeof(buf), "%s  %d MHz", channel.name.c_str(), channel.mhz);
+        if (this->drawMenuItem(buf, i, true))
+        {
+            gs::analog::selectChannel(i);
+            s_settingsStorage.saveGroundStationConfig();
+            exit = true;
+        }
+    }
+
+    if (exit || this->exitKeyPressed())
+    {
+        this->goBack();
+    }
 }
 
 //===================================================================================

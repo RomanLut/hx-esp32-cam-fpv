@@ -212,6 +212,7 @@ object NativeCore {
     const val TRANSPORT_OPENIPC_WFB = 4
     const val TRANSPORT_OPENIPC_APFPV = 5
     const val TRANSPORT_SPECTRUM = 6
+    const val TRANSPORT_ANALOG = 7
 
     /**
      * Transport kinds whose radio is the USB Wi-Fi adapter driven by devourer (monitor mode,
@@ -220,9 +221,9 @@ object NativeCore {
     fun usesUsbMonitorRadio(kind: Int): Boolean =
         kind == TRANSPORT_RAW_BROADCAST || kind == TRANSPORT_OPENIPC_WFB || kind == TRANSPORT_OPENIPC_APFPV
 
-    /** Transport kinds that measure the band with the USB Wi-Fi adapter. */
+    /** Transport kinds with a driver of their own for one USB Wi-Fi adapter: Wi-Fi scan, spectrum, analog. */
     fun usesUsbMeasurementRadio(kind: Int): Boolean =
-        kind == TRANSPORT_WIFI_SCAN || kind == TRANSPORT_SPECTRUM
+        kind == TRANSPORT_WIFI_SCAN || kind == TRANSPORT_SPECTRUM || kind == TRANSPORT_ANALOG
 
     init {
         System.loadLibrary("android_gs_core")
@@ -240,7 +241,7 @@ object NativeCore {
     external fun getPreferredApfpvCameraId(handle: Long): Int
     external fun setPreferredApfpvCameraId(handle: Long, deviceId: Int)
     external fun isApfpvMenuSearchActive(handle: Long): Boolean
-    // True while Left and Right have no use (menu closed, no playback, calibration or spectrum).
+    // True while Left and Right have no use (menu closed, no playback, calibration, spectrum or analog).
     external fun canOpenMenu(handle: Long): Boolean
     external fun consumeApfpvReconnectRequest(handle: Long): Boolean
     external fun consumeApfpvWifiScanPermissionPromptRequest(handle: Long): Boolean

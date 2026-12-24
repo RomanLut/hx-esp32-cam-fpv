@@ -17,7 +17,7 @@ Every camera and GS has a device ID:
 - Air-to-ground packets contain the camera ID and the ID of the GS that owns the camera.
 - An Air-to-ground `gsDeviceId` of `0` means the camera has not associated with a GS since boot.
 
-Each GS derives a stable nonzero 16-bit ID from its device identity. Android uses its secure device ID and build properties; Linux and Radxa use the machine ID. The GS Settings menu displays the active value as `ID: 0x....` on the same status line as the IP address.
+Each GS derives a stable nonzero 16-bit ID from its device identity. Android uses its secure device ID and build properties; Linux and Radxa use the machine ID. The GS Settings menu displays the active value as `GS ID: 0x....` on the same status line as the IP address.
 
 Device IDs provide routing and ownership selection. They are not cryptographic authentication and do not protect against deliberate ID spoofing.
 

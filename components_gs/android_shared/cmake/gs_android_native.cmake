@@ -116,6 +116,8 @@ function(gs_add_android_native_library)
         ${AS}/android_wifi_scan_transport.cpp
         ${AS}/android_spectrum_transport.cpp
         ${AS}/realtek_iq_capture.cpp
+        ${AS}/android_analog_transport.cpp
+        ${AS}/realtek_iq_stream.cpp
         ${AS}/android_gs_native_bridge.cpp
         ${AS}/android_external_video.cpp
         ${CG}/shared/gs_oes_blit.cpp
@@ -141,6 +143,9 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_wifi_scan_transport.cpp
         ${CG}/shared/gs_wifi_scan_model.cpp
         ${CG}/shared/gs_wifi_scan_screen.cpp
+        ${CG}/shared/gs_analog_decoder.cpp
+        ${CG}/shared/gs_analog_radio.cpp
+        ${CG}/shared/gs_analog_recorder.cpp
         ${CG}/shared/gs_spectrum_dsp.cpp
         ${CG}/shared/gs_spectrum_model.cpp
         ${CG}/shared/gs_spectrum_screen.cpp
@@ -199,6 +204,8 @@ function(gs_add_android_native_library)
         ${AS}/android_bitmap_jpeg_decoder.cpp
         PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-funroll-loops"
     )
+    # Runs for every sample of 5 MS/s. -O3 vectorizes its loops.
+    set_source_files_properties(${CG}/shared/gs_analog_decoder.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 
     target_include_directories(android_gs_core PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
@@ -224,6 +231,8 @@ function(gs_add_android_native_library)
         IMGUI_IMPL_OPENGL_ES2
         # Offers the Spectrum mode (android_spectrum_transport.cpp).
         GS_ENABLE_SPECTRUM=1
+        # Offers the Analog mode (android_analog_transport.cpp).
+        GS_ENABLE_ANALOG=1
         ${GS_APP_DEFINITIONS}
     )
 

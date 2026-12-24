@@ -117,7 +117,7 @@ The volume buttons on the headset also control the GS. They do not change the so
 | Volume + | Down | Opens the menu when it is closed, otherwise Right | Air unit recording on/off (R) |
 | Volume − | Up | Opens the menu when it is closed, otherwise Left | GS recording on/off (G) |
 
-During a playback or a lens calibration the 0.3–3 s hold stays Right / Left. In the [Spectrum](/doc/spectrum.md#keys) mode it is next / previous signal, a short Volume − opens the menu and a short Volume + shows the next band.
+During a playback or a lens calibration the 0.3–3 s hold stays Right / Left. In the [Spectrum](/doc/spectrum.md#keys) mode it is next / previous signal, a short Volume − opens the menu and a short Volume + shows the next band. In the [Analog](/doc/analog.md#keys) mode it is next / previous channel, and a short press opens the menu.
 
 Holding **Volume −** for 5 seconds in any app, including Oculus Home, opens the GS. This shortcut has to be switched on over adb, and again after every install or update of the GS, because an update switches it off:
 ```

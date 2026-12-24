@@ -261,7 +261,7 @@ Hint: For quick start, you can use Android GS and esp32cam in APFPV mode.
 
 ## Supported network cards
 
-All ground stations (Radxa, Raspberry Pi, Linux, Android, Oculus Quest and Oculus Go) use the same [OpenIPC Devourer](https://github.com/OpenIPC/devourer) driver and support the same cards. It drives the USB adapter directly in ESP32 RAW Broadcast, OpenIPC WFB-ng, OpenIPC APFPV, Wi-Fi scan and Spectrum modes.
+All ground stations (Radxa, Raspberry Pi, Linux, Android, Oculus Quest and Oculus Go) use the same [OpenIPC Devourer](https://github.com/OpenIPC/devourer) driver and support the same cards. It drives the USB adapter directly in ESP32 RAW Broadcast, OpenIPC WFB-ng, OpenIPC APFPV, Wi-Fi scan, Spectrum and Analog modes.
 
 ESP32 APFPV mode does not use Devourer: it uses the built-in Wi-Fi on Android and Oculus, and a managed network interface on Linux. This allows using the system on devices with any Wi-Fi card, including ones not listed here.
 
@@ -271,14 +271,14 @@ ESP32 APFPV mode does not use Devourer: it uses the built-in Wi-Fi on Android an
 
 Tested cards:
 
-| Network card | 2.4GHz | 5.8GHz | [Spectrum analyzer](/doc/spectrum.md) |
-|--------------|:------:|:------:|:------:|
-| RTL8812AU | + | + | - |
-| RTL8811AU / RTL8821AU | + | + | - |
-| RTL8812BU / RTL8822BU | ? | + | + |
-| RTL8812EU | - | + | + |
+| Network card | 2.4GHz | 5.8GHz | [Spectrum analyzer](/doc/spectrum.md) | [Analog video](/doc/analog.md) |
+|--------------|:------:|:------:|:------:|:------:|
+| RTL8812AU | + | + | - | - |
+| RTL8811AU / RTL8821AU | + | + | - | - |
+| RTL8812BU / RTL8822BU | ? | + | + | + |
+| RTL8812EU | - | + | + | - |
 
-The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** card. RTL8812EU cards show 5.8 and 5.2 GHz, not 2.4 GHz.
+The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** card. RTL8812EU cards show 5.8 and 5.2 GHz, not 2.4 GHz. The [Analog](/doc/analog.md) mode, which shows the picture of an analog camera, works only with an **RTL8812BU** or **RTL8822BU** card, in the Android and Oculus ground stations.
 
 Support for the untested cards is not mature in Devourer and has bugs. Please use tested cards.
 
@@ -382,6 +382,8 @@ Only adapters marked **Tested** were checked. Other models are listed because th
 [Wifi channels scanning](/doc/wifi_channels_scanning.md)
 
 [Spectrum](/doc/spectrum.md)
+
+[Analog video](/doc/analog.md)
 
 [Test mode](/doc/test_mode.md)
 

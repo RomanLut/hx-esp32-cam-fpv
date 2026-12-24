@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <deque>
 #include <ios>
 #include <memory>
@@ -30,6 +31,7 @@ struct libusb_context
     std::mutex event_mutex;
     std::mutex queue_mutex;
     std::deque<libusb_transfer*> queue;
+    std::vector<libusb_transfer*> cancelled;
 };
 
 //===================================================================================
@@ -44,6 +46,14 @@ struct libusb_device_handle
     std::atomic<int> channel = {0};
     // The same at the last recording: the radio may go on before its samples are read.
     std::atomic<int> recorded_channel = {0};
+    // The memories behind the register window and the copy engine: packet memory and code.
+    std::vector<uint8_t> packet_memory = std::vector<uint8_t>(0x40000);
+    std::vector<uint8_t> code_memory = std::vector<uint8_t>(0x20000);
+    uint32_t window = 0;
+    uint32_t copy_source = 0;
+    uint32_t copy_target = 0;
+    // The processor with the streaming program (realtek_iq_stream.cpp).
+    std::atomic<bool> program_runs = {false};
 };
 
 namespace
@@ -59,6 +69,9 @@ int s_live_contexts = 0;
 std::atomic<int> s_bring_up_ms = {0};
 std::atomic<fakeusb::Chip> s_chip = {fakeusb::Chip::Rtl8812A};
 std::atomic<int> s_noise_channel = {0};
+fakeusb::BulkSource s_bulk_source;
+int s_program_starts = 0;
+int s_program_ends = 0;
 
 //===================================================================================
 //===================================================================================
@@ -286,6 +299,9 @@ void reset()
     s_bring_up_ms = 0;
     s_chip = Chip::Rtl8812A;
     s_noise_channel = 0;
+    s_bulk_source = nullptr;
+    s_program_starts = 0;
+    s_program_ends = 0;
 }
 
 //===================================================================================
@@ -310,6 +326,33 @@ void setChip(Chip chip)
 void setNoiseSource(int channel)
 {
     s_noise_channel = channel;
+}
+
+//===================================================================================
+//===================================================================================
+// Sets the data of the sample stream.
+void setBulkSource(BulkSource source)
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    s_bulk_source = std::move(source);
+}
+
+//===================================================================================
+//===================================================================================
+// Returns how often the chip's program was started since reset().
+int programStarts()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_program_starts;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns how often it was told to end and did.
+int programEnds()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_program_ends;
 }
 
 //===================================================================================
@@ -426,8 +469,64 @@ int LIBUSB_CALL libusb_release_interface(libusb_device_handle* handle, int)
     return LIBUSB_SUCCESS;
 }
 
+// The registers behind which the chip's memories and its processor are. The caller holds s_mutex.
+static void accessMemories(libusb_device_handle* handle, bool read, uint16_t reg, unsigned char* data, uint16_t length)
+{
+    constexpr uint32_t kPacketMemory = 0x18780000;
+    // Of the parameters of the streaming program: the banks to send, and its state.
+    constexpr uint32_t kBanks = 0x5008;
+    constexpr uint32_t kAlive = 0x5010;
+    uint32_t value = 0;
+    std::memcpy(&value, data, std::min<size_t>(length, sizeof(value)));
+    if (reg >= 0x8000 && reg < 0x9000)
+    {
+        uint8_t* memory = &handle->packet_memory[(handle->window + (reg - 0x8000u)) % (handle->packet_memory.size() - length)];
+        if (read)
+        {
+            std::memcpy(data, memory, length);
+            return;
+        }
+        std::memcpy(memory, data, length);
+        if (handle->window + (reg - 0x8000u) == kBanks && value == 0 && handle->program_runs.exchange(false))
+        {
+            const uint32_t ended = 0xd04e;
+            std::memcpy(&handle->packet_memory[kAlive], &ended, sizeof(ended));
+            s_program_ends++;
+        }
+    }
+    else if (!read && reg == 0x0140)
+    {
+        handle->window = (value - 0x780u) << 12;
+    }
+    else if (!read && reg == 0x1200)
+    {
+        handle->copy_source = value;
+    }
+    else if (!read && reg == 0x1204)
+    {
+        handle->copy_target = value;
+    }
+    else if (!read && reg == 0x1208)
+    {
+        const auto address = [handle](uint32_t place)
+        {
+            return place >= kPacketMemory ? &handle->packet_memory[place - kPacketMemory] : &handle->code_memory[place];
+        };
+        std::memcpy(address(handle->copy_target), address(handle->copy_source), value & 0xffff);
+    }
+    else if (!read && reg == 0x0003 && (value & 4) != 0)
+    {
+        handle->program_runs = true;
+        s_program_starts++;
+    }
+    else if (!read && reg == 0x0003)
+    {
+        handle->program_runs = false;
+    }
+}
+
 // Register access of the sample capture. The capture is always finished with a full ring;
-// everything else reads as zero.
+// everything but the memories reads as zero.
 int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t request_type, uint8_t, uint16_t value,
                                         uint16_t, unsigned char* data, uint16_t length, unsigned int)
 {
@@ -454,17 +553,23 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t re
     {
         s_violations.push_back("register of another chip: " + std::to_string(value));
     }
-    if ((request_type & 0x80) != 0)
+    const bool read = (request_type & 0x80) != 0;
+    if (read)
     {
         std::fill_n(data, length, static_cast<unsigned char>(0));
+    }
+    accessMemories(handle, read, value, data, length);
+    if (read)
+    {
         if (value == 0x07c0)
         {
             handle->recorded_channel = handle->channel.load();
             data[3] = 0x80;
             data[2] = 0x40;
         }
-        // The window into the packet memory with the samples.
-        if (value >= 0x8000 && handle->recorded_channel == s_noise_channel)
+        // The window into the packet memory with the samples. Channel 0 means that nothing
+        // transmits: then the window shows what the program has written there.
+        if (value >= 0x8000 && s_noise_channel != 0 && handle->recorded_channel == s_noise_channel)
         {
             uint32_t state = value * 2654435761u + 1u;
             for (int n = 0; n < length; n++)
@@ -488,10 +593,30 @@ void LIBUSB_CALL libusb_free_transfer(struct libusb_transfer* transfer)
     delete transfer;
 }
 
-// Control transfers only.
+int LIBUSB_CALL libusb_cancel_transfer(struct libusb_transfer* transfer)
+{
+    libusb_context* context = transfer->dev_handle->context;
+    std::lock_guard<std::mutex> lock(context->queue_mutex);
+    const auto it = std::find(context->queue.begin(), context->queue.end(), transfer);
+    if (it == context->queue.end())
+    {
+        return LIBUSB_ERROR_NOT_FOUND;
+    }
+    context->queue.erase(it);
+    context->cancelled.push_back(transfer);
+    return LIBUSB_SUCCESS;
+}
+
+const char* LIBUSB_CALL libusb_error_name(int error)
+{
+    return error == LIBUSB_ERROR_NO_DEVICE ? "LIBUSB_ERROR_NO_DEVICE" : "LIBUSB_ERROR";
+}
+
+// Control transfers, and bulk transfers of the sample stream.
 int LIBUSB_CALL libusb_submit_transfer(struct libusb_transfer* transfer)
 {
     libusb_context* context = transfer->dev_handle->context;
+    transfer->status = LIBUSB_TRANSFER_COMPLETED;
     std::lock_guard<std::mutex> lock(context->queue_mutex);
     context->queue.push_back(transfer);
     return LIBUSB_SUCCESS;
@@ -504,12 +629,49 @@ static bool completeOneTransfer(libusb_context* context)
     libusb_transfer* transfer = nullptr;
     {
         std::lock_guard<std::mutex> lock(context->queue_mutex);
-        if (context->queue.empty())
+        if (!context->cancelled.empty())
+        {
+            transfer = context->cancelled.back();
+            context->cancelled.pop_back();
+            transfer->status = LIBUSB_TRANSFER_CANCELLED;
+            transfer->actual_length = 0;
+        }
+        else if (context->queue.empty())
         {
             return false;
         }
-        transfer = context->queue.front();
-        context->queue.pop_front();
+        else
+        {
+            transfer = context->queue.front();
+            context->queue.pop_front();
+        }
+    }
+    if (transfer->status == LIBUSB_TRANSFER_CANCELLED)
+    {
+        transfer->callback(transfer);
+        return true;
+    }
+    if (transfer->type == LIBUSB_TRANSFER_TYPE_BULK)
+    {
+        libusb_device_handle* handle = transfer->dev_handle;
+        fakeusb::BulkSource source;
+        bool unplugged = false;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            unplugged = s_unplugged.count(handle->fd) != 0;
+            source = handle->program_runs ? s_bulk_source : nullptr;
+        }
+        if (!unplugged && !source)
+        {
+            // Waits on. A control transfer may be behind it.
+            std::lock_guard<std::mutex> lock(context->queue_mutex);
+            context->queue.push_back(transfer);
+            return false;
+        }
+        transfer->status = unplugged ? LIBUSB_TRANSFER_NO_DEVICE : LIBUSB_TRANSFER_COMPLETED;
+        transfer->actual_length = unplugged ? 0 : source(handle->channel, transfer->buffer, transfer->length);
+        transfer->callback(transfer);
+        return true;
     }
     const libusb_control_setup* setup = libusb_control_transfer_get_setup(transfer);
     const int result = libusb_control_transfer(transfer->dev_handle, setup->bmRequestType, setup->bRequest,
@@ -525,7 +687,7 @@ int LIBUSB_CALL libusb_handle_events_timeout_completed(libusb_context* context, 
 {
     {
         std::lock_guard<std::mutex> lock(context->event_mutex);
-        if (*completed != 0 || completeOneTransfer(context))
+        if ((completed != nullptr && *completed != 0) || completeOneTransfer(context))
         {
             return LIBUSB_SUCCESS;
         }

@@ -9,7 +9,7 @@ TEST(TransportKind, PersistedIdsRoundTrip)
     // The ids are stored in gs.ini: each kind keeps its number.
     const TransportKind kinds[] = {TransportKind::RawBroadcast, TransportKind::APFPV, TransportKind::TestTransport,
                                    TransportKind::WifiChannelScan, TransportKind::OpenIpcWfb, TransportKind::OpenIpcApfpv,
-                                   TransportKind::Spectrum};
+                                   TransportKind::Spectrum, TransportKind::Analog};
     for (int id = 0; id < static_cast<int>(TransportKind::Count); id++)
     {
         CHECK_EQ(gs::core::transportKindToInt(kinds[id]), id);
@@ -41,4 +41,15 @@ TEST(TransportKind, MeasurementKinds)
     CHECK(gs::core::isMeasurementTransportKind(TransportKind::Spectrum));
     CHECK(!gs::core::isMeasurementTransportKind(TransportKind::RawBroadcast));
     CHECK(!gs::core::isMeasurementTransportKind(TransportKind::OpenIpcWfb));
+    // It shows video: the overlays stay.
+    CHECK(!gs::core::isMeasurementTransportKind(TransportKind::Analog));
+}
+
+TEST(TransportKind, KindsWithAnAdapterOfTheirOwn)
+{
+    CHECK(gs::core::usesOwnAdapterTransport(TransportKind::WifiChannelScan));
+    CHECK(gs::core::usesOwnAdapterTransport(TransportKind::Spectrum));
+    CHECK(gs::core::usesOwnAdapterTransport(TransportKind::Analog));
+    CHECK(!gs::core::usesOwnAdapterTransport(TransportKind::RawBroadcast));
+    CHECK(!gs::core::usesOwnAdapterTransport(TransportKind::OpenIpcApfpv));
 }

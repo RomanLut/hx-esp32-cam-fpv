@@ -250,6 +250,16 @@ struct NativeHandle
             tx_descriptor.coding_n = 3;
             tx_descriptor.mtu = GROUND2AIR_MAX_MTU;
 
+            transport_manager.analogTransport().setFrameSink(
+                [this](const AndroidAnalogTransport::Pixels& pixels, int width, int height, uint32_t number)
+                {
+                    // The playback of a recording has the screen for itself.
+                    if (playback_manager.status().active)
+                    {
+                        return;
+                    }
+                    renderer.offerFrame(pixels, width, height, number);
+                });
             transport_manager.init(s_groundstation_config.transportKind, rx_descriptor, tx_descriptor);
         }
         s_runtimeCore.resetTransportRuntime(*s_transport, Clock::now());
@@ -283,6 +293,8 @@ struct NativeHandle
         stopUdpClient();
         transport_manager.rawBroadcastTransport().stopUsbAdapter();
         transport_manager.rawBroadcastTransport().setTransportPacketSink({});
+        // The analog transport draws on the renderer, which is destroyed before it.
+        transport_manager.stopMeasurementUsbAdapter();
     }
 
     void stopUdpClient()
@@ -301,6 +313,8 @@ struct NativeHandle
     gs::openipc::OpenIpcMp4Playback mp4_playback;
 #endif
     AndroidPlaybackManager playback_manager;
+    // Whether the last overlay update found a playback.
+    bool playback_was_active = false;
     Clock::time_point last_control_packet_tp = Clock::now();
     int gs_thermal_status = 0;
     int gs_battery_percent = -1;
@@ -2122,8 +2136,10 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
     std::optional<std::string> reloaded_font;
     syncApfpvUdpClient(*native_handle);
     applyPendingRendererInvalidation(*native_handle);
+    bool clear_playback_picture = false;
     {
         std::lock_guard<std::mutex> lock(native_handle->mutex);
+        const bool playback_active = native_handle->playback_manager.status().active;
         pumpSharedControlPacketLocked(*native_handle, Clock::now());
         if (native_handle->transport_manager.activeKind() != gs::core::TransportKind::APFPV)
         {
@@ -2172,6 +2188,15 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
             overlay_input.external_video_quality = openipc->videoQuality();
         }
 #endif
+        if (native_handle->transport_manager.activeKind() == gs::core::TransportKind::Analog)
+        {
+            const AndroidAnalogTransport& analog = native_handle->transport_manager.analogTransport();
+            overlay_input.external_link_chips = analog.overlayChips();
+            overlay_input.external_video_quality = analog.videoQuality();
+            // Without a camera on the air nothing else replaces the last picture of the playback.
+            clear_playback_picture = native_handle->playback_was_active && !playback_active && !analog.isPictureShown();
+        }
+        native_handle->playback_was_active = playback_active;
         processPendingSelectedTransportReconnect();
         // Resolved under the lock that guards the settings, the configuration and the
         // transport mode (the menu changes them under it); applied below, outside it.
@@ -2180,6 +2205,10 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
         // menu changes under it.
         overlay_input.transport_message =
             native_handle->transport_manager.activeTransport().getTransportMessage();
+    }
+    if (clear_playback_picture)
+    {
+        native_handle->renderer.invalidateDisplayedFrame();
     }
     overlay_input.gs_thermal_status = native_handle->gs_thermal_status;
     overlay_input.battery_percent = native_handle->gs_battery_percent;
@@ -2324,7 +2353,7 @@ Java_com_esp32camfpv_gscommon_NativeCore_handleKey(JNIEnv* /* env */,
 //===================================================================================
 //===================================================================================
 // True while left and right have no use and may open the menu instead: the menu is closed and
-// neither a playback nor a lens calibration nor the spectrum takes them.
+// neither a playback nor a lens calibration nor the spectrum nor the analog channels take them.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_esp32camfpv_gscommon_NativeCore_canOpenMenu(JNIEnv* /* env */,
                                                      jobject /* thiz */,
@@ -2336,7 +2365,8 @@ Java_com_esp32camfpv_gscommon_NativeCore_canOpenMenu(JNIEnv* /* env */,
         return JNI_FALSE;
     }
     const bool taken = areRenderedTouchControlsActive(*native_handle) ||
-                       currentTransportKind() == gs::core::TransportKind::Spectrum;
+                       currentTransportKind() == gs::core::TransportKind::Spectrum ||
+                       currentTransportKind() == gs::core::TransportKind::Analog;
     return taken ? JNI_FALSE : JNI_TRUE;
 }
 

@@ -23,6 +23,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_wifi_scan_transport.cpp \
 	../components_gs/shared/gs_wifi_scan_model.cpp \
 	../components_gs/shared/gs_wifi_scan_screen.cpp \
+	../components_gs/shared/gs_analog_radio.cpp \
 	../components_gs/shared/gs_spectrum_dsp.cpp \
 	../components_gs/shared/gs_spectrum_model.cpp \
 	../components_gs/shared/gs_spectrum_screen.cpp \

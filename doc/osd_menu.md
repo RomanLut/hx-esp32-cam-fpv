@@ -57,6 +57,10 @@ The following elements appear only when needed:
 * ```OVERHEAT!``` Camera temperature is 100°C or higher
 * ```BAT:75%```, ```GS```, ```GS HOT```, ```GS OVERHEAT!``` and the OSD font warning are the same as for the ESP32 air unit
 
+### Analog camera
+
+The status line shows the channel and the type of the video, see [Analog video](/doc/analog.md#status-line).
+
 ### Messages
 
 A red message below the status line, as in the picture above, shows what the GS is waiting for, for example ```Initializing USB Wifi adapter...```, ```Connect a WiFi adapter```, ```Searching OpenIPC camera: channel 161``` or ```No OpenIPC video on channel 161```.
@@ -68,7 +72,7 @@ A red message below the status line, as in the picture above, shows what the GS 
 Two bars in the bottom corners of the screen:
 
 * **Bottom left** Video link quality: the share of video packets received by the GS
-* **Bottom right** RC link quality: the share of GS packets received by the air unit. Not shown for OpenIPC cameras
+* **Bottom right** RC link quality: the share of GS packets received by the air unit. Not shown for OpenIPC and analog cameras
 
 A full green bar means that no packets are lost.
 

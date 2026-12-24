@@ -302,7 +302,7 @@ abstract class GsActivityBase : ComponentActivity()
 
     //===================================================================================
     //===================================================================================
-    // True while Left and Right have no use (menu closed, no playback, calibration or spectrum).
+    // True while Left and Right have no use (menu closed, no playback, calibration, spectrum or analog).
     protected fun canOpenGsMenu(): Boolean
     {
         val nativeHandle = inputNativeHandle

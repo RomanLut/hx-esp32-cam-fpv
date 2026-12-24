@@ -144,8 +144,8 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
     //   0.3 s .. 3 s:    menu closed: either button -> Enter (opens the menu);
     //                    otherwise Vol+ -> Right, Vol- -> Left
     //   >= 3 s:          Vol+ -> R,     Vol- -> G
-    // "Menu closed" excludes playback, lens calibration and the Spectrum mode, which use
-    // Left/Right. In the Spectrum mode the short Vol- (Up) opens the menu.
+    // "Menu closed" excludes playback, lens calibration and the Spectrum and Analog modes, which use
+    // Left/Right. In these modes the short Vol- (Up) opens the menu.
     private fun onVolumePress(keyCode: Int, heldMs: Long)
     {
         val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP

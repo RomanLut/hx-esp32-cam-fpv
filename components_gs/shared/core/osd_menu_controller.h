@@ -202,6 +202,9 @@ private:
     void drawPlaybackMenu(Ground2Air_Config_Packet& config);
     void drawPlaybackRunMenu(Ground2Air_Config_Packet& config);
     void drawPlaybackDeleteMenu(Ground2Air_Config_Packet& config);
+    void drawAnalogMainMenu();
+    void drawAnalogChannelMenu();
+    void drawAnalogChannelItem(int item_index);
     void drawOpenIpcMainMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcChannelMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcLinkMenu(Ground2Air_Config_Packet& config);

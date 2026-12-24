@@ -146,6 +146,7 @@ void RecordingsStorage::toggleRecording(int width, int height, const char* reaso
         return;
     }
 
+    m_source_fps = 0;
     startRecordingLocked(width, height, reason);
 }
 
@@ -153,7 +154,7 @@ void RecordingsStorage::toggleRecording(int width, int height, const char* reaso
 //===================================================================================
 // Appends a completed video frame to the current recording and repeats the previous
 // frame for short frame-index gaps before writing the newly arrived frame.
-void RecordingsStorage::writeVideoFrame(const uint8_t* frame_data, size_t frame_size, uint32_t frame_index)
+void RecordingsStorage::writeVideoFrame(const uint8_t* frame_data, size_t frame_size, uint32_t frame_index, uint8_t fps)
 {
     if (frame_data == nullptr || frame_size == 0)
     {
@@ -198,7 +199,9 @@ void RecordingsStorage::writeVideoFrame(const uint8_t* frame_data, size_t frame_
     }
 
     const Ground2Air_Config_Packet config_snapshot = s_runtimeCore.session.copyConfigPacket();
-    const uint32_t missing_frames = m_has_previous_video_frame
+    // Another source also numbers its frames differently.
+    const bool source_changed = fps != m_source_fps;
+    const uint32_t missing_frames = m_has_previous_video_frame && !source_changed
         ? countMissingFramesToRepeat(frame_index, m_previous_video_frame_index)
         : 0;
     // Repeating happens before applying the newly arrived frame's mode. If the
@@ -215,7 +218,8 @@ void RecordingsStorage::writeVideoFrame(const uint8_t* frame_data, size_t frame_
         }
     }
 
-    if (!updateRecordingModeLocked(width, height, config_snapshot))
+    m_source_fps = fps;
+    if (!updateRecordingModeLocked(width, height, config_snapshot, source_changed))
     {
         return;
     }
@@ -292,7 +296,7 @@ bool RecordingsStorage::startRecordingLocked(int width, int height, const char* 
         }
     }
 
-    m_avi_fps = getRecordingFps(config_snapshot, *mode);
+    m_avi_fps = m_source_fps != 0 ? m_source_fps : getRecordingFps(config_snapshot, *mode);
 
     m_avi_frame_width = static_cast<uint16_t>(width);
     m_avi_frame_height = static_cast<uint16_t>(height);
@@ -387,10 +391,11 @@ void RecordingsStorage::stopRecordingLocked(const char* reason)
 
 //===================================================================================
 //===================================================================================
-// Restarts recording when video dimensions or FPS mode change at runtime.
-bool RecordingsStorage::updateRecordingModeLocked(int width, int height, const Ground2Air_Config_Packet& config_snapshot)
+// Restarts recording when the video source, its dimensions or the FPS mode change at runtime.
+bool RecordingsStorage::updateRecordingModeLocked(int width, int height, const Ground2Air_Config_Packet& config_snapshot, bool source_changed)
 {
-    if ((width == m_avi_frame_width) &&
+    if (!source_changed &&
+        (width == m_avi_frame_width) &&
         (height == m_avi_frame_height) &&
         (m_avi_ov2640_high_fps == config_snapshot.camera.ov2640HighFPS) &&
         (m_avi_ov3660_high_fps == config_snapshot.camera.ov3660HighFPS) &&
@@ -412,7 +417,7 @@ bool RecordingsStorage::updateRecordingModeLocked(int width, int height, const G
             }
         }
 
-        m_avi_fps = getRecordingFps(config_snapshot, *mode);
+        m_avi_fps = m_source_fps != 0 ? m_source_fps : getRecordingFps(config_snapshot, *mode);
 
         // Manual recording can start before the first JPEG has revealed dimensions.
         // Keep the header-only file open and finalize its real dimensions later

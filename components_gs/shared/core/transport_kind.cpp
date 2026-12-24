@@ -35,6 +35,11 @@ TransportKind transportKindFromInt(int value, TransportKind fallback)
         return TransportKind::Spectrum;
 #endif
 
+#if defined(GS_ENABLE_ANALOG)
+    case 7:
+        return TransportKind::Analog;
+#endif
+
     default:
         return fallback;
     }
@@ -68,6 +73,9 @@ int transportKindToInt(TransportKind kind)
     case TransportKind::Spectrum:
         return 6;
 
+    case TransportKind::Analog:
+        return 7;
+
     case TransportKind::Count:
         break;
     }
@@ -89,6 +97,14 @@ bool isOpenIpcTransportKind(TransportKind kind)
 bool isMeasurementTransportKind(TransportKind kind)
 {
     return kind == TransportKind::WifiChannelScan || kind == TransportKind::Spectrum;
+}
+
+//===================================================================================
+//===================================================================================
+// True for the modes with a driver of their own for one USB adapter.
+bool usesOwnAdapterTransport(TransportKind kind)
+{
+    return isMeasurementTransportKind(kind) || kind == TransportKind::Analog;
 }
 
 }

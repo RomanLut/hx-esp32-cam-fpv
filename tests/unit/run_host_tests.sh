@@ -21,7 +21,7 @@ then
     grep -vE '^\((D|I|W|E)\) ' "$LOG" || true
     echo "Log: $LOG"
 else
-    echo "gs_mode_switch_tests was not built (needs pkg-config, libsodium-dev, libusb-1.0-0-dev and external/PixelPilot): mode switching is NOT tested"
+    echo "gs_mode_switch_tests was not built (needs pkg-config, libsodium-dev, libusb-1.0-0-dev and the submodules external/PixelPilot and OpenCV/OpenCV): mode switching is NOT tested"
 fi
 
 if [ $unit -eq 2 ] && [ $modes -eq 2 ]

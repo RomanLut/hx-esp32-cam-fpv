@@ -1,5 +1,6 @@
 #pragma once
 
+#include "android_analog_transport.h"
 #include "android_apfpv_transport.h"
 #include "android_raw_broadcast_transport.h"
 #include "android_spectrum_transport.h"
@@ -23,6 +24,9 @@ public:
     AndroidRawBroadcastTransport& rawBroadcastTransport();
     const AndroidRawBroadcastTransport& rawBroadcastTransport() const;
 
+    AndroidAnalogTransport& analogTransport();
+    // The active transport with a USB adapter of its own (usesOwnAdapterTransport()), nullptr in
+    // other modes.
     AndroidWifiScanTransport* activeMeasurementTransport();
     void stopMeasurementUsbAdapter();
 
@@ -44,6 +48,7 @@ private:
     GSTestTransport               m_test_transport;
     AndroidWifiScanTransport      m_wifi_scan_transport;
     AndroidSpectrumTransport      m_spectrum_transport;
+    AndroidAnalogTransport        m_analog_transport;
 #if defined(GS_ENABLE_OPENIPC)
     // Declared after the raw transport it shares the adapters with, so it is destroyed
     // first (its session stops before the adapters go away).
@@ -57,4 +62,5 @@ private:
     bool m_test_transport_initialized      = false;
     bool m_wifi_scan_transport_initialized = false;
     bool m_spectrum_transport_initialized = false;
+    bool m_analog_transport_initialized = false;
 };

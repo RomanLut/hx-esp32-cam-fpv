@@ -21,7 +21,9 @@ enum class TransportKind
     // Received power over a whole band, whatever the transmitter (GS_ENABLE_SPECTRUM builds
     // only).
     Spectrum = 6,
-    Count = 7
+    // Analog video cameras (GS_ENABLE_ANALOG builds only).
+    Analog = 7,
+    Count = 8
 };
 
 //===================================================================================
@@ -44,5 +46,11 @@ bool isOpenIpcTransportKind(TransportKind kind);
 // True for the modes that measure the band instead of receiving video. They fill the screen
 // with their own graph and have no link.
 bool isMeasurementTransportKind(TransportKind kind);
+
+//===================================================================================
+//===================================================================================
+// True for the modes with a driver of their own for one USB adapter: the measurements and the
+// analog video.
+bool usesOwnAdapterTransport(TransportKind kind);
 
 }

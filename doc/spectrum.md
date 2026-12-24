@@ -21,7 +21,7 @@ You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. RTL8812EU cards show 
 
 ## Analog picture
 
-It can also show the picture of an analog camera. Select the signal and wait 5–10 seconds. The picture is black and white and refreshes slowly: enough to see whose camera it is, not to fly. It does not work in WSL, where the adapter answers too slowly.
+It can also show the picture of an analog camera. Select the signal and wait 5–10 seconds. The picture is black and white and refreshes slowly: enough to see whose camera it is, not to fly. The [Analog](/doc/analog.md) mode shows it live. It does not work in WSL, where the adapter answers too slowly.
 
 ![Picture of an analog camera on channel A3](/doc/images/spectrum_analog.gif "Picture of an analog camera on channel A3")
 

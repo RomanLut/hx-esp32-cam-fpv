@@ -1,0 +1,154 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+namespace gs::analog
+{
+
+//===================================================================================
+//===================================================================================
+// Decodes NTSC and PAL video, black and white, from the 5 MS/s two-antenna sample stream of an
+// RTL8822B (realtek_iq_stream.h) in real time. Finds out itself which of the two it is.
+//
+// Phases are 16 bit numbers, 65536 for a full turn, so differences wrap by themselves. The phase
+// step over one 200 ns sample is a frequency modulo 5 MHz in the same unit: 65536 for 5 MHz.
+// Black to white is up to 7 MHz, so every sample of the picture may be 5 MHz higher than it looks.
+// Antenna B is sampled about 175 ns later in the signal than antenna A; how the phase step splits
+// over the two unequal parts tells which one it is.
+class AnalogDecoder
+{
+public:
+    // Size of a field with square pixels when each row counts twice: 320 x 240 or 384 x 288.
+    static constexpr int kMaxWidth = 384;
+    static constexpr int kMaxHeight = 288;
+
+    struct Field
+    {
+        // width x height, 0 = black.
+        const uint8_t* pixels = nullptr;
+        int width = 0;
+        int height = 0;
+        bool pal = false;
+        // The second field of a frame lies half a line lower.
+        bool second = false;
+        uint32_t number = 0;
+    };
+
+    struct Stats
+    {
+        uint32_t lines = 0;
+        uint32_t good_lines = 0;
+        uint32_t acquisitions = 0;
+        bool locked = false;
+        bool pal = false;
+        // Signal to noise ratio of the receiver, measured in the sync pulses.
+        float snr_db = 0;
+        float period_us = 0;
+        float sync_depth_mhz = 0;
+        float skew_ns = 0;
+    };
+
+    using FieldCallback = std::function<void(const Field&)>;
+
+    explicit AnalogDecoder(FieldCallback on_field);
+
+    // Takes samples as the adapter sends them: antenna A in bits 0-23, B in bits 24-47.
+    void push(const uint64_t* samples, size_t count);
+    // Says that samples are missing before the next ones. The lines go on in the picture where
+    // they belong, so a gap costs only the lines in it.
+    void skip(uint64_t count);
+    // Forgets the signal, for another channel.
+    void reset();
+
+    Stats stats() const;
+
+private:
+    // Samples of a line that are worked on, from the start of its sync pulse on.
+    static constexpr int kLineSamples = 320;
+
+    struct Line
+    {
+        // Frequency above black, taken as -1 to 4 MHz.
+        std::array<int32_t, kLineSamples> value;
+        // How much more likely the frequency is as it is than 5 MHz higher.
+        std::array<int16_t, kLineSamples> evidence;
+        // The same for 5 MHz lower, where only the sync pulses are: positive when it is lower.
+        std::array<int16_t, kLineSamples> lower;
+        // Time from the start of the sync pulse to the first sample, in samples.
+        float offset = 0;
+        // Row in the picture, or negative.
+        int row = -1;
+    };
+
+    // What differs between NTSC and PAL.
+    struct Standard
+    {
+        bool pal;
+        double period;
+        int half_lines_per_field;
+        // From the start of the vertical sync to the first visible line, in half lines.
+        int first_row;
+        int width;
+        int height;
+        // Brightness from black to white, as a multiple of the depth of the sync pulse.
+        float white;
+        // Visible part of a line.
+        float first_pixel_us;
+        float last_pixel_us;
+    };
+
+    static const Standard kNtsc;
+    static const Standard kPal;
+
+    void appendPhases(const uint64_t* samples, size_t count);
+    bool acquire();
+    // Best place of the line syncs with the line period of a standard. Returns its quality.
+    float findLines(const Standard& standard, double& start, float& black, float& depth) const;
+    void processLine();
+    void trackSync(int first);
+    void trackVertical(const Line& line);
+    void drawLine(const Line& above, const Line& line, const Line& below);
+
+    FieldCallback m_on_field;
+    std::vector<int16_t> m_phase_a;
+    std::vector<int16_t> m_phase_b;
+
+    const Standard* m_standard = &kNtsc;
+    bool m_locked = false;
+    // Start of the next line's sync pulse in the phase buffers, and the time between two.
+    double m_start = 0;
+    double m_period = 0;
+    float m_quality = 0;
+    // Mean square of the noise of a phase step, in turns squared.
+    float m_noise = 0;
+    // Levels, tracked from line to line. Phases of the black level: of the whole step and of its
+    // part from antenna A to antenna B.
+    float m_black = 0;
+    float m_black_ab = 0;
+    float m_depth = 0;
+    // Difference between the two parts of a step, as a share of it: (short - long) / (short + long).
+    float m_split = 0;
+
+    std::array<Line, 3> m_lines;
+    uint32_t m_line_number = 0;
+
+    // Vertical sync, counted in half lines.
+    int64_t m_half_line = 0;
+    int m_broad_run = 0;
+    int64_t m_field_start = -1;
+    int m_missed_fields = 0;
+
+    std::vector<uint8_t> m_picture;
+    uint32_t m_field_number = 0;
+    Stats m_stats;
+};
+
+// Turns a field into an RGBA picture of the same size. The rows of both kinds of fields end up at the
+// same height, so that the picture does not jump up and down by half a line.
+void drawField(const AnalogDecoder::Field& field, uint8_t* rgba);
+
+} // namespace gs::analog

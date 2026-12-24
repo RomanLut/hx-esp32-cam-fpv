@@ -150,6 +150,9 @@ public:
                          gs::stabilization::StabilizationTransform(),
                      const gs::render::VideoPostprocessingParams& postprocessing_params =
                          gs::render::VideoPostprocessingParams());
+    // Shows an RGBA picture as soon as possible, nullptr: takes the last one from the screen. Never
+    // waits for the renderer thread, so also threads that it joins may call it.
+    void offerFrame(std::shared_ptr<std::vector<uint8_t>> rgba, int width, int height, uint32_t frame_id);
     void setVsync(bool enabled);
     void setVrMode(bool enabled);
     void setScreenMode(int screen_mode);
@@ -199,6 +202,8 @@ private:
     void destroyImGuiLocked();
     void drawFrameLocked();
     void uploadFrameLocked();
+    void takeOfferedFrameLocked();
+    void invalidateDisplayedFrameLocked();
     void ensureTextureLocked();
     void ensureOffscreenTargetLocked();
     void submitPendingFrame(PendingFrame&& frame);
@@ -227,6 +232,11 @@ private:
     void notifyExternalVideoFrame(uint64_t generation);
 
     std::mutex m_mutex;
+    // Guards m_offered_frame and m_has_offered_frame only, and is never held while drawing.
+    std::mutex m_offer_mutex;
+    // From offerFrame(), without a picture to clear the screen.
+    PendingFrame m_offered_frame;
+    bool m_has_offered_frame = false;
     std::condition_variable m_cv;
     // Started at the end of the constructor body, after every member is initialized.
     std::thread m_thread;

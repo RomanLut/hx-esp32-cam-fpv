@@ -2,10 +2,12 @@
 
 #include "core/osd_menu_common.h"
 #include "packets.h"
+#include "gs_analog_radio.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
 #include "gs_runtime_config.h"
+#include "gs_shared_runtime.h"
 #include "imgui.h"
 
 namespace gs::runtime
@@ -14,10 +16,11 @@ namespace gs::runtime
 //===================================================================================
 //===================================================================================
 // True while the active transport talks to an esp32 air unit (its config packet,
-// resolution and air recording exist); false in OpenIPC mode.
+// resolution and air recording exist); false in the OpenIPC modes and the analog mode.
 inline bool airUnitControlsApply()
 {
-    return !gs::core::isOpenIpcTransportKind(currentTransportKind());
+    const gs::core::TransportKind kind = currentTransportKind();
+    return !gs::core::isOpenIpcTransportKind(kind) && kind != gs::core::TransportKind::Analog;
 }
 
 //===================================================================================
@@ -53,12 +56,29 @@ inline bool handleRecordingKeysFromImGui(Ground2Air_Config_Packet& config, const
 
 //===================================================================================
 //===================================================================================
+// Left and right step through the analog channels, in the order of the menu.
+inline bool handleAnalogChannelKeysFromImGui()
+{
+    const int step = (ImGui::IsKeyPressed(ImGuiKey_RightArrow) ? 1 : 0) - (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ? 1 : 0);
+    if (step == 0)
+    {
+        return false;
+    }
+    const int count = static_cast<int>(gs::analog::channels().size());
+    gs::analog::selectChannel((gs::analog::selectedChannel() + step + count) % count);
+    s_settingsStorage.saveGroundStationConfig();
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
 // Handles shared left/right resolution cycling from the current ImGui frame.
 inline bool handleResolutionCycleKeysFromImGui(Ground2Air_Config_Packet& config)
 {
     if (!airUnitControlsApply())
     {
-        // OpenIPC: the camera's resolution is set on the camera, not in the esp32 config.
+        // OpenIPC: the camera's resolution is set on the camera, not in the esp32 config. Analog:
+        // it has none.
         return false;
     }
     bool reset_resolution = false;

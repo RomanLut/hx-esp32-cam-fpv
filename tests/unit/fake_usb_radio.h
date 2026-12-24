@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -42,6 +44,14 @@ enum class Chip
 void setChip(Chip chip);
 // Channel on which the captured samples are noise, 0 = none and after reset().
 void setNoiseSource(int channel);
+// Where the bulk transfers of the sample stream get their data. Called for each while the chip's
+// program runs, by turns on the threads that handle USB events, with the channel number and the
+// buffer; returns the size. Without a source the transfers wait until they are cancelled.
+using BulkSource = std::function<int(int channel, uint8_t* buffer, int size)>;
+void setBulkSource(BulkSource source);
+// Times that the chip's program was started and ended.
+int programStarts();
+int programEnds();
 // The adapter behind fd disappears: its register I/O throws from now on, as Devourer's
 // does, and its RX loop ends with an exception.
 void unplug(int fd);

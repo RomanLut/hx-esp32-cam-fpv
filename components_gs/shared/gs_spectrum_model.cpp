@@ -6,6 +6,7 @@
 #include <mutex>
 #include <utility>
 
+#include "gs_analog_radio.h"
 #include "wifi_channels.h"
 
 namespace gs::spectrum
@@ -57,24 +58,6 @@ constexpr std::array<BandInfo, 3> kBands = {{
 
 //===================================================================================
 //===================================================================================
-// Names of the analog video channels, by band letter and number.
-struct AnalogBand
-{
-    char letter;
-    std::array<int, 8> mhz;
-};
-
-constexpr std::array<AnalogBand, 6> kAnalogBands = {{
-    {'A', {5865, 5845, 5825, 5805, 5785, 5765, 5745, 5725}},
-    {'B', {5733, 5752, 5771, 5790, 5809, 5828, 5847, 5866}},
-    {'E', {5705, 5685, 5665, 5645, 5885, 5905, 5925, 5945}},
-    {'F', {5740, 5760, 5780, 5800, 5820, 5840, 5860, 5880}},
-    {'R', {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917}},
-    {'L', {5362, 5399, 5436, 5473, 5510, 5547, 5584, 5621}},
-}};
-
-//===================================================================================
-//===================================================================================
 // Lists the Wi-Fi channels and the analog bands with channels in a band.
 std::vector<ChannelRow> makeRows(Band band)
 {
@@ -93,7 +76,7 @@ std::vector<ChannelRow> makeRows(Band band)
     {
         rows[0].channels.push_back({std::to_string(channel), 5000.0f + 5.0f * static_cast<float>(channel)});
     }
-    for (const AnalogBand& analog : kAnalogBands)
+    for (const gs::analog::Band& analog : gs::analog::bands())
     {
         ChannelRow row = {std::string(1, analog.letter), false, {}};
         for (size_t n = 0; n < analog.mhz.size(); n++)

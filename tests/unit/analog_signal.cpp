@@ -1,0 +1,124 @@
+#include "analog_signal.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace
+{
+
+constexpr double kRateMhz = 5.0;
+constexpr double kSyncMhz = -2.1;
+// The two receive filters of the adapter, in sixteenths of a sample: 175 ns.
+constexpr int kDelaySteps = 14;
+constexpr float kAmplitude = 170.0f * 1.41421356f;
+
+} // namespace
+
+//===================================================================================
+//===================================================================================
+// Both standards count in half lines: five or six before the vertical sync with short pulses, as
+// many low ones, and as many short ones after it. A field of an odd number of half lines makes the
+// second one begin in the middle of a line.
+double AnalogSignal::level(double us) const
+{
+    const double line_us = m_pal ? 64.0 : 63.5556;
+    const int field_half_lines = m_pal ? 625 : 525;
+    const int pulses = m_pal ? 5 : 6;
+    const auto half_line = static_cast<int64_t>(us / (line_us / 2));
+    const double in_half = us - static_cast<double>(half_line) * line_us / 2;
+    const int64_t field = half_line / field_half_lines;
+    const int in_field = static_cast<int>(half_line % field_half_lines);
+    // The vertical sync begins the field.
+    if (in_field < pulses)
+    {
+        return in_half < line_us / 2 - 4.7 ? kSyncMhz : 0.0;
+    }
+    if (in_field < 2 * pulses || in_field >= field_half_lines - pulses)
+    {
+        return in_half < 2.35 ? kSyncMhz : 0.0;
+    }
+    // Lines begin at even half lines of the whole signal.
+    const double in_line = (half_line % 2 != 0 ? line_us / 2 : 0.0) + in_half;
+    if (in_line < 4.7)
+    {
+        return kSyncMhz;
+    }
+    const double first = m_pal ? 10.4 : 9.6;
+    const double last = m_pal ? 62.4 : 62.0;
+    const int rows = m_pal ? 288 : 240;
+    const int first_half_line = m_pal ? 44 : 34;
+    const int64_t line_start = half_line - half_line % 2;
+    const int from_top = static_cast<int>(line_start - field * field_half_lines) - first_half_line;
+    if (in_line < first || in_line > last || from_top < 0 || from_top >= 2 * rows)
+    {
+        return 0.0;
+    }
+    const float x = static_cast<float>((in_line - first) / (last - first));
+    const float y = static_cast<float>(from_top) / static_cast<float>(2 * rows);
+    const double white = -kSyncMhz * (m_pal ? 2.33 : 2.5);
+    return white * static_cast<double>(std::clamp(m_picture(x, y), 0.0f, 1.0f));
+}
+
+//===================================================================================
+//===================================================================================
+// Frequency modulation: the phase is the sum of the frequency.
+void AnalogSignal::step()
+{
+    const double us = static_cast<double>(m_step) / (kRateMhz * kSteps);
+    m_phase += (level(us) + m_offset_mhz) / (kRateMhz * kSteps);
+    m_phase -= std::floor(m_phase);
+    m_history[m_step % m_history.size()] = m_phase;
+    m_step++;
+}
+
+//===================================================================================
+//===================================================================================
+// Computes the next samples as the adapter delivers them.
+void AnalogSignal::read(uint64_t* samples, size_t count)
+{
+    std::normal_distribution<float> noise(0.0f, std::max(kAmplitude * m_noise * 0.70710678f, 1e-3f));
+    const auto bits = [this, &noise](double phase)
+    {
+        const double angle = phase * 6.283185307179586;
+        const auto part = [this, &noise](double value)
+        {
+            const float with_noise = kAmplitude * static_cast<float>(value) + (m_noise > 0.0f ? noise(m_random) : 0.0f);
+            return static_cast<uint64_t>(static_cast<uint32_t>(std::lround(std::clamp(with_noise, -2047.0f, 2047.0f))) & 0xfffu);
+        };
+        const uint64_t i = part(std::cos(angle));
+        const uint64_t q = part(std::sin(angle));
+        return i | q << 12;
+    };
+    for (size_t n = 0; n < count; n++)
+    {
+        for (int k = 0; k < kSteps; k++)
+        {
+            step();
+        }
+        const size_t now = static_cast<size_t>((m_step - 1) % m_history.size());
+        const size_t before = static_cast<size_t>((m_step - 1 + m_history.size() - kDelaySteps) % m_history.size());
+        samples[n] = bits(m_history[before]) | bits(m_history[now]) << 24;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The same into a new buffer.
+std::vector<uint64_t> AnalogSignal::read(size_t count)
+{
+    std::vector<uint64_t> samples(count);
+    read(samples.data(), count);
+    return samples;
+}
+
+//===================================================================================
+//===================================================================================
+// Lets time pass without samples, as when blocks are lost.
+void AnalogSignal::skip(size_t count)
+{
+    for (size_t n = 0; n < count * kSteps; n++)
+    {
+        step();
+    }
+}

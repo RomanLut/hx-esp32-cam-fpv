@@ -231,6 +231,67 @@ void GsVideoRenderer::submitFrame(std::shared_ptr<void> external_frame_ref,
 
 //===================================================================================
 //===================================================================================
+// The renderer thread draws, and also runs the menu, with m_mutex locked. A decoder thread that
+// waited for it here could not be joined when the menu ends the mode. Therefore the picture waits
+// in a slot with a lock of its own. A notify that races the predicate check of the renderer is made
+// up for by the next picture or the 50 ms tick.
+void GsVideoRenderer::offerFrame(std::shared_ptr<std::vector<uint8_t>> rgba, int width, int height, uint32_t frame_id)
+{
+    PendingFrame frame;
+    if (rgba && width > 0 && height > 0)
+    {
+        frame.external_pixels = rgba->data();
+        frame.external_size = rgba->size();
+        frame.external_frame_ref = std::move(rgba);
+        frame.width = width;
+        frame.height = height;
+        frame.stride = width * 4;
+        frame.frame_id = frame_id;
+        frame.pixel_format = PixelFormat::RGBA8888;
+        gs::calibration::captureReadyFrame(frame.external_pixels, frame.external_size, width, height, frame.stride, GS_VISION_IMAGE_FORMAT_RGBA8);
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_offer_mutex);
+        std::swap(m_offered_frame, frame);
+        m_has_offered_frame = true;
+    }
+    m_frame_dirty.store(true);
+    m_cv.notify_all();
+}
+
+//===================================================================================
+//===================================================================================
+// Takes what offerFrame() left for the renderer thread.
+void GsVideoRenderer::takeOfferedFrameLocked()
+{
+    PendingFrame frame;
+    {
+        std::lock_guard<std::mutex> lock(m_offer_mutex);
+        if (!m_has_offered_frame)
+        {
+            return;
+        }
+        frame = std::move(m_offered_frame);
+        m_offered_frame = {};
+        m_has_offered_frame = false;
+    }
+    if (frame.external_pixels == nullptr)
+    {
+        invalidateDisplayedFrameLocked();
+        return;
+    }
+    if (m_has_pending_frame)
+    {
+        m_discarded_pending_count.fetch_add(1);
+    }
+    releaseFrameRefLocked(m_pending_frame);
+    m_pending_frame = std::move(frame);
+    m_has_pending_frame = true;
+    m_frame_dirty.store(true);
+}
+
+//===================================================================================
+//===================================================================================
 // Queues a validated frame for the render thread, replacing older pending frames.
 void GsVideoRenderer::submitPendingFrame(PendingFrame&& frame)
 {
@@ -514,6 +575,14 @@ void GsVideoRenderer::setMenuBinding(gs::menu::OSDMenuController* menu_controlle
 void GsVideoRenderer::invalidateDisplayedFrame()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    invalidateDisplayedFrameLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// The same with m_mutex held.
+void GsVideoRenderer::invalidateDisplayedFrameLocked()
+{
     releaseFrameRefLocked(m_locked_frame);
     m_locked_frame = {};
     releaseFrameRefLocked(m_pending_frame);
@@ -778,6 +847,7 @@ void GsVideoRenderer::run()
             continue;
         }
 
+        takeOfferedFrameLocked();
         applyVsyncLocked();
         syncExternalVideoLocked();
         syncDirectFramesLocked();
@@ -1341,6 +1411,12 @@ void GsVideoRenderer::handleImGuiKeysLocked()
         return;
     }
 #endif
+
+    if (!m_menu_visible && !playback_active && currentTransportKind() == gs::core::TransportKind::Analog &&
+        gs::runtime::handleAnalogChannelKeysFromImGui())
+    {
+        return;
+    }
 
     if (!m_menu_visible)
     {

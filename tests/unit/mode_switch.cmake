@@ -4,8 +4,8 @@
 # mode_switch_platform.cpp), so no camera, USB adapter or headset is needed.
 #
 # Needs the development packages of libsodium and libusb (Devourer's build asks for it) and
-# the external/PixelPilot submodule; without them the target is left out and
-# run_host_tests.sh says so.
+# the submodules external/PixelPilot and OpenCV/OpenCV (libjpeg-turbo); without them the target
+# is left out and run_host_tests.sh says so.
 find_path(SODIUM_INCLUDE_DIR sodium.h)
 find_library(SODIUM_LIBRARY sodium)
 find_package(PkgConfig QUIET)
@@ -13,8 +13,9 @@ if(PKG_CONFIG_FOUND)
     pkg_check_modules(HOST_LIBUSB QUIET libusb-1.0)
 endif()
 if(NOT SODIUM_INCLUDE_DIR OR NOT SODIUM_LIBRARY OR NOT HOST_LIBUSB_FOUND OR
-   NOT EXISTS ${REPO_ROOT}/external/PixelPilot/app/wfbngrtl8812/src/main/cpp/wfb-ng/src/rx.cpp)
-    message(WARNING "gs_mode_switch_tests is not built: it needs pkg-config, libsodium-dev, libusb-1.0-0-dev and the external/PixelPilot submodule")
+   NOT EXISTS ${REPO_ROOT}/external/PixelPilot/app/wfbngrtl8812/src/main/cpp/wfb-ng/src/rx.cpp OR
+   NOT EXISTS ${REPO_ROOT}/OpenCV/OpenCV/3rdparty/libjpeg-turbo/src/jpeglib.h)
+    message(WARNING "gs_mode_switch_tests is not built: it needs pkg-config, libsodium-dev, libusb-1.0-0-dev and the submodules external/PixelPilot and OpenCV/OpenCV")
     return()
 endif()
 
@@ -26,11 +27,13 @@ add_subdirectory(${ANDROID_SHARED}/devourer devourer EXCLUDE_FROM_ALL)
 include(${REPO_ROOT}/components_gs/openipc/cmake/openipc.cmake)
 target_include_directories(openipc_pixelpilot PRIVATE ${GS_ROOT} ${GS_SHARED})
 set_target_properties(openipc_pixelpilot PROPERTIES EXCLUDE_FROM_ALL ON)
+include(${REPO_ROOT}/components_gs/libjpeg_turbo/gs_libjpeg_turbo.cmake)
 
 add_executable(gs_mode_switch_tests
     test_main.cpp
     test_mode_switch.cpp
     fake_usb_radio.cpp
+    analog_signal.cpp
     mode_switch_platform.cpp
     ${ANDROID_SHARED}/cpp/android_transport_manager.cpp
     ${ANDROID_SHARED}/cpp/android_apfpv_transport.cpp
@@ -38,6 +41,8 @@ add_executable(gs_mode_switch_tests
     ${ANDROID_SHARED}/cpp/android_wifi_scan_transport.cpp
     ${ANDROID_SHARED}/cpp/android_spectrum_transport.cpp
     ${ANDROID_SHARED}/cpp/realtek_iq_capture.cpp
+    ${ANDROID_SHARED}/cpp/android_analog_transport.cpp
+    ${ANDROID_SHARED}/cpp/realtek_iq_stream.cpp
     ${GS_OPENIPC_GLUE_SOURCES}
     ${GS_SHARED}/core/gs_protocol.cpp
     ${GS_SHARED}/core/gs_session_core.cpp
@@ -61,6 +66,9 @@ add_executable(gs_mode_switch_tests
     ${GS_SHARED}/gs_video_layout_shared.cpp
     ${GS_SHARED}/gs_wifi_scan_transport.cpp
     ${GS_SHARED}/gs_wifi_scan_model.cpp
+    ${GS_SHARED}/gs_analog_decoder.cpp
+    ${GS_SHARED}/gs_analog_radio.cpp
+    ${GS_SHARED}/gs_analog_recorder.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
     ${GS_SHARED}/gs_spectrum_model.cpp
     ${GS_SHARED}/gs_spectrum_still.cpp
@@ -91,8 +99,10 @@ target_include_directories(gs_mode_switch_tests PRIVATE
     ${REPO_ROOT}/gs/src)
 target_include_directories(gs_mode_switch_tests SYSTEM PRIVATE
     ${GS_ROOT} ${GS_ROOT}/utils ${GS_ROOT}/imgui ${ANDROID_SHARED}/third_party/include ${SODIUM_INCLUDE_DIR})
-target_compile_definitions(gs_mode_switch_tests PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM REPO_ROOT="${REPO_ROOT}")
+target_compile_definitions(gs_mode_switch_tests PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM GS_ENABLE_ANALOG REPO_ROOT="${REPO_ROOT}")
 # The app sources have their own warning level; this target reports only sanitizer findings.
 target_compile_options(gs_mode_switch_tests PRIVATE -g -w -fsanitize=address,undefined -fno-sanitize-recover=all)
 target_link_options(gs_mode_switch_tests PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
-target_link_libraries(gs_mode_switch_tests PRIVATE openipc_pixelpilot)
+# The chip's start-up code for the sample stream is part of its firmware file.
+target_include_directories(gs_mode_switch_tests SYSTEM PRIVATE ${ANDROID_SHARED}/devourer/hal)
+target_link_libraries(gs_mode_switch_tests PRIVATE openipc_pixelpilot gs_libjpeg_turbo)

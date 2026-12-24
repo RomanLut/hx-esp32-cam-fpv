@@ -1,9 +1,11 @@
 #include "settings_storage.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 #include "core/osd_menu_common.h"
 #include "core/transport_kind.h"
+#include "gs_analog_radio.h"
 #include "gs_openipc_config.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_platform_services.h"
@@ -305,6 +307,8 @@ void SettingsStorage::loadGroundStationConfig()
         }
     }
 
+    gs::analog::selectChannel(std::max(gs::analog::channelIndex((*this)["gs"]["analog_channel"]), 0));
+
     {
         std::string& temp = (*this)["gs"]["apfpv_camera_id"];
         if (!temp.empty())
@@ -491,6 +495,7 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["hxrc_ble_key"] = std::to_string((int)s_groundstation_config.hxrcBleKey);
     (*this)["gs"]["ble_telemetry_share"] = std::to_string(static_cast<int>(s_groundstation_config.bleTelemetryShare));
     (*this)["gs"]["transport_kind"] = std::to_string(gs::core::transportKindToInt(s_groundstation_config.transportKind));
+    (*this)["gs"]["analog_channel"] = gs::analog::channels()[static_cast<size_t>(gs::analog::selectedChannel())].name;
     (*this)["gs"]["apfpv_camera_id"] = std::to_string(s_groundstation_config.apfpvPreferredCameraId);
     (*this)["gs"]["gpio_keys_layout"] = std::to_string((int)s_groundstation_config.GPIOKeysLayout);
     // Device identity is derived by the platform and must not follow copied settings.

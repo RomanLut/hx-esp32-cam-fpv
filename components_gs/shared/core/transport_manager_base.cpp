@@ -80,6 +80,9 @@ const char* TransportManagerBase::transportModeLabel(TransportKind kind)
     case TransportKind::Spectrum:
         return "Spectrum";
 
+    case TransportKind::Analog:
+        return "Analog";
+
     case TransportKind::Count:
         break;
     }
