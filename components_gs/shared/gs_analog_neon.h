@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace gs::analog::neon
 {
@@ -44,7 +45,7 @@ inline int16x4_t direction(float32x4_t x, float32x4_t y)
 // Phases and powers of the samples of both antennas. "count" is a multiple of four. The balance has the
 // members of AnalogDecoder::Balance.
 template <typename Balance>
-void phases(const uint32_t* words, size_t count, const Balance& a, const Balance& b, int16_t* phase_a, int16_t* phase_b, float* power_a, float* power_b)
+void phases(const uint64_t* samples, size_t count, const Balance& a, const Balance& b, int16_t* phase_a, int16_t* phase_b, float* power_a, float* power_b)
 {
     const auto antenna = [](int32x4_t i_top, int32x4_t q_top, const Balance& balance, int16_t* phase, float* power)
     {
@@ -56,12 +57,70 @@ void phases(const uint32_t* words, size_t count, const Balance& a, const Balance
     };
     for (size_t n = 0; n < count; n += 4)
     {
-        const uint32x4x2_t word = vld2q_u32(words + 2 * n);
-        const uint32x4_t low = word.val[0];
-        const uint32x4_t high = word.val[1];
+        const uint32x4_t first = vreinterpretq_u32_u64(vld1q_u64(samples + n));
+        const uint32x4_t second = vreinterpretq_u32_u64(vld1q_u64(samples + n + 2));
+        const uint32x4_t low = vuzp1q_u32(first, second);
+        const uint32x4_t high = vuzp2q_u32(first, second);
         antenna(vreinterpretq_s32_u32(vshlq_n_u32(low, 20)), vreinterpretq_s32_u32(vshlq_n_u32(low, 8)), a, phase_a + n, power_a + n);
         antenna(vreinterpretq_s32_u32(vsliq_n_u32(vshlq_n_u32(vshrq_n_u32(low, 24), 20), high, 28)), vreinterpretq_s32_u32(vshlq_n_u32(high, 16)), b,
                 phase_b + n, power_b + n);
+    }
+}
+
+// What the evidence of a line is made of, see AnalogDecoder::processLine(). The tables have 32 places.
+struct Evidence
+{
+    int16_t middle;
+    int32_t value_of_middle;
+    int16_t split;
+    int16_t offset;
+    int16_t higher;
+    int32_t lowest;
+    const int8_t* curve;
+    const int8_t* curve_higher;
+    const int8_t* curve_lower;
+    const int8_t* share;
+};
+
+//===================================================================================
+//===================================================================================
+// Computes the frequencies and what speaks for and against 5 MHz more. "count" is a multiple of eight. The
+// phases wrap round like the numbers of 16 bits do.
+template <int PlaceShift>
+void evidence(const Evidence& set, const int16_t* steps, const int16_t* a, const int16_t* b, int32_t* value, int16_t* turns, int16_t* evidence,
+              int16_t* lower, int count)
+{
+    const int8x16x2_t curve = vld1q_s8_x2(set.curve);
+    const int8x16x2_t curve_higher = vld1q_s8_x2(set.curve_higher);
+    const int8x16x2_t curve_lower = vld1q_s8_x2(set.curve_lower);
+    const int8x16x2_t share = vld1q_s8_x2(set.share);
+    const int32x4_t value_of_middle = vdupq_n_s32(set.value_of_middle);
+    const int16x8_t higher = vdupq_n_s16(set.higher);
+    // From the middle to the place in the tables, always inside of them.
+    const int32x4_t to_place = vdupq_n_s32(set.value_of_middle - set.lowest);
+    for (int n = 0; n < count; n += 8)
+    {
+        const int16x8_t around = vsubq_s16(vld1q_s16(steps + n), vdupq_n_s16(set.middle));
+        vst1q_s32(value + n, vaddw_s16(value_of_middle, vget_low_s16(around)));
+        vst1q_s32(value + n + 4, vaddw_high_s16(value_of_middle, around));
+        const int16x8_t expected = vaddq_s16(vqdmulhq_n_s16(around, set.split), vdupq_n_s16(set.offset));
+        const int16x8_t phases = vsubq_s16(vaddq_s16(vld1q_s16(a + n), vld1q_s16(a + n + 1)), vaddq_s16(vld1q_s16(b + n - 1), vld1q_s16(b + n)));
+        const int16x8_t turn = vsubq_s16(phases, expected);
+        vst1q_s16(turns + n, turn);
+        const int16x8_t places = vcombine_s16(vshrn_n_s32(vaddw_s16(to_place, vget_low_s16(around)), PlaceShift),
+                                              vshrn_n_s32(vaddw_high_s16(to_place, around), PlaceShift));
+        const uint8x8_t place = vreinterpret_u8_s8(vmovn_s16(places));
+        const auto look_up = [place](const int8x16x2_t& table) { return vshll_n_s8(vqtbl2_s8(table, place), 7); };
+        const auto off = [&](int16x8_t from, const int8x16x2_t& table)
+        {
+            const int16x8_t half = look_up(table);
+            return vabsq_s16(vsubq_s16(vsubq_s16(from, half), half));
+        };
+        // The distance of half a turn has no positive number: as an unsigned one it is right.
+        const int16x8_t as_it_is = off(turn, curve);
+        const int16x8_t difference = vreinterpretq_s16_u16(vhsubq_u16(vreinterpretq_u16_s16(off(vsubq_s16(turn, higher), curve_higher)), vreinterpretq_u16_s16(as_it_is)));
+        vst1q_s16(evidence + n, vqdmulhq_s16(difference, vshlq_n_s16(vshrq_n_s16(look_up(share), 7), 8)));
+        vst1q_s16(lower + n, vreinterpretq_s16_u16(vhsubq_u16(vreinterpretq_u16_s16(as_it_is), vreinterpretq_u16_s16(off(vaddq_s16(turn, higher), curve_lower)))));
     }
 }
 
@@ -79,6 +138,11 @@ struct Votes
     // Above this a frequency cannot be 5 MHz higher still, and the price if it is.
     int32_t highest;
     int32_t too_high;
+    // Darker than the one as it is, or brighter than the other one 5 MHz higher, is unlikely, and the
+    // largest price of it.
+    int32_t darkest;
+    int32_t brightest;
+    int32_t unlikely;
     int32_t largest_jump;
     float from_pixel;
 };
@@ -106,7 +170,9 @@ inline void weigh(const Votes& set, const int32_t* value, const int32_t* value_a
     {
         return vsubq_s32(vminq_s32(vabdq_s32(higher, known), far), vminq_s32(vabdq_s32(v, known), far));
     };
-    const uint8x8_t pixels = vreinterpret_u8_u32(vld1_dup_u32(reinterpret_cast<const uint32_t*>(last_pixels)));
+    uint32_t four_pixels;
+    std::memcpy(&four_pixels, last_pixels, sizeof(four_pixels));
+    const uint8x8_t pixels = vreinterpret_u8_u32(vdup_n_u32(four_pixels));
     const float32x4_t before = vmulq_n_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(pixels)))), set.from_pixel);
     int32x4_t sum = vmulq_n_s32(vmovl_s16(vld1_s16(evidence)), set.weight);
     sum = vmlaq_n_s32(sum, neighbour(value_above, evidence_above), set.weight_above);
@@ -114,7 +180,13 @@ inline void weigh(const Votes& set, const int32_t* value, const int32_t* value_a
     sum = vmlaq_n_s32(sum, hint(vld1q_s32(last_brightness)), set.hint_above);
     sum = vmlaq_n_s32(sum, hint(vcvtq_s32_f32(before)), set.hint_before);
     const uint32x4_t too_high = vcgtq_s32(v, vdupq_n_s32(set.highest));
-    vst1q_s32(votes, vaddq_s32(vshrq_n_s32(sum, 8), vandq_s32(vreinterpretq_s32_u32(too_high), vdupq_n_s32(set.too_high))));
+    const auto price = [&](int32x4_t beyond)
+    {
+        return vminq_s32(vmaxq_s32(vsraq_n_s32(beyond, beyond, 2), vdupq_n_s32(0)), vdupq_n_s32(set.unlikely));
+    };
+    sum = vaddq_s32(vshrq_n_s32(sum, 8), vandq_s32(vreinterpretq_s32_u32(too_high), vdupq_n_s32(set.too_high)));
+    sum = vaddq_s32(sum, price(vsubq_s32(v, vdupq_n_s32(set.brightest))));
+    vst1q_s32(votes, vsubq_s32(sum, price(vsubq_s32(vdupq_n_s32(set.darkest), v))));
 
     const int32x4_t last = vld1q_s32(value - 1);
     vst1q_s32(stay, vshrq_n_s32(vminq_s32(vabdq_s32(v, last), jump), 3));
@@ -200,7 +272,7 @@ inline void turn(const float* re, const float* im, size_t count, const std::arra
 {
     float32x4_t unit_re = vld1q_f32(units[0].data());
     float32x4_t unit_im = vld1q_f32(units[1].data());
-    const int16x4_t largest = vdup_n_s16(4096);
+    const int16x4_t largest = vdup_n_s16(16384);
     for (size_t n = 0; n < count; n += 4)
     {
         const float32x4_t x = vld1q_f32(re + n);
@@ -257,16 +329,14 @@ inline void colours(const int16_t* places, uint32_t place, uint32_t step, int16_
 //===================================================================================
 // Draws a row of an RGBA picture, sixteen pixels at a time, see drawField(). "u" and "v" have one more
 // place before the first and after the last.
-inline void colourRow(const uint8_t* near_row, const uint8_t* far_row, const int16_t* u, const int16_t* v, uint8_t* rgba, int width)
+inline void colourRow(const uint8_t* pixels, const int16_t* u, const int16_t* v, uint8_t* rgba, int width)
 {
-    const uint8x8_t three = vdup_n_u8(3);
     for (int x = 0; x < width; x += 16)
     {
-        const uint8x16_t near_pixels = vld1q_u8(near_row + x);
-        const uint8x16_t far_pixels = vld1q_u8(far_row + x);
+        const uint8x16_t row = vld1q_u8(pixels + x);
         // In 1/32 of a step.
-        const int16x8_t y_0 = vreinterpretq_s16_u16(vshlq_n_u16(vmlal_u8(vmovl_u8(vget_low_u8(far_pixels)), vget_low_u8(near_pixels), three), 3));
-        const int16x8_t y_1 = vreinterpretq_s16_u16(vshlq_n_u16(vmlal_u8(vmovl_u8(vget_high_u8(far_pixels)), vget_high_u8(near_pixels), three), 3));
+        const int16x8_t y_0 = vreinterpretq_s16_u16(vshll_n_u8(vget_low_u8(row), 5));
+        const int16x8_t y_1 = vreinterpretq_s16_u16(vshll_n_u8(vget_high_u8(row), 5));
         const auto between = [x](const int16_t* colour)
         {
             const int16x8_t here = vmulq_n_s16(vld1q_s16(colour + x / 2), 3);

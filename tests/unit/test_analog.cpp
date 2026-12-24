@@ -277,6 +277,162 @@ TEST(Analog, WeakSignalKeepsItsPicture)
     CHECK(pictureError(reception.fields.back()).second < 0.08f);
 }
 
+// The time between the antennas tells the frequency. Echoes change it: with a real camera by 40 ns within
+// a few fields, while somebody walked by. Beyond 200 ns black and white change places, and there is no
+// noise that would warn of it: the decoder has to learn what the echoes do.
+TEST(Analog, EchoesMayMoveTheAntennasApart)
+{
+    // White strokes with black edges, like the text of an OSD, on a grey ground.
+    const auto text = [](float x, float y)
+    {
+        const float place = x * 24.0f - std::floor(x * 24.0f);
+        const bool row = y * 12.0f - std::floor(y * 12.0f) > 0.5f;
+        return !row || place > 0.4f ? 0.3f + 0.4f * y : place > 0.1f && place < 0.3f ? 1.0f : 0.0f;
+    };
+    for (const bool pal : {false, true})
+    {
+        AnalogSignal clean(pal, text);
+        AnalogSignal echoed(pal, text);
+        clean.setNoise(0.03f);
+        echoed.setNoise(0.03f);
+        Reception expected;
+        Reception reception;
+        for (int block = 0; block < 90; block++)
+        {
+            // A fade within three fields.
+            echoed.setEcho(0.7f * std::min(static_cast<float>(block) / 40.0f, 1.0f), 2, 0.4);
+            expected.receive(clean, 1);
+            reception.receive(echoed, 1);
+        }
+        CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+        REQUIRE(reception.fields.size() >= 5);
+        REQUIRE(reception.fields.size() == expected.fields.size());
+        int wrong = 0;
+        int all = 0;
+        for (size_t n = reception.fields.size() - 3; n < reception.fields.size(); n++)
+        {
+            const std::vector<uint8_t>& pixels = reception.fields[n].pixels;
+            for (size_t place = 0; place < pixels.size(); place++)
+            {
+                wrong += std::abs(pixels[place] - expected.fields[n].pixels[place]) > 80 ? 1 : 0;
+                all++;
+            }
+        }
+        // Without learning it was more than a third.
+        CHECK(wrong * 50 < all);
+    }
+}
+
+// While an echo makes the frequency uncertain, the fields still have to begin at the right half line: one
+// beside it, and the picture jumps by a row.
+TEST(Analog, FieldsKeepTheirPlaceWithEchoes)
+{
+    for (const bool pal : {false, true})
+    {
+        AnalogSignal clean(pal, testPicture);
+        AnalogSignal echoed(pal, testPicture);
+        clean.setNoise(0.03f);
+        echoed.setNoise(0.03f);
+        Reception expected;
+        Reception reception;
+        for (int block = 0; block < 200; block++)
+        {
+            // Up to the opposite phase, where there is least of the signal.
+            const double turns = 0.25 + 0.3 * std::max(block - 40, 0) / 160.0;
+            echoed.setEcho(0.7f * std::min(static_cast<float>(block) / 40.0f, 1.0f), 1, turns);
+            expected.receive(clean, 1);
+            reception.receive(echoed, 1);
+        }
+        CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+        REQUIRE(reception.fields.size() == expected.fields.size());
+        REQUIRE(reception.fields.size() >= 10);
+        for (size_t n = 0; n < reception.fields.size(); n++)
+        {
+            CHECK_EQ(reception.fields[n].second, expected.fields[n].second);
+        }
+    }
+}
+
+// Samples of zero have no noise either, and must not count as a perfect signal.
+TEST(Analog, DeadAntennaIsLeftOut)
+{
+    // Without white, which one antenna cannot tell from black.
+    const auto steps = [](float x, float) { return 0.15f + 0.15f * std::floor(x * 4.0f); };
+    for (const int dead : {0, 1})
+    {
+        AnalogSignal signal(true, steps);
+        signal.setNoise(0.05f);
+        Reception reception;
+        reception.receive(signal, 60);
+        signal.setDead(dead);
+        reception.receive(signal, 60);
+        CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+        REQUIRE(reception.fields.size() >= 6);
+        for (const float x : {0.12f, 0.37f, 0.62f, 0.87f})
+        {
+            CHECK(std::fabs(reception.fields.back().at(x, 0.5f) - steps(x, 0.5f)) < 0.1f);
+        }
+    }
+}
+
+// The samples may come in pieces of any size.
+TEST(Analog, PiecesOfAnySize)
+{
+    AnalogSignal signal(true, testPicture);
+    signal.setNoise(0.05f);
+    Reception reception;
+    reception.receive(signal, 30);
+    for (int n = 0; n < 40; n++)
+    {
+        signal.skip(kBlock + static_cast<size_t>(n) * 7);
+        reception.decoder().skip(kBlock + static_cast<size_t>(n) * 7);
+        for (int piece = 0; piece < 60; piece++)
+        {
+            reception.decoder().push(signal.read(10).data(), 10);
+        }
+    }
+    reception.receive(signal, 40);
+    CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+    CHECK(pictureError(reception.fields.back()).first < 0.08f);
+
+    // One piece in which the signal ends: 130 lines, then only noise.
+    AnalogDecoder decoder([](const AnalogDecoder::Field&) {});
+    std::vector<uint64_t> samples = signal.read(130 * 320);
+    std::mt19937_64 random(1);
+    for (int n = 0; n < 400 * 320; n++)
+    {
+        samples.push_back(random() & 0x0ff0ff0ff0ffull);
+    }
+    decoder.push(samples.data(), samples.size());
+    CHECK(!decoder.stats().locked);
+    CHECK(decoder.stats().acquisitions <= 2u);
+}
+
+// After a reset, and after a change of the camera, nothing of the old picture may come back.
+TEST(Analog, ForgetsTheOldColours)
+{
+    const auto turned = [](float x, float y) { return colourBars(1.0f - x, y); };
+    for (const bool reset : {false, true})
+    {
+        AnalogSignal ntsc(false, testPicture);
+        ntsc.setColours(turned);
+        AnalogSignal pal(true, testPicture);
+        pal.setColours([](float, float) { return std::array<float, 3>{0.4f, 0.4f, 0.4f}; });
+        ColourReception reception;
+        reception.receive(ntsc, 100);
+        if (reset)
+        {
+            reception.decoder().reset();
+        }
+        const int before = reception.fields;
+        while (reception.fields < before + 2 || !reception.decoder().stats().pal)
+        {
+            reception.receive(pal, 1);
+        }
+        CHECK(reception.largestColour() < 0.25f);
+    }
+}
+
 // Where the paths of the signal cancel each other at one antenna, the other one has to do alone. It may
 // change at any time, and the picture may also begin with one bad antenna.
 TEST(Analog, OneAntennaIsEnough)
@@ -298,6 +454,46 @@ TEST(Analog, OneAntennaIsEnough)
             CHECK(pictureError(reception.fields.back()).first < 0.15f);
             CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
         }
+    }
+}
+
+// White letters look darker than black when nothing but one antenna tells about them. No camera sends
+// that, so they have to stay white. With the depth of a real PAL camera: white of one with more is nearer
+// to 5 MHz above black, and with a single antenna nothing tells the two apart.
+TEST(Analog, WhiteLettersStayWhite)
+{
+    const auto text = [](float x, float y)
+    {
+        const float place = x * 24.0f - std::floor(x * 24.0f);
+        const bool row = y * 12.0f - std::floor(y * 12.0f) > 0.5f;
+        return !row || place > 0.4f ? 0.3f + 0.4f * y : place > 0.1f && place < 0.3f ? 1.0f : 0.0f;
+    };
+    for (const bool bad_a : {false, true})
+    {
+        AnalogSignal clean(true, text);
+        AnalogSignal weak(true, text);
+        clean.setDepth(1.8);
+        weak.setDepth(1.8);
+        clean.setNoise(0.03f);
+        weak.setNoise(bad_a ? 1.0f : 0.05f, bad_a ? 0.05f : 1.0f);
+        Reception expected;
+        Reception reception;
+        expected.receive(clean, 60);
+        reception.receive(weak, 60);
+        REQUIRE(reception.fields.size() >= 3);
+        REQUIRE(reception.fields.size() == expected.fields.size());
+        int white = 0;
+        int dark = 0;
+        for (size_t place = 0; place < expected.fields.back().pixels.size(); place++)
+        {
+            if (expected.fields.back().pixels[place] > 200)
+            {
+                white++;
+                dark += reception.fields.back().pixels[place] < 120 ? 1 : 0;
+            }
+        }
+        REQUIRE(white > 1000);
+        CHECK(dark * 100 < white);
     }
 }
 
@@ -355,30 +551,104 @@ TEST(Analog, FollowsAChangeOfTheCamera)
 // A sloping edge must lie at the same height in both fields, or the picture trembles.
 TEST(Analog, BothFieldsLieAtTheSameHeight)
 {
-    // Steep enough that rounding does not matter: 3.4 brighter from row to row.
-    AnalogSignal signal(false, [](float, float y) { return 0.1f + 0.8f * (4.0f * y - std::floor(4.0f * y)); });
-    std::array<std::optional<double>, 2> means;
-    AnalogDecoder decoder([&means](const AnalogDecoder::Field& field)
+    for (const bool moving : {false, true})
+    {
+        // Steep enough that rounding does not matter: 3.4 brighter from row to row. What moves is a second
+        // brightness in every other frame.
+        int fields = 0;
+        const auto lifted = [&fields, moving] { return moving && fields / 2 % 2 != 0; };
+        AnalogSignal signal(false, [&lifted](float, float y) { return (lifted() ? 0.18f : 0.02f) + 0.8f * (4.0f * y - std::floor(4.0f * y)); });
+        std::array<std::array<std::optional<double>, 2>, 2> means;
+        AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
+        {
+            std::vector<uint8_t> rgba(static_cast<size_t>(4 * field.width * field.height));
+            gs::analog::drawField(field, rgba.data());
+            double sum = 0.0;
+            for (int row = 65; row < 115; row++)
+            {
+                const uint8_t* pixel = &rgba[static_cast<size_t>(4 * (row * field.width + field.width / 2))];
+                CHECK_EQ(pixel[0], pixel[2]);
+                CHECK_EQ(pixel[3], 255);
+                sum += pixel[1];
+            }
+            means[lifted() ? 1 : 0][field.second ? 1 : 0] = sum / 50;
+            fields++;
+        });
+        for (int n = 0; n < 92; n++)
+        {
+            decoder.push(signal.read(kBlock).data(), kBlock);
+        }
+        for (size_t lift = 0; lift < (moving ? 2u : 1u); lift++)
+        {
+            REQUIRE(means[lift][0].has_value() && means[lift][1].has_value());
+            // Half a line would be 1.7.
+            CHECK(std::fabs(*means[lift][0] - *means[lift][1]) < 0.4);
+        }
+        // The new brightness is there at once: a mean with the frame before would lie in between.
+        CHECK(!moving || *means[1][0] - *means[0][0] > 36.0);
+    }
+}
+
+// The OSD of a camera writes the same rows into both fields. Its letters must not nod.
+TEST(Analog, LettersOfTheOsdStandStill)
+{
+    AnalogSignal signal(true, [](float, float y) { return static_cast<int>(y * 288.0f) / 3 % 2 != 0 ? 0.8f : 0.2f; });
+    signal.setNoise(0.03f);
+    // Green of a column of the last two fields as they are shown.
+    std::array<std::array<int, 288>, 2> columns = {};
+    int fields = 0;
+    AnalogDecoder decoder([&columns, &fields](const AnalogDecoder::Field& field)
     {
         std::vector<uint8_t> rgba(static_cast<size_t>(4 * field.width * field.height));
         gs::analog::drawField(field, rgba.data());
-        double sum = 0.0;
-        for (int row = 65; row < 115; row++)
+        for (size_t row = 0; row < 288; row++)
         {
-            const uint8_t* pixel = &rgba[static_cast<size_t>(4 * (row * field.width + field.width / 2))];
-            CHECK_EQ(pixel[0], pixel[2]);
-            CHECK_EQ(pixel[3], 255);
-            sum += pixel[1];
+            columns[field.second ? 1 : 0][row] = rgba[4 * (row * static_cast<size_t>(field.width) + static_cast<size_t>(field.width / 2)) + 1];
         }
-        means[field.second ? 1 : 0] = sum / 50;
+        fields++;
     });
-    for (int n = 0; n < 92; n++)
+    for (int n = 0; n < 110; n++)
     {
         decoder.push(signal.read(kBlock).data(), kBlock);
     }
-    REQUIRE(means[0].has_value() && means[1].has_value());
-    // Half a line would be 1.7.
-    CHECK(std::fabs(*means[0] - *means[1]) < 0.4);
+    REQUIRE(fields > 6);
+    int largest = 0;
+    for (size_t row = 10; row < 278; row++)
+    {
+        largest = std::max(largest, std::abs(columns[0][row] - columns[1][row]));
+    }
+    CHECK(largest < 20);
+}
+
+// A letter of the OSD beyond the right edge, close to the sync pulse, was taken for its beginning and moved the
+// row to the side. White of a camera with such a small depth looks like the level of the pulse.
+TEST(Analog, LetterBeforeTheSyncMovesNothing)
+{
+    const auto stripes = [](float x, float) { return static_cast<int>(x * 24.0f) % 2 != 0 ? 0.6f : 0.3f; };
+    AnalogSignal clean(true, stripes);
+    AnalogSignal lettered(true, stripes);
+    lettered.setLateLetter(true);
+    std::array<Reception, 2> receptions;
+    for (size_t n = 0; n < 2; n++)
+    {
+        AnalogSignal& signal = n == 0 ? clean : lettered;
+        signal.setDepth(1.8);
+        signal.setNoise(0.03f);
+        receptions[n].receive(signal, 110);
+        REQUIRE(receptions[n].fields.size() > 6);
+    }
+    const Picture& expected = receptions[0].fields.back();
+    const Picture& picture = receptions[1].fields.back();
+    float sum = 0.0f;
+    for (int row = 80; row < 160; row++)
+    {
+        for (int column = 20; column < 360; column++)
+        {
+            const size_t place = static_cast<size_t>(row * expected.width + column);
+            sum += static_cast<float>(std::abs(expected.pixels[place] - picture.pixels[place])) / (80.0f * 340.0f);
+        }
+    }
+    CHECK(sum < 4.0f);
 }
 
 // The colour bars come out as they were sent, also from a camera with a weak carrier.
@@ -398,6 +668,33 @@ TEST(Analog, DecodesColour)
             CHECK_EQ(reception.decoder().stats().pal, pal);
             CHECK(reception.worstError(colourBars) < 0.08f);
             CHECK(reception.dots() < 0.03f);
+        }
+    }
+}
+
+// With one antenna in a fade the colour is weaker than its noise in every line, but steady. Grey stays grey.
+TEST(Analog, WeakSignalKeepsItsColour)
+{
+    const auto even = [](float, float) { return std::array<float, 3>{0.4f, 0.4f, 0.4f}; };
+    for (const bool pal : {false, true})
+    {
+        for (const bool bad_a : {false, true})
+        {
+            AnalogSignal bars(pal, testPicture);
+            AnalogSignal grey(pal, testPicture);
+            bars.setColours(colourBars, 0.25f);
+            grey.setColours(even, 0.25f);
+            std::array<ColourReception, 2> receptions;
+            for (size_t n = 0; n < 2; n++)
+            {
+                AnalogSignal& signal = n == 0 ? bars : grey;
+                signal.setNoise(bad_a ? 0.2f : 0.08f, bad_a ? 0.08f : 0.2f);
+                // The colours are there at once, but the mean needs about 40 fields to get calm.
+                receptions[n].receive(signal, n == 0 ? 300 : 500);
+                CHECK_EQ(receptions[n].decoder().stats().colour, 1.0f);
+            }
+            CHECK(receptions[0].worstError(colourBars) < 0.15f);
+            CHECK(receptions[1].largestColour() < 0.25f);
         }
     }
 }

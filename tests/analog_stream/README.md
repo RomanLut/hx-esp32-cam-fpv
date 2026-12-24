@@ -67,8 +67,15 @@ decoder_bench camera.bin 20 field color
 - The chip takes every 16th sample without filtering, so each is still a true phase of the FM signal, but the frequency between two samples is only known modulo 5 MHz. Black to white is about as much.
 - The antennas get different receive filters, which delays one by about 175 ns. That splits each 200 ns into two unequal steps, and their difference tells the right multiple of 5 MHz.
 - The real-time decoder takes the picture and the sync from the mean of both antennas, weighted line by line by their signal to noise ratio: an antenna that fades drops out by itself. With only one good antenna the time between the two tells nothing, and the multiple of 5 MHz follows from the jumps in the brightness, the line above and the last picture. `decode.py` takes the picture from antenna A only.
-- The color carrier (3.58 MHz in NTSC, 4.43 MHz in PAL) is above half the sample rate, so each antenna alone sees it at 1.42 or 0.57 MHz, mixed with the brightness. The uneven times of the two antennas tell them apart: `decode.py` shifts it back at the true sample times, the real-time decoder uses a filter over the samples of both that passes the carrier and stops the brightness.
-- The real-time decoder takes the carrier out of the brightness again and averages the color with the neighbouring rows and, where nothing moves, over about five fields.
+- Echoes from walls and people change the time between the antennas, differently for each frequency: with a real camera from 175 to 211 ns within a few fields. Beyond 200 ns black and white change places. So the real-time decoder learns while it receives what the echoes add, as a curve over the frequency (a Kalman filter with three numbers). The sync pulse and the black level teach it in every line, because their frequencies are known; the decoded picture teaches it the brighter levels with little weight, because decisions may be wrong. The filter knows how sure it is at each frequency, and the remaining misfit is measured: the less sure, the less the time between the antennas counts. No limit is set for a certain signal. In a deep fade the phase of an antenna points anywhere and teaches nothing.
+- No camera sends anything much darker than black or brighter than white. White of the tested PAL camera is 4.2 MHz above black and looks like 0.8 MHz below it, so a price for such levels tells the two apart with a single antenna. In raw recordings at 25 to 27 dB with one antenna in a fade, whole letters of the OSD had turned dark without it, and none with it. It does not help where white is about 5 MHz above black, as with the tested NTSC camera (sync pulse 2.1 MHz deep instead of 1.8).
+- Not used yet: the receive filters and echoes make the strength depend on the frequency. With the PAL camera white is 3 to 7 dB weaker than black at antenna B, with 0.3 dB of scatter in a sample.
+- The vertical sync is found by its shape: five half lines in PAL, six in NTSC, that are low for most of their time. The sync level looks like a grey 5 MHz higher, and with echoes a single half line may not tell the two apart, which made the picture jump by a row. So the time between the antennas is only used for all of them together, to exclude a grey area.
+- The sync pulse is measured from its inside to its edge and by its own level. The OSD of the tested PAL camera writes a letter into the gap before the pulse, where white looks like a low level too: that moved this row by 3 pixels. And the camera lets its black level drift by about 0.1 MHz within a field, which bent the rows at the top by 1.6 pixels. Now all rows are within 0.13 pixels of an even line rate.
+- The camera's second field lies half a row lower, as it should, but the OSD writes the same rows into both. So no fixed shift stops the picture and the letters from nodding, 25 times a second. The mean of the last two fields does, and is shown where nothing moves; where something moves only the new field is shown.
+- The color carrier (3.58 MHz in NTSC, 4.43 MHz in PAL) is above half the sample rate, so each antenna alone sees it at 1.42 or 0.57 MHz, mixed with the brightness. The uneven times of the two antennas tell them apart: `decode.py` shifts it back at the true sample times, the real-time decoder uses a filter over the samples of both that passes the carrier and stops the brightness. While one antenna is in a fade the filter leans on the other, as far as it can without coloured edges at the letters.
+- The color burst lies on black, so no brightness has to be kept out there and each antenna alone can measure it. With one antenna in a fade this gives a burst about 30 times stronger against the noise than the filter for the picture. So the decoder follows the carrier of a signal whose color is far below the noise in a single line, and averaging brings the color out.
+- The real-time decoder takes the carrier out of the brightness again and averages the color with the neighbouring rows and, where nothing moves, over the fields. It computes the noise of the color from the noise of the antennas: with little noise the mean goes over about five fields, with much noise over about 17, and the color gets coarser. Color that is not stronger than the noise left in the mean is held back, so grey areas stay grey; where something moves the color is pale for a moment.
 - Antenna B has a constant offset, about 14 of 2048. On a signal of 120 to 170 it turns the phase by 5 to 7 degrees, more than the whole color carrier of a weak camera (3.5 degrees): evenly bright areas get colored rings. The decoder measures the offset and removes it, which also makes the black and white picture about 2 dB cleaner.
 
 ## Measured
@@ -81,16 +88,26 @@ decoder_bench camera.bin 20 field color
 
 The Go's USB pauses now and then; blocks started up to 153 us late. The program tolerates more than 1 ms.
 
-The real-time decoder needs 51 % of one of the Go's four cores at 1.13 GHz, in color and with the drawing. The longest 1.64 ms block took 2.6 ms, at the end of a field. The search for a signal needs 27 %. The loops that take most of the time are written for ARM in `gs_analog_neon.h`; in plain C++ they took 85 % in all, and live the decoder then fell behind and lost blocks. Both give the same pictures, at most 1 of 255 apart. The first, black and white decoder matched the pictures of `decode.py` (correlation 0.98 to 0.99 on three recordings). Lost blocks, tested by cutting two gaps into a recording, cost one or two fields each.
+The real-time decoder needs 57 % of one of the Go's four cores at 1.13 GHz, in color and with the drawing. The longest 1.64 ms block took 2.9 ms, at the end of a field. The search for a signal needs 27 %. The loops that take most of the time are written for ARM in `gs_analog_neon.h`; in plain C++ they took 85 % in all, and live the decoder then fell behind and lost blocks. Both give the same pictures, at most 4 of 255 apart. The first, black and white decoder matched the pictures of `decode.py` (correlation 0.98 to 0.99 on three recordings). Lost blocks, tested by cutting two gaps into a recording, cost one or two fields each.
 
 Share of wrong pixels with noise added to a recording, the signal to noise ratio of each antenna in dB:
 
 | | Picture from antenna A only, PAL | Both antennas, PAL | Antenna A only, NTSC | Both antennas, NTSC |
 | --- | --- | --- | --- | --- |
-| A 3, B clean | 25.5 % | 0.8 % | 14.7 % | 0 % |
-| A clean, B 3 | 8.0 % | 0.3 % | 7.4 % | 0 % |
-| Both 7 | 11.3 % | 2.3 % | 6.2 % | 0.1 % |
-| 14 with fading, different for each | 13.1 % | 1.6 % | 13.9 % | 0.4 % |
+| A 3, B clean | 25.5 % | 0 % | 14.7 % | 0 % |
+| A clean, B 3 | 8.0 % | 0 % | 7.4 % | 0 % |
+| Both 7 | 11.3 % | 1.7 % | 6.2 % | 0.1 % |
+| 14 with fading, different for each | 13.1 % | 1.3 % | 13.9 % | 0.5 % |
+
+Pixels that jump by more than 70 of 255 for a single field, in raw recordings of a real PAL camera:
+
+| | Antenna A only | Both antennas, fixed trust | Both antennas, echoes learned |
+| --- | --- | --- | --- |
+| Far, 28 to 30 dB, one antenna fades | 0.028 % | 0.037 % | 0.008 % |
+| Near, one antenna fades to nothing | 0.87 % | 0.76 % | 0.01 % |
+| Near, both antennas good | 0.33 % | 0.27 % | 0.10 % |
+
+Computed signals with a steady echo at one antenna, 0.7 times as strong as the direct signal: at the phase that moves the antennas 200 ns apart, the fixed trust got 37 to 56 % of the pixels wrong, the learned echoes 0.2 to 1.1 %. When the echo is almost opposite to the direct signal, the picture is still damaged: 4 to 9 % wrong pixels.
 
 Live on the Oculus Go, receiving and decoding together, GS closed, with the first, black and white decoder:
 
@@ -118,10 +135,18 @@ Color, with an NTSC camera whose carrier is four times weaker than the standard 
 
 The last column had no bad line and no lost block in 80 seconds, and the longest delay was 16 ms.
 
-With noise added to a recording, the color of this camera is complete above 25 dB, half at 23 dB and gone at 19 dB. A camera with a full carrier should keep it down to weaker signals, but none was tested.
+Color of raw recordings of a PAL camera with an equally weak carrier. "Before" is the decoder that measured the burst with the filter for the picture:
+
+| | Burst against the noise in a line, before | Now | Color shown, before | Now |
+| --- | --- | --- | --- | --- |
+| 25 to 27 dB, one antenna in a fade, two recordings | 0.0 and 0.1 | 2.0 and 2.5 | 0 % | 100 % |
+| 39 dB, one antenna weaker | 1.2 | 2.7 | 10 % | 100 % |
+| 31 dB, both antennas alike | 2.0 | 5.7 | 49 % | 100 % |
+
+In the first two some colored noise is left. The measurements above are from before this change. On the same recordings in `decoder_bench` on the Oculus Go it took 45 % of a core instead of 39.5 % at 1.59 GHz. Live in the GS on the Go, with the steady picture as well, the decoding thread takes 69 % of a core at 1.13 GHz and the whole GS 141 %. There the color was complete in every 10 second report over a minute and a half at 22 to 28 dB, with no lost block. A camera with a full carrier was not tested.
 
 ## Known limits
 
-- A weak signal is tested only with computed signals (`tests/unit/test_analog.cpp`) and with noise added to recordings, the RTL8812EU not at all.
+- A weak signal is tested only with computed signals (`tests/unit/test_analog.cpp`) and with noise added to recordings. Real recordings go down to 25 dB. The RTL8812EU is not tested at all.
 - With one antenna without any signal, a pure white stripe over the whole width gets lost: it is 5 MHz above black, so nothing tells it from black.
 - `decode.py` takes about 10 s for a picture.

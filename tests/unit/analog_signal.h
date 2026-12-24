@@ -32,8 +32,19 @@ public:
         m_colours = std::move(colours);
         m_carrier = carrier;
     }
+    // An antenna without any samples but zero, as with a broken receiver. Negative for none.
+    void setDead(int antenna) { m_dead = antenna; }
+    // An echo at antenna B: how strong it is beside the direct signal, how late in sixteenths of a sample,
+    // up to 16, and its phase in turns. In a fade it is nearly as strong and opposite.
+    void setEcho(float strength, int late, double turns) { m_echo = {strength, late, turns}; }
     // Frequency of the black level beside the tuned one.
     void setOffset(double mhz) { m_offset_mhz = mhz; }
+    // How far the sync level is below black. White is 2.33 times as far above it in PAL, 2.5 times in NTSC.
+    void setDepth(double mhz) { m_depth_mhz = mhz; }
+
+    // White that the OSD writes beyond the right edge, up to just before the sync pulse, in the second quarter of
+    // the picture's height.
+    void setLateLetter(bool late_letter) { m_late_letter = late_letter; }
 
     // What the receiver of antenna B adds to its samples, of which the signal is 240 large, and how
     // much larger than I its Q is.
@@ -63,10 +74,20 @@ private:
     Colours m_colours;
     float m_carrier = 1.0f;
     std::array<float, 2> m_noise = {};
+    int m_dead = -1;
+    bool m_late_letter = false;
+    struct Echo
+    {
+        float strength;
+        int late;
+        double turns;
+    };
+    Echo m_echo = {0.0f, 0, 0.0};
     double m_offset_mhz = 0.0;
+    double m_depth_mhz = 2.1;
     std::array<float, 3> m_error = {0.0f, 0.0f, 1.0f};
     uint64_t m_step = 0;
     double m_phase = 0.0;
-    std::vector<double> m_history = std::vector<double>(kSteps + 1, 0.0);
+    std::vector<double> m_history = std::vector<double>(2 * kSteps + 1, 0.0);
     std::mt19937 m_random{1};
 };
