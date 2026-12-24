@@ -397,7 +397,7 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
             result.fields_per_second = static_cast<float>((fields - status_fields) / (kStatusBanks * kBankSeconds));
             if (result.video && lines > 0)
             {
-                // White dots begin at 10 dB, and at 14 dB there are none.
+                // Of both antennas together: at 10 dB there are a few white dots, at 14 dB hardly any.
                 const float good = static_cast<float>(stats.good_lines - status_start.good_lines) / static_cast<float>(lines);
                 const float clean = std::clamp((stats.snr_db - 4.0f) / 10.0f, 0.0f, 1.0f);
                 result.quality = good * clean;

@@ -98,13 +98,13 @@ void AnalogSignal::step()
 // Computes the next samples as the adapter delivers them.
 void AnalogSignal::read(uint64_t* samples, size_t count)
 {
-    std::normal_distribution<float> noise(0.0f, std::max(kAmplitude * m_noise * 0.70710678f, 1e-3f));
-    const auto bits = [this, &noise](double phase, const std::array<float, 3>& error)
+    std::normal_distribution<float> noise(0.0f, kAmplitude * 0.70710678f);
+    const auto bits = [this, &noise](double phase, const std::array<float, 3>& error, float amount)
     {
         const double angle = phase * 6.283185307179586;
-        const auto part = [this, &noise](double value, float offset, float gain)
+        const auto part = [this, &noise, amount](double value, float offset, float gain)
         {
-            const float with_noise = kAmplitude * gain * static_cast<float>(value) + offset + (m_noise > 0.0f ? noise(m_random) : 0.0f);
+            const float with_noise = kAmplitude * gain * static_cast<float>(value) + offset + (amount > 0.0f ? amount * noise(m_random) : 0.0f);
             return static_cast<uint64_t>(static_cast<uint32_t>(std::lround(std::clamp(with_noise, -2047.0f, 2047.0f))) & 0xfffu);
         };
         const uint64_t i = part(std::cos(angle), error[0], 1.0f);
@@ -119,7 +119,7 @@ void AnalogSignal::read(uint64_t* samples, size_t count)
         }
         const size_t now = static_cast<size_t>((m_step - 1) % m_history.size());
         const size_t before = static_cast<size_t>((m_step - 1 + m_history.size() - kDelaySteps) % m_history.size());
-        samples[n] = bits(m_history[before], {0.0f, 0.0f, 1.0f}) | bits(m_history[now], m_error) << 24;
+        samples[n] = bits(m_history[before], {0.0f, 0.0f, 1.0f}, m_noise[0]) | bits(m_history[now], m_error, m_noise[1]) << 24;
     }
 }
 

@@ -66,6 +66,7 @@ decoder_bench camera.bin 20 field color
 
 - The chip takes every 16th sample without filtering, so each is still a true phase of the FM signal, but the frequency between two samples is only known modulo 5 MHz. Black to white is about as much.
 - The antennas get different receive filters, which delays one by about 175 ns. That splits each 200 ns into two unequal steps, and their difference tells the right multiple of 5 MHz.
+- The real-time decoder takes the picture and the sync from the mean of both antennas, weighted line by line by their signal to noise ratio: an antenna that fades drops out by itself. With only one good antenna the time between the two tells nothing, and the multiple of 5 MHz follows from the jumps in the brightness, the line above and the last picture. `decode.py` takes the picture from antenna A only.
 - The color carrier (3.58 MHz in NTSC, 4.43 MHz in PAL) is above half the sample rate, so each antenna alone sees it at 1.42 or 0.57 MHz, mixed with the brightness. The uneven times of the two antennas tell them apart: `decode.py` shifts it back at the true sample times, the real-time decoder uses a filter over the samples of both that passes the carrier and stops the brightness.
 - The real-time decoder takes the carrier out of the brightness again and averages the color with the neighbouring rows and, where nothing moves, over about five fields.
 - Antenna B has a constant offset, about 14 of 2048. On a signal of 120 to 170 it turns the phase by 5 to 7 degrees, more than the whole color carrier of a weak camera (3.5 degrees): evenly bright areas get colored rings. The decoder measures the offset and removes it, which also makes the black and white picture about 2 dB cleaner.
@@ -80,9 +81,18 @@ decoder_bench camera.bin 20 field color
 
 The Go's USB pauses now and then; blocks started up to 153 us late. The program tolerates more than 1 ms.
 
-The real-time decoder needs 29 to 31 % of one of the Go's four cores at 1.13 GHz, the clock during the test, with the GS running. The longest 1.64 ms block took 1.4 ms. This is decoding only, from a recording. Noise does not change it. Its pictures match those of `decode.py` (correlation 0.98 to 0.99 on three recordings). With noise added to a recording the picture stays clean down to 14 dB; at 10 dB it is locked but has white dots. Lost blocks, tested by cutting two gaps into a recording, cost one or two fields each.
+The real-time decoder needs 51 % of one of the Go's four cores at 1.13 GHz, in color and with the drawing. The longest 1.64 ms block took 2.6 ms, at the end of a field. The search for a signal needs 27 %. The loops that take most of the time are written for ARM in `gs_analog_neon.h`; in plain C++ they took 85 % in all, and live the decoder then fell behind and lost blocks. Both give the same pictures, at most 1 of 255 apart. The first, black and white decoder matched the pictures of `decode.py` (correlation 0.98 to 0.99 on three recordings). Lost blocks, tested by cutting two gaps into a recording, cost one or two fields each.
 
-Live on the Oculus Go, receiving and decoding together, GS closed:
+Share of wrong pixels with noise added to a recording, the signal to noise ratio of each antenna in dB:
+
+| | Picture from antenna A only, PAL | Both antennas, PAL | Antenna A only, NTSC | Both antennas, NTSC |
+| --- | --- | --- | --- | --- |
+| A 3, B clean | 25.5 % | 0.8 % | 14.7 % | 0 % |
+| A clean, B 3 | 8.0 % | 0.3 % | 7.4 % | 0 % |
+| Both 7 | 11.3 % | 2.3 % | 6.2 % | 0.1 % |
+| 14 with fading, different for each | 13.1 % | 1.6 % | 13.9 % | 0.4 % |
+
+Live on the Oculus Go, receiving and decoding together, GS closed, with the first, black and white decoder:
 
 | | 5 minutes | 40 s with four busy cores |
 | --- | --- | --- |
@@ -100,15 +110,18 @@ Real cameras tested: one NTSC, one PAL (both close by, 0 to 2 bad lines in 10 se
 
 Color, with an NTSC camera whose carrier is four times weaker than the standard asks for:
 
-| | Black and white | Color |
-| --- | --- | --- |
-| Decoding thread in the GS on the Oculus Go, 1.13 GHz | 43 % of one core | 65 % |
-| Whole GS | 122 % of one core | 142 % |
-| Whole headset, all four cores | 61 % | 67 % |
+| | Black and white | Color | Color, both antennas, PAL |
+| --- | --- | --- | --- |
+| Decoding thread in the GS on the Oculus Go, 1.13 GHz | 43 % of one core | 65 % | 58 % |
+| Whole GS | 122 % of one core | 142 % | 134 % |
+| Whole headset, all four cores | 61 % | 67 % | 65 % |
+
+The last column had no bad line and no lost block in 80 seconds, and the longest delay was 16 ms.
 
 With noise added to a recording, the color of this camera is complete above 25 dB, half at 23 dB and gone at 19 dB. A camera with a full carrier should keep it down to weaker signals, but none was tested.
 
 ## Known limits
 
-- A weak signal is tested only with computed signals (`tests/unit/test_analog.cpp`), the RTL8812EU not at all.
+- A weak signal is tested only with computed signals (`tests/unit/test_analog.cpp`) and with noise added to recordings, the RTL8812EU not at all.
+- With one antenna without any signal, a pure white stripe over the whole width gets lost: it is 5 MHz above black, so nothing tells it from black.
 - `decode.py` takes about 10 s for a picture.

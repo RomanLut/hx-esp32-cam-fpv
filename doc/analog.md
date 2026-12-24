@@ -29,11 +29,11 @@ If you don't know the channel of the camera, look for it in the [Spectrum](/doc/
 
 ## Color
 
-*Color: On / Off* in the main menu, on by default. On the Oculus Go, color takes about 20 % more of one of its four processor cores. Fine details are black and white, and colors are smoother than the picture, as on every analog screen.
+*Color: On / Off* in the main menu, on by default. Fine details are black and white, and colors are smoother than the picture, as on every analog screen.
 
 ## Recording
 
-The ground station records what you see to an AVI file, about 35 MB per minute. A new file starts every 50 MB, and when the camera changes between NTSC and PAL. Changing the channel does not end the recording, choosing another mode does. While no video is received, nothing is recorded.
+The ground station records what you see to an AVI file, 35 to 100 MB per minute: PAL and color take more. A new file starts every 50 MB, and when the camera changes between NTSC and PAL. Changing the channel does not end the recording, choosing another mode does. While no video is received, nothing is recorded.
 
 Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/doc/playback.md).
 
@@ -47,5 +47,6 @@ The bar in the bottom left corner shows the share of picture lines received with
 
 ## Good to know
 
-- Tested with one NTSC and one PAL camera close to the receiver. A weak signal was tested only with computed ones. The range compared to an analog receiver is not known, so check it on the ground before you fly with it.
+- Tested with one NTSC and one PAL camera close to the receiver. A weak signal was tested only with noise added to recordings. The range compared to an analog receiver is not known, so check it on the ground before you fly with it.
+- The picture comes from both antennas of the adapter. When one of them loses the signal, the other one goes on, so point them in different directions.
 - The mode replaces the program inside the adapter while it runs. It is held in memory only: choosing another mode or unplugging the adapter restores the normal one.

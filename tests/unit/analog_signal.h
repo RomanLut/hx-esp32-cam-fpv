@@ -24,7 +24,8 @@ public:
     AnalogSignal(bool pal, Picture picture) : m_pal(pal), m_picture(std::move(picture)) {}
 
     // Share of the noise in the signal of each antenna, as an amplitude.
-    void setNoise(float noise) { m_noise = noise; }
+    void setNoise(float noise) { m_noise = {noise, noise}; }
+    void setNoise(float noise_a, float noise_b) { m_noise = {noise_a, noise_b}; }
     // Makes it a colour camera. Real ones may send the carrier weaker than they should.
     void setColours(Colours colours, float carrier = 1.0f)
     {
@@ -61,7 +62,7 @@ private:
     Picture m_picture;
     Colours m_colours;
     float m_carrier = 1.0f;
-    float m_noise = 0.0f;
+    std::array<float, 2> m_noise = {};
     double m_offset_mhz = 0.0;
     std::array<float, 3> m_error = {0.0f, 0.0f, 1.0f};
     uint64_t m_step = 0;

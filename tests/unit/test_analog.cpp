@@ -271,9 +271,34 @@ TEST(Analog, WeakSignalKeepsItsPicture)
     reception.receive(signal, 92);
     const AnalogDecoder::Stats stats = reception.decoder().stats();
     CHECK_EQ(stats.acquisitions, 1u);
-    CHECK(std::fabs(stats.snr_db - 14.0f) < 2.5f);
+    // Two antennas give 3 dB more than one.
+    CHECK(std::fabs(stats.snr_db - 17.0f) < 2.5f);
     REQUIRE(reception.fields.size() >= 5);
     CHECK(pictureError(reception.fields.back()).second < 0.08f);
+}
+
+// Where the paths of the signal cancel each other at one antenna, the other one has to do alone. It may
+// change at any time, and the picture may also begin with one bad antenna.
+TEST(Analog, OneAntennaIsEnough)
+{
+    for (const bool pal : {false, true})
+    {
+        for (const bool bad_a : {false, true})
+        {
+            AnalogSignal signal(pal, testPicture);
+            signal.setOffset(0.4);
+            const float noise = 0.5f;                 // 6 dB
+            signal.setNoise(bad_a ? noise : 0.05f, bad_a ? 0.05f : noise);
+            Reception reception;
+            reception.receive(signal, 60);
+            REQUIRE(reception.fields.size() >= 3);
+            CHECK(pictureError(reception.fields.back()).first < 0.15f);
+            signal.setNoise(bad_a ? 0.05f : noise, bad_a ? noise : 0.05f);
+            reception.receive(signal, 40);
+            CHECK(pictureError(reception.fields.back()).first < 0.15f);
+            CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+        }
+    }
 }
 
 // There must be no picture of noise.

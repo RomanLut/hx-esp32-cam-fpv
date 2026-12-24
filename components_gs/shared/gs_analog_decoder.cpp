@@ -1,5 +1,7 @@
 #include "gs_analog_decoder.h"
 
+#include "gs_analog_neon.h"
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -17,9 +19,9 @@ constexpr float kMhz = 65536.0f / kRate;              // one MHz in phase steps
 constexpr int kMiddle = static_cast<int>(1.5f * kMhz);
 constexpr int kAcquireLines = 120;
 // Samples the search for the lines needs, with the longer lines of PAL.
-constexpr size_t kAcquireSamples = static_cast<size_t>((kAcquireLines + 3) * 64 * kRate);
+constexpr size_t kAcquireSamples = static_cast<size_t>((kAcquireLines + 4) * 64 * kRate);
 // Room around a line that its processing reads.
-constexpr int kBefore = 16;
+constexpr int kBefore = 18;
 constexpr int kAfter = 352;
 // Share of a new field in the averaged colour where nothing moves.
 constexpr float kNewColour = 0.2f;
@@ -101,6 +103,50 @@ const std::array<std::array<float, 2>, 256>& circle()
     return s_table;
 }
 
+//===================================================================================
+//===================================================================================
+// Sine of a phase, with two parabolas and a correction, at most 0.001 off. For loops that the compiler
+// does for many samples at once, where a table would be slow.
+inline float sine(int16_t phase)
+{
+    const float x = static_cast<float>(phase) * (1.0f / 32768.0f);
+    const float y = 4.0f * x * (1.0f - std::fabs(x));
+    return y + 0.225f * (y * std::fabs(y) - y);
+}
+
+//===================================================================================
+//===================================================================================
+// Weights of the four samples around a place, for the cubic curve through them, in 1/16384. One row for
+// every 1/256 of the way from the second to the third sample.
+const std::array<std::array<int16_t, 4>, 256>& cubic()
+{
+    static const auto s_table = []
+    {
+        std::array<std::array<int16_t, 4>, 256> table = {};
+        for (int n = 0; n < 256; n++)
+        {
+            const float t = static_cast<float>(n) / 256.0f;
+            const std::array<float, 4> weights = {0.5f * t * (-1.0f + t * (2.0f - t)), 1.0f + t * t * (-2.5f + 1.5f * t),
+                                                  0.5f * t * (1.0f + t * (4.0f - 3.0f * t)), 0.5f * t * t * (t - 1.0f)};
+            for (size_t k = 0; k < 4; k++)
+            {
+                table[static_cast<size_t>(n)][k] = static_cast<int16_t>(std::lrint(weights[k] * 16384.0f));
+            }
+        }
+        return table;
+    }();
+    return s_table;
+}
+
+//===================================================================================
+//===================================================================================
+// Product of two complex numbers. The operator of the library looks for infinities, which takes many
+// times as long.
+inline std::complex<double> times(const std::complex<double>& a, const std::complex<double>& b)
+{
+    return {a.real() * b.real() - a.imag() * b.imag(), a.real() * b.imag() + a.imag() * b.real()};
+}
+
 } // namespace
 
 const AnalogDecoder::Standard AnalogDecoder::kNtsc = {false, 63.5556 * kRate, 525, 2 * 17, 320, 240, 2.5f, 9.6f, 62.0f, 227.5};
@@ -122,6 +168,8 @@ void AnalogDecoder::reset()
     m_locked = false;
     m_phase_a.clear();
     m_phase_b.clear();
+    m_power_a.clear();
+    m_power_b.clear();
     std::fill(m_picture.begin(), m_picture.end(), static_cast<uint8_t>(0));
 }
 
@@ -170,6 +218,8 @@ void AnalogDecoder::skip(uint64_t count)
     m_dropped += static_cast<int64_t>(m_phase_a.size() + count);
     m_phase_a.clear();
     m_phase_b.clear();
+    m_power_a.clear();
+    m_power_b.clear();
 }
 
 //===================================================================================
@@ -203,6 +253,8 @@ void AnalogDecoder::push(const uint64_t* samples, size_t count)
             m_dropped += static_cast<int64_t>(m_phase_a.size());
             m_phase_a.clear();
             m_phase_b.clear();
+            m_power_a.clear();
+            m_power_b.clear();
         }
         return;
     }
@@ -213,6 +265,8 @@ void AnalogDecoder::push(const uint64_t* samples, size_t count)
         const auto drop = static_cast<std::ptrdiff_t>(keep_from);
         m_phase_a.erase(m_phase_a.begin(), m_phase_a.begin() + drop);
         m_phase_b.erase(m_phase_b.begin(), m_phase_b.begin() + drop);
+        m_power_a.erase(m_power_a.begin(), m_power_a.begin() + drop);
+        m_power_b.erase(m_power_b.begin(), m_power_b.begin() + drop);
         m_start -= static_cast<double>(drop);
         m_dropped += drop;
     }
@@ -278,6 +332,10 @@ void AnalogDecoder::appendPhases(const uint64_t* samples, size_t count)
     const size_t old = m_phase_a.size();
     m_phase_a.resize(old + count);
     m_phase_b.resize(old + count);
+    m_power_a.resize(old + count);
+    m_power_b.resize(old + count);
+    float* __restrict power_a = m_power_a.data() + old;
+    float* __restrict power_b = m_power_b.data() + old;
     int16_t* __restrict out_a = m_phase_a.data() + old;
     int16_t* __restrict out_b = m_phase_b.data() + old;
     const uint32_t* __restrict words = reinterpret_cast<const uint32_t*>(samples);
@@ -285,7 +343,12 @@ void AnalogDecoder::appendPhases(const uint64_t* samples, size_t count)
     measureBalance(m_balance[1], words, count, true);
     const Balance a = m_balance[0];
     const Balance b = m_balance[1];
-    for (size_t n = 0; n < count; n++)
+    size_t first = 0;
+#if defined(__aarch64__)
+    first = count & ~static_cast<size_t>(3);
+    neon::phases(words, first, a, b, out_a, out_b, power_a, power_b);
+#endif
+    for (size_t n = first; n < count; n++)
     {
         const uint32_t low = words[2 * n];
         const uint32_t high = words[2 * n + 1];
@@ -294,8 +357,12 @@ void AnalogDecoder::appendPhases(const uint64_t* samples, size_t count)
         const float a_q = static_cast<float>(static_cast<int32_t>(low << 8) >> 20) - a.offset_q;
         const float b_i = static_cast<float>(static_cast<int32_t>((low >> 24 | high << 8) << 20) >> 20) - b.offset_i;
         const float b_q = static_cast<float>(static_cast<int32_t>(high << 16) >> 20) - b.offset_q;
-        out_a[n] = static_cast<int16_t>(direction(a_i, a_q * a.gain + a_i * a.skew));
-        out_b[n] = static_cast<int16_t>(direction(b_i, b_q * b.gain + b_i * b.skew));
+        const float a_y = a_q * a.gain + a_i * a.skew;
+        const float b_y = b_q * b.gain + b_i * b.skew;
+        out_a[n] = static_cast<int16_t>(direction(a_i, a_y));
+        out_b[n] = static_cast<int16_t>(direction(b_i, b_y));
+        power_a[n] = a_i * a_i + a_y * a_y;
+        power_b[n] = b_i * b_i + b_y * b_y;
     }
 }
 
@@ -303,20 +370,51 @@ void AnalogDecoder::appendPhases(const uint64_t* samples, size_t count)
 //===================================================================================
 // Averages many lines on top of each other as unit vectors, in which a place that is the same in
 // every line stands out, and looks for the shape of the blanking there. With the line period of the
-// other standard nothing stands out: over all lines it is off by most of a line.
+// other standard nothing stands out: over all lines it is off by most of a line. The antenna whose
+// lines agree more counts more.
+//
+// It has to take much less time than the samples it uses last: without a signal it runs all the time, and
+// samples that wait here are late when the signal comes.
 float AnalogDecoder::findLines(const Standard& standard, double& start, float& black, float& depth) const
 {
     const size_t bins = static_cast<size_t>(std::lrint(standard.period));
-    const int16_t* a = m_phase_a.data();
-    std::vector<std::array<float, 2>> fold(bins);
-    for (int line = 0; line < kAcquireLines; line++)
+    std::array<std::vector<std::array<float, 2>>, 2> folds;
+    std::array<float, 2> agreement = {};
+    for (size_t antenna = 0; antenna < 2; antenna++)
     {
-        const size_t first = static_cast<size_t>(line * standard.period + 0.5);
+        std::vector<std::array<float, 2>>& fold = folds[antenna];
+        fold.resize(bins);
+        // The steps of B begin most of a sample later than those of A, or a little earlier than the
+        // next ones.
+        const int16_t* phase = antenna == 0 ? m_phase_a.data() + 1 : m_phase_b.data();
+        std::array<std::vector<float>, 2> sums = {std::vector<float>(bins), std::vector<float>(bins)};
+        float* __restrict sum_x = sums[0].data();
+        float* __restrict sum_y = sums[1].data();
+        for (int line = 0; line < kAcquireLines; line++)
+        {
+            const size_t first = static_cast<size_t>((line + 1) * standard.period + 0.5);
+            const int16_t* __restrict now = phase + first;
+            const int16_t* __restrict last = now - 1;
+            for (size_t n = 0; n < bins; n++)
+            {
+                const int32_t step = now[n] - last[n];
+                sum_x[n] += sine(static_cast<int16_t>(step + 16384));
+                sum_y[n] += sine(static_cast<int16_t>(step));
+            }
+        }
         for (size_t n = 0; n < bins; n++)
         {
-            const auto& unit = circle()[static_cast<uint16_t>(a[first + n + 1] - a[first + n]) >> 8];
-            fold[n][0] += unit[0] / kAcquireLines;
-            fold[n][1] += unit[1] / kAcquireLines;
+            fold[n] = {sum_x[n] / kAcquireLines, sum_y[n] / kAcquireLines};
+            agreement[antenna] += fold[n][0] * fold[n][0] + fold[n][1] * fold[n][1];
+        }
+    }
+    const float share_b = agreement[1] / std::max(agreement[0] + agreement[1], 1e-6f);
+    std::vector<std::array<float, 2>> fold(bins);
+    for (size_t n = 0; n < bins; n++)
+    {
+        for (size_t part = 0; part < 2; part++)
+        {
+            fold[n][part] = (1.0f - share_b) * folds[0][n][part] + share_b * folds[1][n][part];
         }
     }
     // Three copies one after another, so that a window may begin anywhere.
@@ -406,6 +504,9 @@ bool AnalogDecoder::acquire()
     m_black_ab = std::atan2(y, x) * 10430.378f;
     m_split = -0.77f;                                 // what the receive filters give: 177 ns
     m_quality = 1.0f;
+    m_noise = {};
+    m_noise_lines = {};
+    m_last_row = -2;
     m_locked = true;
     m_broad_run = 0;
     m_field_start = -1;
@@ -424,12 +525,58 @@ bool AnalogDecoder::acquire()
 
 //===================================================================================
 //===================================================================================
+// Takes the mean of the phase steps of both antennas, weighted by their signal to noise ratio.
+//
+// Where many paths of the signal cancel each other, an antenna can be without a signal within a
+// millisecond, while the other one has a good one. The strength of the samples tells it at once, line by
+// line. The noise power, which it is compared to, changes slowly.
+void AnalogDecoder::mixAntennas(int first, Line& line)
+{
+    const int16_t* __restrict a = m_phase_a.data() + first;
+    const int16_t* __restrict b = m_phase_b.data() + first;
+    const float* power_a = m_power_a.data() + first;
+    const float* power_b = m_power_b.data() + first;
+    float sum_a = 0;
+    float sum_b = 0;
+    constexpr int kStep = 8;
+    for (int n = 0; n < kLineSamples; n += kStep)
+    {
+        sum_a += power_a[n];
+        sum_b += power_b[n];
+    }
+    // Mean squares of the noise of a step of each antenna. A noise that is not known yet counts as
+    // equal for both.
+    const bool known = m_noise_lines[0] > 0 && m_noise_lines[1] > 0;
+    const float noise_a = std::max((known ? m_noise[0] : 1.0f) * (kLineSamples / kStep) / std::max(sum_a, 1.0f), 1e-6f);
+    const float noise_b = std::max((known ? m_noise[1] : 1.0f) * (kLineSamples / kStep) / std::max(sum_b, 1.0f), 1e-6f);
+    line.share_b = noise_a / (noise_a + noise_b);
+    line.early = line.share_b * 0.5f * (1.0f + m_split);
+    line.certainty = known ? std::min(0.002f / (noise_a + noise_b), 4.0f) : 1.0f;
+
+    const int32_t share = static_cast<int32_t>(line.share_b * 32767.0f);
+    int16_t* __restrict steps = m_steps.data() + kLeading;
+    int16_t* __restrict added = line.added.data();
+    for (int n = -kLeading; n < kLineSamples; n++)
+    {
+        const int32_t step = a[n + 1] - a[n];
+        const int32_t more = (static_cast<int16_t>(b[n] - b[n - 1] - step) * share) >> 15;
+        steps[n] = static_cast<int16_t>(step + more);
+    }
+    for (int n = 0; n < kLineSamples; n++)
+    {
+        added[n] = static_cast<int16_t>(steps[n] - (a[n + 1] - a[n]));
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Follows the start of the lines and the levels with the line whose first sample is given.
-void AnalogDecoder::trackSync(int first)
+void AnalogDecoder::trackSync(int first, const Line& line)
 {
     const int16_t* a = m_phase_a.data() + first;
     const int16_t* b = m_phase_b.data() + first;
-    const auto step = [a](int n) { return a[n + 1] - a[n]; };
+    const int16_t* steps = m_steps.data() + kLeading;
+    const auto step = [steps](int n) { return static_cast<int32_t>(steps[n]); };
 
     // The pulse begins in the middle of this window and lasts beyond its end, also the short
     // ones of the vertical interval: the time at the low level tells where.
@@ -444,7 +591,7 @@ void AnalogDecoder::trackSync(int first)
         const float value = static_cast<float>(wrap(step(n) - black + static_cast<int>(kMhz))) - kMhz;
         low += std::clamp(-value * scale, 0.0f, 1.0f);
     }
-    const double error = first + kTo - static_cast<double>(low) - m_start;
+    const double error = first + kTo - static_cast<double>(low + line.early) - m_start;
     const bool plausible = std::fabs(error) < 4.0;
 
     const float tip = meanPhase(at(1.0f), at(2.0f), m_black - m_depth, step);
@@ -462,15 +609,30 @@ void AnalogDecoder::trackSync(int first)
     if (plausible)
     {
         // The level is constant in the pulse, so what changes there is noise.
-        const int32_t centre = static_cast<int32_t>(std::lrint(tip));
-        float square = 0;
-        for (int n = at(1.0f); n < at(2.0f); n++)
+        const auto square = [](int32_t centre, auto phase)
         {
-            const float off = static_cast<float>(wrap(step(n) - centre)) / 65536.0f;
-            square += off * off;
+            float sum = 0;
+            for (int n = at(1.0f); n < at(2.0f); n++)
+            {
+                const float off = static_cast<float>(wrap(phase(n) - centre)) / 65536.0f;
+                sum += off * off;
+            }
+            // The mean is that of the same five samples, hence four.
+            return sum / static_cast<float>(at(2.0f) - at(1.0f) - 1);
+        };
+        m_step_noise += (square(static_cast<int32_t>(std::lrint(tip)), step) - m_step_noise) * 0.002f;
+        for (size_t antenna = 0; antenna < 2; antenna++)
+        {
+            const int16_t* phase = antenna == 0 ? a + 1 : b;
+            const float* power = (antenna == 0 ? m_power_a : m_power_b).data() + first;
+            const auto own_step = [phase](int n) { return phase[n] - phase[n - 1]; };
+            const float own_tip = meanPhase(at(1.0f), at(2.0f), tip, own_step);
+            const float mean_power = 0.25f * (power[at(1.1f)] + power[at(1.3f)] + power[at(1.6f)] + power[at(1.8f)]);
+            const float noise = square(static_cast<int32_t>(std::lrint(own_tip)), own_step) * mean_power;
+            // Fast at first, then over 500 lines.
+            m_noise_lines[antenna]++;
+            m_noise[antenna] += (noise - m_noise[antenna]) * std::max(0.002f, 1.0f / static_cast<float>(m_noise_lines[antenna]));
         }
-        // The mean is that of the same five samples, hence four.
-        m_noise += (square / static_cast<float>(at(2.0f) - at(1.0f) - 1) - m_noise) * 0.002f;
     }
 
     // In the vertical interval other pulses lie here: then the level is far off and not used.
@@ -481,14 +643,16 @@ void AnalogDecoder::trackSync(int first)
         const float porch_ab = meanPhase(at(7.9f), at(9.2f), m_black_ab, cross);
         const float long_tip = meanPhase(at(1.0f), at(4.0f), m_black - m_depth, step);
         const float depth = porch - long_tip;
+        // With one bad antenna the phase between the two is noise.
+        const float trust = std::min(line.certainty, 1.0f);
         m_black += 0.15f * (porch - m_black);
         m_depth += 0.02f * (std::clamp(depth, 0.9f * kMhz, 2.4f * kMhz) - m_depth);
         // The pulse is a known step down: the part of it between the antennas gives the skew.
         const float part = 0.5f * (1.0f - m_split);
         const float tip_ab = meanPhase(at(1.0f), at(4.0f), porch_ab - depth * part, cross);
         const float split = 1.0f - 2.0f * (porch_ab - tip_ab) / depth;
-        m_split += 0.005f * (std::clamp(split, -0.95f, -0.55f) - m_split);
-        m_black_ab += 0.05f * (porch_ab - m_black_ab);
+        m_split += 0.005f * trust * (std::clamp(split, -0.95f, -0.55f) - m_split);
+        m_black_ab += 0.05f * trust * (porch_ab - m_black_ab);
         // Both stay phases.
         m_black = m_black > 32768.0f ? m_black - 65536.0f : m_black < -32768.0f ? m_black + 65536.0f : m_black;
         m_black_ab = m_black_ab > 32768.0f ? m_black_ab - 65536.0f : m_black_ab < -32768.0f ? m_black_ab + 65536.0f : m_black_ab;
@@ -501,9 +665,10 @@ void AnalogDecoder::trackSync(int first)
 void AnalogDecoder::processLine()
 {
     const int first = static_cast<int>(std::ceil(m_start));
-    trackSync(first);
-
     Line& line = m_lines[m_line_number % 3];
+    mixAntennas(first, line);
+    trackSync(first, line);
+
     line.offset = static_cast<float>(first - m_start);
     const int16_t* __restrict a = m_phase_a.data() + first;
     const int16_t* __restrict b = m_phase_b.data() + first;
@@ -511,18 +676,21 @@ void AnalogDecoder::processLine()
     int16_t* __restrict evidence = line.evidence.data();
     int16_t* __restrict lower = line.lower.data();
     const int32_t black = static_cast<int32_t>(std::lrint(m_black));
-    const int32_t black_split = static_cast<int32_t>(std::lrint(m_black - 2 * m_black_ab));
-    const int32_t split = static_cast<int32_t>(std::lrint(m_split * 32768.0f));
-    const int32_t middle_split = static_cast<int32_t>(std::lrint(m_split * static_cast<float>(kMiddle)));
-    // Where the split lies if the frequency is 5 MHz higher.
+    const int16_t* __restrict steps = m_steps.data() + kLeading;
+    // The phases of two samples of antenna A less those of the two of B that lie just before them:
+    // twice the time between the antennas, a little of the step and, if the frequency is 5 MHz higher,
+    // a quarter of a turn.
+    const int32_t black_split = static_cast<int32_t>(std::lrint(2 * (m_black - m_black_ab)));
+    const int32_t split = static_cast<int32_t>(std::lrint((1.0f + m_split) * 32768.0f));
+    const int32_t middle_split = static_cast<int32_t>(std::lrint((1.0f + m_split) * static_cast<float>(kMiddle)));
+    // Where that lies if the frequency is 5 MHz higher.
     const int32_t higher = wrap(static_cast<int32_t>(std::lrint(m_split * 65536.0f)));
     for (int n = 0; n < kLineSamples; n++)
     {
-        const int32_t step = a[n + 1] - a[n];
-        const int32_t around_middle = static_cast<int16_t>(step - black - kMiddle);
+        const int32_t around_middle = static_cast<int16_t>(steps[n] - black - kMiddle);
         value[n] = around_middle + kMiddle;
         const int32_t expected = ((around_middle * split) >> 15) + middle_split + black_split;
-        const int32_t turn = step - 2 * (b[n] - a[n]) - expected;
+        const int32_t turn = a[n] + a[n + 1] - b[n - 1] - b[n] - expected;
         const int32_t as_it_is = std::abs(static_cast<int32_t>(static_cast<int16_t>(turn)));
         const int32_t as_higher = std::abs(static_cast<int32_t>(static_cast<int16_t>(turn - higher)));
         const int32_t as_lower = std::abs(static_cast<int32_t>(static_cast<int16_t>(turn + higher)));
@@ -652,7 +820,14 @@ void AnalogDecoder::trackVertical(const Line& line)
 //
 // One sample is not enough on a weak signal. The lines above and below count too where they have
 // the same frequency, and of all ways through the line the best one is taken, with a price for
-// jumps of the brightness.
+// jumps of the brightness. When one antenna fades, the time between the two tells nothing any more:
+// then the jumps decide, with a hint from the line above and from the last picture. Both hints are
+// weak on purpose. With twice the hint of the last picture, fast movements had twice the errors, and
+// a stronger one of the line above damages the text of the OSD. A white stripe over the whole width is
+// lost with one antenna at 0 dB: it is 5 MHz above black, so there is not even a jump.
+//
+// This is where most of the processor time goes. The Oculus Go runs at 1.1 GHz, so the loops are split
+// in a way that leaves only the search itself and the look-ups to be done value by value.
 void AnalogDecoder::drawLine(const Line& above, const Line& line, const Line& below)
 {
     constexpr int kFrom = 44;
@@ -661,43 +836,97 @@ void AnalogDecoder::drawLine(const Line& above, const Line& line, const Line& be
     constexpr int32_t kLargestJump = static_cast<int32_t>(6.0f * kMhz);
     constexpr int32_t kHighest = static_cast<int32_t>(2.5f * kMhz);
 
+    const float step = (m_standard->last_pixel_us - m_standard->first_pixel_us) * kRate / static_cast<float>(m_standard->width - 1);
+    const float scale = 255.0f / (m_depth * m_standard->white);
+    const float first_place = m_standard->first_pixel_us * kRate - 0.5f - line.offset + line.early;
+    uint8_t* out = &m_picture[static_cast<size_t>(line.row * m_standard->width)];
+
     std::array<int32_t, kLineSamples> votes;
+    // In 1/256.
+    const int32_t weight = static_cast<int32_t>(line.certainty * 512.0f);
+    const int32_t weight_above = static_cast<int32_t>(above.certainty * 256.0f);
+    const int32_t weight_below = static_cast<int32_t>(below.certainty * 256.0f);
+    const int32_t hint_above = m_last_row == line.row - 1 ? 8 : 0;
+    constexpr int32_t kHintBefore = 13;
+    // A difference larger than this tells nothing more.
+    constexpr int32_t kFar = static_cast<int32_t>(3.0f * kMhz);
+    const float from_pixel = 1.0f / scale;
+    // The pixels of the last picture at the samples.
+    std::array<uint8_t, kLineSamples> last_pixels;
+    const int32_t pixels_per_sample = static_cast<int32_t>(65536.0f / step);
+    int32_t pixel = static_cast<int32_t>(((static_cast<float>(kFrom) - first_place) / step + 0.5f) * 65536.0f);
     for (size_t n = kFrom; n < kTo; n++)
     {
-        const int32_t from_above = std::abs(above.value[n] - line.value[n]) < kSame ? above.evidence[n] : 0;
-        const int32_t from_below = std::abs(below.value[n] - line.value[n]) < kSame ? below.evidence[n] : 0;
-        votes[n] = 2 * line.evidence[n] + from_above + from_below;
+        last_pixels[n] = out[std::clamp(pixel >> 16, 0, m_standard->width - 1)];
+        pixel += pixels_per_sample;
+    }
+    const int32_t* __restrict values = line.value.data();
+    const int32_t* __restrict values_above = above.value.data();
+    const int32_t* __restrict values_below = below.value.data();
+    const int32_t* __restrict last_brightness = m_last_brightness.data();
+    // Prices of the change to each sample: with the same answer as before, from "as it is" to "higher",
+    // and back. A frequency that is too high as it is cannot be higher still.
+    std::array<int32_t, kLineSamples> stay;
+    std::array<int32_t, kLineSamples> up;
+    std::array<int32_t, kLineSamples> down;
+    constexpr int32_t kTooHigh = 1 << 18;
+#if defined(__aarch64__)
+    static_assert((kTo - kFrom) % 4 == 0);
+    const neon::Votes set = {weight, weight_above, weight_below, hint_above, kHintBefore, kSame, kFar, kHighest, kTooHigh, kLargestJump, from_pixel};
+    for (size_t n = kFrom; n < kTo; n += 4)
+    {
+        neon::weigh(set, values + n, values_above + n, values_below + n, &line.evidence[n], &above.evidence[n], &below.evidence[n], last_brightness + n,
+                    &last_pixels[n], &votes[n], &stay[n], &up[n], &down[n]);
+    }
+#else
+    for (size_t n = kFrom; n < kTo; n++)
+    {
+        const int32_t value = values[n];
+        // All bits are set where the lines have the same frequency.
+        const int32_t same_above = -static_cast<int32_t>(std::abs(values_above[n] - value) < kSame);
+        const int32_t same_below = -static_cast<int32_t>(std::abs(values_below[n] - value) < kSame);
+        const auto hint = [=](int32_t known)
+        {
+            return std::min(std::abs(value + 65536 - known), kFar) - std::min(std::abs(value - known), kFar);
+        };
+        const int32_t before = static_cast<int32_t>(static_cast<float>(last_pixels[n]) * from_pixel);
+        votes[n] = (weight * line.evidence[n] + weight_above * (above.evidence[n] & same_above) + weight_below * (below.evidence[n] & same_below) +
+                    hint_above * hint(last_brightness[n]) + kHintBefore * hint(before)) >> 8;
     }
 
-    // Price of the best way to each of the two answers, and where it came from.
-    std::array<uint8_t, kLineSamples> came;
-    int32_t as_it_is = 0;
-    int32_t higher = 1 << 20;
-    int32_t before = line.value[kFrom];
     for (size_t n = kFrom; n < kTo; n++)
     {
-        const int32_t value = line.value[n];
-        const int32_t change = value - before;
-        const int32_t stay = std::min(std::abs(change), kLargestJump) >> 3;
-        const int32_t up = std::min(std::abs(change + 65536), kLargestJump) >> 3;
-        const int32_t down = std::min(std::abs(change - 65536), kLargestJump) >> 3;
-        const int32_t low_from_low = as_it_is + stay;
-        const int32_t low_from_high = higher + down;
-        const int32_t high_from_low = as_it_is + up;
-        const int32_t high_from_high = higher + stay;
-        came[n] = static_cast<uint8_t>((low_from_high < low_from_low ? 1 : 0) | (high_from_high < high_from_low ? 2 : 0));
-        const int32_t vote = votes[n];
-        as_it_is = std::min(low_from_low, low_from_high) + std::max(-vote, 0);
-        higher = std::min(high_from_low, high_from_high) + std::max(vote, 0) + (value > kHighest ? 1 << 18 : 0);
-        before = value;
+        const int32_t change = values[n] - values[n - 1];
+        stay[n] = std::min(std::abs(change), kLargestJump) >> 3;
+        up[n] = std::min(std::abs(change + 65536), kLargestJump) >> 3;
+        down[n] = std::min(std::abs(change - 65536), kLargestJump) >> 3;
+        votes[n] += values[n] > kHighest ? kTooHigh : 0;
+    }
+#endif
+    // The first sample has none before it.
+    stay[kFrom] = 0;
+    up[kFrom] = 65536 >> 3;
+    down[kFrom] = 65536 >> 3;
+    // What the best way to "higher" costs more than the best one to "as it is", and where each came from.
+    // Only this difference matters.
+    std::array<uint8_t, kLineSamples> came;
+    int32_t more = 1 << 20;
+    for (size_t n = kFrom; n < kTo; n++)
+    {
+        const int32_t low_from_high = more + down[n];
+        const int32_t high_from_high = more + stay[n];
+        came[n] = static_cast<uint8_t>(static_cast<int>(low_from_high < stay[n]) + 2 * static_cast<int>(high_from_high < up[n]));
+        more = std::min(high_from_high, up[n]) - std::min(low_from_high, stay[n]) + votes[n];
     }
     std::array<int32_t, kLineSamples> brightness;
-    int state = higher < as_it_is ? 1 : 0;
+    int state = more < 0 ? 1 : 0;
     for (size_t n = kTo; n-- > kFrom;)
     {
         brightness[n] = line.value[n] + (state << 16);
         state = (came[n] >> state) & 1;
     }
+    m_last_brightness = brightness;
+    m_last_row = line.row;
 
     if (m_colour)
     {
@@ -712,24 +941,29 @@ void AnalogDecoder::drawLine(const Line& above, const Line& line, const Line& be
         drawColour(line, brightness);
     }
 
-    // Pixels between the samples, with a cubic curve through the four nearest.
-    const float step = (m_standard->last_pixel_us - m_standard->first_pixel_us) * kRate / static_cast<float>(m_standard->width - 1);
-    const float scale = 255.0f / (m_depth * m_standard->white);
-    uint8_t* out = &m_picture[static_cast<size_t>(line.row * m_standard->width)];
-    float place = m_standard->first_pixel_us * kRate - 0.5f - line.offset;
-    for (int x = 0; x < m_standard->width; x++)
+    // Pixels between the samples, with a cubic curve through the four nearest. The levels are in 1/32 of
+    // a pixel value.
+    std::array<int16_t, kLineSamples> levels;
+    for (size_t n = kFrom; n < kLineSamples; n++)
     {
-        const int n = static_cast<int>(place);
-        const float t = place - static_cast<float>(n);
-        const int32_t* p = &brightness[static_cast<size_t>(n - 1)];
-        const float p0 = static_cast<float>(p[0]);
-        const float p1 = static_cast<float>(p[1]);
-        const float p2 = static_cast<float>(p[2]);
-        const float p3 = static_cast<float>(p[3]);
-        const float y = p1 + 0.5f * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
-        out[x] = static_cast<uint8_t>(std::clamp(y * scale, 0.0f, 255.0f));
-        place += step;
+        levels[n] = static_cast<int16_t>(std::clamp(static_cast<float>(brightness[n]) * (32.0f * scale), -32767.0f, 32767.0f));
     }
+    const auto& weights = cubic();
+    const int32_t width = m_standard->width;
+    const uint32_t places_per_pixel = static_cast<uint32_t>(step * 65536.0f + 0.5f);
+    uint32_t place = static_cast<uint32_t>(first_place * 65536.0f + 128.0f);
+#if defined(__aarch64__)
+    neon::pixels(levels.data(), weights.data(), place, places_per_pixel, out, width);
+#else
+    for (int32_t x = 0; x < width; x++)
+    {
+        const int16_t* p = &levels[(place >> 16) - 1];
+        const std::array<int16_t, 4>& w = weights[(place >> 8) & 255];
+        const int32_t sum = p[0] * w[0] + p[1] * w[1] + p[2] * w[2] + p[3] * w[3];
+        out[x] = static_cast<uint8_t>(std::clamp(sum >> 19, 0, 255));
+        place += places_per_pixel;
+    }
+#endif
 }
 
 //===================================================================================
@@ -790,11 +1024,19 @@ void AnalogDecoder::designColourFilter()
         for (size_t row = 0; row < kUnknowns; row++)
         {
             const Complex turned = std::conj(wave[row]);
-            for (size_t column = 0; column < kUnknowns; column++)
+            for (size_t column = row; column < kUnknowns; column++)
             {
-                matrix[row][column] += turned * wave[column];
+                matrix[row][column] += times(turned, wave[column]);
             }
-            matrix[row][kUnknowns] += turned * wanted * weight;
+            matrix[row][kUnknowns] += turned * (wanted * weight);
+        }
+    }
+    // The other half mirrors it.
+    for (size_t row = 0; row < kUnknowns; row++)
+    {
+        for (size_t column = 0; column < row; column++)
+        {
+            matrix[row][column] = std::conj(matrix[column][row]);
         }
     }
     // The matrix is positive definite, so the elimination needs no exchange of rows.
@@ -805,7 +1047,7 @@ void AnalogDecoder::designColourFilter()
             const Complex factor = matrix[row][pivot] / matrix[pivot][pivot];
             for (size_t column = pivot; column <= kUnknowns; column++)
             {
-                matrix[row][column] -= factor * matrix[pivot][column];
+                matrix[row][column] -= times(factor, matrix[pivot][column]);
             }
         }
     }
@@ -815,7 +1057,7 @@ void AnalogDecoder::designColourFilter()
         Complex rest = matrix[row][kUnknowns];
         for (size_t column = row + 1; column < kUnknowns; column++)
         {
-            rest -= matrix[row][column] * weights[column];
+            rest -= times(matrix[row][column], weights[column]);
         }
         weights[row] = rest / matrix[row][row];
     }
@@ -875,7 +1117,7 @@ void AnalogDecoder::trackBurst(const Line& line)
         {
             const size_t from = static_cast<size_t>(n + k - kReach);
             const size_t tap = static_cast<size_t>(k);
-            const float step = static_cast<float>(line.value[from]);
+            const float step = static_cast<float>(line.value[from] - line.added[from]);
             const float short_step = static_cast<float>(line.short_step[from]);
             x += m_filter.step_re[tap] * step + m_filter.short_re[tap] * short_step;
             y += m_filter.step_im[tap] * step + m_filter.short_im[tap] * short_step;
@@ -928,33 +1170,63 @@ void AnalogDecoder::drawColour(const Line& line, std::array<int32_t, kLineSample
     constexpr size_t kHalf = kColourPlaces + kReach + 1;
     std::array<std::array<float, kHalf>, 2> steps;
     std::array<std::array<float, kHalf>, 2> short_steps;
-    for (size_t n = 0; n < kHalf; n++)
+    constexpr size_t kInside = (kLineSamples - kFrom) / 2;
+    static_assert(kInside < kHalf);
+    for (size_t n = 0; n < kInside; n++)
+    {
+        const size_t from = kFrom + 2 * n;
+        steps[0][n] = static_cast<float>(brightness[from] - line.added[from]);
+        steps[1][n] = static_cast<float>(brightness[from + 1] - line.added[from + 1]);
+        short_steps[0][n] = static_cast<float>(line.short_step[from]);
+        short_steps[1][n] = static_cast<float>(line.short_step[from + 1]);
+    }
+    // Beyond the end the last sample goes on.
+    for (size_t n = kInside; n < kHalf; n++)
     {
         for (size_t odd = 0; odd < 2; odd++)
         {
             const size_t from = std::min(kFrom + 2 * n + odd, static_cast<size_t>(kLineSamples - 1));
-            steps[odd][n] = static_cast<float>(brightness[from]);
+            steps[odd][n] = static_cast<float>(brightness[from] - line.added[from]);
             short_steps[odd][n] = static_cast<float>(line.short_step[from]);
         }
     }
     std::array<float, kColourPlaces + 1> re = {};
     std::array<float, kColourPlaces + 1> im = {};
+#if defined(__aarch64__)
+    std::array<std::array<float, 4>, kTaps> weights;
     for (size_t k = 0; k < kTaps; k++)
     {
-        const float* __restrict step = steps[k & 1].data() + k / 2;
-        const float* __restrict short_step = short_steps[k & 1].data() + k / 2;
+        weights[k] = {m_filter.step_re[k], m_filter.step_im[k], m_filter.short_re[k], m_filter.short_im[k]};
+    }
+    neon::filter<kColourPlaces>(weights, {steps[0].data(), steps[1].data()}, {short_steps[0].data(), short_steps[1].data()}, re.data(), im.data());
+#else
+    // Four weights at a time, or most of the time would go into reading and writing the sums.
+    static_assert(kTaps == 11);
+    for (size_t k = 0; k < kTaps; k += 4)
+    {
+        const float* __restrict step_0 = steps[0].data() + k / 2;
+        const float* __restrict step_1 = steps[1].data() + k / 2;
+        const float* __restrict short_0 = short_steps[0].data() + k / 2;
+        const float* __restrict short_1 = short_steps[1].data() + k / 2;
         float* __restrict out_re = re.data();
         float* __restrict out_im = im.data();
-        const float step_re = m_filter.step_re[k];
-        const float step_im = m_filter.step_im[k];
-        const float short_re = m_filter.short_re[k];
-        const float short_im = m_filter.short_im[k];
+        const auto four = [k](const std::array<float, kTaps>& weights)
+        {
+            return std::array<float, 4>{weights[k], weights[k + 1], weights[k + 2], k + 3 < kTaps ? weights[k + 3] : 0.0f};
+        };
+        const std::array<float, 4> a_re = four(m_filter.step_re);
+        const std::array<float, 4> a_im = four(m_filter.step_im);
+        const std::array<float, 4> b_re = four(m_filter.short_re);
+        const std::array<float, 4> b_im = four(m_filter.short_im);
         for (size_t n = 0; n < kColourPlaces; n++)
         {
-            out_re[n] += step_re * step[n] + short_re * short_step[n];
-            out_im[n] += step_im * step[n] + short_im * short_step[n];
+            out_re[n] += a_re[0] * step_0[n] + a_re[1] * step_1[n] + a_re[2] * step_0[n + 1] + a_re[3] * step_1[n + 1] +
+                         b_re[0] * short_0[n] + b_re[1] * short_1[n] + b_re[2] * short_0[n + 1] + b_re[3] * short_1[n + 1];
+            out_im[n] += a_im[0] * step_0[n] + a_im[1] * step_1[n] + a_im[2] * step_0[n + 1] + a_im[3] * step_1[n + 1] +
+                         b_im[0] * short_0[n] + b_im[1] * short_1[n] + b_im[2] * short_0[n + 1] + b_im[3] * short_1[n + 1];
         }
     }
+#endif
 
     if (m_stats.colour > 0.0f)
     {
@@ -967,64 +1239,92 @@ void AnalogDecoder::drawColour(const Line& line, std::array<int32_t, kLineSample
         // A weak carrier gives no visible dots, but the noise found with it would be: so only as much
         // is taken out as the carrier is above the noise.
         const float size = 2.0f / m_filter.gain * m_stats.burst_snr / (m_stats.burst_snr + 10.0f);
-        const float even_re = size * (c - 1.0f);
-        const float even_im = -size * s;
-        // (z^2 - z) and (1 - 1/z) for a turn z of one sample.
-        const float next_re = 0.5f * size * (1.0f - c);
-        const float next_im = -0.5f * size * s;
-        const float last_re = 0.5f * size * (c * c - s * s - c);
-        const float last_im = -0.5f * size * (2.0f * c * s - s);
+        // The steps of antenna B see it a little earlier.
+        const float back = angle * 0.5f * (1.0f + m_split);
+        const std::complex<float> z(c, s);
+        const std::complex<float> mix = size * ((1.0f - line.share_b) + line.share_b * std::polar(1.0f, -back));
+        const std::complex<float> even = mix * (z - 1.0f);
+        const std::complex<float> next = 0.5f * mix * (1.0f - std::conj(z));
+        const std::complex<float> last = 0.5f * mix * (z * z - z);
         for (size_t n = 0; n + 1 < kColourPlaces; n++)
         {
             const size_t place = kColourFrom + 2 * n;
-            brightness[place] -= static_cast<int32_t>(even_re * re[n] + even_im * im[n]);
-            brightness[place + 1] -= static_cast<int32_t>(last_re * re[n] + last_im * im[n] + next_re * re[n + 1] + next_im * im[n + 1]);
+            brightness[place] -= static_cast<int32_t>(even.real() * re[n] - even.imag() * im[n]);
+            brightness[place + 1] -= static_cast<int32_t>(last.real() * re[n] - last.imag() * im[n] + next.real() * re[n + 1] - next.imag() * im[n + 1]);
         }
     }
 
     // Down to the colour: the carrier turns by the same angle from place to place.
     const double turn = -6.283185307179586;
     const double start = turn * (static_cast<double>(line.carrier) + kColourFrom * m_carrier_step);
-    const float turn_re = static_cast<float>(std::cos(turn * 2 * m_carrier_step));
-    const float turn_im = static_cast<float>(std::sin(turn * 2 * m_carrier_step));
     // The burst is half as large as the sync pulse is deep. What the camera and the transmitter take
     // from the carrier is the same for the burst and for the picture.
     const float burst = std::max(m_burst, 0.002f * m_depth);
     const float scale = 0.5f / (burst * m_standard->white) * static_cast<float>(kColourUnit);
-    float unit_re = static_cast<float>(std::cos(start)) * scale;
-    float unit_im = static_cast<float>(std::sin(start)) * scale;
-    for (size_t n = 0; n < kColourPlaces; n++)
-    {
-        const float x = re[n];
-        const float y = im[n];
-        re[n] = x * unit_re - y * unit_im;
-        im[n] = x * unit_im + y * unit_re;
-        const float next = unit_re * turn_re - unit_im * turn_im;
-        unit_im = unit_re * turn_im + unit_im * turn_re;
-        unit_re = next;
-    }
-    re[kColourPlaces] = re[kColourPlaces - 1];
-    im[kColourPlaces] = im[kColourPlaces - 1];
-
     // Where red is not turned round, the burst swings towards it. The burst was measured opposite to
     // the way it is sent, so there it is negative.
     const float red = m_swing > 0.0f ? -line.red : line.red;
+    for (float& value : re)
+    {
+        value *= scale;
+    }
+    for (float& value : im)
+    {
+        value *= scale;
+    }
+    // The first four units, and the turn over four places. No colour is larger than 0.63 of white, and
+    // noise that is may not overflow. Real and imaginary part side by side.
+    std::array<std::array<float, 4>, 2> units;
+    for (size_t n = 0; n < 4; n++)
+    {
+        units[0][n] = static_cast<float>(std::cos(start + static_cast<double>(2 * n) * turn * m_carrier_step));
+        units[1][n] = static_cast<float>(std::sin(start + static_cast<double>(2 * n) * turn * m_carrier_step));
+    }
+    const std::array<float, 2> four_places = {static_cast<float>(std::cos(8 * turn * m_carrier_step)), static_cast<float>(std::sin(8 * turn * m_carrier_step))};
+    std::array<int16_t, 2 * (kColourPlaces + 1)> places;
+#if defined(__aarch64__)
+    neon::turn(re.data(), im.data(), kColourPlaces, units, four_places, places.data());
+#else
+    for (size_t n = 0; n < kColourPlaces; n++)
+    {
+        float& unit_re = units[0][n % 4];
+        float& unit_im = units[1][n % 4];
+        places[2 * n] = static_cast<int16_t>(std::clamp(re[n] * unit_re - im[n] * unit_im, -4096.0f, 4096.0f));
+        places[2 * n + 1] = static_cast<int16_t>(std::clamp(re[n] * unit_im + im[n] * unit_re, -4096.0f, 4096.0f));
+        const float next = unit_re * four_places[0] - unit_im * four_places[1];
+        unit_im = unit_re * four_places[1] + unit_im * four_places[0];
+        unit_re = next;
+    }
+#endif
+    places[2 * kColourPlaces] = places[2 * kColourPlaces - 2];
+    places[2 * kColourPlaces + 1] = places[2 * kColourPlaces - 1];
+    if (red < 0.0f)
+    {
+        for (size_t n = 0; n <= kColourPlaces; n++)
+        {
+            places[2 * n + 1] = static_cast<int16_t>(-places[2 * n + 1]);
+        }
+    }
+
     const int width = m_standard->width / 2;
     const float pixel = (m_standard->last_pixel_us - m_standard->first_pixel_us) * kRate / static_cast<float>(m_standard->width - 1);
     int16_t* out_u = &m_raw_u[static_cast<size_t>(line.row * width)];
     int16_t* out_v = &m_raw_v[static_cast<size_t>(line.row * width)];
-    float place = 0.5f * (m_standard->first_pixel_us * kRate + 0.5f * pixel - line.offset - static_cast<float>(kColourFrom));
+    const float first_place = 0.5f * (m_standard->first_pixel_us * kRate + 0.5f * pixel - line.offset - static_cast<float>(kColourFrom));
+    uint32_t place = static_cast<uint32_t>(first_place * 65536.0f + 128.0f);
+    const uint32_t places_per_pixel = static_cast<uint32_t>(pixel * 65536.0f + 0.5f);
+#if defined(__aarch64__)
+    neon::colours(places.data(), place, places_per_pixel, out_u, out_v, width);
+#else
     for (int x = 0; x < width; x++)
     {
-        const size_t n = static_cast<size_t>(place);
-        const float t = place - static_cast<float>(n);
-        const float u = re[n] + t * (re[n + 1] - re[n]);
-        const float v = (im[n] + t * (im[n + 1] - im[n])) * red;
-        // No colour is larger than 0.63 of white, and noise that is may not overflow.
-        out_u[x] = static_cast<int16_t>(std::clamp(u, -4096.0f, 4096.0f));
-        out_v[x] = static_cast<int16_t>(std::clamp(v, -4096.0f, 4096.0f));
-        place += pixel;
+        const int16_t* here = &places[2 * (place >> 16)];
+        const int32_t t = static_cast<int32_t>((place >> 8) & 255);
+        out_u[x] = static_cast<int16_t>((here[0] * (256 - t) + here[2] * t) >> 8);
+        out_v[x] = static_cast<int16_t>((here[1] * (256 - t) + here[3] * t) >> 8);
+        place += places_per_pixel;
     }
+#endif
 }
 
 //===================================================================================
@@ -1043,26 +1343,28 @@ void AnalogDecoder::finishColour(bool second)
     const int width = m_standard->width / 2;
     const int height = m_standard->height;
     uint8_t* before = m_before[second ? 1 : 0].data();
-    std::array<int32_t, kColourWidth + 1> sums;
+    // Change of the brightness, with two places without any at both ends.
+    std::array<int16_t, kColourWidth + 4> change = {};
     std::array<float, kColourWidth> fresh;
     for (int row = 0; row < height; row++)
     {
         const uint8_t* __restrict pixels = m_picture.data() + row * m_standard->width;
         uint8_t* __restrict old = before + row * width;
-        sums[0] = 0;
+        int16_t* __restrict out_change = change.data() + 2;
         for (int x = 0; x < width; x++)
         {
             const int now = (pixels[2 * x] + pixels[2 * x + 1] + 1) >> 1;
-            sums[static_cast<size_t>(x + 1)] = sums[static_cast<size_t>(x)] + now - old[x];
+            out_change[x] = static_cast<int16_t>(now - old[x]);
             old[x] = static_cast<uint8_t>(now);
         }
         // Mean change over five places: less than 4 of 255 is noise, 16 surely a movement.
+        const int16_t* __restrict c = change.data();
         for (int x = 0; x < width; x++)
         {
-            const int from = std::max(x - 2, 0);
-            const int to = std::min(x + 3, width);
-            const float change = std::fabs(static_cast<float>(sums[static_cast<size_t>(to)] - sums[static_cast<size_t>(from)]));
-            fresh[static_cast<size_t>(x)] = std::clamp((change * 0.2f - 4.0f) * 0.0667f + kNewColour, kNewColour, 1.0f);
+            const float sum = std::fabs(static_cast<float>(c[x] + c[x + 1] + c[x + 2] + c[x + 3] + c[x + 4]));
+            const float share = (sum * 0.2f - 4.0f) * 0.0667f + kNewColour;
+            const float at_least = share < kNewColour ? kNewColour : share;
+            fresh[static_cast<size_t>(x)] = at_least > 1.0f ? 1.0f : at_least;
         }
         // Brightness that got through the filter changes its sign with every line in NTSC, and turns by
         // a quarter in PAL: over three or five rows it cancels.
@@ -1096,7 +1398,7 @@ AnalogDecoder::Stats AnalogDecoder::stats() const
     result.locked = m_locked;
     result.pal = m_standard->pal;
     // A phase step is the difference of two phases, whose noise is half that of the signal each.
-    const float radians = 39.4784f * m_noise;
+    const float radians = 39.4784f * m_step_noise;
     result.snr_db = m_locked ? -10.0f * std::log10(std::max(radians, 1e-5f)) : 0.0f;
     result.period_us = static_cast<float>(m_period / kRate);
     result.sync_depth_mhz = m_depth / kMhz;
@@ -1132,6 +1434,16 @@ void drawField(const AnalogDecoder::Field& field, uint8_t* rgba)
             const int width = field.width / 2;
             const int16_t* __restrict u = field.colour_u + row * width;
             const int16_t* __restrict v = field.colour_v + row * width;
+#if defined(__aarch64__)
+            std::array<std::array<int16_t, AnalogDecoder::kMaxWidth / 2 + 2>, 2> wider;
+            for (const auto& [from, to] : {std::pair{u, wider[0].data()}, std::pair{v, wider[1].data()}})
+            {
+                std::copy(from, from + width, to + 1);
+                to[0] = from[0];
+                to[width + 1] = from[width - 1];
+            }
+            neon::colourRow(near_row, far_row, wider[0].data() + 1, wider[1].data() + 1, out, field.width);
+#else
             for (int x = 0; x < width; x++)
             {
                 const int left = std::max(x - 1, 0);
@@ -1151,6 +1463,7 @@ void drawField(const AnalogDecoder::Field& field, uint8_t* rgba)
                     pixel[3] = 255;
                 }
             }
+#endif
             continue;
         }
         for (int x = 0; x < field.width; x++)

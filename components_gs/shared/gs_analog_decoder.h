@@ -90,14 +90,21 @@ private:
 
     struct Line
     {
-        // Frequency above black, taken as -1 to 4 MHz.
+        // Frequency above black, taken as -1 to 4 MHz: the mean of both antennas.
         std::array<int32_t, kLineSamples> value;
+        // What the mean is above the frequency of antenna A alone.
+        std::array<int16_t, kLineSamples> added;
         // How much more likely the frequency is as it is than 5 MHz higher.
         std::array<int16_t, kLineSamples> evidence;
         // The same for 5 MHz lower, where only the sync pulses are: positive when it is lower.
         std::array<int16_t, kLineSamples> lower;
         // Time from the start of the sync pulse to the first sample, in samples.
         float offset = 0;
+        // Share of antenna B in the mean, and how much earlier than those of A its steps are.
+        float share_b = 0;
+        float early = 0;
+        // How sure "evidence" is: 1 on a signal of 14 dB from both antennas.
+        float certainty = 1;
         // Phase step of the last part of each sample, from antenna B to the next A, above black. It is
         // so short that it is never 5 MHz off.
         std::array<int16_t, kLineSamples> short_step;
@@ -172,7 +179,9 @@ private:
     // Best place of the line syncs with the line period of a standard. Returns its quality.
     float findLines(const Standard& standard, double& start, float& black, float& depth) const;
     void processLine();
-    void trackSync(int first);
+    // Mean of the phase steps of both antennas, for the line whose first sample is given.
+    void mixAntennas(int first, Line& line);
+    void trackSync(int first, const Line& line);
     void trackVertical(const Line& line);
     void drawLine(const Line& above, const Line& line, const Line& below);
     void designColourFilter();
@@ -183,6 +192,9 @@ private:
     FieldCallback m_on_field;
     std::vector<int16_t> m_phase_a;
     std::vector<int16_t> m_phase_b;
+    // Strength of the samples, squared.
+    std::vector<float> m_power_a;
+    std::vector<float> m_power_b;
     // Of the antennas A and B.
     std::array<Balance, 2> m_balance;
 
@@ -192,8 +204,15 @@ private:
     double m_start = 0;
     double m_period = 0;
     float m_quality = 0;
-    // Mean square of the noise of a phase step, in turns squared.
-    float m_noise = 0;
+    // Noise power of the antennas: mean square of the noise of a phase step in turns, times the power
+    // of the signal. It does not change when the signal fades.
+    std::array<float, 2> m_noise = {};
+    std::array<int, 2> m_noise_lines = {};
+    // Mean square of the noise of a phase step of the mean, in turns squared.
+    float m_step_noise = 0;
+    // Phase steps of the line in work, the mean of both antennas, from kLeading samples before it on.
+    static constexpr int kLeading = 16;
+    std::array<int16_t, kLeading + kLineSamples> m_steps;
     // Levels, tracked from line to line. Phases of the black level: of the whole step and of its
     // part from antenna A to antenna B.
     float m_black = 0;
@@ -235,6 +254,10 @@ private:
     std::vector<int16_t> m_colour_v;
     // Brightness of the last two fields at the places of the colour, to see what moves.
     std::array<std::vector<uint8_t>, 2> m_before;
+
+    // The line drawn last, with 5 MHz added where they belong.
+    std::array<int32_t, kLineSamples> m_last_brightness = {};
+    int m_last_row = -2;
 
     std::vector<uint8_t> m_picture;
     uint32_t m_field_number = 0;
