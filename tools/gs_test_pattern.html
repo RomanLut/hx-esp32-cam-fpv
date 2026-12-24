@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GS test pattern · Animation preview</title>
+<style>
+    * { box-sizing: border-box }
+    body
+    {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        background: #101216;
+        color: #f5f7fb;
+        font: 15px system-ui, sans-serif;
+        --accent: #61d5e9;
+    }
+    main { width: min(94vw, 1280px, max(540px, (100dvh - 156px) * 16 / 9)) }
+    header, footer, h1 { display: flex; align-items: center; gap: 12px }
+    header { justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px }
+    h1 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -.4px }
+    h1 svg { color: var(--accent) }
+    small, output { font: 13px Consolas, monospace; color: #bac3d1 }
+    canvas { width: 100%; display: block; cursor: pointer; object-fit: contain }
+    canvas:fullscreen { background: black; height: 100% }
+    footer { margin-top: 14px; gap: 6px }
+    button
+    {
+        border: 0;
+        background: transparent;
+        color: inherit;
+        width: 36px;
+        height: 36px;
+        padding: 8px;
+        cursor: pointer;
+        border-radius: 50%;
+    }
+    button:hover { background: #2c333b }
+    #toggle { background: var(--accent); color: #101216 }
+    #toggle:hover { background: #97edfa }
+    svg { display: block; fill: currentColor; width: 100%; height: 100% }
+    h1 svg { width: 24px; height: 24px }
+    input[type="range"] { flex: 1; min-width: 32px; margin: 0 12px; accent-color: var(--accent); cursor: pointer }
+    input[type="color"]
+    {
+        width: 26px;
+        height: 26px;
+        padding: 2px;
+        border: 1px solid #68717e;
+        border-radius: 5px;
+        background: transparent;
+        cursor: pointer;
+    }
+    input[type="color"]::-webkit-color-swatch-wrapper { padding: 0 }
+    input[type="color"]::-webkit-color-swatch { border: none; border-radius: 2px }
+    label { display: flex; align-items: center; gap: 8px; color: #bac3d1; font-size: 13px }
+    output { white-space: pre; margin-right: 8px }
+    @media (max-width: 580px)
+    {
+        main { width: 96vw }
+        footer { gap: 0 }
+        input[type="range"] { margin: 0 5px }
+        small, output { font-size: 11px }
+    }
+</style>
+</head>
+<body>
+<main>
+    <header>
+        <h1>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M1 4h4v16H1zM7 4h4v13H7zM13 4h4v16h-4zM19 4h4v10h-4z"/>
+            </svg>
+            GS test pattern
+        </h1>
+        <small>1280 × 720 &nbsp;·&nbsp; 30 FPS &nbsp;·&nbsp; 2 s loop</small>
+    </header>
+    <canvas width="1280" height="720" aria-label="Color bars with a circular sweep filling clockwise"></canvas>
+    <footer>
+        <button id="toggle" aria-label="Pause" title="Pause (Space)">
+            <svg viewBox="0 0 20 20"><path d="M4 3h4v14H4zM12 3h4v14h-4z"/></svg>
+        </button>
+        <button id="previous" aria-label="Previous frame" title="Previous frame (←)">
+            <svg viewBox="0 0 20 20"><path d="M3 4h2v12H3zM16 4 6 10l10 6z"/></svg>
+        </button>
+        <button id="next" aria-label="Next frame" title="Next frame (→)">
+            <svg viewBox="0 0 20 20"><path d="M15 4h2v12h-2zM4 4l10 6-10 6z"/></svg>
+        </button>
+        <input type="range" min="1" max="60" value="1" aria-label="Frame">
+        <output aria-live="off"></output>
+        <label>Fill <input type="color" value="#ffffff" title="Sector fill color"></label>
+        <button id="fullscreen" aria-label="Full screen" title="Full screen (F)">
+            <svg viewBox="0 0 20 20"><path d="M2 8V2h6v2H4v4zm16 0V2h-6v2h4v4zM2 12v6h6v-2H4v-4zm16 0v6h-6v-2h4v-4z"/></svg>
+        </button>
+    </footer>
+</main>
+<script>
+    const canvas = document.querySelector("canvas");
+    const ctx = canvas.getContext("2d");
+    const slider = document.querySelector('input[type="range"]');
+    const fillColor = document.querySelector('input[type="color"]');
+    const counter = document.querySelector("output");
+    const toggle = document.querySelector("#toggle");
+    const fps = 30;
+    const frames = 60;
+    const step = 2 * Math.PI / frames;
+    let index = 0;
+    let playing = true;
+    let start = performance.now();
+
+    //===================================================================================
+    //===================================================================================
+    // Recreates the three strips of the GS no-signal card at the preview resolution.
+    function drawBars()
+    {
+        const colors = ["#fff", "#ece83e", "#57c4dc", "#63b944", "#9d549e", "#ed3034", "#2253a4", "#000"];
+        const rows = [[0, 1, 2, 3, 4, 5, 6], [6, 4, 1, 5, 2, 7, 0]];
+        for (const [row, bars] of rows.entries())
+        {
+            for (const [i, color] of bars.entries())
+            {
+                ctx.fillStyle = colors[color];
+                ctx.fillRect(Math.round(i * 1280 / 7), row ? 539 : 0, 183, row ? 116 : 539);
+            }
+        }
+        ctx.fillStyle = "black";
+        ctx.fillRect(0, 655, 1280, 65);
+        for (let i = 0; i < 12; ++i)
+        {
+            const level = Math.round(i * 255 / 11);
+            ctx.fillStyle = `rgb(${level},${level},${level})`;
+            ctx.fillRect(i * 60, 655, i === 11 ? 184 : 60, 65);
+        }
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Fills the gray circle clockwise from twelve o'clock in six-degree steps.
+    function showFrame(frame)
+    {
+        index = (frame + frames) % frames;
+        const radius = 159 * 1.5;
+        const angle = -Math.PI / 2;
+        drawBars();
+        ctx.beginPath();
+        ctx.arc(640, 360, radius, 0, 2 * Math.PI);
+        ctx.fillStyle = "#808080";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(640, 360);
+        ctx.arc(640, 360, radius, angle, angle + (index + 1) * step);
+        ctx.closePath();
+        ctx.fillStyle = fillColor.value;
+        ctx.fill();
+        slider.value = index + 1;
+        counter.value = `Frame ${String(index + 1).padStart(2, "0")} / 60`;
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Uses elapsed time so the loop lasts two seconds on any refresh rate.
+    function animate(now)
+    {
+        const frame = Math.floor(Math.max(0, now - start) * fps / 1000) % frames;
+        if (frame !== index)
+        {
+            showFrame(frame);
+        }
+        request = requestAnimationFrame(animate);
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Pauses on the displayed sector or continues from it.
+    function setPlaying(enabled)
+    {
+        playing = enabled;
+        cancelAnimationFrame(request);
+        if (playing)
+        {
+            start = performance.now() - index * 1000 / fps;
+            request = requestAnimationFrame(animate);
+        }
+        const label = playing ? "Pause" : "Play";
+        toggle.title = label + " (Space)";
+        toggle.setAttribute("aria-label", label);
+        toggle.querySelector("path").setAttribute("d", playing ? "M4 3h4v14H4zM12 3h4v14h-4z" : "M5 2l13 8-13 8z");
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Stops playback to inspect a particular sector.
+    function seek(frame)
+    {
+        setPlaying(false);
+        showFrame(frame);
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Shows the video alone for a full-screen preview.
+    function fullscreen()
+    {
+        if (document.fullscreenElement)
+        {
+            document.exitFullscreen();
+        }
+        else
+        {
+            canvas.requestFullscreen();
+        }
+    }
+
+    canvas.onclick = toggle.onclick = () => setPlaying(!playing);
+    document.querySelector("#previous").onclick = () => seek(index - 1);
+    document.querySelector("#next").onclick = () => seek(index + 1);
+    document.querySelector("#fullscreen").onclick = fullscreen;
+    slider.oninput = () => seek(Number(slider.value) - 1);
+    fillColor.oninput = () => showFrame(index);
+    document.onkeydown = event =>
+    {
+        if (event.ctrlKey || event.altKey || event.metaKey)
+        {
+            return;
+        }
+        switch (event.code)
+        {
+            case "Space": setPlaying(!playing); break;
+            case "ArrowLeft": seek(index - 1); break;
+            case "ArrowRight": seek(index + 1); break;
+            case "KeyF": fullscreen(); break;
+            default: return;
+        }
+        event.preventDefault();
+    };
+
+    showFrame(0);
+    let request = requestAnimationFrame(animate);
+</script>
+</body>
+</html>

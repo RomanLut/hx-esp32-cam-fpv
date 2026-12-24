@@ -63,6 +63,7 @@ Open source digital FPV system based on esp32cam https://romanlut.github.io/hx-e
 - [x] OpenIPC reception
 - [x] telemetry sharing on RPI Bluetooth for Android Telemetry Viewer https://github.com/RomanLut/android-taranis-smartport-telemetry
 - [x] hx_esp32_rc BLE direct mode communication
+- [x] analog receiver in GS
 - [x] **Release v0.7.5**
 - [ ] color grading on GS ?
 - [ ] tune image stabilization
