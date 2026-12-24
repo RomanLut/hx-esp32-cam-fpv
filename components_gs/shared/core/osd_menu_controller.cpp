@@ -4629,7 +4629,17 @@ void OSDMenuController::drawAnalogMainMenu()
 
     this->drawAnalogChannelItem(1);
 
-    if (this->drawMenuItem("Ground Station Settings...##analog_gs", 2))
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Color: %s##analog_color", gs::analog::colourWanted() ? "On" : "Off");
+        if (this->drawMenuItem(buf, 2))
+        {
+            gs::analog::setColourWanted(!gs::analog::colourWanted());
+            s_settingsStorage.saveGroundStationConfig();
+        }
+    }
+
+    if (this->drawMenuItem("Ground Station Settings...##analog_gs", 3))
     {
         this->goForward(OSDMenuId::GSSettings, 0);
         return;

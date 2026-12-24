@@ -11,25 +11,36 @@ namespace gs::analog
 
 //===================================================================================
 //===================================================================================
-// Decodes NTSC and PAL video, black and white, from the 5 MS/s two-antenna sample stream of an
-// RTL8822B (realtek_iq_stream.h) in real time. Finds out itself which of the two it is.
+// Decodes NTSC and PAL video from the 5 MS/s two-antenna sample stream of an RTL8822B
+// (realtek_iq_stream.h) in real time. Finds out itself which of the two it is. The picture is black
+// and white, NTSC also in colour if wanted and if the signal is good enough for it.
 //
 // Phases are 16 bit numbers, 65536 for a full turn, so differences wrap by themselves. The phase
 // step over one 200 ns sample is a frequency modulo 5 MHz in the same unit: 65536 for 5 MHz.
 // Black to white is up to 7 MHz, so every sample of the picture may be 5 MHz higher than it looks.
 // Antenna B is sampled about 175 ns later in the signal than antenna A; how the phase step splits
 // over the two unequal parts tells which one it is.
+//
+// The colour carrier, 3.58 MHz, is above half the sample rate: each antenna alone sees it at 1.42 MHz,
+// mixed with the fine detail of the brightness. The two of them together, at uneven times, tell both
+// apart: a filter over the samples of both passes the carrier and nothing of the brightness.
 class AnalogDecoder
 {
 public:
     // Size of a field with square pixels when each row counts twice: 320 x 240 or 384 x 288.
     static constexpr int kMaxWidth = 384;
     static constexpr int kMaxHeight = 288;
+    // Parts of the colour carrier are given in this fraction of white.
+    static constexpr int kColourUnit = 4096;
 
     struct Field
     {
         // width x height, 0 = black.
         const uint8_t* pixels = nullptr;
+        // Parts of the colour in the directions of blue (U) and red (V), width / 2 x height, or null
+        // when the picture is black and white.
+        const int16_t* colour_u = nullptr;
+        const int16_t* colour_v = nullptr;
         int width = 0;
         int height = 0;
         bool pal = false;
@@ -50,6 +61,11 @@ public:
         float period_us = 0;
         float sync_depth_mhz = 0;
         float skew_ns = 0;
+        // Size of the colour burst in MHz, how much stronger than the noise it is in a single line,
+        // and how much of the colour is shown, 0 to 1. Zero without colour.
+        float burst_mhz = 0;
+        float burst_snr = 0;
+        float colour = 0;
     };
 
     using FieldCallback = std::function<void(const Field&)>;
@@ -63,6 +79,8 @@ public:
     void skip(uint64_t count);
     // Forgets the signal, for another channel.
     void reset();
+    // Whether to decode the colour, off at the start.
+    void setColour(bool wanted);
 
     Stats stats() const;
 
@@ -80,8 +98,48 @@ private:
         std::array<int16_t, kLineSamples> lower;
         // Time from the start of the sync pulse to the first sample, in samples.
         float offset = 0;
+        // Phase step of the last part of each sample, from antenna B to the next A, above black. It is
+        // so short that it is never 5 MHz off.
+        std::array<int16_t, kLineSamples> short_step;
+        // Phase of the colour carrier at the first sample, in turns.
+        float carrier = 0;
         // Row in the picture, or negative.
         int row = -1;
+    };
+
+    // What the receiver of an antenna adds to its samples: an offset, and Q a little larger than I or
+    // not quite at a right angle to it.
+    struct Balance
+    {
+        float offset_i = 0;
+        float offset_q = 0;
+        // The corrected Q is gain * Q + skew * I.
+        float gain = 1;
+        float skew = 0;
+        // Strength of the signal.
+        float level = 0;
+        uint32_t updates = 0;
+    };
+
+    // The colour filter: samples it reaches to each side, and the places in a line where it is
+    // computed, every second sample.
+    static constexpr int kReach = 5;
+    static constexpr int kTaps = 2 * kReach + 1;
+    static constexpr int kColourFrom = 44;
+    static constexpr int kColourPlaces = 136;
+    static constexpr int kColourWidth = kMaxWidth / 2;
+
+    // Weights of the steps around a sample, for the real and the imaginary part.
+    struct ColourFilter
+    {
+        // Share of the step it was made for.
+        float split = 0;
+        // What it leaves of the carrier.
+        float gain = 1;
+        std::array<float, kTaps> step_re = {};
+        std::array<float, kTaps> step_im = {};
+        std::array<float, kTaps> short_re = {};
+        std::array<float, kTaps> short_im = {};
     };
 
     // What differs between NTSC and PAL.
@@ -105,6 +163,7 @@ private:
     static const Standard kPal;
 
     void appendPhases(const uint64_t* samples, size_t count);
+    static void measureBalance(Balance& balance, const uint32_t* words, size_t count, bool antenna_b);
     bool acquire();
     // Best place of the line syncs with the line period of a standard. Returns its quality.
     float findLines(const Standard& standard, double& start, float& black, float& depth) const;
@@ -112,10 +171,16 @@ private:
     void trackSync(int first);
     void trackVertical(const Line& line);
     void drawLine(const Line& above, const Line& line, const Line& below);
+    void designColourFilter();
+    void trackBurst(const Line& line);
+    void drawColour(const Line& line, std::array<int32_t, kLineSamples>& brightness);
+    void finishColour(bool second);
 
     FieldCallback m_on_field;
     std::vector<int16_t> m_phase_a;
     std::vector<int16_t> m_phase_b;
+    // Of the antennas A and B.
+    std::array<Balance, 2> m_balance;
 
     const Standard* m_standard = &kNtsc;
     bool m_locked = false;
@@ -141,6 +206,28 @@ private:
     int m_broad_run = 0;
     int64_t m_field_start = -1;
     int m_missed_fields = 0;
+
+    bool m_colour = false;
+    ColourFilter m_filter;
+    // Samples that were taken out of the phase buffers so far, and the sample at which the phase of
+    // the carrier was last computed.
+    int64_t m_dropped = 0;
+    int64_t m_carrier_sample = 0;
+    // Phase of the carrier in turns and its turns per sample, following the burst.
+    double m_carrier = 0;
+    double m_carrier_step = 0;
+    int m_burst_lines = 0;
+    // Mean of the burst, turned so that it lies on the real axis, and the mean square around it.
+    float m_burst_re = 0;
+    float m_burst_im = 0;
+    float m_burst_noise = 0;
+    // Colour of the field as decoded, and the mean over some fields that is shown.
+    std::vector<int16_t> m_raw_u;
+    std::vector<int16_t> m_raw_v;
+    std::vector<int16_t> m_colour_u;
+    std::vector<int16_t> m_colour_v;
+    // Brightness of the last two fields at the places of the colour, to see what moves.
+    std::array<std::vector<uint8_t>, 2> m_before;
 
     std::vector<uint8_t> m_picture;
     uint32_t m_field_number = 0;

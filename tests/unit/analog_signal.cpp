@@ -44,6 +44,13 @@ double AnalogSignal::level(double us) const
     {
         return kSyncMhz;
     }
+    const double turns = 227.5 * us / line_us;
+    const double angle = 6.283185307179586 * (turns - std::floor(turns));
+    if (m_colours && in_line > 5.3 && in_line < 7.8)
+    {
+        // Opposite to the blue direction and half as large as the sync pulse, which is negative.
+        return 0.5 * kSyncMhz * static_cast<double>(m_carrier) * std::sin(angle);
+    }
     const double first = m_pal ? 10.4 : 9.6;
     const double last = m_pal ? 62.4 : 62.0;
     const int rows = m_pal ? 288 : 240;
@@ -57,6 +64,14 @@ double AnalogSignal::level(double us) const
     const float x = static_cast<float>((in_line - first) / (last - first));
     const float y = static_cast<float>(from_top) / static_cast<float>(2 * rows);
     const double white = -kSyncMhz * (m_pal ? 2.33 : 2.5);
+    if (m_colours)
+    {
+        const std::array<float, 3> rgb = m_colours(x, y);
+        const float grey = 0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2];
+        const double u = static_cast<double>(m_carrier * 0.493f * (rgb[2] - grey));
+        const double v = static_cast<double>(m_carrier * 0.877f * (rgb[0] - grey));
+        return white * (static_cast<double>(grey) + u * std::sin(angle) + v * std::cos(angle));
+    }
     return white * static_cast<double>(std::clamp(m_picture(x, y), 0.0f, 1.0f));
 }
 
@@ -78,16 +93,16 @@ void AnalogSignal::step()
 void AnalogSignal::read(uint64_t* samples, size_t count)
 {
     std::normal_distribution<float> noise(0.0f, std::max(kAmplitude * m_noise * 0.70710678f, 1e-3f));
-    const auto bits = [this, &noise](double phase)
+    const auto bits = [this, &noise](double phase, const std::array<float, 3>& error)
     {
         const double angle = phase * 6.283185307179586;
-        const auto part = [this, &noise](double value)
+        const auto part = [this, &noise](double value, float offset, float gain)
         {
-            const float with_noise = kAmplitude * static_cast<float>(value) + (m_noise > 0.0f ? noise(m_random) : 0.0f);
+            const float with_noise = kAmplitude * gain * static_cast<float>(value) + offset + (m_noise > 0.0f ? noise(m_random) : 0.0f);
             return static_cast<uint64_t>(static_cast<uint32_t>(std::lround(std::clamp(with_noise, -2047.0f, 2047.0f))) & 0xfffu);
         };
-        const uint64_t i = part(std::cos(angle));
-        const uint64_t q = part(std::sin(angle));
+        const uint64_t i = part(std::cos(angle), error[0], 1.0f);
+        const uint64_t q = part(std::sin(angle), error[1], error[2]);
         return i | q << 12;
     };
     for (size_t n = 0; n < count; n++)
@@ -98,7 +113,7 @@ void AnalogSignal::read(uint64_t* samples, size_t count)
         }
         const size_t now = static_cast<size_t>((m_step - 1) % m_history.size());
         const size_t before = static_cast<size_t>((m_step - 1 + m_history.size() - kDelaySteps) % m_history.size());
-        samples[n] = bits(m_history[before]) | bits(m_history[now]) << 24;
+        samples[n] = bits(m_history[before], {0.0f, 0.0f, 1.0f}) | bits(m_history[now], m_error) << 24;
     }
 }
 

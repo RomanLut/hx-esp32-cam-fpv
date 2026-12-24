@@ -349,9 +349,11 @@ public:
     int count = 0;
     int width = 0;
     int height = 0;
-    // Brightness in the middle of the left and of the right half of the last picture.
+    // Red and blue in the middle of the left and of the right half of the last picture.
     int left = 0;
     int right = 0;
+    int left_blue = 0;
+    int right_blue = 0;
 
 private:
     void submitPlaybackFrame(const std::vector<uint8_t>& jpeg_frame, uint32_t current_frame) override
@@ -382,6 +384,8 @@ private:
             {
                 left = line[static_cast<size_t>(4 * (width / 4))];
                 right = line[static_cast<size_t>(4 * (3 * width / 4))];
+                left_blue = line[static_cast<size_t>(4 * (width / 4) + 2)];
+                right_blue = line[static_cast<size_t>(4 * (3 * width / 4) + 2)];
             }
         }
         jpeg_finish_decompress(&info);
@@ -789,7 +793,12 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
             {
                 pictures += pixels ? 1 : 0;
             });
-            FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(pal, [](float x, float) { return x < 0.5f ? 0.3f : 0.7f; }));
+            AnalogSignal signal(pal, [](float x, float) { return x < 0.5f ? 0.3f : 0.7f; });
+            if (!pal)
+            {
+                signal.setColours([](float x, float) { return x < 0.5f ? std::array{0.3f, 0.5f, 0.7f} : std::array{0.7f, 0.5f, 0.3f}; });
+            }
+            FakeSampleStream camera(gs::analog::tuneChannel(5825), std::move(signal));
             fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
             fakeusb::setChip(fakeusb::Chip::Rtl8822B);
             const auto waitForPictures = [&](int count)
@@ -831,22 +840,31 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
         CHECK_EQ(played.height, pal ? 288 : 240);
         CHECK(std::abs(played.left - 77) < 12);
         CHECK(std::abs(played.right - 179) < 12);
+        // NTSC in colour, blue on the left and orange on the right.
+        CHECK(std::abs(played.left_blue - (pal ? 77 : 179)) < 12);
+        CHECK(std::abs(played.right_blue - (pal ? 179 : 77)) < 12);
         std::filesystem::remove_all(directory);
     }
     checkNoViolations("analog recording");
 }
 
-// The channel is a setting.
-TEST(ModeSwitch, AnalogChannelIsSaved)
+// The channel and the colour are settings.
+TEST(ModeSwitch, AnalogSettingsAreSaved)
 {
     RunningGs gs(TransportKind::APFPV);
+    CHECK(gs::analog::colourWanted());
     gs::analog::selectChannel(gs::analog::channelIndex("R7"));
+    gs::analog::setColourWanted(false);
     s_settingsStorage.saveGroundStationConfig();
     gs::analog::selectChannel(0);
+    gs::analog::setColourWanted(true);
     s_settingsStorage.read();
     s_settingsStorage.loadGroundStationConfig();
     CHECK_EQ(gs::analog::selectedChannel(), gs::analog::channelIndex("R7"));
+    CHECK(!gs::analog::colourWanted());
     gs::analog::selectChannel(0);
+    gs::analog::setColourWanted(true);
+    s_settingsStorage.saveGroundStationConfig();
 }
 
 // The USB controller starts the adapter on its own thread and may be late.

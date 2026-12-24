@@ -105,6 +105,120 @@ std::pair<float, float> pictureError(const Picture& picture)
     return {worst, sum / static_cast<float>(count)};
 }
 
+//===================================================================================
+//===================================================================================
+// White, yellow, cyan, green, magenta, red, blue and black at three quarters of the full size.
+std::array<float, 3> colourBars(float x, float)
+{
+    const int bar = std::clamp(static_cast<int>(x * 8.0f), 0, 7);
+    return {(bar & 2) == 0 ? 0.75f : 0.0f, (bar & 4) == 0 ? 0.75f : 0.0f, (bar & 1) == 0 ? 0.75f : 0.0f};
+}
+
+//===================================================================================
+//===================================================================================
+// Decodes a signal in colour and keeps the last picture as it is shown.
+class ColourReception
+{
+public:
+    ColourReception()
+        : m_decoder([this](const AnalogDecoder::Field& field)
+          {
+              fields++;
+              coloured = field.colour_u != nullptr;
+              m_width = field.width;
+              m_height = field.height;
+              m_rgba.resize(static_cast<size_t>(4 * field.width * field.height));
+              gs::analog::drawField(field, m_rgba.data());
+          })
+    {
+        m_decoder.setColour(true);
+    }
+
+    void receive(AnalogSignal& signal, int blocks)
+    {
+        for (int n = 0; n < blocks; n++)
+        {
+            m_decoder.push(signal.read(kBlock).data(), kBlock);
+        }
+    }
+
+    // Largest difference in the middle of the bars, over areas large enough for the noise to cancel.
+    float worstError(const AnalogSignal::Colours& colours) const
+    {
+        float worst = 0.0f;
+        for (int bar = 0; bar < 8; bar++)
+        {
+            for (const float y : {0.1f, 0.5f, 0.9f})
+            {
+                const float x = (static_cast<float>(bar) + 0.5f) / 8.0f;
+                const std::array<float, 3> wanted = colours(x, y);
+                const int column = static_cast<int>(x * static_cast<float>(m_width));
+                const int row = static_cast<int>(y * static_cast<float>(m_height));
+                for (size_t part = 0; part < 3; part++)
+                {
+                    float sum = 0.0f;
+                    for (int n = 0; n < 64; n++)
+                    {
+                        const int place = (row + n / 8) * m_width + column - 4 + n % 8;
+                        sum += static_cast<float>(m_rgba[static_cast<size_t>(4 * place) + part]) / 255.0f / 64.0f;
+                    }
+                    worst = std::max(worst, std::fabs(sum - wanted[part]));
+                }
+            }
+        }
+        return worst;
+    }
+
+    // Largest difference between the red, green and blue of a pixel, away from the edges.
+    float largestColour() const
+    {
+        int largest = 0;
+        for (int row = 10; row < m_height - 10; row++)
+        {
+            for (int column = 10; column < m_width - 10; column++)
+            {
+                const uint8_t* pixel = &m_rgba[static_cast<size_t>(4 * (row * m_width + column))];
+                const auto [low, high] = std::minmax({pixel[0], pixel[1], pixel[2]});
+                largest = std::max(largest, high - low);
+            }
+        }
+        return static_cast<float>(largest) / 255.0f;
+    }
+
+    // Largest difference of a single green value from the mean of its bar: dots of the carrier.
+    float dots() const
+    {
+        float worst = 0.0f;
+        for (int bar = 0; bar < 8; bar++)
+        {
+            const int column = m_width * (2 * bar + 1) / 16 - 6;
+            float sum = 0.0f;
+            float low = 255.0f;
+            float high = 0.0f;
+            for (int n = 0; n < 144; n++)
+            {
+                const float value = static_cast<float>(m_rgba[static_cast<size_t>(4 * ((100 + n / 12) * m_width + column + n % 12) + 1)]);
+                sum += value / 144.0f;
+                low = std::min(low, value);
+                high = std::max(high, value);
+            }
+            worst = std::max({worst, high - sum, sum - low});
+        }
+        return worst / 255.0f;
+    }
+
+    AnalogDecoder& decoder() { return m_decoder; }
+
+    int fields = 0;
+    bool coloured = false;
+
+private:
+    int m_width = 0;
+    int m_height = 0;
+    std::vector<uint8_t> m_rgba;
+    AnalogDecoder m_decoder;
+};
+
 } // namespace
 
 TEST(Analog, DecodesBothStandards)
@@ -240,6 +354,102 @@ TEST(Analog, BothFieldsLieAtTheSameHeight)
     REQUIRE(means[0].has_value() && means[1].has_value());
     // Half a line would be 1.7.
     CHECK(std::fabs(*means[0] - *means[1]) < 0.4);
+}
+
+// The colour bars come out as they were sent, also from a camera with a weak carrier.
+TEST(Analog, DecodesColour)
+{
+    for (const float carrier : {1.0f, 0.25f})
+    {
+        for (const double offset : {-1.4, 0.3})
+        {
+            AnalogSignal signal(false, testPicture);
+            signal.setColours(colourBars, carrier);
+            signal.setOffset(offset);
+            ColourReception reception;
+            reception.receive(signal, 184);
+            CHECK_EQ(reception.decoder().stats().colour, 1.0f);
+            CHECK(std::fabs(reception.decoder().stats().burst_mhz - 1.05f * carrier) < 0.25f * carrier);
+            CHECK(reception.worstError(colourBars) < 0.08f);
+            CHECK(reception.dots() < 0.03f);
+        }
+    }
+}
+
+// An offset in the receiver turns the phase with the signal. Without its correction a grey slope has
+// coloured rings.
+TEST(Analog, ReceiverErrorsGiveNoColour)
+{
+    const auto slope = [](float x, float)
+    {
+        const float grey = 0.1f + 0.8f * x;
+        return std::array<float, 3>{grey, grey, grey};
+    };
+    AnalogSignal signal(false, testPicture);
+    signal.setColours(slope, 0.25f);
+    signal.setReceiverError(24.0f, -5.0f, 1.03f);
+    ColourReception reception;
+    reception.receive(signal, 150);
+    CHECK_EQ(reception.decoder().stats().colour, 1.0f);
+    CHECK(reception.largestColour() < 0.06f);
+}
+
+// Lost samples turn the carrier by an unknown number of turns unless it is followed exactly.
+TEST(Analog, ColourGoesOnAfterAGap)
+{
+    AnalogSignal signal(false, testPicture);
+    signal.setColours(colourBars);
+    ColourReception reception;
+    reception.receive(signal, 100);
+    for (const size_t gap : {kBlock, 25 * kBlock})
+    {
+        signal.skip(gap);
+        reception.decoder().skip(gap);
+        reception.receive(signal, 21);
+        CHECK(reception.worstError(colourBars) < 0.1f);
+    }
+}
+
+// The mean over some fields must not leave the old colour behind where the picture changes.
+TEST(Analog, ColourFollowsAMovement)
+{
+    bool turned = false;
+    const auto picture = [&turned](float x, float y) { return colourBars(turned ? 1.0f - x : x, y); };
+    AnalogSignal signal(false, testPicture);
+    signal.setColours(picture);
+    ColourReception reception;
+    reception.receive(signal, 100);
+    turned = true;
+    reception.receive(signal, 22);                    // two fields
+    CHECK(reception.worstError(picture) < 0.12f);
+}
+
+// Without a carrier, or with one lost in the noise, there are no colours of noise.
+TEST(Analog, StaysBlackAndWhiteWithoutColour)
+{
+    AnalogSignal grey(false, testPicture);
+    AnalogSignal grey_with_noise(false, testPicture);
+    grey_with_noise.setNoise(0.1f);
+    AnalogSignal weak(false, testPicture);
+    weak.setColours(colourBars, 0.15f);
+    weak.setNoise(0.2f);
+    AnalogSignal pal(true, testPicture);
+    for (AnalogSignal* signal : {&grey, &grey_with_noise, &weak, &pal})
+    {
+        ColourReception reception;
+        reception.receive(*signal, 92);
+        CHECK(reception.fields > 5);
+        CHECK_EQ(reception.decoder().stats().colour, 0.0f);
+        CHECK(!reception.coloured);
+    }
+    // Nor when it is switched off.
+    AnalogSignal colour(false, testPicture);
+    colour.setColours(colourBars);
+    ColourReception reception;
+    reception.decoder().setColour(false);
+    reception.receive(colour, 92);
+    CHECK(reception.fields > 5);
+    CHECK(!reception.coloured);
 }
 
 TEST(Analog, Channels)

@@ -7,7 +7,7 @@ Streams the receiver's samples of an RTL8812BU / RTL8822BU without gaps at 5 MS/
 | File | Purpose |
 | --- | --- |
 | `main.cpp` | Tests the transport, records, decodes live. |
-| `decode.py` | Makes pictures from a recording. Needs `numpy` and `pillow`. NTSC only. The reference for quality. |
+| `decode.py` | Makes pictures from a recording. Needs `numpy` and `pillow`. NTSC only. The reference for the quality of the black and white picture. |
 | `decoder_bench.cpp` | Runs the real-time decoder over a recording and measures its processor time. |
 
 Shared with the ground station:
@@ -17,7 +17,7 @@ Shared with the ground station:
 | `components_gs/android_shared/cpp/realtek_iq_stream.h`, `.cpp` | Loads the program into the adapter and receives the samples. |
 | `components_gs/android_shared/cpp/realtek_stream_8822b.S` | Program for the adapter's own processor. Loaded into its RAM only; unplugging the adapter removes it. |
 | `components_gs/android_shared/cpp/realtek_stream_assemble.sh` | Makes `realtek_stream_8822b.inc` from it. Needs `binutils-mipsel-linux-gnu` and `xxd` (Ubuntu / WSL). |
-| `components_gs/shared/gs_analog_decoder.h`, `.cpp` | Real-time decoder, black and white: 320x240 for NTSC, 384x288 for PAL. |
+| `components_gs/shared/gs_analog_decoder.h`, `.cpp` | Real-time decoder: 320x240 for NTSC, in color if wanted, and 384x288 for PAL, black and white. |
 
 ## Build
 
@@ -57,16 +57,18 @@ analog_stream live 164 300 field
 `decode.py` writes `camera_bw.png` and `camera_colour.png`.
 
 ```
-decoder_bench camera.bin 20 field
+decoder_bench camera.bin 20 field color
 ```
 
-`decoder_bench` decodes the recording 20 times, prints the processor time and writes the fields of the first round as `field_<n>.pgm`. It needs no adapter, so on a headset the GS may keep running.
+`decoder_bench` decodes the recording 20 times, prints the processor time and writes the fields of the first round as `field_<n>.ppm`, or nothing with `-` in place of `field`. Without `color` the decoder works in black and white. It needs no adapter, so on a headset the GS may keep running.
 
 ## How it works
 
 - The chip takes every 16th sample without filtering, so each is still a true phase of the FM signal, but the frequency between two samples is only known modulo 5 MHz. Black to white is about as much.
 - The antennas get different receive filters, which delays one by about 175 ns. That splits each 200 ns into two unequal steps, and their difference tells the right multiple of 5 MHz.
-- The colour carrier (3.58 MHz) is folded to 1.42 MHz. The decoder shifts it back at the true sample times; brightness that leaks in changes sign from line to line and cancels.
+- The color carrier (3.58 MHz) is above half the sample rate, so each antenna alone sees it at 1.42 MHz, mixed with the brightness. The uneven times of the two antennas tell them apart: `decode.py` shifts it back at the true sample times, the real-time decoder uses a filter over the samples of both that passes the carrier and stops the brightness.
+- The real-time decoder takes the carrier out of the brightness again and averages the color with the neighbouring rows and, where nothing moves, over about five fields.
+- Antenna B has a constant offset, about 14 of 2048. On a signal of 120 to 170 it turns the phase by 5 to 7 degrees, more than the whole color carrier of a weak camera (3.5 degrees): evenly bright areas get colored rings. The decoder measures the offset and removes it, which also makes the black and white picture about 2 dB cleaner.
 
 ## Measured
 
@@ -94,7 +96,18 @@ Live on the Oculus Go, receiving and decoding together, GS closed:
 
 Drawing the picture is not included.
 
+Color, with an NTSC camera whose carrier is four times weaker than the standard asks for:
+
+| | Black and white | Color |
+| --- | --- | --- |
+| Decoding thread in the GS on the Oculus Go, 1.13 GHz | 43 % of one core | 65 % |
+| Whole GS | 122 % of one core | 142 % |
+| Whole headset, all four cores | 61 % | 67 % |
+
+With noise added to a recording, the color of this camera is complete above 25 dB, half at 23 dB and gone at 19 dB. A camera with a full carrier should keep it down to weaker signals, but none was tested.
+
 ## Known limits
 
 - PAL and a weak signal are tested only with computed signals (`tests/unit/test_analog.cpp`), the RTL8812EU not at all.
-- `decode.py` takes about 10 s for a picture. The real-time decoder has no colour.
+- `decode.py` takes about 10 s for a picture.
+- No PAL color: its carrier, 4.43 MHz, would lie at 0.57 MHz, where the brightness is much stronger.

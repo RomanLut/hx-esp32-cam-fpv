@@ -27,7 +27,7 @@ wsl -d Ubuntu -- sh tests/unit/run_host_tests.sh OpenIpcMp4  # name filter
 | `test_compositor_pacer.cpp` | Live video frame skipping: 60/120 fps on a 120 Hz compositor with late latch reports, backlog, jitter, missing timing |
 | `test_screen_texture_map.cpp` | Placing decoder video on the headset screen without the renderer (direct video): letterbox, stretch, crop, zoom, codec padding rows, Image Flip |
 | `test_mode_switch.cpp` | Switching the GS mode, without a camera or a USB adapter: every mode to every other with and without a receiving adapter, many switches in one session, an adapter unplugged before the switch, the saved mode; a step that hangs ends the run with its name |
-| `test_analog.cpp` | Analog video decoder with a computed camera (`analog_signal.cpp`): NTSC and PAL, noise, lost blocks, a camera that changes, height of both fields; channel table and receiver gain |
+| `test_analog.cpp` | Analog video decoder with a computed camera (`analog_signal.cpp`): NTSC and PAL, color, noise, lost blocks, receiver errors, a camera that changes, height of both fields; channel table and receiver gain |
 | `test_mode_switch.cpp` (`AnalogIsRecordedAndPlayed`) | Analog mode, NTSC and PAL: record, change the channel, leave the mode, play the file and compare its pictures |
 | `test_menu_keyboard.cpp` | On-screen keyboard: column-by-column walk with wrap-around, typing, Aa, Space, Del, OK, length limit, unique keys |
 

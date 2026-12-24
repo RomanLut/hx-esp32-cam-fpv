@@ -36,6 +36,10 @@ int channelIndex(std::string_view name);
 int selectedChannel();
 void selectChannel(int index);
 
+// Whether the Analog mode shows the colours of the camera, set in the menu.
+bool colourWanted();
+void setColourWanted(bool wanted);
+
 // Wi-Fi channel number the receiver is tuned to for an analog channel. See the definition.
 int tuneChannel(int mhz);
 

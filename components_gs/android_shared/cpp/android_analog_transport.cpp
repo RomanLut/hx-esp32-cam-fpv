@@ -377,6 +377,7 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
             const float before = m_levels[n];
             m_levels[n] = before > 0.0f ? before + (levels[n] - before) * 0.1f : levels[n];
         }
+        decoder.setColour(gs::analog::colourWanted());
         decoder.push(reinterpret_cast<const uint64_t*>(bank), RealtekIqStream::kBankSamples);
         const Clock::time_point now = Clock::now();
         longest_delay_ms = std::max(longest_delay_ms, std::chrono::duration<double, std::milli>(now - stream.arrival(next)).count());
@@ -409,8 +410,9 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
         {
             const AnalogDecoder::Stats stats = decoder.stats();
             const uint32_t lines = stats.lines - log_start.lines;
-            LOGI("Analog: {:.2f} fields/s, {} of {} lines bad, {:.0f} dB, found {} times, {} blocks lost, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}",
+            LOGI("Analog: {:.2f} fields/s, {} of {} lines bad, {:.0f} dB, colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}",
                  (fields - log_fields) / (kLogBanks * kBankSeconds), lines - (stats.good_lines - log_start.good_lines), lines, stats.snr_db,
+                 100 * stats.colour, stats.burst_snr,
                  stats.acquisitions - log_start.acquisitions, lost - log_lost, longest_delay_ms, m_levels[0].load(), m_levels[1].load(), m_gain_index[0].load(),
                  m_gain_index[1].load());
             log_start = stats;

@@ -10,6 +10,7 @@ namespace
 {
 
 std::atomic<int> s_selected_channel = {0};
+std::atomic<bool> s_colour_wanted = {true};
 
 } // namespace
 
@@ -73,6 +74,22 @@ int selectedChannel()
 void selectChannel(int index)
 {
     s_selected_channel = std::clamp(index, 0, static_cast<int>(channels().size()) - 1);
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the user wants a picture in colour.
+bool colourWanted()
+{
+    return s_colour_wanted;
+}
+
+//===================================================================================
+//===================================================================================
+// Switches the colour. The decoder follows by itself.
+void setColourWanted(bool wanted)
+{
+    s_colour_wanted = wanted;
 }
 
 //===================================================================================
