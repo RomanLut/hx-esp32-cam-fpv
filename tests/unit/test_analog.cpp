@@ -803,6 +803,29 @@ TEST(Analog, Channels)
     CHECK_EQ(gs::analog::selectedChannel(), 0);
 }
 
+// The bar on the screen must not jump when the gain follows the signal.
+TEST(Analog, StrengthDoesNotDependOnTheGain)
+{
+    // The level of the samples for a signal of so many dB above the noise.
+    const auto level = [](float db, int index)
+    {
+        const float power = std::pow(10.0f, db / 10.0f) + 1.0f;
+        return 48.0f * std::sqrt(power * std::pow(10.0f, static_cast<float>(gs::analog::kMinGainIndex - index) / 10.0f));
+    };
+    float last = 0.0f;
+    for (const float db : {10.0f, 20.0f, 30.0f, 40.0f})
+    {
+        const float strength = gs::analog::signalStrength(gs::analog::signalPower(0x28, level(db, 0x28)));
+        CHECK(strength > last + 0.03f);
+        CHECK(strength < 0.95f);
+        CHECK(std::fabs(gs::analog::signalStrength(gs::analog::signalPower(0x40, level(db, 0x40))) - strength) < 0.01f);
+        last = strength;
+    }
+    CHECK_EQ(gs::analog::signalStrength(gs::analog::signalPower(gs::analog::kMinGainIndex, 48.0f)), 0.0f);
+    CHECK_EQ(gs::analog::signalStrength(gs::analog::signalPower(0x44, 170.0f)), 1.0f);
+    CHECK_EQ(gs::analog::signalStrength(gs::analog::signalPower(0x1c, 0.0f)), 0.0f);
+}
+
 // From either end the gain gets to a level near the wanted one, and stays there.
 TEST(Analog, GainSettles)
 {

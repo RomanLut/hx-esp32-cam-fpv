@@ -71,7 +71,7 @@ A red message below the status line, as in the picture above, shows what the GS 
 
 Two bars in the bottom corners of the screen:
 
-* **Bottom left** Video link quality: the share of video packets received by the GS
+* **Bottom left** Video link quality: the share of video packets received by the GS. For analog cameras: the strength of the signal
 * **Bottom right** RC link quality: the share of GS packets received by the air unit. Not shown for OpenIPC and analog cameras
 
 A full green bar means that no packets are lost.

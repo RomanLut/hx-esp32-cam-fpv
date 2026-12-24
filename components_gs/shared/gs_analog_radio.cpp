@@ -122,4 +122,28 @@ int nextGainIndex(int index, float level)
     return std::clamp(index + change, kMinGainIndex, kMaxGainIndex);
 }
 
+//===================================================================================
+//===================================================================================
+// The gain is set so that the samples always have about the same level: the strength of the signal is
+// in the level and the gain together. Without a signal an RTL8812BU gives a level of 48 at the highest
+// gain, which is its own noise.
+float signalPower(int index, float level)
+{
+    constexpr float kNoiseLevel = 48.0f;
+    const float ratio = level / kNoiseLevel;
+    const float power = ratio * ratio * std::pow(10.0f, 0.1f * static_cast<float>(index - kMinGainIndex));
+    return std::max(power - 1.0f, 0.0f);
+}
+
+//===================================================================================
+//===================================================================================
+// At 8 dB above the noise the picture breaks up. A camera in the same room has 45 dB and more.
+float signalStrength(float power)
+{
+    constexpr float kWeakest = 8.0f;
+    constexpr float kStrongest = 45.0f;
+    const float db = 10.0f * std::log10(std::max(power, 1e-3f));
+    return std::clamp((db - kWeakest) / (kStrongest - kWeakest), 0.0f, 1.0f);
+}
+
 } // namespace gs::analog

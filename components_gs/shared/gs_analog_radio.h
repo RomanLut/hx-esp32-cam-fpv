@@ -49,4 +49,11 @@ constexpr int kMaxGainIndex = 0x5e;
 // Gain index for samples with this root mean square; 1 dB less gain per step.
 int nextGainIndex(int index, float level);
 
+// Power of the signal at the antenna, as a multiple of the receiver's own noise, for samples with this
+// root mean square at this gain.
+float signalPower(int index, float level);
+// The same as a share of the range from the weakest usable picture to a camera in the same room, 0 to 1,
+// even in dB.
+float signalStrength(float power);
+
 } // namespace gs::analog

@@ -43,7 +43,7 @@ Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/d
 * ```NTSC 60 FPS``` Type of the video and pictures per second. A red ```No video``` means that there is no analog camera on this channel
 * ```GS``` The ground station is recording
 
-The bar in the bottom left corner shows the share of picture lines received without errors.
+The bar in the bottom left corner shows the strength of the signal at the better antenna. It is full with the camera in the same room and gets shorter with the distance. When it is nearly empty, the picture is about to break up. It is empty without video.
 
 ## Good to know
 

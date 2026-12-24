@@ -47,7 +47,7 @@ public:
     bool receive(void* data, size_t& size, bool& restored_by_fec) override;
     std::string getTransportMessage() const override;
 
-    // Status chips and the 0..1 quality gauge for the top overlay.
+    // Status chips and the 0..1 signal strength gauge for the top overlay.
     std::vector<gs::imgui::ExternalLinkChip> overlayChips() const;
     float videoQuality() const;
     // Whether the last call of the frame sink had a picture.
@@ -69,7 +69,9 @@ private:
         bool video = false;
         bool pal = false;
         float fields_per_second = 0.0f;
-        float quality = 0.0f;
+        // Strength of the signal at the better antenna, 0 to 1. Zero without a video, because a Wi-Fi
+        // network can be strong too.
+        float strength = 0.0f;
     };
 
     void receiveChannel(RealtekIqStream& stream, int channel);

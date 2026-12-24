@@ -152,10 +152,11 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAnalogTransport::overlayChips() 
 
 //===================================================================================
 //===================================================================================
-// Share of the picture lines that arrive without errors, for the link quality bar.
+// Strength of the signal, for the bar in the corner. It falls long before the picture gets worse, which
+// the share of good lines does not. The bar shows the square of its value.
 float AndroidAnalogTransport::videoQuality() const
 {
-    return reception().quality;
+    return std::sqrt(reception().strength);
 }
 
 //===================================================================================
@@ -344,11 +345,12 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
     uint32_t next = 0;
     uint32_t lost = 0;
     double longest_delay_ms = 0.0;
-    AnalogDecoder::Stats status_start;
     uint32_t status_fields = 0;
     AnalogDecoder::Stats log_start;
     uint32_t log_fields = 0;
     uint32_t log_lost = 0;
+    std::array<float, 2> powers = {};
+    uint32_t power_banks = 0;
     while (!ended)
     {
         const uint32_t have = stream.banks();
@@ -376,7 +378,9 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
         {
             const float before = m_levels[n];
             m_levels[n] = before > 0.0f ? before + (levels[n] - before) * 0.1f : levels[n];
+            powers[n] += gs::analog::signalPower(m_gain_index[n], levels[n]);
         }
+        power_banks++;
         decoder.setColour(gs::analog::colourWanted());
         decoder.push(reinterpret_cast<const uint64_t*>(bank), RealtekIqStream::kBankSamples);
         const Clock::time_point now = Clock::now();
@@ -390,28 +394,25 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
         if (next % kStatusBanks == 0)
         {
             const AnalogDecoder::Stats stats = decoder.stats();
-            const uint32_t lines = stats.lines - status_start.lines;
             Reception result;
             result.video = fields != status_fields;
             result.pal = stats.pal;
             result.fields_per_second = static_cast<float>((fields - status_fields) / (kStatusBanks * kBankSeconds));
-            if (result.video && lines > 0)
+            if (result.video)
             {
-                // Of both antennas together: at 10 dB there are a few white dots, at 14 dB hardly any.
-                const float good = static_cast<float>(stats.good_lines - status_start.good_lines) / static_cast<float>(lines);
-                const float clean = std::clamp((stats.snr_db - 4.0f) / 10.0f, 0.0f, 1.0f);
-                result.quality = good * clean;
+                result.strength = gs::analog::signalStrength(std::max(powers[0], powers[1]) / static_cast<float>(power_banks));
             }
             setReception(result);
-            status_start = stats;
+            powers = {};
+            power_banks = 0;
             status_fields = fields;
         }
         if (next % kLogBanks == 0)
         {
             const AnalogDecoder::Stats stats = decoder.stats();
             const uint32_t lines = stats.lines - log_start.lines;
-            LOGI("Analog: {:.2f} fields/s, {} of {} lines bad, {:.0f} dB, colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}",
-                 (fields - log_fields) / (kLogBanks * kBankSeconds), lines - (stats.good_lines - log_start.good_lines), lines, stats.snr_db,
+            LOGI("Analog: {:.2f} fields/s, {} of {} lines bad, {:.0f} dB, strength {:.0f}%, colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}",
+                 (fields - log_fields) / (kLogBanks * kBankSeconds), lines - (stats.good_lines - log_start.good_lines), lines, stats.snr_db, 100 * reception().strength,
                  100 * stats.colour, stats.burst_snr,
                  stats.acquisitions - log_start.acquisitions, lost - log_lost, longest_delay_ms, m_levels[0].load(), m_levels[1].load(), m_gain_index[0].load(),
                  m_gain_index[1].load());
