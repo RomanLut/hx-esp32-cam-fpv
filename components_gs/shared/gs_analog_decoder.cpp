@@ -21,8 +21,6 @@ constexpr size_t kAcquireSamples = static_cast<size_t>((kAcquireLines + 3) * 64 
 // Room around a line that its processing reads.
 constexpr int kBefore = 16;
 constexpr int kAfter = 352;
-// Turns of the NTSC colour carrier in one line.
-constexpr double kCarrierTurns = 227.5;
 // Share of a new field in the averaged colour where nothing moves.
 constexpr float kNewColour = 0.2f;
 
@@ -105,9 +103,9 @@ const std::array<std::array<float, 2>, 256>& circle()
 
 } // namespace
 
-const AnalogDecoder::Standard AnalogDecoder::kNtsc = {false, 63.5556 * kRate, 525, 2 * 17, 320, 240, 2.5f, 9.6f, 62.0f};
+const AnalogDecoder::Standard AnalogDecoder::kNtsc = {false, 63.5556 * kRate, 525, 2 * 17, 320, 240, 2.5f, 9.6f, 62.0f, 227.5};
 // The rows of PAL are the lines 23 to 310 and 336 to 623, as in digital video.
-const AnalogDecoder::Standard AnalogDecoder::kPal = {true, 64.0 * kRate, 625, 2 * 22, 384, 288, 2.33f, 10.4f, 62.4f};
+const AnalogDecoder::Standard AnalogDecoder::kPal = {true, 64.0 * kRate, 625, 2 * 22, 384, 288, 2.33f, 10.4f, 62.4f, 283.7516};
 
 //===================================================================================
 //===================================================================================
@@ -413,6 +411,8 @@ bool AnalogDecoder::acquire()
     m_field_start = -1;
     m_missed_fields = 0;
     m_burst_lines = 0;
+    m_carrier_step = 0;
+    m_filter.split = 0;
     m_stats.colour = 0;
     m_stats.burst_snr = 0;
     for (Line& line : m_lines)
@@ -530,8 +530,7 @@ void AnalogDecoder::processLine()
         lower[n] = static_cast<int16_t>((as_it_is - as_lower) >> 1);
     }
     trackVertical(line);
-    const bool colour = m_colour && !m_standard->pal;
-    if (colour)
+    if (m_colour)
     {
         const int32_t black_short = static_cast<int32_t>(std::lrint(m_black - m_black_ab));
         int16_t* __restrict short_step = line.short_step.data();
@@ -541,7 +540,7 @@ void AnalogDecoder::processLine()
         }
         if (m_carrier_step == 0)
         {
-            m_carrier_step = kCarrierTurns / m_standard->period;
+            m_carrier_step = m_standard->carrier_turns / m_standard->period;
         }
         if (std::fabs(m_filter.split - m_split) > 0.01f)
         {
@@ -552,6 +551,10 @@ void AnalogDecoder::processLine()
         m_carrier -= std::floor(m_carrier);
         m_carrier_sample = sample;
         line.carrier = static_cast<float>(m_carrier);
+        // trackVertical() has counted this line already. Which of the two kinds of lines is which, the
+        // burst tells.
+        const bool odd = ((m_half_line >> 1) & 1) != 0;
+        line.red = !m_standard->pal ? 1.0f : odd ? -1.0f : 1.0f;
         if (line.row >= 0)
         {
             trackBurst(line);
@@ -573,7 +576,7 @@ void AnalogDecoder::processLine()
                 field.pal = m_standard->pal;
                 field.second = (m_field_start & 1) != 0;
                 field.number = m_field_number++;
-                if (colour)
+                if (m_colour)
                 {
                     finishColour(field.second);
                     if (m_stats.colour > 0.0f)
@@ -696,7 +699,7 @@ void AnalogDecoder::drawLine(const Line& above, const Line& line, const Line& be
         state = (came[n] >> state) & 1;
     }
 
-    if (m_colour && !m_standard->pal)
+    if (m_colour)
     {
         for (size_t n = kColourFrom - kReach; n < kFrom; n++)
         {
@@ -743,12 +746,12 @@ void AnalogDecoder::designColourFilter()
 {
     using Complex = std::complex<double>;
     constexpr int kUnknowns = 2 * kTaps - 1;
-    constexpr int kFrequencies = 100;
+    constexpr int kFrequencies = 110;
     constexpr double kTurn = 6.283185307179586;
     constexpr double kNoise = 0.05;
     constexpr double kZeroSum = 1e6;
     constexpr double kWidth = 0.4;                    // MHz
-    const double carrier = kCarrierTurns / m_standard->period * static_cast<double>(kRate);
+    const double carrier = m_standard->carrier_turns / m_standard->period * static_cast<double>(kRate);
     const double later = 0.5 * (1.0 - static_cast<double>(m_split));
 
     // Times in samples: antenna A from -kReach to kReach, then B, of which the last is outside.
@@ -767,7 +770,7 @@ void AnalogDecoder::designColourFilter()
     }
     for (int k = 0; k < kFrequencies; k++)
     {
-        const double mhz = -5.0 + 10.0 * (k + 0.5) / kFrequencies;
+        const double mhz = -5.5 + 11.0 * (k + 0.5) / kFrequencies;
         const double wanted = std::exp(-(mhz - carrier) * (mhz - carrier) / (kWidth * kWidth));
         double weight = 1.0;
         if (std::fabs(mhz) < 3.0)
@@ -775,7 +778,7 @@ void AnalogDecoder::designColourFilter()
             // The phase of a frequency modulated signal falls with the frequency.
             weight = 3.0 / std::max(std::fabs(mhz), 0.15);
         }
-        else if (std::fabs(mhz) > 4.3)
+        else if (std::fabs(std::fabs(mhz) - carrier) > 0.9)
         {
             weight = 0.2;
         }
@@ -856,7 +859,8 @@ void AnalogDecoder::designColourFilter()
 //===================================================================================
 //===================================================================================
 // Turns the carrier so that the burst of every line lies at 180 degrees, where it is by definition,
-// and measures how strong it is.
+// and measures how strong it is. In PAL it lies 45 degrees to one side and to the other by turns,
+// which shows the lines whose red part is turned round.
 void AnalogDecoder::trackBurst(const Line& line)
 {
     float re = 0;
@@ -888,21 +892,29 @@ void AnalogDecoder::trackBurst(const Line& line)
     {
         m_burst_re = std::hypot(re, im);
         m_burst_im = 0;
+        m_swing = 0;
+        m_burst = m_burst_re;
         m_burst_noise = m_burst_re * m_burst_re;
         m_carrier += static_cast<double>(std::atan2(im, re)) / 6.283185307179586;
         return;
     }
     const float gain = std::max(0.05f, 1.0f / static_cast<float>(m_burst_lines));
     const float size = std::max(m_burst_re, 1.0f);
+    const float slow = std::max(0.01f, 1.0f / static_cast<float>(m_burst_lines));
+    if (m_standard->pal)
+    {
+        m_swing += slow * (im * line.red - m_swing);
+        im -= m_swing * line.red;
+    }
     const float turns = std::clamp(im / size, -1.0f, 1.0f) * 0.1591549f;
     m_carrier += static_cast<double>(gain * turns);
     m_carrier_step += static_cast<double>(0.25f * gain * gain * turns) / m_period;
-    const float slow = std::max(0.01f, 1.0f / static_cast<float>(m_burst_lines));
     m_burst_re += slow * (re - m_burst_re);
     m_burst_im += slow * (im - m_burst_im);
     const float off_re = re - m_burst_re;
     const float off_im = im - m_burst_im;
     m_burst_noise += slow * (off_re * off_re + off_im * off_im - m_burst_noise);
+    m_burst = std::hypot(m_burst_re, m_swing);
 }
 
 //===================================================================================
@@ -977,7 +989,7 @@ void AnalogDecoder::drawColour(const Line& line, std::array<int32_t, kLineSample
     const float turn_im = static_cast<float>(std::sin(turn * 2 * m_carrier_step));
     // The burst is half as large as the sync pulse is deep. What the camera and the transmitter take
     // from the carrier is the same for the burst and for the picture.
-    const float burst = std::max(m_burst_re, 0.002f * m_depth);
+    const float burst = std::max(m_burst, 0.002f * m_depth);
     const float scale = 0.5f / (burst * m_standard->white) * static_cast<float>(kColourUnit);
     float unit_re = static_cast<float>(std::cos(start)) * scale;
     float unit_im = static_cast<float>(std::sin(start)) * scale;
@@ -994,6 +1006,9 @@ void AnalogDecoder::drawColour(const Line& line, std::array<int32_t, kLineSample
     re[kColourPlaces] = re[kColourPlaces - 1];
     im[kColourPlaces] = im[kColourPlaces - 1];
 
+    // Where red is not turned round, the burst swings towards it. The burst was measured opposite to
+    // the way it is sent, so there it is negative.
+    const float red = m_swing > 0.0f ? -line.red : line.red;
     const int width = m_standard->width / 2;
     const float pixel = (m_standard->last_pixel_us - m_standard->first_pixel_us) * kRate / static_cast<float>(m_standard->width - 1);
     int16_t* out_u = &m_raw_u[static_cast<size_t>(line.row * width)];
@@ -1004,7 +1019,7 @@ void AnalogDecoder::drawColour(const Line& line, std::array<int32_t, kLineSample
         const size_t n = static_cast<size_t>(place);
         const float t = place - static_cast<float>(n);
         const float u = re[n] + t * (re[n + 1] - re[n]);
-        const float v = im[n] + t * (im[n + 1] - im[n]);
+        const float v = (im[n] + t * (im[n + 1] - im[n])) * red;
         // No colour is larger than 0.63 of white, and noise that is may not overflow.
         out_u[x] = static_cast<int16_t>(std::clamp(u, -4096.0f, 4096.0f));
         out_v[x] = static_cast<int16_t>(std::clamp(v, -4096.0f, 4096.0f));
@@ -1020,7 +1035,7 @@ void AnalogDecoder::drawColour(const Line& line, std::array<int32_t, kLineSample
 // rows above and below, and with the fields before where the picture does not move.
 void AnalogDecoder::finishColour(bool second)
 {
-    const float snr = (m_burst_re * m_burst_re) / std::max(m_burst_noise, 1.0f);
+    const float snr = (m_burst * m_burst) / std::max(m_burst_noise, 1.0f);
     // With less than that the colours are only noise.
     m_stats.colour = std::clamp((snr - 1.0f) * 0.5f, 0.0f, 1.0f);
     m_stats.burst_snr = snr;
@@ -1049,18 +1064,22 @@ void AnalogDecoder::finishColour(bool second)
             const float change = std::fabs(static_cast<float>(sums[static_cast<size_t>(to)] - sums[static_cast<size_t>(from)]));
             fresh[static_cast<size_t>(x)] = std::clamp((change * 0.2f - 4.0f) * 0.0667f + kNewColour, kNewColour, 1.0f);
         }
-        const int above = std::max(row - 1, 0) * width;
-        const int below = std::min(row + 1, height - 1) * width;
+        // Brightness that got through the filter changes its sign with every line in NTSC, and turns by
+        // a quarter in PAL: over three or five rows it cancels.
+        const auto from_row = [row, height, width](int offset) { return std::clamp(row + offset, 0, height - 1) * width; };
         for (const auto& [raw, shown] : {std::pair{&m_raw_u, &m_colour_u}, std::pair{&m_raw_v, &m_colour_v}})
         {
-            const int16_t* __restrict up = raw->data() + above;
-            const int16_t* __restrict here = raw->data() + row * width;
-            const int16_t* __restrict down = raw->data() + below;
+            const int16_t* __restrict higher = raw->data() + from_row(-2);
+            const int16_t* __restrict up = raw->data() + from_row(-1);
+            const int16_t* __restrict here = raw->data() + from_row(0);
+            const int16_t* __restrict down = raw->data() + from_row(1);
+            const int16_t* __restrict lower = raw->data() + from_row(2);
             int16_t* __restrict out = shown->data() + row * width;
-            const float strength = 0.25f * m_stats.colour;
+            const float strength = 0.125f * m_stats.colour;
+            const int beside = m_standard->pal ? 1 : 0;
             for (int x = 0; x < width; x++)
             {
-                const float value = static_cast<float>(up[x] + 2 * here[x] + down[x]) * strength;
+                const float value = static_cast<float>(2 * (up[x] + here[x] + down[x]) + beside * (higher[x] + lower[x]) + (1 - beside) * 2 * here[x]) * strength;
                 const float last = static_cast<float>(out[x]);
                 out[x] = static_cast<int16_t>(last + fresh[static_cast<size_t>(x)] * (value - last));
             }
@@ -1082,7 +1101,7 @@ AnalogDecoder::Stats AnalogDecoder::stats() const
     result.period_us = static_cast<float>(m_period / kRate);
     result.sync_depth_mhz = m_depth / kMhz;
     result.skew_ns = 0.5f * (1.0f - m_split) * 1000.0f / kRate;
-    if (!m_locked || !m_colour || m_standard->pal)
+    if (!m_locked || !m_colour)
     {
         result.colour = 0;
         result.burst_snr = 0;
@@ -1090,7 +1109,7 @@ AnalogDecoder::Stats AnalogDecoder::stats() const
     else
     {
         // The filter works on phases: a frequency is as much larger as the carrier turns in a sample.
-        result.burst_mhz = 2.0f * 6.2831853f * static_cast<float>(m_carrier_step) * m_burst_re / (kMhz * m_filter.gain);
+        result.burst_mhz = 2.0f * 6.2831853f * static_cast<float>(m_carrier_step) * m_burst / (kMhz * m_filter.gain);
     }
     return result;
 }

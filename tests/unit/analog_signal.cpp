@@ -44,9 +44,15 @@ double AnalogSignal::level(double us) const
     {
         return kSyncMhz;
     }
-    const double turns = 227.5 * us / line_us;
+    const double turns = (m_pal ? 283.7516 : 227.5) * us / line_us;
     const double angle = 6.283185307179586 * (turns - std::floor(turns));
-    if (m_colours && in_line > 5.3 && in_line < 7.8)
+    // PAL turns the red part round in every other line, and its burst by 90 degrees with it.
+    const double red = m_pal && half_line / 2 % 2 != 0 ? -1.0 : 1.0;
+    if (m_colours && m_pal && in_line > 5.6 && in_line < 7.85)
+    {
+        return 0.5 * kSyncMhz * static_cast<double>(m_carrier) * (std::sin(angle) - red * std::cos(angle)) * 0.70710678;
+    }
+    if (m_colours && !m_pal && in_line > 5.3 && in_line < 7.8)
     {
         // Opposite to the blue direction and half as large as the sync pulse, which is negative.
         return 0.5 * kSyncMhz * static_cast<double>(m_carrier) * std::sin(angle);
@@ -70,7 +76,7 @@ double AnalogSignal::level(double us) const
         const float grey = 0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2];
         const double u = static_cast<double>(m_carrier * 0.493f * (rgb[2] - grey));
         const double v = static_cast<double>(m_carrier * 0.877f * (rgb[0] - grey));
-        return white * (static_cast<double>(grey) + u * std::sin(angle) + v * std::cos(angle));
+        return white * (static_cast<double>(grey) + u * std::sin(angle) + red * v * std::cos(angle));
     }
     return white * static_cast<double>(std::clamp(m_picture(x, y), 0.0f, 1.0f));
 }

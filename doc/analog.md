@@ -9,8 +9,7 @@ You need an **RTL8812BU or RTL8822BU** adapter. USB 2 is enough. The mode is in 
 ## What to expect
 
 - 60 (NTSC) or 50 (PAL) pictures per second. The ground station finds out by itself whether the camera sends NTSC or PAL.
-- NTSC cameras are shown in color, PAL cameras in black and white. If your camera can do both, set it to NTSC.
-- Color needs a stronger signal than black and white. When the signal gets weak, the color fades out and the picture goes on in black and white.
+- The picture is in color. Color needs a stronger signal than black and white. When the signal gets weak, the color fades out and the picture goes on in black and white.
 - The resolution is 320x240 for NTSC and 384x288 for PAL.
 - All 48 channels of the bands A, B, E, F, R and L are available.
 - There is no sound.
@@ -48,5 +47,5 @@ The bar in the bottom left corner shows the share of picture lines received with
 
 ## Good to know
 
-- Not tested with a real PAL camera and with a weak signal, only with computed ones. The range compared to an analog receiver is not known, so check it on the ground before you fly with it.
+- Tested with one NTSC and one PAL camera close to the receiver. A weak signal was tested only with computed ones. The range compared to an analog receiver is not known, so check it on the ground before you fly with it.
 - The mode replaces the program inside the adapter while it runs. It is held in memory only: choosing another mode or unplugging the adapter restores the normal one.

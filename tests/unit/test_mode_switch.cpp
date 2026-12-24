@@ -794,10 +794,7 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
                 pictures += pixels ? 1 : 0;
             });
             AnalogSignal signal(pal, [](float x, float) { return x < 0.5f ? 0.3f : 0.7f; });
-            if (!pal)
-            {
-                signal.setColours([](float x, float) { return x < 0.5f ? std::array{0.3f, 0.5f, 0.7f} : std::array{0.7f, 0.5f, 0.3f}; });
-            }
+            signal.setColours([](float x, float) { return x < 0.5f ? std::array{0.3f, 0.5f, 0.7f} : std::array{0.7f, 0.5f, 0.3f}; });
             FakeSampleStream camera(gs::analog::tuneChannel(5825), std::move(signal));
             fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
             fakeusb::setChip(fakeusb::Chip::Rtl8822B);
@@ -840,9 +837,9 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
         CHECK_EQ(played.height, pal ? 288 : 240);
         CHECK(std::abs(played.left - 77) < 12);
         CHECK(std::abs(played.right - 179) < 12);
-        // NTSC in colour, blue on the left and orange on the right.
-        CHECK(std::abs(played.left_blue - (pal ? 77 : 179)) < 12);
-        CHECK(std::abs(played.right_blue - (pal ? 179 : 77)) < 12);
+        // Blue on the left and orange on the right.
+        CHECK(std::abs(played.left_blue - 179) < 12);
+        CHECK(std::abs(played.right_blue - 77) < 12);
         std::filesystem::remove_all(directory);
     }
     checkNoViolations("analog recording");

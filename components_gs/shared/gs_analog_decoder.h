@@ -13,7 +13,7 @@ namespace gs::analog
 //===================================================================================
 // Decodes NTSC and PAL video from the 5 MS/s two-antenna sample stream of an RTL8822B
 // (realtek_iq_stream.h) in real time. Finds out itself which of the two it is. The picture is black
-// and white, NTSC also in colour if wanted and if the signal is good enough for it.
+// and white, or in colour if wanted and if the signal is good enough for it.
 //
 // Phases are 16 bit numbers, 65536 for a full turn, so differences wrap by themselves. The phase
 // step over one 200 ns sample is a frequency modulo 5 MHz in the same unit: 65536 for 5 MHz.
@@ -21,8 +21,8 @@ namespace gs::analog
 // Antenna B is sampled about 175 ns later in the signal than antenna A; how the phase step splits
 // over the two unequal parts tells which one it is.
 //
-// The colour carrier, 3.58 MHz, is above half the sample rate: each antenna alone sees it at 1.42 MHz,
-// mixed with the fine detail of the brightness. The two of them together, at uneven times, tell both
+// The colour carrier, 3.58 MHz in NTSC and 4.43 MHz in PAL, is above half the sample rate: each
+// antenna alone sees it at 1.42 or 0.57 MHz, mixed with the fine detail of the brightness. The two of them together, at uneven times, tell both
 // apart: a filter over the samples of both passes the carrier and nothing of the brightness.
 class AnalogDecoder
 {
@@ -103,6 +103,8 @@ private:
         std::array<int16_t, kLineSamples> short_step;
         // Phase of the colour carrier at the first sample, in turns.
         float carrier = 0;
+        // Direction of the red part, which PAL turns round from line to line: 1 or -1.
+        float red = 1;
         // Row in the picture, or negative.
         int row = -1;
     };
@@ -157,6 +159,8 @@ private:
         // Visible part of a line.
         float first_pixel_us;
         float last_pixel_us;
+        // Turns of the colour carrier in a line.
+        double carrier_turns;
     };
 
     static const Standard kNtsc;
@@ -217,9 +221,12 @@ private:
     double m_carrier = 0;
     double m_carrier_step = 0;
     int m_burst_lines = 0;
-    // Mean of the burst, turned so that it lies on the real axis, and the mean square around it.
+    // Size of the burst: its mean, turned so that it lies on the real axis, and in PAL the part that
+    // changes its sign with every line, on the imaginary axis. Then the mean square around it.
+    float m_burst = 0;
     float m_burst_re = 0;
     float m_burst_im = 0;
+    float m_swing = 0;
     float m_burst_noise = 0;
     // Colour of the field as decoded, and the mean over some fields that is shown.
     std::vector<int16_t> m_raw_u;

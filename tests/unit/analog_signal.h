@@ -25,7 +25,7 @@ public:
 
     // Share of the noise in the signal of each antenna, as an amplitude.
     void setNoise(float noise) { m_noise = noise; }
-    // Makes it a colour camera, NTSC only. Real ones may send the carrier weaker than they should.
+    // Makes it a colour camera. Real ones may send the carrier weaker than they should.
     void setColours(Colours colours, float carrier = 1.0f)
     {
         m_colours = std::move(colours);

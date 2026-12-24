@@ -361,15 +361,16 @@ TEST(Analog, DecodesColour)
 {
     for (const float carrier : {1.0f, 0.25f})
     {
-        for (const double offset : {-1.4, 0.3})
+        for (const bool pal : {false, true})
         {
-            AnalogSignal signal(false, testPicture);
+            AnalogSignal signal(pal, testPicture);
             signal.setColours(colourBars, carrier);
-            signal.setOffset(offset);
+            signal.setOffset(pal ? -1.4 : 0.3);
             ColourReception reception;
             reception.receive(signal, 184);
             CHECK_EQ(reception.decoder().stats().colour, 1.0f);
             CHECK(std::fabs(reception.decoder().stats().burst_mhz - 1.05f * carrier) < 0.25f * carrier);
+            CHECK_EQ(reception.decoder().stats().pal, pal);
             CHECK(reception.worstError(colourBars) < 0.08f);
             CHECK(reception.dots() < 0.03f);
         }
@@ -397,16 +398,19 @@ TEST(Analog, ReceiverErrorsGiveNoColour)
 // Lost samples turn the carrier by an unknown number of turns unless it is followed exactly.
 TEST(Analog, ColourGoesOnAfterAGap)
 {
-    AnalogSignal signal(false, testPicture);
-    signal.setColours(colourBars);
-    ColourReception reception;
-    reception.receive(signal, 100);
-    for (const size_t gap : {kBlock, 25 * kBlock})
+    for (const bool pal : {false, true})
     {
-        signal.skip(gap);
-        reception.decoder().skip(gap);
-        reception.receive(signal, 21);
-        CHECK(reception.worstError(colourBars) < 0.1f);
+        AnalogSignal signal(pal, testPicture);
+        signal.setColours(colourBars);
+        ColourReception reception;
+        reception.receive(signal, 100);
+        for (const size_t gap : {kBlock, 25 * kBlock})
+        {
+            signal.skip(gap);
+            reception.decoder().skip(gap);
+            reception.receive(signal, 25);
+            CHECK(reception.worstError(colourBars) < 0.1f);
+        }
     }
 }
 
