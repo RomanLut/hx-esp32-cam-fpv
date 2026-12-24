@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <functional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -13,6 +14,8 @@
 #include "Log.h"
 #include "flight_osd.h"
 #include "gs_analog_radio.h"
+#include "gs_analog_search.h"
+#include "gs_spectrum_dsp.h"
 #include "realtek_iq_capture.h"
 #include "realtek_iq_stream.h"
 
@@ -79,6 +82,128 @@ std::array<float, 2> measureLevels(const uint8_t* bank)
     return {std::sqrt(static_cast<float>(sums[0]) / kCount), std::sqrt(static_cast<float>(sums[1]) / kCount)};
 }
 
+//===================================================================================
+//===================================================================================
+// Receiver of the search. The sample stream takes 170 ms to change the channel and gives samples of
+// only 5 MHz; the recordings of the logic analyzer take 25 ms and show 20 MHz at once.
+class RecordingReceiver final : public gs::analog::SearchReceiver
+{
+public:
+    // stopped tells whether the adapter is to be stopped. The stream only sets the radio up.
+    RecordingReceiver(IRadio& radio, RealtekIqStream& stream, RealtekIqCapture& capture, std::function<bool()> stopped)
+        : m_radio(radio), m_stream(stream), m_capture(capture), m_stopped(std::move(stopped))
+    {
+        SelectedChannel first = {};
+        first.Channel = kFirstChannel;
+        first.ChannelWidth = CHANNEL_WIDTH_20;
+        m_radio.SetMonitorChannel(first);
+        // For one antenna, as that leaves the narrow filter of a 20 MHz channel on at both: the wide one
+        // of the stream lets reflections of cameras 15 to 20 MHz away through.
+        m_stream.prepareRadio(kGainIndex, 2, 0);
+        m_capture.setChip(RealtekIqCapture::Chip::Rtl8822B);
+        m_capture.armBoth(RealtekIqCapture::Rate::Mhz20);
+    }
+
+    gs::analog::SearchLook look(int mhz, bool whole) override
+    {
+        // It takes 1 to 5 ms, and the receiver hears normally again within 8 ms.
+        constexpr auto kSettle = std::chrono::milliseconds(10);
+        m_radio.FastRetune(static_cast<uint8_t>((mhz - 5000) / 5), true);
+        std::this_thread::sleep_for(kSettle);
+        record(whole);
+        // A camera in the same room overloads the receiver at the gain that finds the weak ones: the
+        // harmonics fill the whole range, and it seems weak.
+        int gain = kGainIndex;
+        while (level() > kOverloaded && gain < gs::analog::kMaxGainIndex)
+        {
+            gain = gs::analog::nextGainIndex(gain, level());
+            setGain(gain);
+            record(whole);
+        }
+        if (gain != kGainIndex)
+        {
+            setGain(kGainIndex);
+        }
+
+        // The antenna that shows video, else the one that hears more: that may be something else than
+        // the camera.
+        gs::analog::SearchLook result;
+        float highest = -1.0f;
+        for (size_t antenna = 0; antenna < m_samples.size(); antenna++)
+        {
+            gs::analog::SearchLook heard = gs::analog::searchLevels(m_samples[antenna], whole ? 0 : RealtekIqCapture::kPiece);
+            const float top = *std::max_element(heard.levels.begin(), heard.levels.end());
+            if (whole)
+            {
+                constexpr float kRateMhz = 20.0f;
+                heard.video = gs::spectrum::detectAnalogVideo(gs::spectrum::demodulateFm(m_samples[antenna], kRateMhz), kRateMhz);
+            }
+            if (heard.video.found != result.video.found ? heard.video.found : top > highest)
+            {
+                highest = top;
+                result = heard;
+            }
+        }
+        // 1 dB less gain per step.
+        result.noise_db += static_cast<float>(gain - kGainIndex);
+        return result;
+    }
+
+    bool wanted() const override { return !m_stopped(); }
+
+private:
+    static constexpr uint8_t kFirstChannel = 165;
+    // As RealtekIqCapture::Gain::Normal.
+    static constexpr int kGainIndex = 0x20;
+    // Half of what the samples reach to.
+    static constexpr float kOverloaded = 1000.0f;
+    static constexpr int kPieces = 6;
+
+    void setGain(int index)
+    {
+        m_stream.setGain(0, index);
+        m_stream.setGain(1, index);
+    }
+
+    void record(bool whole)
+    {
+        if (!m_capture.record())
+        {
+            throw std::runtime_error("the logic analyzer does not finish");
+        }
+        if (whole)
+        {
+            m_capture.readAll(m_samples);
+        }
+        else
+        {
+            m_capture.readPieces(kPieces, m_samples);
+        }
+    }
+
+    // Root mean square of the samples of the louder antenna.
+    float level() const
+    {
+        float highest = 0.0f;
+        for (const std::vector<gs::spectrum::IqSample>& samples : m_samples)
+        {
+            float sum = 0.0f;
+            for (const gs::spectrum::IqSample& sample : samples)
+            {
+                sum += static_cast<float>(sample.i * sample.i + sample.q * sample.q);
+            }
+            highest = std::max(highest, std::sqrt(sum / static_cast<float>(std::max<size_t>(samples.size(), 1))));
+        }
+        return highest;
+    }
+
+    IRadio& m_radio;
+    RealtekIqStream& m_stream;
+    RealtekIqCapture& m_capture;
+    std::function<bool()> m_stopped;
+    RealtekIqCapture::BothAntennas m_samples;
+};
+
 } // namespace
 
 //===================================================================================
@@ -86,6 +211,8 @@ std::array<float, 2> measureLevels(const uint8_t* bank)
 // The control thread uses this part of the object.
 AndroidAnalogTransport::~AndroidAnalogTransport()
 {
+    // Its state outlives this object: Android may destroy the screen of the app and make a new one.
+    gs::analog::stopSearch();
     stopUsbAdapter();
     m_recorder.stop();
 }
@@ -103,9 +230,10 @@ void AndroidAnalogTransport::activate()
 
 //===================================================================================
 //===================================================================================
-// Ends the reception and a running recording.
+// Ends the search, the reception and a running recording.
 void AndroidAnalogTransport::deactivate()
 {
+    gs::analog::stopSearch();
     AndroidWifiScanTransport::deactivate();
     m_recorder.stop();
     setReception({});
@@ -133,13 +261,19 @@ std::string AndroidAnalogTransport::getTransportMessage() const
 
 //===================================================================================
 //===================================================================================
-// Channel, and what is received there.
+// Channel, and what is received there. During a search, the channel it is at.
 std::vector<gs::imgui::ExternalLinkChip> AndroidAnalogTransport::overlayChips() const
 {
-    const gs::analog::Channel& channel = gs::analog::channels()[static_cast<size_t>(gs::analog::selectedChannel())];
+    const gs::analog::SearchView search = gs::analog::searchView();
+    const int shown = search.running ? search.channel : gs::analog::selectedChannel();
+    const gs::analog::Channel& channel = gs::analog::channels()[static_cast<size_t>(shown)];
     const Reception now = reception();
     std::vector<gs::imgui::ExternalLinkChip> chips = {{channel.name + " " + std::to_string(channel.mhz) + " MHz", false}};
-    if (now.video)
+    if (search.running)
+    {
+        chips.push_back({"Searching", false});
+    }
+    else if (now.video)
     {
         chips.push_back({std::string(now.pal ? "PAL " : "NTSC ") + std::to_string(std::lround(now.fields_per_second)) + " FPS", false});
     }
@@ -226,6 +360,13 @@ void AndroidAnalogTransport::controlLoop()
         RealtekIqStream stream(usbContext(), usbHandle(), kBanks);
         while (!controlStopRequested())
         {
+            if (gs::analog::searchWanted())
+            {
+                search(*radio, stream);
+                // Its tuning is another one, also for the same channel.
+                tuned = -1;
+                continue;
+            }
             const int channel = gs::analog::selectedChannel();
             if (channel != tuned)
             {
@@ -245,7 +386,27 @@ void AndroidAnalogTransport::controlLoop()
 
 //===================================================================================
 //===================================================================================
-// Receives one channel until another one is chosen or the adapter is to be stopped.
+// Looks for the next camera. The channel found is received after that like one the user has chosen.
+void AndroidAnalogTransport::search(IRadio& radio, RealtekIqStream& stream)
+{
+    hidePicture();
+    setReception({});
+    const Clock::time_point start = Clock::now();
+    RealtekIqCapture capture(usbContext(), usbHandle());
+    RecordingReceiver receiver(radio, stream, capture, [this] { return controlStopRequested(); });
+    gs::analog::runSearch(receiver);
+    // The next full tuning must not find the analyzer still set up.
+    capture.release();
+    // The next camera may be near after a far one.
+    m_gain_index[0] = kFirstGainIndex;
+    m_gain_index[1] = kFirstGainIndex;
+    LOGI("Analog: the search took {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
+}
+
+//===================================================================================
+//===================================================================================
+// Receives one channel until another one is chosen, a search is started or the adapter is to be
+// stopped.
 void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel)
 {
     const gs::analog::Channel& info = gs::analog::channels()[static_cast<size_t>(channel)];
@@ -283,7 +444,7 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
         Clock::time_point next_gain = Clock::now() + kGainPeriod;
         uint32_t seen = 0;
         Clock::time_point seen_time = Clock::now();
-        while (!controlStopRequested() && gs::analog::selectedChannel() == channel)
+        while (!controlStopRequested() && !gs::analog::searchWanted() && gs::analog::selectedChannel() == channel)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             stream.check();

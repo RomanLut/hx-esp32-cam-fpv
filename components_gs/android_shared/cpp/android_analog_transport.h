@@ -74,6 +74,7 @@ private:
         float strength = 0.0f;
     };
 
+    void search(IRadio& radio, RealtekIqStream& stream);
     void receiveChannel(RealtekIqStream& stream, int channel);
     void decode(RealtekIqStream& stream, const std::atomic<bool>& ended);
     void followLevels(RealtekIqStream& stream);

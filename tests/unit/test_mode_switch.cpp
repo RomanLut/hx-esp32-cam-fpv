@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -31,6 +32,7 @@
 #include "avi.h"
 #include "fake_usb_radio.h"
 #include "gs_analog_radio.h"
+#include "gs_analog_search.h"
 #include "gs_openipc_config.h"
 #include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
@@ -93,9 +95,9 @@ void withoutHang(const std::string& what, const std::function<void()>& step)
 //===================================================================================
 //===================================================================================
 // Waits until condition holds; false after two seconds.
-bool waitUntil(const std::function<bool()>& condition)
+bool waitUntil(const std::function<bool()>& condition, std::chrono::seconds limit = std::chrono::seconds(2))
 {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + limit;
     while (!condition())
     {
         if (std::chrono::steady_clock::now() > deadline)
@@ -471,6 +473,55 @@ private:
 
 //===================================================================================
 //===================================================================================
+// Recordings of the logic analyzer with a camera on 5825 MHz, at antenna B only. Antenna A may hear a
+// transmitter without video that is louder.
+class FakeRecordings
+{
+public:
+    // Amplitude at the gain of the search, also beyond the 2047 that a sample can have.
+    void setCamera(double amplitude) { m_amplitude = amplitude; }
+    void setOther(double mhz, double amplitude) { m_other = {mhz, amplitude}; }
+
+    void record(int channel, uint64_t* samples, size_t count)
+    {
+        constexpr double kRateMhz = 20.0;
+        // The black level lies below the channel, which is the middle of the swing.
+        const double black = 5825.0 - 1.4 - (5000 + 5 * channel);
+        std::normal_distribution<float> noise(0.0f, 20.0f);
+        const auto word = [](double value) { return static_cast<uint64_t>(static_cast<int>(std::lround(std::clamp(value, -2048.0, 2047.0))) & 0xfff); };
+        constexpr int kSearchGain = 0x20;
+        const auto gain = [](int antenna) { return std::pow(10.0, 0.05 * (kSearchGain - fakeusb::gainIndex(antenna))); };
+        const double other = m_other[0] - (5000 + 5 * channel);
+        for (size_t n = 0; n < count; n++)
+        {
+            m_us += 1.0 / kRateMhz;
+            const double mhz = black + m_camera.level(m_us);
+            m_turns += mhz / kRateMhz;
+            m_turns -= std::floor(m_turns);
+            // The receiver's filter.
+            const double strength = std::fabs(mhz) < 9.0 ? m_amplitude * gain(1) : 0.0;
+            const double other_strength = std::fabs(other) < 9.0 ? m_other[1] * gain(0) : 0.0;
+            const double other_angle = 6.283185307179586 * other * m_us;
+            const double i = strength * std::cos(6.283185307179586 * m_turns) + noise(m_random);
+            const double q = strength * std::sin(6.283185307179586 * m_turns) + noise(m_random);
+            const double other_i = other_strength * std::cos(other_angle) + noise(m_random);
+            const double other_q = other_strength * std::sin(other_angle) + noise(m_random);
+            samples[n] = word(other_i) | word(other_q) << 12 | word(i) << 24 | word(q) << 36;
+        }
+        m_us += 1000.0;
+    }
+
+private:
+    AnalogSignal m_camera{true, [](float x, float) { return 0.3f + 0.4f * x; }};
+    std::mt19937 m_random{1};
+    double m_us = 0.0;
+    double m_turns = 0.0;
+    double m_amplitude = 300.0;
+    std::array<double, 2> m_other = {0.0, 0.0};
+};
+
+//===================================================================================
+//===================================================================================
 // True once the mode receives through its adapter. The analog mode needs another chip than the
 // default one to get further than that: it only opens this one.
 bool receives(TransportKind kind, int frames_before)
@@ -769,6 +820,119 @@ TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannel)
         fakeusb::setBulkSource(nullptr);
     }
     checkNoViolations("analog");
+    CHECK_EQ(fakeusb::liveRadios(), 0);
+    CHECK_EQ(fakeusb::liveContexts(), 0);
+}
+
+// What the receiver of the search has to cope with: a camera right beside it, whose signal is ten times
+// too large for the converter, and at one antenna something louder than the camera.
+TEST(ModeSwitch, AnalogSearchHearsNearCamerasAndBothAntennas)
+{
+    {
+        RunningGs gs(TransportKind::APFPV);
+        FakeRecordings recordings;
+        fakeusb::setRecordingSource([&recordings](int channel, uint64_t* samples, size_t count) { recordings.record(channel, samples, count); });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        REQUIRE(gs.openAdapter() >= 0);
+        const auto finds = [](const std::string& what)
+        {
+            gs::analog::selectChannel(gs::analog::channelIndex("A6"));
+            gs::analog::startSearch();
+            CHECK(waitUntil([] { return !gs::analog::searchWanted(); }, std::chrono::seconds(15)));
+            if (gs::analog::selectedChannel() != gs::analog::channelIndex("A3"))
+            {
+                test::reportFailure(__FILE__, __LINE__, what + ": " + gs::analog::channels()[static_cast<size_t>(gs::analog::selectedChannel())].name);
+            }
+        };
+        recordings.setCamera(20000.0);
+        finds("a near camera");
+        recordings.setCamera(300.0);
+        recordings.setOther(5822.0, 900.0);
+        finds("a louder transmitter at the other antenna");
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        fakeusb::setRecordingSource(nullptr);
+        gs::analog::takeChannelFound();
+    }
+    checkNoViolations("near camera");
+}
+
+// From the menu's request to the picture of the camera found.
+TEST(ModeSwitch, AnalogSearchFindsTheCameraAndShowsIt)
+{
+    {
+        RunningGs gs(TransportKind::APFPV);
+        gs::analog::takeChannelFound();
+        gs::analog::selectChannel(gs::analog::channelIndex("A1"));
+        std::atomic<int> pictures = {0};
+        AndroidAnalogTransport& analog = gs.manager().analogTransport();
+        analog.setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int, int, uint32_t) { pictures += pixels ? 1 : 0; });
+        FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(true, [](float, float) { return 0.5f; }));
+        fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
+        FakeRecordings recordings;
+        fakeusb::setRecordingSource([&recordings](int channel, uint64_t* samples, size_t count) { recordings.record(channel, samples, count); });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        // Without an adapter it waits for one.
+        gs::analog::startSearch();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(gs::analog::searchView().running);
+        CHECK(analog.overlayChips().back().text == "Searching");
+        REQUIRE(gs.openAdapter() >= 0);
+        const auto ended = [] { return !gs::analog::searchWanted(); };
+        // A round over the band takes 2 s here.
+        constexpr std::chrono::seconds kRound(15);
+        CHECK(waitUntil(ended, kRound));
+        CHECK_EQ(gs::analog::selectedChannel(), gs::analog::channelIndex("A3"));
+        CHECK(gs::analog::takeChannelFound());
+        CHECK(waitUntil([&]() { return pictures > 3; }));
+
+        // The same camera again is not another one.
+        gs::analog::startSearch();
+        CHECK(waitUntil(ended, kRound));
+        CHECK(gs::analog::searchView().message == "No other camera found");
+        CHECK_EQ(gs::analog::selectedChannel(), gs::analog::channelIndex("A3"));
+        int before = pictures;
+        CHECK(waitUntil([&]() { return pictures > before + 3; }));
+
+        // A stopped search leaves the channel, and the picture comes back.
+        gs::analog::startSearch();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(gs::analog::searchWanted());
+        gs::analog::stopSearch();
+        before = pictures;
+        CHECK(waitUntil([&]() { return pictures > before + 3; }));
+        CHECK_EQ(gs::analog::selectedChannel(), gs::analog::channelIndex("A3"));
+        CHECK(!gs::analog::takeChannelFound());
+
+        // Leaving the mode ends the search.
+        gs::analog::startSearch();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        CHECK(!gs::analog::searchWanted());
+        CHECK(!gs::analog::searchView().visible);
+        CHECK_EQ(fakeusb::programEnds(), fakeusb::programStarts());
+        CHECK_EQ(fakeusb::liveRadios(), 0);
+
+        // An adapter that is pulled out: the search goes on with the next one.
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        gs::analog::selectChannel(gs::analog::channelIndex("A1"));
+        gs::analog::startSearch();
+        const int fd = gs.openAdapter();
+        REQUIRE(fd >= 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        fakeusb::unplug(fd);
+        CHECK(waitUntil([&]() { return !analog.isUsbAdapterRunning(); }));
+        CHECK(gs::analog::searchWanted());
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(waitUntil(ended, kRound));
+        CHECK_EQ(gs::analog::selectedChannel(), gs::analog::channelIndex("A3"));
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        fakeusb::setBulkSource(nullptr);
+        fakeusb::setRecordingSource(nullptr);
+        gs::analog::takeChannelFound();
+    }
+    checkNoViolations("analog search");
     CHECK_EQ(fakeusb::liveRadios(), 0);
     CHECK_EQ(fakeusb::liveContexts(), 0);
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -49,6 +50,8 @@ public:
     // Sets the logic analyzer up. Needed again after every full channel or bandwidth change,
     // which resets it.
     void arm(Rate rate);
+    // The same for the samples of both antennas. RTL8822B only.
+    void armBoth(Rate rate);
 
     enum class Gain
     {
@@ -72,6 +75,10 @@ public:
     void readAll(std::vector<gs::spectrum::IqSample>& samples);
     // Reads `count` pieces of kPiece samples spread evenly over the recorded time.
     void readPieces(int count, std::vector<gs::spectrum::IqSample>& samples);
+    // The same after armBoth(). They were recorded at the same time.
+    using BothAntennas = std::array<std::vector<gs::spectrum::IqSample>, 2>;
+    void readAll(BothAntennas& samples);
+    void readPieces(int count, BothAntennas& samples);
     static constexpr int kPiece = 256;
 
     // Gives the packet memory back to the chip.
@@ -85,8 +92,10 @@ private:
     // Writes a register between two reads of the clock.
     void writeBetweenClocks(uint16_t reg, uint32_t value, uint32_t& before, uint32_t& after);
     void update32(uint16_t reg, uint32_t mask, uint32_t value);
-    // Appends the samples at a byte offset in the ring.
-    void readRing(uint32_t offset, uint32_t bytes, std::vector<gs::spectrum::IqSample>& samples);
+    // Appends the samples at a byte offset in the ring; those of antenna B if wanted.
+    void readRing(uint32_t offset, uint32_t bytes, std::vector<gs::spectrum::IqSample>& samples, std::vector<gs::spectrum::IqSample>* samples_b);
+    void readWhole(std::vector<gs::spectrum::IqSample>& samples, std::vector<gs::spectrum::IqSample>* samples_b);
+    void readSpread(int count, std::vector<gs::spectrum::IqSample>& samples, std::vector<gs::spectrum::IqSample>* samples_b);
 
     libusb_context* m_context;
     libusb_device_handle* m_handle;

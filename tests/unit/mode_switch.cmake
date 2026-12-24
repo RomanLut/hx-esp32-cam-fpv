@@ -69,6 +69,7 @@ add_executable(gs_mode_switch_tests
     ${GS_SHARED}/gs_analog_decoder.cpp
     ${GS_SHARED}/gs_analog_radio.cpp
     ${GS_SHARED}/gs_analog_recorder.cpp
+    ${GS_SHARED}/gs_analog_search.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
     ${GS_SHARED}/gs_spectrum_model.cpp
     ${GS_SHARED}/gs_spectrum_still.cpp
@@ -102,6 +103,14 @@ target_include_directories(gs_mode_switch_tests SYSTEM PRIVATE
 target_compile_definitions(gs_mode_switch_tests PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM GS_ENABLE_ANALOG REPO_ROOT="${REPO_ROOT}")
 # The app sources have their own warning level; this target reports only sanitizer findings.
 target_compile_options(gs_mode_switch_tests PRIVATE -g -w -fsanitize=address,undefined -fno-sanitize-recover=all)
+# The fake analog receiver sends about as fast as the real one. Without optimization the decoder cannot
+# keep up with that under the sanitizers: there are too few pictures, and the tests fail.
+set_source_files_properties(
+    ${GS_SHARED}/gs_analog_decoder.cpp
+    ${GS_SHARED}/gs_analog_search.cpp
+    ${GS_SHARED}/gs_spectrum_dsp.cpp
+    analog_signal.cpp
+    PROPERTIES COMPILE_OPTIONS -O1)
 target_link_options(gs_mode_switch_tests PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
 # The chip's start-up code for the sample stream is part of its firmware file.
 target_include_directories(gs_mode_switch_tests SYSTEM PRIVATE ${ANDROID_SHARED}/devourer/hal)

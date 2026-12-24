@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -44,6 +45,12 @@ enum class Chip
 void setChip(Chip chip);
 // Channel on which the captured samples are noise, 0 = none and after reset().
 void setNoiseSource(int channel);
+// Gives the samples of a recording made on a channel, in the format of the logic analyzer. Without a
+// source they are zero, or noise as above. Antenna B is only recorded when the analyzer is set to both.
+using RecordingSource = std::function<void(int channel, uint64_t* samples, size_t count)>;
+void setRecordingSource(RecordingSource source);
+// Gain of antenna A (0) or B (1) on an RTL8822B: 1 dB less per step.
+int gainIndex(int antenna);
 // Where the bulk transfers of the sample stream get their data. Called for each while the chip's
 // program runs, by turns on the threads that handle USB events, with the channel number and the
 // buffer; returns the size. Without a source the transfers wait until they are cancelled.

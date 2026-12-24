@@ -1,8 +1,11 @@
 #pragma once
 
+#include <utility>
+
 #include "core/osd_menu_common.h"
 #include "packets.h"
 #include "gs_analog_radio.h"
+#include "gs_analog_search.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
@@ -51,6 +54,32 @@ inline bool handleRecordingKeysFromImGui(Ground2Air_Config_Packet& config, const
         return true;
     }
 
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
+// Any key stops a running search for analog cameras, and does nothing else. To be called once per frame.
+inline bool handleAnalogSearchKeysFromImGui()
+{
+    // The search ends on another thread. A key that comes right after its end was pressed to stop it, as
+    // the last picture still showed it running.
+    static bool s_running_before = false;
+    const bool running = gs::analog::searchWanted();
+    const bool was_running = std::exchange(s_running_before, running);
+    if (!running && !was_running)
+    {
+        return false;
+    }
+    for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; key++)
+    {
+        if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(key), false))
+        {
+            gs::analog::cancelSearch();
+            s_running_before = false;
+            return true;
+        }
+    }
     return false;
 }
 

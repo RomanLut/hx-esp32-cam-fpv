@@ -34,6 +34,7 @@
 #include "avi.h"
 #include "android_runtime_platform_services.h"
 #include "android_transport_manager.h"
+#include "gs_analog_search.h"
 #include "gs_video_renderer.h"
 #include "gs_latency_trace.h"
 #include "fec.h"
@@ -2193,6 +2194,10 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
             const AndroidAnalogTransport& analog = native_handle->transport_manager.analogTransport();
             overlay_input.external_link_chips = analog.overlayChips();
             overlay_input.external_video_quality = analog.videoQuality();
+            if (gs::analog::takeChannelFound())
+            {
+                s_settingsStorage.saveGroundStationConfig();
+            }
             // Without a camera on the air nothing else replaces the last picture of the playback.
             clear_playback_picture = native_handle->playback_was_active && !playback_active && !analog.isPictureShown();
         }

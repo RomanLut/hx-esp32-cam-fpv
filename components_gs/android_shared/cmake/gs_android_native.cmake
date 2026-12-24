@@ -146,6 +146,8 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_analog_decoder.cpp
         ${CG}/shared/gs_analog_radio.cpp
         ${CG}/shared/gs_analog_recorder.cpp
+        ${CG}/shared/gs_analog_search.cpp
+        ${CG}/shared/gs_analog_search_screen.cpp
         ${CG}/shared/gs_spectrum_dsp.cpp
         ${CG}/shared/gs_spectrum_model.cpp
         ${CG}/shared/gs_spectrum_screen.cpp

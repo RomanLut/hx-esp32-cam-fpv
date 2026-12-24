@@ -265,6 +265,15 @@ void RealtekIqCapture::arm(Rate rate)
 
 //===================================================================================
 //===================================================================================
+// Input 4 of the analyzer has the samples of antenna B in the upper half of the word.
+void RealtekIqCapture::armBoth(Rate rate)
+{
+    arm(rate);
+    update32(0x095c, 0xf00, 4u << 8);
+}
+
+//===================================================================================
+//===================================================================================
 // Writes the initial gain index of both receiver paths, about 1 dB per step, a higher number is
 // a lower gain. The same registers the driver sets it with. Valid for the next recording.
 //
@@ -331,7 +340,7 @@ bool RealtekIqCapture::record()
 //===================================================================================
 //===================================================================================
 // Appends samples from the ring. Offset and size are multiples of a sample.
-void RealtekIqCapture::readRing(uint32_t offset, uint32_t bytes, std::vector<gs::spectrum::IqSample>& samples)
+void RealtekIqCapture::readRing(uint32_t offset, uint32_t bytes, std::vector<gs::spectrum::IqSample>& samples, std::vector<gs::spectrum::IqSample>* samples_b)
 {
     uint32_t page = ~0u;
     while (bytes > 0)
@@ -360,6 +369,10 @@ void RealtekIqCapture::readRing(uint32_t offset, uint32_t bytes, std::vector<gs:
             uint64_t word = 0;
             std::memcpy(&word, m_buffer.data() + n, kSampleSize);
             samples.push_back({signed12(word, 0), signed12(word, 12)});
+            if (samples_b != nullptr)
+            {
+                samples_b->push_back({signed12(word, 24), signed12(word, 36)});
+            }
         }
         offset += size;
         bytes -= size;
@@ -369,22 +382,41 @@ void RealtekIqCapture::readRing(uint32_t offset, uint32_t bytes, std::vector<gs:
 //===================================================================================
 //===================================================================================
 // Reads the whole recording.
-void RealtekIqCapture::readAll(std::vector<gs::spectrum::IqSample>& samples)
+void RealtekIqCapture::readWhole(std::vector<gs::spectrum::IqSample>& samples, std::vector<gs::spectrum::IqSample>* samples_b)
 {
     samples.clear();
     samples.reserve(m_length / kSampleSize);
-    readRing(m_start, m_length, samples);
+    if (samples_b != nullptr)
+    {
+        samples_b->clear();
+        samples_b->reserve(m_length / kSampleSize);
+    }
+    readRing(m_start, m_length, samples, samples_b);
+}
+
+void RealtekIqCapture::readAll(std::vector<gs::spectrum::IqSample>& samples)
+{
+    readWhole(samples, nullptr);
+}
+
+void RealtekIqCapture::readAll(BothAntennas& samples)
+{
+    readWhole(samples[0], &samples[1]);
 }
 
 //===================================================================================
 //===================================================================================
 // Packets come in bursts: pieces spread over the recording catch more of them than the same
 // amount of samples in a row, for the same time on USB.
-void RealtekIqCapture::readPieces(int count, std::vector<gs::spectrum::IqSample>& samples)
+void RealtekIqCapture::readSpread(int count, std::vector<gs::spectrum::IqSample>& samples, std::vector<gs::spectrum::IqSample>* samples_b)
 {
     constexpr uint32_t kPieceBytes = kPiece * kSampleSize;
     const uint32_t step = m_length / kSampleSize / static_cast<uint32_t>(count) * kSampleSize;
     samples.clear();
+    if (samples_b != nullptr)
+    {
+        samples_b->clear();
+    }
     for (int n = 0; n < count; n++)
     {
         const uint32_t offset = step * static_cast<uint32_t>(n);
@@ -400,8 +432,18 @@ void RealtekIqCapture::readPieces(int count, std::vector<gs::spectrum::IqSample>
         {
             place = m_start + offset;
         }
-        readRing(place, kPieceBytes, samples);
+        readRing(place, kPieceBytes, samples, samples_b);
     }
+}
+
+void RealtekIqCapture::readPieces(int count, std::vector<gs::spectrum::IqSample>& samples)
+{
+    readSpread(count, samples, nullptr);
+}
+
+void RealtekIqCapture::readPieces(int count, BothAntennas& samples)
+{
+    readSpread(count, samples[0], &samples[1]);
 }
 
 //===================================================================================

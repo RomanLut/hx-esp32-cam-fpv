@@ -1,6 +1,7 @@
 #include "fake_usb_radio.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -70,6 +71,9 @@ std::atomic<int> s_bring_up_ms = {0};
 std::atomic<fakeusb::Chip> s_chip = {fakeusb::Chip::Rtl8812A};
 std::atomic<int> s_noise_channel = {0};
 fakeusb::BulkSource s_bulk_source;
+fakeusb::RecordingSource s_recording_source;
+std::array<std::atomic<int>, 2> s_gain_index = {};
+int s_analyzer_source = 0;
 int s_program_starts = 0;
 int s_program_ends = 0;
 
@@ -300,6 +304,7 @@ void reset()
     s_chip = Chip::Rtl8812A;
     s_noise_channel = 0;
     s_bulk_source = nullptr;
+    s_recording_source = nullptr;
     s_program_starts = 0;
     s_program_ends = 0;
 }
@@ -326,6 +331,23 @@ void setChip(Chip chip)
 void setNoiseSource(int channel)
 {
     s_noise_channel = channel;
+}
+
+//===================================================================================
+//===================================================================================
+// Sets the samples of the recordings.
+void setRecordingSource(RecordingSource source)
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    s_recording_source = std::move(source);
+}
+
+//===================================================================================
+//===================================================================================
+// The gain that was set last.
+int gainIndex(int antenna)
+{
+    return s_gain_index[static_cast<size_t>(antenna)];
 }
 
 //===================================================================================
@@ -480,7 +502,7 @@ static void accessMemories(libusb_device_handle* handle, bool read, uint16_t reg
     std::memcpy(&value, data, std::min<size_t>(length, sizeof(value)));
     if (reg >= 0x8000 && reg < 0x9000)
     {
-        uint8_t* memory = &handle->packet_memory[(handle->window + (reg - 0x8000u)) % (handle->packet_memory.size() - length)];
+        uint8_t* memory = &handle->packet_memory[(handle->window + (reg - 0x8000u)) % (handle->packet_memory.size() - length + 1)];
         if (read)
         {
             std::memcpy(data, memory, length);
@@ -558,6 +580,14 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t re
     {
         std::fill_n(data, length, static_cast<unsigned char>(0));
     }
+    if (!read && length == 4 && (value == 0x0c50 || value == 0x0e50))
+    {
+        s_gain_index[value == 0x0c50 ? 0 : 1] = data[0] & 0x7f;
+    }
+    if (!read && length == 4 && value == 0x095c)
+    {
+        s_analyzer_source = data[1] & 0xf;
+    }
     accessMemories(handle, read, value, data, length);
     if (read)
     {
@@ -566,6 +596,22 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t re
             handle->recorded_channel = handle->channel.load();
             data[3] = 0x80;
             data[2] = 0x40;
+            if (s_recording_source)
+            {
+                // The ring in the packet memory, and its oldest sample for the end reported above.
+                constexpr size_t kRing = 0x20000;
+                constexpr size_t kCount = kRing / sizeof(uint64_t);
+                constexpr size_t kOldest = 0x40 + 2;
+                std::vector<uint64_t> samples(kCount);
+                s_recording_source(handle->channel, samples.data(), samples.size());
+                constexpr int kBothAntennas = 4;
+                if (s_analyzer_source != kBothAntennas)
+                {
+                    std::for_each(samples.begin(), samples.end(), [](uint64_t& sample) { sample &= 0xffffff; });
+                }
+                std::rotate(samples.begin(), samples.end() - kOldest, samples.end());
+                std::memcpy(&handle->packet_memory[kRing], samples.data(), kRing);
+            }
         }
         // The window into the packet memory with the samples. Channel 0 means that nothing
         // transmits: then the window shows what the program has written there.

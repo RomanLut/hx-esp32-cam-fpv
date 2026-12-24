@@ -21,6 +21,7 @@ target_sources(gs_unit_tests PRIVATE
     test_wifi_scan_model.cpp
     test_spectrum.cpp
     test_analog.cpp
+    test_analog_search.cpp
     analog_signal.cpp
     ${CC}/avi.cpp
     ${CC}/hx_mavlink_parser.cpp
@@ -32,6 +33,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/gs_wifi_scan_model.cpp
     ${GS_SHARED}/gs_analog_decoder.cpp
     ${GS_SHARED}/gs_analog_radio.cpp
+    ${GS_SHARED}/gs_analog_search.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
     ${GS_SHARED}/gs_spectrum_model.cpp
     ${GS_SHARED}/gs_spectrum_still.cpp

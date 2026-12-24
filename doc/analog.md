@@ -2,7 +2,7 @@
 
 Watch the picture of an analog 5.8 GHz FPV camera, without an analog receiver.
 
-Select it in *Search & Connect -> Mode -> Analog*, then choose the channel.
+Select it in *Search & Connect -> Mode -> Analog*, then choose the channel or let the ground station [search](#search) for the camera.
 
 You need an **RTL8812BU or RTL8822BU** adapter. USB 2 is enough. The mode is in the Android, Oculus Go and Oculus Quest ground stations. So far it has been tested on the Oculus Go only.
 
@@ -25,7 +25,17 @@ With the menu closed:
 | Open the menu | Up, Down or Enter | Short press |
 | Start / stop recording | GS REC or G | Volume −, hold 3 s or longer |
 
-If you don't know the channel of the camera, look for it in the [Spectrum](/doc/spectrum.md) mode: it shows the channel name of every analog camera it finds.
+## Search
+
+If you don't know the channel of the camera, choose *Search & Connect -> Search...*. The menu closes, a scale with all channels appears at the bottom, and the search goes up from the present channel. After the highest channel it goes on with the lowest one. It ends at the first camera with a strong signal, and you see its picture. Going through all channels takes about 2 seconds.
+
+- To look for the next camera, press Enter twice: the menu opens with *Search...* selected.
+- Any key stops the search. You are back on the channel you were on, also when no other camera is found.
+- Bars show the strength of the signals. Cameras below the dashed line are too weak and are passed over. Wi-Fi networks and digital cameras do not stop the search.
+- The search ends on the camera's own channel. When you see a camera from a channel beside its own, the search brings you to the right one.
+- A strong camera can also be heard a few channels away from its own. The search does not stop at such a reflection: it passes over a camera when another one within 30 MHz is more than 20 dB stronger.
+
+The [Spectrum](/doc/spectrum.md) mode shows all analog and digital signals of the band at once, with the channel names of the analog cameras.
 
 ## Color
 
@@ -40,6 +50,7 @@ Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/d
 ## Status line
 
 * ```A3 5825 MHz``` Channel
+* ```Searching``` The [search](#search) is running. The channel is the one it is at
 * ```NTSC 60 FPS``` Type of the video and pictures per second. A red ```No video``` means that there is no analog camera on this channel
 * ```GS``` The ground station is recording
 

@@ -18,6 +18,7 @@
 #include "gs_top_overlay_shared.h"
 #include "gs_no_video_background.h"
 #include "gs_spectrum_screen.h"
+#include "gs_analog_search_screen.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_video_stabilization_shared.h"
 #include "gs_video_layout_shared.h"
@@ -1383,6 +1384,12 @@ void GsVideoRenderer::handleImGuiKeysLocked()
     // The on-screen keyboard takes R (OK) and G (delete): no recording toggles there.
     const bool in_keyboard = m_menu_visible && active_menu_id == OSDMenuId::TextKeyboard;
 
+    if (!m_menu_visible && !playback_active && currentTransportKind() == gs::core::TransportKind::Analog &&
+        gs::runtime::handleAnalogSearchKeysFromImGui())
+    {
+        return;
+    }
+
     if (!in_playback_menu && !in_keyboard && !playback_active &&
         gs::runtime::handleRecordingKeysFromImGui(*m_menu_config, "imgui_g"))
     {
@@ -1713,6 +1720,11 @@ void GsVideoRenderer::drawOverlayLocked()
             gs::imgui::drawLinkQualityGauges(m_overlay_input,
                                              overlay_width,
                                              static_cast<float>(m_surface_height));
+        }
+        if (!m_menu_visible && currentTransportKind() == gs::core::TransportKind::Analog &&
+            (s_playbackManager == nullptr || !s_playbackManager->status().active))
+        {
+            gs::imgui::drawAnalogSearch(*ImGui::GetWindowDrawList(), overlay_width, static_cast<float>(m_surface_height));
         }
         if (m_frame_ui_state.overlay_stats_visible)
         {

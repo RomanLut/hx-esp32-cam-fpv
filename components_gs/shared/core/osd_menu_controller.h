@@ -202,6 +202,10 @@ private:
     void drawPlaybackMenu(Ground2Air_Config_Packet& config);
     void drawPlaybackRunMenu(Ground2Air_Config_Packet& config);
     void drawPlaybackDeleteMenu(Ground2Air_Config_Packet& config);
+    // Row of the search for analog cameras in the Search & Connect page.
+    static constexpr int kAnalogSearchItem = 2;
+    // A search was started since the menu was last opened.
+    bool m_analog_searched = false;
     void drawAnalogMainMenu();
     void drawAnalogChannelMenu();
     void drawAnalogChannelItem(int item_index);

@@ -17,6 +17,7 @@
 #include "gs_shared_runtime.h"
 #include "gs_runtime_config.h"
 #include "gs_analog_radio.h"
+#include "gs_analog_search.h"
 #include "gs_camera_calibration_shared.h"
 #include "core/transport_manager.h"
 #include "core/transport_manager_base.h"
@@ -492,7 +493,8 @@ const char* OSDMenuController::getVisibleScreenAspectLabel(ScreenAspectRatio rat
 
 //===================================================================================
 //===================================================================================
-// Opens the OSD menu, navigating to the main menu with the first item selected.
+// Opens the OSD menu, navigating to the main menu with the first item selected. After a search for
+// analog cameras it is the page with the search, so that two presses of Enter look for the next one.
 void OSDMenuController::open()
 {
     this->visible = true;
@@ -501,6 +503,11 @@ void OSDMenuController::open()
     this->selectedItem = 0;
     this->backMenuIds.clear();
     this->backMenuItems.clear();
+    if (this->m_analog_searched && currentTransportKind() == gs::core::TransportKind::Analog)
+    {
+        this->goForward(OSDMenuId::Search, kAnalogSearchItem);
+    }
+    this->m_analog_searched = false;
 }
 
 //===================================================================================
@@ -3983,6 +3990,14 @@ void OSDMenuController::drawConnectMenu(Ground2Air_Config_Packet& config)
     if (transport_kind == gs::core::TransportKind::Analog)
     {
         this->drawAnalogChannelItem(1);
+        // The space keeps the dots in the text: at the end they would be the mark of a page.
+        if (this->drawMenuItem("Search... ##analog_search", kAnalogSearchItem))
+        {
+            gs::analog::startSearch();
+            this->m_analog_searched = true;
+            this->close();
+            return;
+        }
     }
 
     if (uses_channel_search)
@@ -4623,23 +4638,21 @@ void OSDMenuController::drawAnalogMainMenu()
 
     if (this->drawMenuItem("Search & Connect...##analog_connect", 0))
     {
-        this->goForward(OSDMenuId::Search, 0);
+        this->goForward(OSDMenuId::Search, kAnalogSearchItem);
         return;
     }
-
-    this->drawAnalogChannelItem(1);
 
     {
         char buf[64];
         snprintf(buf, sizeof(buf), "Color: %s##analog_color", gs::analog::colourWanted() ? "On" : "Off");
-        if (this->drawMenuItem(buf, 2))
+        if (this->drawMenuItem(buf, 1))
         {
             gs::analog::setColourWanted(!gs::analog::colourWanted());
             s_settingsStorage.saveGroundStationConfig();
         }
     }
 
-    if (this->drawMenuItem("Ground Station Settings...##analog_gs", 3))
+    if (this->drawMenuItem("Ground Station Settings...##analog_gs", 2))
     {
         this->goForward(OSDMenuId::GSSettings, 0);
         return;
