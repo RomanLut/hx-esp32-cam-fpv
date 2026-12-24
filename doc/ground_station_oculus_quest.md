@@ -1,6 +1,6 @@
 # Oculus Quest Ground Station
 
-[Native OpenXR Oculus Quest 2/3 GS application](https://romanlut.github.io/hx-esp32-cam-fpv/#downloads) supports both **RAW Broadcast mode** with a USB Wi-Fi adapter (tested: **RTL8812AU/RTL8821AU/RTL8822BU/RTL8812BU/RTL8812EU**; see [supported USB adapters](/README.md#androidoculus-questoculus-go-supported-network-cards)), and **APFPV mode** using the built-in **Oculus Quest** Wi-Fi.
+[Native OpenXR Oculus Quest 2/3 GS application](https://romanlut.github.io/hx-esp32-cam-fpv/#downloads) supports both **RAW Broadcast mode** with a USB Wi-Fi adapter (tested: **RTL8812AU/RTL8821AU/RTL8822BU/RTL8812BU/RTL8812EU**; see [supported USB adapters](/README.md#supported-network-cards)), and **APFPV mode** using the built-in **Oculus Quest** Wi-Fi.
 
 Dual adapters are supported.
 
@@ -11,7 +11,7 @@ The main downside of the **Oculus Quest** is the need to carry VR controller, si
 **USB Serial** in **OTG USB port** can be used to transfer Mavlink stream.
 
 > [!NOTE]
-> **Raw Broadcast** mode works only with one of the [supported USB adapters](/README.md#androidoculus-questoculus-go-supported-network-cards).
+> **Raw Broadcast** mode works only with one of the [supported USB adapters](/README.md#supported-network-cards).
 
 ![oculus gs](/doc/images/oculus_gs.jpg "oculus gs")
 

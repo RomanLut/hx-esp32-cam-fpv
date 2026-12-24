@@ -18,10 +18,19 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${allowlist})
 file(READ ${allowlist} devices)
 string(FIND "${devices}" "val MT7612U_DEVICE_IDS" end_rtl)
 string(SUBSTRING "${devices}" 0 ${end_rtl} devices)
-string(REGEX MATCHALL "0x[0-9A-Fa-f]+ to 0x[0-9A-Fa-f]+" ids "${devices}")
-string(REPLACE " to 0x" "" ids "${ids}")
-string(REPLACE ";" ", " ids "${ids}")
-file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rtl_usb_ids.inc CONTENT "${ids}\n")
+function(gs_write_usb_ids text file)
+    string(REGEX MATCHALL "0x[0-9A-Fa-f]+ to 0x[0-9A-Fa-f]+" ids "${text}")
+    string(REPLACE " to 0x" "" ids "${ids}")
+    string(REPLACE ";" ", " ids "${ids}")
+    file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${file} CONTENT "${ids}\n")
+endfunction()
+gs_write_usb_ids("${devices}" rtl_usb_ids.inc)
+# The adapters the Spectrum mode can use.
+string(FIND "${devices}" "val RTL8822B_DEVICE_IDS" begin_rtl8822b)
+string(SUBSTRING "${devices}" ${begin_rtl8822b} -1 rtl8822b)
+string(FIND "${rtl8822b}" "    )" end_rtl8822b)
+string(SUBSTRING "${rtl8822b}" 0 ${end_rtl8822b} rtl8822b)
+gs_write_usb_ids("${rtl8822b}" rtl8822b_usb_ids.inc)
 configure_file(${GS_PIXELPILOT_DIR}/app/src/main/assets/gs.key ${CMAKE_CURRENT_BINARY_DIR}/gs.key COPYONLY)
 
 add_library(gs_radio STATIC
@@ -29,11 +38,13 @@ add_library(gs_radio STATIC
     ../src/linux_openipc_video_decoder.cpp
     ${USB}/cpp/android_raw_broadcast_transport.cpp
     ${USB}/cpp/android_wifi_scan_transport.cpp
+    ${USB}/cpp/android_spectrum_transport.cpp
+    ${USB}/cpp/realtek_iq_capture.cpp
     ${GS_OPENIPC_GLUE_SOURCES})
 target_include_directories(gs_radio PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR} ../src ${GS} ${GS}/shared ${GS}/utils ${GS}/imgui ${GS_COMPONENTS_COMMON_DIR}
     ${USB} ${USB}/cpp ${GS_OPENIPC_INCLUDE_DIRS})
-target_compile_definitions(gs_radio PRIVATE GS_ENABLE_OPENIPC IMGUI_IMPL_OPENGL_ES2)
+target_compile_definitions(gs_radio PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM=1 IMGUI_IMPL_OPENGL_ES2)
 # Rockchip boards decode OpenIPC H.265/H.264 in the MPP hardware decoder; FFmpeg's
 # software decoder cannot keep up there. The Makefile decides (it also links the
 # libraries) so both halves of the build agree.

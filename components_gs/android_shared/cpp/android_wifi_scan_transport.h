@@ -17,7 +17,8 @@ struct libusb_device_handle;
 
 //===================================================================================
 //===================================================================================
-// Android implementation of the WiFi channel scan transport.
+// Android implementation of the WiFi channel scan transport. AndroidSpectrumTransport uses
+// its adapter handling for another kind of measurement.
 //
 // Uses the devourer userspace Wi-Fi driver (any chip it supports) to count raw
 // 802.11 packets in monitor mode.  A packet callback is registered on the device; the callback
@@ -28,7 +29,7 @@ struct libusb_device_handle;
 // like AndroidRawBroadcastTransport. Worker threads are owned and joined during
 // teardown because Android USB hot-unplug can invalidate libusb/device state at
 // any time; detached threads here would race freed state and crash the app.
-class AndroidWifiScanTransport final : public GSWifiScanTransport
+class AndroidWifiScanTransport : public GSWifiScanTransport
 {
 public:
     ~AndroidWifiScanTransport() override;
@@ -49,13 +50,35 @@ protected:
     void setMonitorChannel(int channel) override;
     bool isListening() const override;
 
-    void channelSwitchLoop();
+    // Driver settings for the adapter and the channel it starts on.
+    virtual devourer::DeviceConfig deviceConfig() const;
+    virtual SelectedChannel initialChannel() const;
+    // Every received frame, on the driver's receive thread.
+    virtual void onFrame(const Packet& packet);
+    // Runs on the control thread from the start of the adapter until controlStopRequested():
+    // the only thread that may tune the radio. Overriding classes stop the adapter in their
+    // destructor, before their part of the object is gone.
+    virtual void controlLoop();
+
+    bool controlStopRequested() const { return m_chSwitchStop.load(std::memory_order_relaxed); }
+    // The radio once its bring-up is over, nullptr before and after an unplug.
+    std::shared_ptr<IRadio> readyRadio() const;
+    // Both valid on the control thread.
+    libusb_context* usbContext() const { return m_libusb_context; }
+    libusb_device_handle* usbHandle() const { return m_usb_handle; }
+    // The radio stopped answering (unplugged): ends its receive loop.
+    void abandonRadio(IRadio& radio, const char* reason);
 
 private:
+    // The caller holds m_lifecycle_mutex.
+    void stopUsbAdapterLocked();
+
     std::atomic<bool>           m_active          = {false};
     Clock::time_point           m_activate_time   = Clock::time_point::min();
     mutable std::mutex          m_mutex;
-    std::mutex                  m_stop_mutex;
+    // Held while the adapter is started or stopped. The start runs on a Kotlin thread and a
+    // mode switch on the render thread, which would free the USB context in the middle of it.
+    std::mutex                  m_lifecycle_mutex;
     std::shared_ptr<IRadio> m_device;
     // IRadio has no should_stop getter (only StopRxLoop()), so this transport
     // tracks its own stop flag alongside calling StopRxLoop() on the device.

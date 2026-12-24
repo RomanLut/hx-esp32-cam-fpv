@@ -104,7 +104,14 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
         return false;
     }
 
-    stopUsbAdapter();
+    std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+    if (!m_active)
+    {
+        // The mode was left after the caller looked at it. Nobody would stop this adapter.
+        LOGI("Not starting the adapter: the mode was left");
+        return false;
+    }
+    stopUsbAdapterLocked();
 
     libusb_set_option(nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
     if (libusb_init(&m_libusb_context) < 0)
@@ -128,7 +135,7 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
     // Devourer's open path without the reset: lock file, kernel-driver detach and claim
     // of the vendor bulk interface (not interface 0, which is Bluetooth on composite
     // adapters such as the RTL8821AU and RTL8822BU).
-    const devourer::DeviceConfig device_config = AndroidRawBroadcastTransport::makeDeviceConfig();
+    const devourer::DeviceConfig device_config = deviceConfig();
     m_usb_interface_number = devourer::find_wifi_interface(m_usb_handle);
     const int claim_result = devourer::claim_interface_then_reset(m_usb_handle,
                                                                   m_usb_interface_number,
@@ -224,50 +231,12 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
 
         try
         {
-            const int initial_channel = s_groundstation_config.wifi_channel;
             dev->Init(
                 [this](const Packet& packet)
                 {
-                    const uint32_t frame_bytes = static_cast<uint32_t>(packet.RxAtrib.pkt_len);
-                    if (frame_bytes == 0 || frame_bytes > 4096)
-                    {
-                        return;
-                    }
-
-                    // Decode hardware descriptor rate to 500 kb/s units.
-                    // CCK  DESC_RATE1M(0x00)..DESC_RATE11M(0x03)
-                    // OFDM DESC_RATE6M(0x04)..DESC_RATE54M(0x0b)
-                    // HT   DESC_RATEMCS0(0x0c)..DESC_RATEMCS7(0x13)
-                    static constexpr uint8_t kLegacy_500kbps[12] = {
-                        2, 4, 11, 22,               // CCK:  1/2/5.5/11 Mbps
-                        12, 18, 24, 36, 48, 72, 96, 108  // OFDM: 6/9/12/18/24/36/48/54 Mbps
-                    };
-                    static constexpr uint16_t kHT20LGI_500kbps[8] = { 13, 26, 39,  52,  78,  104, 117, 130 };
-                    static constexpr uint16_t kHT40LGI_500kbps[8] = { 27, 54, 81, 108, 162,  216, 243, 270 };
-
-                    const uint8_t dr = packet.RxAtrib.data_rate;
-                    uint32_t rate_500kbps;
-                    if (dr < 0x0c)
-                    {
-                        rate_500kbps = kLegacy_500kbps[dr];
-                    }
-                    else if (dr <= 0x13)
-                    {
-                        const uint8_t mcs = dr - 0x0c;
-                        rate_500kbps = (packet.RxAtrib.bw != 0)
-                                       ? kHT40LGI_500kbps[mcs]
-                                       : kHT20LGI_500kbps[mcs];
-                        if (packet.RxAtrib.sgi)
-                            rate_500kbps = rate_500kbps * 10 / 9;
-                    }
-                    else
-                    {
-                        rate_500kbps = 0; // unknown; accumulateAirtime falls back to 6 Mbps
-                    }
-
-                    accumulateAirtime(frame_bytes, rate_500kbps);
+                    onFrame(packet);
                 },
-                makeSelectedChannel(initial_channel));
+                initialChannel());
         }
         catch (const std::exception& ex)
         {
@@ -303,57 +272,128 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
     // that setMonitorChannel() never blocks the GS processing / render thread.
     m_chSwitchStop.store(false);
     // The new thread answers the last request again: the channel the scan is waiting for.
-    m_chSwitchThread = std::thread(&AndroidWifiScanTransport::channelSwitchLoop, this);
+    m_chSwitchThread = std::thread(&AndroidWifiScanTransport::controlLoop, this);
 
     return true;
 }
 
 //===================================================================================
 //===================================================================================
-void AndroidWifiScanTransport::channelSwitchLoop()
+// Same lock directory and firmware location as the raw transport.
+devourer::DeviceConfig AndroidWifiScanTransport::deviceConfig() const
+{
+    return AndroidRawBroadcastTransport::makeDeviceConfig();
+}
+
+//===================================================================================
+//===================================================================================
+SelectedChannel AndroidWifiScanTransport::initialChannel() const
+{
+    return makeSelectedChannel(s_groundstation_config.wifi_channel);
+}
+
+//===================================================================================
+//===================================================================================
+// Accumulates the airtime of a received frame.
+void AndroidWifiScanTransport::onFrame(const Packet& packet)
+{
+    const uint32_t frame_bytes = static_cast<uint32_t>(packet.RxAtrib.pkt_len);
+    if (frame_bytes == 0 || frame_bytes > 4096)
+    {
+        return;
+    }
+
+    // Decode hardware descriptor rate to 500 kb/s units.
+    // CCK  DESC_RATE1M(0x00)..DESC_RATE11M(0x03)
+    // OFDM DESC_RATE6M(0x04)..DESC_RATE54M(0x0b)
+    // HT   DESC_RATEMCS0(0x0c)..DESC_RATEMCS7(0x13)
+    static constexpr uint8_t kLegacy_500kbps[12] = {
+        2, 4, 11, 22,               // CCK:  1/2/5.5/11 Mbps
+        12, 18, 24, 36, 48, 72, 96, 108  // OFDM: 6/9/12/18/24/36/48/54 Mbps
+    };
+    static constexpr uint16_t kHT20LGI_500kbps[8] = { 13, 26, 39,  52,  78,  104, 117, 130 };
+    static constexpr uint16_t kHT40LGI_500kbps[8] = { 27, 54, 81, 108, 162,  216, 243, 270 };
+
+    const uint8_t dr = packet.RxAtrib.data_rate;
+    uint32_t rate_500kbps;
+    if (dr < 0x0c)
+    {
+        rate_500kbps = kLegacy_500kbps[dr];
+    }
+    else if (dr <= 0x13)
+    {
+        const uint8_t mcs = dr - 0x0c;
+        rate_500kbps = (packet.RxAtrib.bw != 0)
+                       ? kHT40LGI_500kbps[mcs]
+                       : kHT20LGI_500kbps[mcs];
+        if (packet.RxAtrib.sgi)
+            rate_500kbps = rate_500kbps * 10 / 9;
+    }
+    else
+    {
+        rate_500kbps = 0; // unknown; accumulateAirtime falls back to 6 Mbps
+    }
+
+    accumulateAirtime(frame_bytes, rate_500kbps);
+}
+
+//===================================================================================
+//===================================================================================
+// A retune during the driver's bring-up would land in the middle of the chip's calibration,
+// so the radio is not handed out before its end.
+std::shared_ptr<IRadio> AndroidWifiScanTransport::readyRadio() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_device != nullptr && m_device->RxLoopStarted() && !m_device_should_stop.load() ? m_device : nullptr;
+}
+
+//===================================================================================
+//===================================================================================
+void AndroidWifiScanTransport::abandonRadio(IRadio& radio, const char* reason)
+{
+    LOGW("Adapter stopped answering: {}", reason);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_last_adapter_transition_time = Clock::now();
+    }
+    m_device_should_stop.store(true);
+    radio.StopRxLoop();
+}
+
+//===================================================================================
+//===================================================================================
+// Applies the requested channels.
+void AndroidWifiScanTransport::controlLoop()
 {
     uint32_t appliedRequest = 0;
 
-    while (!m_chSwitchStop.load(std::memory_order_relaxed))
+    while (!controlStopRequested())
     {
         // The request is read before its channel and written after it, so a channel stored
         // in between is applied now and once more, never missed.
         const uint32_t request = m_channelRequest.load();
         const int wanted = m_nextChannel.load();
-        if (request != appliedRequest)
+        const std::shared_ptr<IRadio> dev = request != appliedRequest ? readyRadio() : nullptr;
+        if (dev)
         {
-            std::shared_ptr<IRadio> dev;
+            try
             {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                dev = m_device;
+                // Hot-unplug can race a pending retune request. Devourer throws
+                // std::ios_base::failure when register reads fail on the dead
+                // USB handle, so stop scanning instead of aborting the process.
+                dev->SetMonitorChannel(makeSelectedChannel(wanted));
+                appliedRequest = request;
+                channelTuned(wanted);
             }
-            // A retune during the driver's bring-up would land in the middle of the chip's
-            // calibration.
-            if (dev && dev->RxLoopStarted() && !m_device_should_stop.load())
+            catch (const std::exception& ex)
             {
-                try
-                {
-                    // Hot-unplug can race a pending retune request. Devourer throws
-                    // std::ios_base::failure when register reads fail on the dead
-                    // USB handle, so stop scanning instead of aborting the process.
-                    dev->SetMonitorChannel(makeSelectedChannel(wanted));
-                    appliedRequest = request;
-                    channelTuned(wanted);
-                }
-                catch (const std::exception& ex)
-                {
-                    LOGW("SetMonitorChannel failed after USB detach: {}", ex.what());
-                    m_device_should_stop.store(true);
-                    dev->StopRxLoop();
-                    break;
-                }
-                catch (...)
-                {
-                    LOGW("SetMonitorChannel failed after USB detach with unknown exception");
-                    m_device_should_stop.store(true);
-                    dev->StopRxLoop();
-                    break;
-                }
+                abandonRadio(*dev, ex.what());
+                break;
+            }
+            catch (...)
+            {
+                abandonRadio(*dev, "unknown exception");
+                break;
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -362,10 +402,18 @@ void AndroidWifiScanTransport::channelSwitchLoop()
 
 //===================================================================================
 //===================================================================================
-// Stops the worker threads, destroys the radio, then releases its USB/libusb resources.
+// Waits for a start in progress, so that no adapter stays open afterwards.
 void AndroidWifiScanTransport::stopUsbAdapter()
 {
-    std::lock_guard<std::mutex> stopLock(m_stop_mutex);
+    std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+    stopUsbAdapterLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// Stops the worker threads, destroys the radio, then releases its USB/libusb resources.
+void AndroidWifiScanTransport::stopUsbAdapterLocked()
+{
     const std::thread::id currentThreadId = std::this_thread::get_id();
 
     // Stop the channel-switch thread first (it doesn't hold the mutex long).
@@ -453,10 +501,12 @@ void AndroidWifiScanTransport::stopUsbAdapter()
 
 //===================================================================================
 //===================================================================================
+// False too for an adapter that stopped answering but is still open: the USB controller then
+// starts it again. While it counted as running, it stayed dead until it was unplugged.
 bool AndroidWifiScanTransport::isUsbAdapterRunning() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_device != nullptr;
+    return m_device != nullptr && !m_device_should_stop.load();
 }
 
 //===================================================================================
@@ -469,7 +519,7 @@ int AndroidWifiScanTransport::activeUsbFd() const
 
 //===================================================================================
 //===================================================================================
-// Non-blocking: just store the target channel; channelSwitchLoop() applies it.
+// Non-blocking: just store the target channel; controlLoop() applies it.
 void AndroidWifiScanTransport::setMonitorChannel(int channel)
 {
     m_nextChannel.store(channel);
@@ -482,6 +532,5 @@ void AndroidWifiScanTransport::setMonitorChannel(int channel)
 // "measured" during the bring-up would look free.
 bool AndroidWifiScanTransport::isListening() const
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_device != nullptr && m_device->RxLoopStarted() && !m_device_should_stop.load();
+    return readyRadio() != nullptr;
 }

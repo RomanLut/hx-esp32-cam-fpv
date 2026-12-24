@@ -58,6 +58,11 @@ Open source digital FPV system based on esp32cam https://romanlut.github.io/hx-e
 - [x] Oculus Go GS
 - [x] improve latency
 - [x] measure latency properly
+- [x] spectrum analizer mode
+- [x] new menu style
+- [x] OpenIPC reception
+- [x] telemetry sharing on RPI Bluetooth for Android Telemetry Viewer https://github.com/RomanLut/android-taranis-smartport-telemetry
+- [x] hx_esp32_rc BLE direct mode communication
 - [x] **Release v0.7.5**
 - [ ] color grading on GS ?
 - [ ] tune image stabilization
@@ -65,7 +70,7 @@ Open source digital FPV system based on esp32cam https://romanlut.github.io/hx-e
 - [ ] air unit fpv sync to GS fps to decrease latency
 - [ ] Camera OSD elements position configuration
 - [ ] telemetry logging
-- [ ] telemetry sharing on RPI Bluetooth for Android Telemetry Viewer https://github.com/RomanLut/android-taranis-smartport-telemetry
+
 - [ ] sound recording (esp32s3sense)?
 - [ ] digital pan, zoom
 - [ ] lost frames inpainting using neural network ?
@@ -201,7 +206,7 @@ When switching between firmware types, make sure to fully erase the flash before
 The Air Unit mode can be changed either from the GS menu or from the [camera web interface](/doc/web_interface.md)
 
 > [!NOTE]
-> **Raw Broadcast** mode works only with a compatible USB wifi card (see [Radxa/RPI/Linux](#radxarpilinux-supported-network-cards) and [Android/Oculus](#androidoculus-questoculus-go-supported-network-cards) lists).
+> **Raw Broadcast** mode works only with a compatible USB wifi card (see [supported network cards](#supported-network-cards)).
 
 > [!NOTE]
 > If the mode is changed from APFPV to Raw Broadcast using the GS menu, reconnecting to the Air Unit without an RTL8812AU adapter will no longer be possible. In this case, you must either reflash the Air Unit firmware or switch the mode back using the camera web interface.
@@ -254,40 +259,31 @@ Hint: For quick start, you can use Android GS and esp32cam in APFPV mode.
 | Ubuntu | + | + | [Building guide](/doc/ground_station_ubuntu.md) |
 | Fedora Linux Workstation | + | + | [Building guide](/doc/ground_station_fedora.md) |
 
-## Radxa/RPI/Linux supported network cards
+## Supported network cards
 
-Linux GS uses [Devourer](https://github.com/OpenIPC/devourer) for ESP32 RAW Broadcast, OpenIPC WFB-ng, OpenIPC APFPV and Wi-Fi scan. The driver accesses supported Realtek USB adapters directly. ESP32 APFPV still needs a managed Linux network interface.
+All ground stations (Radxa, Raspberry Pi, Linux, Android, Oculus Quest and Oculus Go) use the same [OpenIPC Devourer](https://github.com/OpenIPC/devourer) driver and support the same cards. It drives the USB adapter directly in ESP32 RAW Broadcast, OpenIPC WFB-ng, OpenIPC APFPV, Wi-Fi scan and Spectrum modes.
 
-| Network card | 2.4GHz | 5.8GHz |
-|--------------|:------:|:------:|
-| RTL8812AU | + | + |
-| RTL8811AU | + | + |
-| RTL8812EU | ? | + |
-| RTL8812BU / RTL8822BU | ? | + |
+ESP32 APFPV mode does not use Devourer: it uses the built-in Wi-Fi on Android and Oculus, and a managed network interface on Linux. This allows using the system on devices with any Wi-Fi card, including ones not listed here.
 
-? The chipset itself (e.g. RTL8822BU, RTL8812BU, RTL8821CU) supports both 2.4 GHz and 5 GHz, but the finished hardware may not implement both bands.
+**Recommended combination:** one **RTL8812BU / RTL8822BU** card for the spectrum analyzer, plus one card with high output power, such as **RTL8812EU** or [Comfast CF-912AC](/doc/wifi_cards.md#comfast-cf-912ac-rtl8812au) (RTL8812AU). In ESP32 RAW Broadcast and OpenIPC WFB-ng modes both cards receive video, and the one selected in *RAW TX Interface* transmits: select the high-power card there.
 
-## Android/Oculus Quest/Oculus Go supported network cards
+Tested cards:
 
-This project uses [OpenIPC devourer](https://github.com/OpenIPC/devourer/tree/master) for Android/Oculus Quest/Oculus Go Raw Broadcast Wi-Fi adapter support.
+| Network card | 2.4GHz | 5.8GHz | [Spectrum analyzer](/doc/spectrum.md) |
+|--------------|:------:|:------:|:------:|
+| RTL8812AU | + | + | - |
+| RTL8811AU / RTL8821AU | + | + | - |
+| RTL8812BU / RTL8822BU | ? | + | + |
+| RTL8812EU | ? | + | - |
 
-Tested cards: 
+The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU** or **RTL8822BU** card.
 
-| Network card | 2.4GHz | 5.8GHz |
-|--------------|:------:|:------:|
-| RTL8812AU | + | + |
-| RTL8821AU | + | + |
-| RTL8822BU | ? | + |
-| RTL8812BU | ? | + |
-| RTL8812EU | ? | + |
-
-The support of untested cards are not mature in devourer. There are bugs. Please use tested cards.
+Support for the untested cards is not mature in Devourer and has bugs. Please use tested cards.
 
 Untested cards:
 
 | Network card | 2.4GHz | 5.8GHz |
 |--------------|:------:|:------:|
-| RTL8811AU | + | + |
 | RTL8814AU | + | + |
 | RTL8811CU | ? | + |
 | RTL8821CU | ? | + |
@@ -297,14 +293,14 @@ Untested cards:
 | RTL8731BU / RTL8733BU | ? | ? |
 | RTL8852BU / RTL8832BU (Wi-Fi 6) | ? | ? |
 | RTL8852CU / RTL8832CU (Wi-Fi 6) | ? | ? |
-| MT7612U / MT7662U (MediaTek) | ? | ? |
+| MT7612U / MT7662U (MediaTek), Android and Oculus only | ? | ? |
 
 ? The chipset itself (e.g. RTL8822BU, RTL8812BU, RTL8821CU) supports both 2.4 GHz and 5 GHz, but the finished hardware may not implement both bands.
 
 <details>
-<summary>Adapter models (USB IDs recognized by the Android/Oculus apps)</summary>
+<summary>Adapter models (recognized USB IDs)</summary>
 
-Only adapters marked **Tested** were checked with the apps. Other models are listed because their USB ID is in the apps' supported list.
+Only adapters marked **Tested** were checked. Other models are listed because their USB ID is in the supported list. MT7612U adapters work only with the Android and Oculus apps.
 
 | Adapter | Chipset | USB ID | Tested |
 |---------|---------|:------:|:------:|
@@ -382,6 +378,8 @@ Only adapters marked **Tested** were checked with the apps. Other models are lis
 # Other modes of operation
 
 [Wifi channels scanning](/doc/wifi_channels_scanning.md)
+
+[Spectrum](/doc/spectrum.md)
 
 [Test mode](/doc/test_mode.md)
 

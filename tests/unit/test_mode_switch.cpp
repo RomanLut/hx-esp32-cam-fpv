@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
@@ -28,6 +29,8 @@
 #include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "gs_shared_runtime.h"
+#include "gs_spectrum_model.h"
+#include "gs_spectrum_sweep.h"
 #include "gs_wifi_scan_model.h"
 #include "settings_storage.h"
 
@@ -36,9 +39,10 @@ using gs::core::TransportKind;
 namespace
 {
 
-constexpr std::array<TransportKind, 6> kModes = {TransportKind::RawBroadcast, TransportKind::APFPV,
+constexpr std::array<TransportKind, 7> kModes = {TransportKind::RawBroadcast, TransportKind::APFPV,
                                                  TransportKind::TestTransport, TransportKind::WifiChannelScan,
-                                                 TransportKind::OpenIpcWfb, TransportKind::OpenIpcApfpv};
+                                                 TransportKind::OpenIpcWfb, TransportKind::OpenIpcApfpv,
+                                                 TransportKind::Spectrum};
 // Far above any normal switch (well under a second), so only a real hang reaches it.
 constexpr auto kHangTimeout = std::chrono::seconds(20);
 
@@ -181,9 +185,9 @@ public:
         {
             closeAdapter();
             const TransportKind kind = m_manager->activeKind();
-            if (kind == TransportKind::WifiChannelScan)
+            if (gs::core::isMeasurementTransportKind(kind))
             {
-                opened = m_manager->wifiScanTransport().startUsbAdapter(fd);
+                opened = m_manager->activeMeasurementTransport()->startUsbAdapter(fd);
             }
             else if (kind == TransportKind::RawBroadcast || gs::core::isOpenIpcTransportKind(kind))
             {
@@ -209,7 +213,7 @@ public:
     void closeAdapter()
     {
         m_manager->rawBroadcastTransport().stopUsbAdapter();
-        m_manager->wifiScanTransport().stopUsbAdapter();
+        m_manager->stopMeasurementUsbAdapter();
     }
 
     // transport_kind as the next start of the app reads it.
@@ -271,7 +275,7 @@ private:
 // True for the modes that receive through a USB Wi-Fi adapter.
 bool usesUsbRadio(TransportKind kind)
 {
-    return kind == TransportKind::RawBroadcast || kind == TransportKind::WifiChannelScan ||
+    return kind == TransportKind::RawBroadcast || gs::core::isMeasurementTransportKind(kind) ||
            gs::core::isOpenIpcTransportKind(kind);
 }
 
@@ -412,6 +416,83 @@ TEST(ModeSwitch, WifiScanMeasuresOnlyWithAdapter)
     checkNoViolations("Wi-Fi scan");
 }
 
+// The spectrum starts on the default band of the Wi-Fi band setting, measures only with an
+// adapter that can, and survives the loss of it.
+TEST(ModeSwitch, SpectrumMeasuresOnlyWithASuitableAdapter)
+{
+    {
+        RunningGs gs(TransportKind::APFPV);
+        // The start of the GS loads the settings.
+        s_groundstation_config.wifiBand = GS_WIFI_BAND_5_8_GHZ;
+        REQUIRE(gs.chooseMode(TransportKind::Spectrum));
+        CHECK(waitUntil([]() { return !gs::spectrum::currentSpectrum()->message.empty(); }));
+        CHECK(!gs::spectrum::currentSpectrum()->listening);
+        CHECK(gs::spectrum::currentSpectrum()->band == gs::spectrum::Band::Ghz58);
+        CHECK_EQ(gs::spectrum::currentSpectrum()->bands.size(), 2u);
+
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(waitUntil([]()
+        {
+            return gs::spectrum::currentSpectrum()->message.find("RTL8812BU") != std::string::npos;
+        }));
+        CHECK_EQ(fakeusb::counters().control_transfers, 0);
+
+        fakeusb::setSampleCapture(true);
+        fakeusb::setBringUpTime(300);
+        const int fd = gs.openAdapter();
+        REQUIRE(fd >= 0);
+        CHECK(waitUntil([]() { return gs::spectrum::currentSpectrum()->listening; }));
+        CHECK(gs::spectrum::currentSpectrum()->signals.empty());
+
+        // A transmitter that fills one step of the pass is found there and nowhere else.
+        const gs::spectrum::SweepStep step = gs::spectrum::sweepSteps(gs::spectrum::Band::Ghz58)[4];
+        fakeusb::setNoiseSource(step.channel);
+        CHECK(waitUntil([]() { return !gs::spectrum::currentSpectrum()->signals.empty(); }));
+        for (const gs::spectrum::Signal& signal : gs::spectrum::currentSpectrum()->signals)
+        {
+            CHECK(std::abs(signal.mhz - step.center_mhz) < 16.0f);
+        }
+
+        // The screen passes the setting on when the menu changes it.
+        gs::spectrum::allowSpectrumBands(GS_WIFI_BAND_2_4_GHZ);
+        CHECK(waitUntil([]()
+        {
+            const auto state = gs::spectrum::currentSpectrum();
+            return state->listening && state->band == gs::spectrum::Band::Ghz24;
+        }));
+
+        fakeusb::unplug(fd);
+        CHECK(waitUntil([]() { return !gs::spectrum::currentSpectrum()->listening; }));
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        CHECK(gs.openAdapter() >= 0);
+    }
+    checkNoViolations("spectrum");
+    CHECK_EQ(fakeusb::liveRadios(), 0);
+    CHECK_EQ(fakeusb::liveContexts(), 0);
+}
+
+// The USB controller starts the adapter on its own thread and may be late.
+TEST(ModeSwitch, AdapterStartRacesWithLeavingTheMode)
+{
+    {
+        RunningGs gs(TransportKind::APFPV);
+        for (int round = 0; round < 12; round++)
+        {
+            REQUIRE(gs.chooseMode(TransportKind::Spectrum));
+            AndroidWifiScanTransport* transport = gs.manager().activeMeasurementTransport();
+            REQUIRE(transport != nullptr);
+            std::thread start([transport, round]() { transport->startUsbAdapter(100 + round); });
+            std::this_thread::sleep_for(std::chrono::microseconds(round * 300));
+            CHECK(gs.chooseMode(TransportKind::APFPV));
+            start.join();
+            // Without the controller's next visit.
+            CHECK_EQ(fakeusb::liveRadios(), 0);
+            CHECK_EQ(fakeusb::liveContexts(), 0);
+        }
+    }
+    checkNoViolations("start while leaving the mode");
+}
+
 TEST(ModeSwitch, ManySwitchesInOneSession)
 {
     {
@@ -436,7 +517,7 @@ TEST(ModeSwitch, ManySwitchesInOneSession)
 TEST(ModeSwitch, AdapterUnpluggedBeforeTheSwitch)
 {
     for (TransportKind from : {TransportKind::WifiChannelScan, TransportKind::RawBroadcast, TransportKind::OpenIpcWfb,
-                               TransportKind::OpenIpcApfpv})
+                               TransportKind::OpenIpcApfpv, TransportKind::Spectrum})
     {
         {
             RunningGs gs(from);

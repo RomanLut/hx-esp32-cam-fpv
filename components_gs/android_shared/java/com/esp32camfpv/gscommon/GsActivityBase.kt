@@ -302,7 +302,7 @@ abstract class GsActivityBase : ComponentActivity()
 
     //===================================================================================
     //===================================================================================
-    // True while Enter would open the GS menu (menu closed, no playback or calibration).
+    // True while Left and Right have no use (menu closed, no playback, calibration or spectrum).
     protected fun canOpenGsMenu(): Boolean
     {
         val nativeHandle = inputNativeHandle

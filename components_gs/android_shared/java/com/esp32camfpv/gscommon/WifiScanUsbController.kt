@@ -56,6 +56,7 @@ class WifiScanUsbController(
     private var activeDeviceName: String? = null
     private var activeConnection: UsbDeviceConnection? = null
     private var lastState: ControllerState? = null
+    private var measuringTransportKind = NativeCore.TRANSPORT_WIFI_SCAN
     private var usbTopologyChanged = false
     private var usbDetachGeneration = 0L
     private var reconciledUsbDetachGeneration = 0L
@@ -206,14 +207,15 @@ class WifiScanUsbController(
             val activeTransportKind = withContext(Dispatchers.Default) {
                 NativeCore.getActiveTransportKind(handle)
             }
-            if (activeTransportKind != NativeCore.TRANSPORT_WIFI_SCAN) {
+            if (!NativeCore.usesUsbMeasurementRadio(activeTransportKind)) {
                 UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
                 permissionRequestPendingDeviceName = null
-                updateState(ControllerState.NOT_SCAN_TRANSPORT, "Active transport is not WifiChannelScan")
+                updateState(ControllerState.NOT_SCAN_TRANSPORT, "Active transport does not measure the band")
                 stopCurrentAdapterSync(handle)
                 return
             }
 
+            measuringTransportKind = activeTransportKind
             val targetDevice = findSupportedAdapter()
             if (targetDevice == null) {
                 UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
@@ -307,10 +309,17 @@ class WifiScanUsbController(
         }
     }
 
+    // The spectrum needs an RTL8822B, so of several adapters it takes that one, also when it is
+    // plugged in later. Without one it still gets another adapter: the screen then says which
+    // chip is needed. Between two that suit, the name decides.
     private fun findSupportedAdapter(): UsbDevice? {
-        return usbManager.deviceList.values.firstOrNull { device ->
-            RtlUsbDeviceAllowlist.isSupported(device)
+        val supported = usbManager.deviceList.values.filter { RtlUsbDeviceAllowlist.isSupported(it) }
+        if (measuringTransportKind != NativeCore.TRANSPORT_SPECTRUM) {
+            return supported.firstOrNull()
         }
+        return supported.minWithOrNull(
+            compareBy<UsbDevice> { !RtlUsbDeviceAllowlist.measuresSpectrum(it) }.thenBy { it.deviceName }
+        )
     }
 
     private fun requestPermission(device: UsbDevice) {

@@ -7,6 +7,10 @@ When enabled, the GS puts the USB Wi-Fi adapter into monitor mode and continuous
 - 2.4 GHz: channels 1-13
 - 5.8 GHz: channels 36-165
 
+![First sweep over both bands on the Oculus Go](/doc/images/wifi_channels_scan.gif "First sweep over both bands, three times faster than real")
+
+The first sweep fills the charts, then the quietest channels appear at the bottom.
+
 ![alt text](/doc/images/wifi_schannels_scan.jpg  "wifi_schannels_scan.jpg")
 
 Each band has its own bar chart:
@@ -22,6 +26,6 @@ One sweep takes about 8 seconds in 2.4 GHz and 23 seconds in both bands (RTL8812
 
 Without a working adapter the bottom line shows the reason, and nothing is measured.
 
-Only Wi-Fi packets are counted. Other interference, such as analog video transmitters, is not visible here.
+Only Wi-Fi packets are counted. Other interference, such as analog video transmitters, is not visible here; the [Spectrum](/doc/spectrum.md) mode shows it.
 
 This mode does not connect to the air unit and does not automatically change the configured air/GS link channel. It is only a measurement view to help the user manually choose a better Wi-Fi channel.

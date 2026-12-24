@@ -17,6 +17,7 @@
 #include "gs_runtime_menu_ui.h"
 #include "gs_top_overlay_shared.h"
 #include "gs_no_video_background.h"
+#include "gs_spectrum_screen.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_video_stabilization_shared.h"
 #include "gs_video_layout_shared.h"
@@ -1033,6 +1034,10 @@ bool GsVideoRenderer::initImGuiLocked()
     }
 
     m_imgui_backend_initialized = true;
+#if defined(GS_ENABLE_SPECTRUM)
+    // This runs for every new GL context.
+    gs::imgui::forgetSpectrumTextures();
+#endif
     return true;
 }
 
@@ -1328,6 +1333,15 @@ void GsVideoRenderer::handleImGuiKeysLocked()
         return;
     }
 
+#if defined(GS_ENABLE_SPECTRUM)
+    // All arrow keys but up belong to the spectrum; up and Enter still open the menu below.
+    if (!m_menu_visible && !playback_active && currentTransportKind() == gs::core::TransportKind::Spectrum &&
+        gs::imgui::handleSpectrumKeysFromImGui())
+    {
+        return;
+    }
+#endif
+
     if (!m_menu_visible)
     {
         if (gs::runtime::handleResolutionCycleKeysFromImGui(*m_menu_config))
@@ -1611,9 +1625,9 @@ void GsVideoRenderer::drawOverlayLocked()
     if (overlay_window_open)
     {
         s_flightOSD.draw(static_cast<int>(overlay_width), m_surface_height, m_frame_width, m_frame_height, m_screen_mode);
-        // The Wi-Fi scan has no link: the link status would be meaningless and cover the graph,
-        // which shows the transport message itself.
-        const bool show_link_overlays = currentTransportKind() != gs::core::TransportKind::WifiChannelScan;
+        // The Wi-Fi scan and spectrum modes have no link: the link status would be meaningless
+        // and cover the graph, which shows the transport message itself.
+        const bool show_link_overlays = !gs::core::isMeasurementTransportKind(currentTransportKind());
         if (show_link_overlays && s_groundstation_config.osdTopStatusLine)
         {
             gs::imgui::drawTopOverlayStatus(m_overlay_input, overlay_width);

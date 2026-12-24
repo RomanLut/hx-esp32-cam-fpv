@@ -51,6 +51,9 @@ gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::Transp
     case gs::core::TransportKind::WifiChannelScan:
         return m_wifi_scan_transport;
 
+    case gs::core::TransportKind::Spectrum:
+        return m_spectrum_transport;
+
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
         return m_openipc_wfb_transport;
@@ -90,6 +93,9 @@ bool AndroidTransportManager::isTransportInitialized(gs::core::TransportKind kin
 
     case gs::core::TransportKind::WifiChannelScan:
         return m_wifi_scan_transport_initialized;
+
+    case gs::core::TransportKind::Spectrum:
+        return m_spectrum_transport_initialized;
 
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
@@ -135,6 +141,10 @@ void AndroidTransportManager::setTransportInitialized(gs::core::TransportKind ki
         m_wifi_scan_transport_initialized = initialized;
         break;
 
+    case gs::core::TransportKind::Spectrum:
+        m_spectrum_transport_initialized = initialized;
+        break;
+
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
         m_openipc_wfb_transport_initialized = initialized;
@@ -175,6 +185,9 @@ const gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::
     case gs::core::TransportKind::WifiChannelScan:
         return m_wifi_scan_transport;
 
+    case gs::core::TransportKind::Spectrum:
+        return m_spectrum_transport;
+
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
         return m_openipc_wfb_transport;
@@ -198,16 +211,29 @@ const gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::
 
 //===================================================================================
 //===================================================================================
-AndroidWifiScanTransport& AndroidTransportManager::wifiScanTransport()
+// Returns the active transport that measures with the USB adapter, nullptr in other modes.
+AndroidWifiScanTransport* AndroidTransportManager::activeMeasurementTransport()
 {
-    return m_wifi_scan_transport;
+    switch (activeKind())
+    {
+    case gs::core::TransportKind::WifiChannelScan:
+        return &m_wifi_scan_transport;
+
+    case gs::core::TransportKind::Spectrum:
+        return &m_spectrum_transport;
+
+    default:
+        return nullptr;
+    }
 }
 
 //===================================================================================
 //===================================================================================
-const AndroidWifiScanTransport& AndroidTransportManager::wifiScanTransport() const
+// The adapter may still belong to the mode that was left.
+void AndroidTransportManager::stopMeasurementUsbAdapter()
 {
-    return m_wifi_scan_transport;
+    m_wifi_scan_transport.stopUsbAdapter();
+    m_spectrum_transport.stopUsbAdapter();
 }
 
 #if defined(GS_ENABLE_OPENIPC)

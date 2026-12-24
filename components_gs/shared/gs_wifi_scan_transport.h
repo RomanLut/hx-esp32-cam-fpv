@@ -35,8 +35,16 @@ protected:
     // Override: fill m_static_jpeg with the embedded blue gradient.
     bool loadStaticJpeg() override;
 
-    // Override: store the airtime, advance the channel, publish the state.
+    // Override: measure() and, unless it wants to be called again sooner, queue a blank OSD.
     void queueStatsOsdPacket(Clock::time_point now) override;
+
+    // Start of the measurements; again after a change of the band setting.
+    virtual void startSweep();
+    // Stores the airtime, advances the channel, publishes the state. Returns false after
+    // moving m_next_stats_tp closer because the dwell is not over.
+    virtual bool measure(Clock::time_point now);
+    // Hands the measurements to the scan screen.
+    virtual void publishState();
 
     // Platform hook: switch the real WiFi adapter to the given channel, then channelTuned().
     virtual void setMonitorChannel(int channel) = 0;
@@ -62,9 +70,7 @@ protected:
 private:
     // Return the ordered list of channels to scan for the currently configured band.
     std::vector<int> buildChannelList() const;
-    void startSweep();
     void requestCurrentChannel();
-    void publishState();
 
     gs::scan::WifiScanModel m_model;
     uint8_t m_lastBand = 0xff; // band used to build current channel list

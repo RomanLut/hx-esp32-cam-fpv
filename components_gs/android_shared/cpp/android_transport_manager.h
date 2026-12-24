@@ -2,6 +2,7 @@
 
 #include "android_apfpv_transport.h"
 #include "android_raw_broadcast_transport.h"
+#include "android_spectrum_transport.h"
 #include "android_wifi_scan_transport.h"
 #include "core/transport_manager_base.h"
 #include "gs_test_transport.h"
@@ -22,8 +23,8 @@ public:
     AndroidRawBroadcastTransport& rawBroadcastTransport();
     const AndroidRawBroadcastTransport& rawBroadcastTransport() const;
 
-    AndroidWifiScanTransport& wifiScanTransport();
-    const AndroidWifiScanTransport& wifiScanTransport() const;
+    AndroidWifiScanTransport* activeMeasurementTransport();
+    void stopMeasurementUsbAdapter();
 
 #if defined(GS_ENABLE_OPENIPC)
     gs::openipc::OpenIpcWfbTransport& openIpcWfbTransport();
@@ -42,6 +43,7 @@ private:
     AndroidRawBroadcastTransport  m_raw_broadcast_transport;
     GSTestTransport               m_test_transport;
     AndroidWifiScanTransport      m_wifi_scan_transport;
+    AndroidSpectrumTransport      m_spectrum_transport;
 #if defined(GS_ENABLE_OPENIPC)
     // Declared after the raw transport it shares the adapters with, so it is destroyed
     // first (its session stops before the adapters go away).
@@ -54,4 +56,5 @@ private:
     bool m_raw_broadcast_transport_initialized = false;
     bool m_test_transport_initialized      = false;
     bool m_wifi_scan_transport_initialized = false;
+    bool m_spectrum_transport_initialized = false;
 };

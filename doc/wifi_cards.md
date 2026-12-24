@@ -11,7 +11,7 @@
 **RTL8812EU** and **RTL8812EU2** support **5.8Ghz** band only and thus can be used with **esp32c5** air unit only.
 
 > [!NOTE]
-> Android and Oculus applications support a different list of cards than the Linux GS: see [supported USB adapters](/README.md#androidoculus-questoculus-go-supported-network-cards).
+> All ground stations support the same cards: see [supported network cards](/README.md#supported-network-cards).
 
 ### Noname RTL8812AU
 

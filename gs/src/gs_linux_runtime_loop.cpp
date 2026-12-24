@@ -645,7 +645,7 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             // Wi-Fi Scan renders its own full-screen channel graph. RAW link status
             // and link-quality gauges are meaningless there and obscure the graph.
             const bool show_link_overlays =
-                currentTransportKind() != gs::core::TransportKind::WifiChannelScan;
+                !gs::core::isMeasurementTransportKind(currentTransportKind());
             if (show_link_overlays && s_groundstation_config.osdTopStatusLine)
             {
                 gs::imgui::drawTopOverlayStatus(input, overlay_width);

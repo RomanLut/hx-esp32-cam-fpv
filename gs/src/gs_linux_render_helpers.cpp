@@ -14,6 +14,8 @@
 #include "gs_runtime_core.h"
 #include "gs_runtime_core.h"
 #include "gs_camera_calibration_shared.h"
+#include "gs_shared_runtime.h"
+#include "gs_spectrum_screen.h"
 #include "core/osd_menu_common.h"
 #include "core/osd_menu_controller.h"
 #include "Log.h"
@@ -49,8 +51,27 @@ void handleRenderHotkeys(Ground2Air_Config_Packet& config, bool ignore_keys)
         }
     }
 
+    // All arrow keys but up belong to the spectrum; up still opens the menu below.
+    if (!ignore_keys && currentTransportKind() == gs::core::TransportKind::Spectrum &&
+        (s_playbackManager == nullptr || !s_playbackManager->status().active) &&
+        gs::imgui::handleSpectrumKeysFromImGui())
+    {
+        return;
+    }
+
     if (!ignore_keys && gs::runtime::handleResolutionCycleKeysFromImGui(config))
     {
+        return;
+    }
+
+    // Enter and right click are handled by the menu controller itself. Up/down are handled here,
+    // after playback, calibration and spectrum took their keys, and after the menu was drawn, so
+    // the key press that opens the menu does not also move its selection.
+    if (!ignore_keys && !gs::menu::g_osdMenuController.isVisible() &&
+        (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) ||
+         ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)))
+    {
+        gs::menu::g_osdMenuController.open();
         return;
     }
 

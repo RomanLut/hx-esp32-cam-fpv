@@ -1370,7 +1370,7 @@ Java_com_esp32camfpv_gscommon_NativeCore_createHandle(JNIEnv* /* env */,
                     }
                     // The app polls this mode only four times a second. A scan dwell of 0.3 s
                     // would last 0.75 s then, and a sweep of both bands half a minute.
-                    if (handle->transport_manager.activeKind() == gs::core::TransportKind::WifiChannelScan)
+                    if (gs::core::isMeasurementTransportKind(handle->transport_manager.activeKind()))
                     {
                         handle->transport_manager.activeTransport().process();
                     }
@@ -1952,19 +1952,13 @@ Java_com_esp32camfpv_gscommon_NativeCore_startWifiScanUsb(JNIEnv* /* env */,
         return JNI_FALSE;
     }
 
-    bool should_start = false;
+    AndroidWifiScanTransport* transport = nullptr;
     {
         std::lock_guard<std::mutex> lock(native_handle->mutex);
-        should_start =
-            native_handle->transport_manager.activeKind() == gs::core::TransportKind::WifiChannelScan;
+        transport = native_handle->transport_manager.activeMeasurementTransport();
     }
 
-    if (!should_start)
-    {
-        return JNI_FALSE;
-    }
-
-    return native_handle->transport_manager.wifiScanTransport().startUsbAdapter(fd) ? JNI_TRUE : JNI_FALSE;
+    return transport != nullptr && transport->startUsbAdapter(fd) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1978,7 +1972,7 @@ Java_com_esp32camfpv_gscommon_NativeCore_stopWifiScanUsb(JNIEnv* /* env */,
         return;
     }
 
-    native_handle->transport_manager.wifiScanTransport().stopUsbAdapter();
+    native_handle->transport_manager.stopMeasurementUsbAdapter();
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -1992,7 +1986,8 @@ Java_com_esp32camfpv_gscommon_NativeCore_isWifiScanUsbRunning(JNIEnv* /* env */,
         return JNI_FALSE;
     }
 
-    return native_handle->transport_manager.wifiScanTransport().isUsbAdapterRunning() ? JNI_TRUE : JNI_FALSE;
+    const AndroidWifiScanTransport* transport = native_handle->transport_manager.activeMeasurementTransport();
+    return transport != nullptr && transport->isUsbAdapterRunning() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -2328,8 +2323,8 @@ Java_com_esp32camfpv_gscommon_NativeCore_handleKey(JNIEnv* /* env */,
 
 //===================================================================================
 //===================================================================================
-// True while Enter would open the menu: the menu is closed and neither a playback nor a
-// lens calibration takes the keys.
+// True while left and right have no use and may open the menu instead: the menu is closed and
+// neither a playback nor a lens calibration nor the spectrum takes them.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_esp32camfpv_gscommon_NativeCore_canOpenMenu(JNIEnv* /* env */,
                                                      jobject /* thiz */,
@@ -2340,7 +2335,9 @@ Java_com_esp32camfpv_gscommon_NativeCore_canOpenMenu(JNIEnv* /* env */,
     {
         return JNI_FALSE;
     }
-    return areRenderedTouchControlsActive(*native_handle) ? JNI_FALSE : JNI_TRUE;
+    const bool taken = areRenderedTouchControlsActive(*native_handle) ||
+                       currentTransportKind() == gs::core::TransportKind::Spectrum;
+    return taken ? JNI_FALSE : JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL

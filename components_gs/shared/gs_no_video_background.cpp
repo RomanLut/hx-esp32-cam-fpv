@@ -9,6 +9,7 @@
 #include "gs_playback_manager.h"
 #include "gs_runtime_config.h"
 #include "gs_runtime_menu_ui.h"
+#include "gs_spectrum_screen.h"
 #include "gs_wifi_scan_screen.h"
 #include "imgui.h"
 
@@ -364,13 +365,14 @@ void drawFieldBackground(ImDrawList& draw_list, float width, float height, float
 //===================================================================================
 //===================================================================================
 // Fills the picture area behind all ImGui windows while there is no video to show: after
-// start or a mode switch, and in the Wi-Fi channel scan. The scan mode streams a plain blue
-// picture as its video, so there the background covers it and carries the channel graph,
+// start or a mode switch, and in the Wi-Fi channel scan and spectrum modes. These stream a
+// plain blue picture as their video, so there the background covers it and carries the graph,
 // except while a recording plays. It is dimmed under the menu like the video, and always
 // under the graph.
 void drawNoVideoBackground(float width, float height, bool have_video, bool menu_visible)
 {
-    const bool scan = currentTransportKind() == gs::core::TransportKind::WifiChannelScan &&
+    const gs::core::TransportKind kind = currentTransportKind();
+    const bool scan = gs::core::isMeasurementTransportKind(kind) &&
                       (s_playbackManager == nullptr || !s_playbackManager->status().active);
     if (have_video && !scan)
     {
@@ -380,6 +382,13 @@ void drawNoVideoBackground(float width, float height, bool have_video, bool menu
                         width,
                         height,
                         menu_visible || scan ? kRuntimeMenuImageBrightness : 1.0f);
+#if defined(GS_ENABLE_SPECTRUM)
+    if (scan && kind == gs::core::TransportKind::Spectrum)
+    {
+        drawSpectrumScreen(*ImGui::GetBackgroundDrawList(), width, height, menu_visible);
+        return;
+    }
+#endif
     if (scan)
     {
         drawWifiScanScreen(*ImGui::GetBackgroundDrawList(), width, height, menu_visible);

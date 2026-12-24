@@ -30,6 +30,11 @@ TransportKind transportKindFromInt(int value, TransportKind fallback)
         return TransportKind::OpenIpcApfpv;
 #endif
 
+#if defined(GS_ENABLE_SPECTRUM)
+    case 6:
+        return TransportKind::Spectrum;
+#endif
+
     default:
         return fallback;
     }
@@ -60,6 +65,9 @@ int transportKindToInt(TransportKind kind)
     case TransportKind::OpenIpcApfpv:
         return 5;
 
+    case TransportKind::Spectrum:
+        return 6;
+
     case TransportKind::Count:
         break;
     }
@@ -73,6 +81,14 @@ int transportKindToInt(TransportKind kind)
 bool isOpenIpcTransportKind(TransportKind kind)
 {
     return kind == TransportKind::OpenIpcWfb || kind == TransportKind::OpenIpcApfpv;
+}
+
+//===================================================================================
+//===================================================================================
+// True for the modes that measure the band instead of receiving video.
+bool isMeasurementTransportKind(TransportKind kind)
+{
+    return kind == TransportKind::WifiChannelScan || kind == TransportKind::Spectrum;
 }
 
 }

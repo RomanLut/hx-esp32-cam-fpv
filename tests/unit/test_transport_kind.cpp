@@ -8,7 +8,8 @@ TEST(TransportKind, PersistedIdsRoundTrip)
 {
     // The ids are stored in gs.ini: each kind keeps its number.
     const TransportKind kinds[] = {TransportKind::RawBroadcast, TransportKind::APFPV, TransportKind::TestTransport,
-                                   TransportKind::WifiChannelScan, TransportKind::OpenIpcWfb, TransportKind::OpenIpcApfpv};
+                                   TransportKind::WifiChannelScan, TransportKind::OpenIpcWfb, TransportKind::OpenIpcApfpv,
+                                   TransportKind::Spectrum};
     for (int id = 0; id < static_cast<int>(TransportKind::Count); id++)
     {
         CHECK_EQ(gs::core::transportKindToInt(kinds[id]), id);
@@ -31,4 +32,13 @@ TEST(TransportKind, OpenIpcKinds)
     CHECK(!gs::core::isOpenIpcTransportKind(TransportKind::APFPV));
     CHECK(!gs::core::isOpenIpcTransportKind(TransportKind::TestTransport));
     CHECK(!gs::core::isOpenIpcTransportKind(TransportKind::WifiChannelScan));
+    CHECK(!gs::core::isOpenIpcTransportKind(TransportKind::Spectrum));
+}
+
+TEST(TransportKind, MeasurementKinds)
+{
+    CHECK(gs::core::isMeasurementTransportKind(TransportKind::WifiChannelScan));
+    CHECK(gs::core::isMeasurementTransportKind(TransportKind::Spectrum));
+    CHECK(!gs::core::isMeasurementTransportKind(TransportKind::RawBroadcast));
+    CHECK(!gs::core::isMeasurementTransportKind(TransportKind::OpenIpcWfb));
 }

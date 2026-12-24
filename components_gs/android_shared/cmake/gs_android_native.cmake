@@ -114,6 +114,8 @@ function(gs_add_android_native_library)
         ${AS}/mavlink_stream_merger.cpp
         ${AS}/android_transport_manager.cpp
         ${AS}/android_wifi_scan_transport.cpp
+        ${AS}/android_spectrum_transport.cpp
+        ${AS}/realtek_iq_capture.cpp
         ${AS}/android_gs_native_bridge.cpp
         ${AS}/android_external_video.cpp
         ${CG}/shared/gs_oes_blit.cpp
@@ -139,6 +141,11 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_wifi_scan_transport.cpp
         ${CG}/shared/gs_wifi_scan_model.cpp
         ${CG}/shared/gs_wifi_scan_screen.cpp
+        ${CG}/shared/gs_spectrum_dsp.cpp
+        ${CG}/shared/gs_spectrum_model.cpp
+        ${CG}/shared/gs_spectrum_screen.cpp
+        ${CG}/shared/gs_spectrum_still.cpp
+        ${CG}/shared/gs_spectrum_sweep.cpp
         ${CG}/shared/settings_storage.cpp
         ${CG}/shared/gs_openipc_config.cpp
         ${CG}/shared/fontwalksnail.cpp
@@ -215,6 +222,8 @@ function(gs_add_android_native_library)
 
     target_compile_definitions(android_gs_core PRIVATE
         IMGUI_IMPL_OPENGL_ES2
+        # Offers the Spectrum mode (android_spectrum_transport.cpp).
+        GS_ENABLE_SPECTRUM=1
         ${GS_APP_DEFINITIONS}
     )
 

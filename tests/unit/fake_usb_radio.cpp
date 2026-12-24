@@ -1,7 +1,9 @@
 #include "fake_usb_radio.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <ios>
 #include <memory>
 #include <mutex>
@@ -23,6 +25,11 @@
 struct libusb_context
 {
     std::atomic<bool> exited = {false};
+    // Submitted transfers. Whoever handles events next completes them, as in libusb: the
+    // event thread or the thread that waits for them.
+    std::mutex event_mutex;
+    std::mutex queue_mutex;
+    std::deque<libusb_transfer*> queue;
 };
 
 //===================================================================================
@@ -33,6 +40,10 @@ struct libusb_device_handle
     libusb_context* context = nullptr;
     int fd = -1;
     std::atomic<bool> claimed = {false};
+    // Channel number the radio is on.
+    std::atomic<int> channel = {0};
+    // The same at the last recording: the radio may go on before its samples are read.
+    std::atomic<int> recorded_channel = {0};
 };
 
 namespace
@@ -46,6 +57,8 @@ std::set<int> s_unplugged;
 fakeusb::Counters s_counters;
 int s_live_contexts = 0;
 std::atomic<int> s_bring_up_ms = {0};
+std::atomic<bool> s_sample_capture = {false};
+std::atomic<int> s_noise_channel = {0};
 
 //===================================================================================
 //===================================================================================
@@ -177,7 +190,8 @@ public:
         devourer::AdapterCaps caps = {};
         caps.supported = true;
         caps.marketing_names = "RTL8812AU/RTL8812AR";
-        caps.generation = devourer::ChipGeneration::Jaguar1;
+        caps.chip_name = s_sample_capture ? "RTL8822B" : "RTL8812A";
+        caps.generation = s_sample_capture ? devourer::ChipGeneration::Jaguar2 : devourer::ChipGeneration::Jaguar1;
         return caps;
     }
 
@@ -215,6 +229,7 @@ private:
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         m_channel = channel;
+        m_handle->channel = channel.Channel;
     }
 
     void registerWrite(const char* what) const
@@ -256,6 +271,8 @@ void reset()
     s_unplugged.clear();
     s_counters = {};
     s_bring_up_ms = 0;
+    s_sample_capture = false;
+    s_noise_channel = 0;
 }
 
 //===================================================================================
@@ -264,6 +281,22 @@ void reset()
 void setBringUpTime(int milliseconds)
 {
     s_bring_up_ms = milliseconds;
+}
+
+//===================================================================================
+//===================================================================================
+// Chooses the chip of the radios created from now on.
+void setSampleCapture(bool available)
+{
+    s_sample_capture = available;
+}
+
+//===================================================================================
+//===================================================================================
+// Puts a transmitter on the air.
+void setNoiseSource(int channel)
+{
+    s_noise_channel = channel;
 }
 
 //===================================================================================
@@ -380,6 +413,107 @@ int LIBUSB_CALL libusb_release_interface(libusb_device_handle* handle, int)
     return LIBUSB_SUCCESS;
 }
 
+// Register access of the sample capture. The capture is always finished with a full ring;
+// everything else reads as zero.
+int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t request_type, uint8_t, uint16_t value,
+                                        uint16_t, unsigned char* data, uint16_t length, unsigned int)
+{
+    if (handle->context->exited.load())
+    {
+        violation("libusb_control_transfer() after libusb_exit()");
+        return LIBUSB_ERROR_NO_DEVICE;
+    }
+    if (!handle->claimed.load())
+    {
+        violation("libusb_control_transfer() after libusb_release_interface()");
+        return LIBUSB_ERROR_NO_DEVICE;
+    }
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_unplugged.count(handle->fd) != 0)
+    {
+        return LIBUSB_ERROR_NO_DEVICE;
+    }
+    s_counters.control_transfers++;
+    if ((request_type & 0x80) != 0)
+    {
+        std::fill_n(data, length, static_cast<unsigned char>(0));
+        if (value == 0x07c0)
+        {
+            handle->recorded_channel = handle->channel.load();
+            data[3] = 0x80;
+            data[2] = 0x40;
+        }
+        // The window into the packet memory with the samples.
+        if (value >= 0x8000 && handle->recorded_channel == s_noise_channel)
+        {
+            uint32_t state = value * 2654435761u + 1u;
+            for (int n = 0; n < length; n++)
+            {
+                state = state * 1664525u + 1013904223u;
+                // The two numbers of a sample have 12 bits each.
+                data[n] = n % 8 < 3 ? static_cast<unsigned char>(state >> 24) : 0;
+            }
+        }
+    }
+    return length;
+}
+
+struct libusb_transfer* LIBUSB_CALL libusb_alloc_transfer(int)
+{
+    return new libusb_transfer();
+}
+
+void LIBUSB_CALL libusb_free_transfer(struct libusb_transfer* transfer)
+{
+    delete transfer;
+}
+
+// Control transfers only.
+int LIBUSB_CALL libusb_submit_transfer(struct libusb_transfer* transfer)
+{
+    libusb_context* context = transfer->dev_handle->context;
+    std::lock_guard<std::mutex> lock(context->queue_mutex);
+    context->queue.push_back(transfer);
+    return LIBUSB_SUCCESS;
+}
+
+// Completes the oldest transfer and calls its callback, on the calling thread. False when
+// there was none. The caller holds event_mutex.
+static bool completeOneTransfer(libusb_context* context)
+{
+    libusb_transfer* transfer = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(context->queue_mutex);
+        if (context->queue.empty())
+        {
+            return false;
+        }
+        transfer = context->queue.front();
+        context->queue.pop_front();
+    }
+    const libusb_control_setup* setup = libusb_control_transfer_get_setup(transfer);
+    const int result = libusb_control_transfer(transfer->dev_handle, setup->bmRequestType, setup->bRequest,
+                                               setup->wValue, setup->wIndex, libusb_control_transfer_get_data(transfer),
+                                               setup->wLength, transfer->timeout);
+    transfer->status = result < 0 ? LIBUSB_TRANSFER_NO_DEVICE : LIBUSB_TRANSFER_COMPLETED;
+    transfer->actual_length = std::max(result, 0);
+    transfer->callback(transfer);
+    return true;
+}
+
+int LIBUSB_CALL libusb_handle_events_timeout_completed(libusb_context* context, struct timeval*, int* completed)
+{
+    {
+        std::lock_guard<std::mutex> lock(context->event_mutex);
+        if (*completed != 0 || completeOneTransfer(context))
+        {
+            return LIBUSB_SUCCESS;
+        }
+    }
+    std::this_thread::yield();
+    return LIBUSB_SUCCESS;
+}
+
 int LIBUSB_CALL libusb_handle_events_timeout(libusb_context* context, struct timeval*)
 {
     if (context->exited.load())
@@ -387,7 +521,14 @@ int LIBUSB_CALL libusb_handle_events_timeout(libusb_context* context, struct tim
         violation("libusb_handle_events_timeout() after libusb_exit()");
         return LIBUSB_ERROR_OTHER;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    {
+        std::lock_guard<std::mutex> lock(context->event_mutex);
+        if (completeOneTransfer(context))
+        {
+            return LIBUSB_SUCCESS;
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
     return LIBUSB_SUCCESS;
 }
 

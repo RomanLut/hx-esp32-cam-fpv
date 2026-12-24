@@ -23,6 +23,11 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_wifi_scan_transport.cpp \
 	../components_gs/shared/gs_wifi_scan_model.cpp \
 	../components_gs/shared/gs_wifi_scan_screen.cpp \
+	../components_gs/shared/gs_spectrum_dsp.cpp \
+	../components_gs/shared/gs_spectrum_model.cpp \
+	../components_gs/shared/gs_spectrum_screen.cpp \
+	../components_gs/shared/gs_spectrum_still.cpp \
+	../components_gs/shared/gs_spectrum_sweep.cpp \
 	../components_gs/shared/gs_link_quality_sampler.cpp \
 	../components_gs/shared/gs_top_overlay_shared.cpp \
 	../components_gs/shared/gs_no_video_background.cpp \
@@ -145,7 +150,7 @@ INCLUDE  := -Isrc \
 DEBUG_FLAGS := -g -O0 -UNDEBUG
 
 # C++ flags
-CXXFLAGS := -DGS_ENABLE_OPENIPC -std=c++17 `sdl2-config --cflags` -ffast-math -funroll-loops -Wall $(INCLUDE)
+CXXFLAGS := -DGS_ENABLE_OPENIPC -DGS_ENABLE_SPECTRUM=1 -std=c++17 `sdl2-config --cflags` -ffast-math -funroll-loops -Wall $(INCLUDE)
 ifdef DEBUG
 CXXFLAGS += $(DEBUG_FLAGS)
 else

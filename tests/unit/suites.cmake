@@ -19,6 +19,7 @@ target_sources(gs_unit_tests PRIVATE
     test_compositor_pacer.cpp
     test_screen_texture_map.cpp
     test_wifi_scan_model.cpp
+    test_spectrum.cpp
     ${CC}/avi.cpp
     ${CC}/hx_mavlink_parser.cpp
     ${GS_SHARED}/core/transport_kind.cpp
@@ -27,6 +28,10 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/gs_compositor_pacer.cpp
     ${GS_SHARED}/gs_video_layout_shared.cpp
     ${GS_SHARED}/gs_wifi_scan_model.cpp
+    ${GS_SHARED}/gs_spectrum_dsp.cpp
+    ${GS_SHARED}/gs_spectrum_model.cpp
+    ${GS_SHARED}/gs_spectrum_still.cpp
+    ${GS_SHARED}/gs_spectrum_sweep.cpp
     ${CC}/wifi_channels.cpp
     ${GS_OPENIPC}/cpp/openipc_wfb_frame.cpp
     ${GS_OPENIPC}/cpp/openipc_access_unit.cpp
@@ -44,5 +49,5 @@ target_sources(gs_unit_tests PRIVATE
 # out of the test output.
 target_include_directories(gs_unit_tests SYSTEM PRIVATE ${GS_ROOT} ${PIXELPILOT_NATIVE})
 set_source_files_properties(${GS_ROOT}/fmt/format.cc PROPERTIES COMPILE_OPTIONS "-w")
-# The OpenIPC transport kinds exist only in OpenIPC builds, as in the app.
-set_source_files_properties(${GS_SHARED}/core/transport_kind.cpp PROPERTIES COMPILE_DEFINITIONS GS_ENABLE_OPENIPC)
+# The OpenIPC and spectrum transport kinds exist only in builds with them, as in the app.
+set_source_files_properties(${GS_SHARED}/core/transport_kind.cpp PROPERTIES COMPILE_DEFINITIONS "GS_ENABLE_OPENIPC;GS_ENABLE_SPECTRUM")

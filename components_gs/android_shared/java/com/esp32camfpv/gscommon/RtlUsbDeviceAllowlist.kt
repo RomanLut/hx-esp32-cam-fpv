@@ -217,4 +217,8 @@ object RtlUsbDeviceAllowlist {
 
     fun isSupported(device: UsbDevice): Boolean =
         (device.vendorId to device.productId) in RTL_WIFI_DEVICE_IDS
+
+    // Chips whose receiver samples the spectrum mode can record (realtek_iq_capture.h).
+    fun measuresSpectrum(device: UsbDevice): Boolean =
+        (device.vendorId to device.productId) in RTL8822B_DEVICE_IDS
 }

@@ -18,7 +18,10 @@ enum class TransportKind
     // OpenIPC apfpv camera: the USB adapter joins the camera's open Wi-Fi access point
     // as a station (GS_ENABLE_OPENIPC builds only, same fallback as OpenIpcWfb).
     OpenIpcApfpv = 5,
-    Count = 6
+    // Received power over a whole band, whatever the transmitter (GS_ENABLE_SPECTRUM builds
+    // only).
+    Spectrum = 6,
+    Count = 7
 };
 
 //===================================================================================
@@ -35,5 +38,11 @@ int transportKindToInt(TransportKind kind);
 //===================================================================================
 // True for the OpenIPC camera modes, whose menu, OSD and recording are OpenIPC's.
 bool isOpenIpcTransportKind(TransportKind kind);
+
+//===================================================================================
+//===================================================================================
+// True for the modes that measure the band instead of receiving video. They fill the screen
+// with their own graph and have no link.
+bool isMeasurementTransportKind(TransportKind kind);
 
 }

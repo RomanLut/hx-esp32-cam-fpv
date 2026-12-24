@@ -77,6 +77,9 @@ const char* TransportManagerBase::transportModeLabel(TransportKind kind)
     case TransportKind::OpenIpcApfpv:
         return "OpenIPC APFPV";
 
+    case TransportKind::Spectrum:
+        return "Spectrum";
+
     case TransportKind::Count:
         break;
     }

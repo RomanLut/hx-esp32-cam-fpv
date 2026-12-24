@@ -36,6 +36,8 @@ add_executable(gs_mode_switch_tests
     ${ANDROID_SHARED}/cpp/android_apfpv_transport.cpp
     ${ANDROID_SHARED}/cpp/android_raw_broadcast_transport.cpp
     ${ANDROID_SHARED}/cpp/android_wifi_scan_transport.cpp
+    ${ANDROID_SHARED}/cpp/android_spectrum_transport.cpp
+    ${ANDROID_SHARED}/cpp/realtek_iq_capture.cpp
     ${GS_OPENIPC_GLUE_SOURCES}
     ${GS_SHARED}/core/gs_protocol.cpp
     ${GS_SHARED}/core/gs_session_core.cpp
@@ -59,6 +61,10 @@ add_executable(gs_mode_switch_tests
     ${GS_SHARED}/gs_video_layout_shared.cpp
     ${GS_SHARED}/gs_wifi_scan_transport.cpp
     ${GS_SHARED}/gs_wifi_scan_model.cpp
+    ${GS_SHARED}/gs_spectrum_dsp.cpp
+    ${GS_SHARED}/gs_spectrum_model.cpp
+    ${GS_SHARED}/gs_spectrum_still.cpp
+    ${GS_SHARED}/gs_spectrum_sweep.cpp
     ${GS_SHARED}/settings_storage.cpp
     ${GS_ROOT}/fmt/format.cc
     ${GS_ROOT}/utils/lodepng.cpp
@@ -85,7 +91,7 @@ target_include_directories(gs_mode_switch_tests PRIVATE
     ${REPO_ROOT}/gs/src)
 target_include_directories(gs_mode_switch_tests SYSTEM PRIVATE
     ${GS_ROOT} ${GS_ROOT}/utils ${GS_ROOT}/imgui ${ANDROID_SHARED}/third_party/include ${SODIUM_INCLUDE_DIR})
-target_compile_definitions(gs_mode_switch_tests PRIVATE GS_ENABLE_OPENIPC REPO_ROOT="${REPO_ROOT}")
+target_compile_definitions(gs_mode_switch_tests PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM REPO_ROOT="${REPO_ROOT}")
 # The app sources have their own warning level; this target reports only sanitizer findings.
 target_compile_options(gs_mode_switch_tests PRIVATE -g -w -fsanitize=address,undefined -fno-sanitize-recover=all)
 target_link_options(gs_mode_switch_tests PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)

@@ -21,6 +21,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "android_spectrum_transport.h"
 #include "android_wifi_scan_transport.h"
 #include "gs_linux_startup.h"
 #include "gs_runtime_core.h"
@@ -47,6 +48,8 @@ struct UsbRadio
     std::string path;
     std::string netdev;
     unsigned address = 0;
+    // RTL8822B, the only chip the Spectrum mode can measure with.
+    bool measures_spectrum = false;
 };
 
 const fs::path kUsbDevices = "/sys/bus/usb/devices";
@@ -104,6 +107,10 @@ std::optional<UsbRadio> radioAtPort(const std::string& port)
     {
 #include "rtl_usb_ids.inc"
     };
+    static constexpr uint32_t rtl8822b_ids[] =
+    {
+#include "rtl8822b_usb_ids.inc"
+    };
     const fs::path device = kUsbDevices / port;
     unsigned vendor, product, bus, address;
     if (!(std::ifstream(device / "idVendor") >> std::hex >> vendor) ||
@@ -114,6 +121,8 @@ std::optional<UsbRadio> radioAtPort(const std::string& port)
         return std::nullopt;
     }
     UsbRadio radio{port, fmt::format("/dev/bus/usb/{:03}/{:03}", bus, address), {}, address};
+    radio.measures_spectrum = std::find(std::begin(rtl8822b_ids), std::end(rtl8822b_ids), (vendor << 16) | product) !=
+                              std::end(rtl8822b_ids);
     std::error_code ec;
     for (const auto& interface : usbInterfaces(port))
     {
@@ -460,7 +469,7 @@ std::string radioPort(const std::string& name, const std::vector<UsbRadio>& radi
 // Reports whether a mode drives the radios through Devourer rather than the kernel.
 bool usesDevourer(TransportKind kind)
 {
-    return kind == TransportKind::RawBroadcast || kind == TransportKind::WifiChannelScan ||
+    return kind == TransportKind::RawBroadcast || gs::core::isMeasurementTransportKind(kind) ||
            kind == TransportKind::OpenIpcWfb || kind == TransportKind::OpenIpcApfpv;
 }
 
@@ -551,6 +560,7 @@ struct LinuxTransportManager::Impl
     LinuxApfpvTransport apfpv;
     GSTestTransport test;
     AndroidWifiScanTransport scan;
+    AndroidSpectrumTransport spectrum;
     gs::openipc::OpenIpcWfbTransport wfb{raw};
     gs::openipc::OpenIpcApfpvTransport station{raw};
     std::array<bool, static_cast<size_t>(TransportKind::Count)> initialized = {};
@@ -575,6 +585,7 @@ struct LinuxTransportManager::Impl
     {
         raw.stopUsbAdapter();
         scan.stopUsbAdapter();
+        spectrum.stopUsbAdapter();
         std::vector<OpenRadio> detached;
         for (const auto& radio : descriptors)
         {
@@ -592,6 +603,7 @@ struct LinuxTransportManager::Impl
     }
 
     void resolvePorts(const gs::core::RXDescriptor& rx, const gs::core::TXDescriptor& tx);
+    std::vector<std::string> portsFor(TransportKind kind) const;
     void handOver(TransportKind kind, gs::core::RXDescriptor& rx, gs::core::TXDescriptor& tx);
 };
 
@@ -628,6 +640,38 @@ void LinuxTransportManager::Impl::resolvePorts(const gs::core::RXDescriptor& rx,
 
 //===================================================================================
 //===================================================================================
+// USB ports a mode may open, the preferred one first. The spectrum needs an RTL8822B. That may
+// be an adapter the other modes do not use: they take the first two, and a ground station with
+// two good receivers has its RTL8822B as the third.
+std::vector<std::string> LinuxTransportManager::Impl::portsFor(TransportKind kind) const
+{
+    std::vector<std::string> usable = ports;
+    if (kind != TransportKind::Spectrum)
+    {
+        return usable;
+    }
+    const auto measures = [](const std::string& port)
+    {
+        const auto radio = radioAtPort(port);
+        return radio && radio->measures_spectrum;
+    };
+    if (std::none_of(usable.begin(), usable.end(), measures))
+    {
+        for (const auto& radio : usbRadios())
+        {
+            if (radio.measures_spectrum)
+            {
+                usable.push_back(radio.port);
+                break;
+            }
+        }
+    }
+    std::stable_partition(usable.begin(), usable.end(), measures);
+    return usable;
+}
+
+//===================================================================================
+//===================================================================================
 // Gives the radios to the kernel driver (ESP32 APFPV) or to Devourer (all other radio
 // modes) and rewrites the descriptors the destination transport is initialized with:
 // Devourer modes get the ports, ESP32 APFPV gets the netdevs of the same ports.
@@ -659,7 +703,7 @@ void LinuxTransportManager::Impl::handOver(TransportKind kind,
     }
     else if (usesDevourer(kind))
     {
-        releaseKernelDrivers(ports);
+        releaseKernelDrivers(portsFor(kind));
         rx.interfaces = ports;
         tx.interface = tx_interface;
     }
@@ -751,12 +795,16 @@ bool LinuxTransportManager::switchTransport(TransportKind kind)
     // The usbfs node is looked up by port at every open: it changes whenever an
     // adapter re-enumerates. The slot is pinned to the port so "RTL USB Adapter N"
     // keeps its number when the other adapter is missing or fails to start.
-    for (size_t i = 0; i < m_impl->ports.size(); i++)
+    // The measuring modes use one adapter: the first one that starts.
+    AndroidWifiScanTransport* const measuring = kind == TransportKind::WifiChannelScan ? &m_impl->scan :
+        kind == TransportKind::Spectrum ? &m_impl->spectrum : nullptr;
+    const std::vector<std::string> ports = m_impl->portsFor(kind);
+    for (size_t i = 0; i < ports.size(); i++)
     {
-        const auto radio = radioAtPort(m_impl->ports[i]);
+        const auto radio = radioAtPort(ports[i]);
         if (!radio)
         {
-            LOGE("RTL USB Adapter {}: no supported radio at USB port {}", i + 1, m_impl->ports[i]);
+            LOGE("No supported radio at USB port {}", ports[i]);
             continue;
         }
         const int fd = open(radio->path.c_str(), O_RDWR | O_CLOEXEC);
@@ -765,19 +813,18 @@ bool LinuxTransportManager::switchTransport(TransportKind kind)
             LOGE("Cannot open {}: {}", radio->path, strerror(errno));
             continue;
         }
-        const bool scan = kind == TransportKind::WifiChannelScan;
-        const bool started = scan ? m_impl->scan.startUsbAdapter(fd) :
+        const bool started = measuring != nullptr ? measuring->startUsbAdapter(fd) :
             m_impl->raw.startUsbAdapter(fd, false, static_cast<int>(i + 1)) ==
                 AndroidRawBroadcastTransport::UsbAdapterStartResult::Started;
         if (!started)
         {
             close(fd);
-            LOGE("Devourer could not claim {} (USB port {})", radio->path, m_impl->ports[i]);
+            LOGE("Devourer could not claim {} (USB port {})", radio->path, ports[i]);
             continue;
         }
-        m_impl->descriptors.push_back({fd, m_impl->ports[i], radio->address});
-        LOGI("Devourer opened RTL USB Adapter {}: {} (USB port {})", i + 1, radio->path, m_impl->ports[i]);
-        if (scan)
+        m_impl->descriptors.push_back({fd, ports[i], radio->address});
+        LOGI("Devourer opened {} (USB port {})", radio->path, ports[i]);
+        if (measuring != nullptr)
         {
             break;
         }
@@ -817,7 +864,7 @@ void LinuxTransportManager::populateRadioOverlay(gs::imgui::TopOverlayData& inpu
 
 //===================================================================================
 //===================================================================================
-// Resolve the radio, station, scan or test backend for a menu selection.
+// Resolve the radio, station, scan, spectrum or test backend for a menu selection.
 gs::core::ITransport& LinuxTransportManager::resolveTransport(TransportKind kind)
 {
     switch (kind)
@@ -825,6 +872,7 @@ gs::core::ITransport& LinuxTransportManager::resolveTransport(TransportKind kind
     case TransportKind::APFPV: return m_impl->apfpv;
     case TransportKind::TestTransport: return m_impl->test;
     case TransportKind::WifiChannelScan: return m_impl->scan;
+    case TransportKind::Spectrum: return m_impl->spectrum;
     case TransportKind::OpenIpcWfb: return m_impl->wfb;
     case TransportKind::OpenIpcApfpv: return m_impl->station;
     default: return m_impl->raw;

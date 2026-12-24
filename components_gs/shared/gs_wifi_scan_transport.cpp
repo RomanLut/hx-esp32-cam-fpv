@@ -157,11 +157,10 @@ void GSWifiScanTransport::publishState()
 
 //===================================================================================
 //===================================================================================
-// Called by the base scheduler at the end of every dwell. Stores what was heard on the
-// current channel, tunes to the next one, updates the scan screen and queues a blank OSD.
-void GSWifiScanTransport::queueStatsOsdPacket(Clock::time_point now)
+// Stores what was heard on the current channel, tunes to the next one and updates the scan
+// screen.
+bool GSWifiScanTransport::measure(Clock::time_point now)
 {
-    m_next_stats_tp = now + kDwell;
     if (s_groundstation_config.wifiBand != m_lastBand)
     {
         startSweep();
@@ -173,13 +172,13 @@ void GSWifiScanTransport::queueStatsOsdPacket(Clock::time_point now)
         if (m_tunedChannel != m_model.currentChannel())
         {
             m_next_stats_tp = now + kTuningPoll;
-            return;
+            return false;
         }
         const Clock::duration listened = Clock::now() - m_tunedTime.load();
         if (listened < kDwell)
         {
             m_next_stats_tp = now + (kDwell - listened);
-            return;
+            return false;
         }
         // This may be called late: the load is the airtime's share of the time really
         // listened, not of the planned dwell.
@@ -189,6 +188,20 @@ void GSWifiScanTransport::queueStatsOsdPacket(Clock::time_point now)
     }
     // Without a radio nothing is stored: silence would make every channel look free.
     publishState();
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Called by the base scheduler at the end of every dwell. Takes the measurement and queues a
+// blank OSD.
+void GSWifiScanTransport::queueStatsOsdPacket(Clock::time_point now)
+{
+    m_next_stats_tp = now + kDwell;
+    if (!measure(now))
+    {
+        return;
+    }
 
     // The blank screen clears the flight OSD of the previous mode, and the packet keeps the
     // session alive.

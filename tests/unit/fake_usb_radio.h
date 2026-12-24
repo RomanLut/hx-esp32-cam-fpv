@@ -18,6 +18,7 @@ struct Counters
     int radios_destroyed = 0;
     int frames_delivered = 0;
     int channel_changes = 0;
+    int control_transfers = 0;
 };
 
 // Forgets the violations, counters and unplugged adapters of the previous test.
@@ -30,6 +31,11 @@ int liveContexts();
 std::vector<std::string> violations();
 // How long the bring-up of a radio takes, as in Devourer's blocking Init(); 0 after reset().
 void setBringUpTime(int milliseconds);
+// Whether new radios are an RTL8822B, whose samples can be captured; an RTL8812A after
+// reset(). The captured samples are all zero except on the channel of setNoiseSource().
+void setSampleCapture(bool available);
+// Channel on which the captured samples are noise, 0 = none and after reset().
+void setNoiseSource(int channel);
 // The adapter behind fd disappears: its register I/O throws from now on, as Devourer's
 // does, and its RX loop ends with an exception.
 void unplug(int fd);

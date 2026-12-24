@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "transport_manager.h"
 
 namespace gs::core
@@ -39,7 +41,9 @@ protected:
     virtual void setTransportInitialized(TransportKind kind, bool initialized) = 0;
 
     ITransport* m_active_transport = nullptr;
-    TransportKind m_active_kind = TransportKind::RawBroadcast;
+    // Written by the thread that switches; the USB controllers and key handlers read it from
+    // their own threads.
+    std::atomic<TransportKind> m_active_kind = {TransportKind::RawBroadcast};
     RXDescriptor m_rx_descriptor = {};
     TXDescriptor m_tx_descriptor = {};
     bool m_descriptors_ready = false;

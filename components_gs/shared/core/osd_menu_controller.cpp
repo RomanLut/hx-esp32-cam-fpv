@@ -87,6 +87,9 @@ std::vector<gs::core::TransportKind> visibleTransportKinds()
         kinds.push_back(gs::core::TransportKind::OpenIpcApfpv);
     }
     kinds.push_back(gs::core::TransportKind::WifiChannelScan);
+#if defined(GS_ENABLE_SPECTRUM)
+    kinds.push_back(gs::core::TransportKind::Spectrum);
+#endif
     kinds.push_back(gs::core::TransportKind::TestTransport);
     return kinds;
 }
