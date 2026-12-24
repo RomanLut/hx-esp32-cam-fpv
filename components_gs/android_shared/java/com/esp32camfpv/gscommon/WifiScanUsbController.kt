@@ -309,8 +309,8 @@ class WifiScanUsbController(
         }
     }
 
-    // The spectrum needs an RTL8822B, so of several adapters it takes that one, also when it is
-    // plugged in later. Without one it still gets another adapter: the screen then says which
+    // The spectrum needs an RTL8822B or RTL8822E, so of several adapters it takes such a one,
+    // also when it is plugged in later. Without one it still gets another adapter: the screen then says which
     // chip is needed. Between two that suit, the name decides.
     private fun findSupportedAdapter(): UsbDevice? {
         val supported = usbManager.deviceList.values.filter { RtlUsbDeviceAllowlist.isSupported(it) }

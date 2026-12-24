@@ -265,7 +265,9 @@ All ground stations (Radxa, Raspberry Pi, Linux, Android, Oculus Quest and Oculu
 
 ESP32 APFPV mode does not use Devourer: it uses the built-in Wi-Fi on Android and Oculus, and a managed network interface on Linux. This allows using the system on devices with any Wi-Fi card, including ones not listed here.
 
-**Recommended combination:** one **RTL8812BU / RTL8822BU** card for the spectrum analyzer, plus one card with high output power, such as **RTL8812EU** or [Comfast CF-912AC](/doc/wifi_cards.md#comfast-cf-912ac-rtl8812au) (RTL8812AU). In ESP32 RAW Broadcast and OpenIPC WFB-ng modes both cards receive video, and the one selected in *RAW TX Interface* transmits: select the high-power card there.
+**Recommended card:** for 5.8 GHz, one **RTL8812EU** card is enough: it has high output power and works with the spectrum analyzer. It does not receive 2.4 GHz.
+
+**Recommended combination for both bands:** one **RTL8812BU / RTL8822BU** card for the spectrum analyzer, plus one card with high output power, such as [Comfast CF-912AC](/doc/wifi_cards.md#comfast-cf-912ac-rtl8812au) (RTL8812AU). In ESP32 RAW Broadcast and OpenIPC WFB-ng modes both cards receive video, and the one selected in *RAW TX Interface* transmits: select the high-power card there.
 
 Tested cards:
 
@@ -274,9 +276,9 @@ Tested cards:
 | RTL8812AU | + | + | - |
 | RTL8811AU / RTL8821AU | + | + | - |
 | RTL8812BU / RTL8822BU | ? | + | + |
-| RTL8812EU | ? | + | - |
+| RTL8812EU | - | + | + |
 
-The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU** or **RTL8822BU** card.
+The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** card. RTL8812EU cards show 5.8 and 5.2 GHz, not 2.4 GHz.
 
 Support for the untested cards is not mature in Devourer and has bugs. Please use tested cards.
 

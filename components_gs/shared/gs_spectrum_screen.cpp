@@ -491,8 +491,8 @@ private:
         }
     }
 
-    // Channels at their frequencies, colored by whether they are free. Where a name does not
-    // fit, the color alone remains.
+    // Channels at their frequencies, colored by whether they are free, gray when nothing is
+    // measured. Where a name does not fit, the color alone remains.
     void drawChannelRow(const ChannelRow& row, float y)
     {
         const float middle = y + kCellHeight * 0.5f;
@@ -509,7 +509,8 @@ private:
             const float right = std::min(x(channel.mhz) + half, m_left + m_plot);
             const bool target = m_target != nullptr && usesChannel(*m_target, row, channel);
             const ChannelState state = gs::spectrum::channelState(channel.mhz, row.wifi, m_state.signals);
-            const ImU32 color = target                          ? kColorYellow
+            const ImU32 color = !m_state.listening              ? kColorChip
+                                : target                        ? kColorYellow
                                 : state == ChannelState::Taken ? kColorTakenField
                                 : state == ChannelState::Near  ? kColorNearField
                                                                : kColorQuietField;

@@ -437,7 +437,7 @@ TEST(ModeSwitch, SpectrumMeasuresOnlyWithASuitableAdapter)
         }));
         CHECK_EQ(fakeusb::counters().control_transfers, 0);
 
-        fakeusb::setSampleCapture(true);
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
         fakeusb::setBringUpTime(300);
         const int fd = gs.openAdapter();
         REQUIRE(fd >= 0);
@@ -467,6 +467,38 @@ TEST(ModeSwitch, SpectrumMeasuresOnlyWithASuitableAdapter)
         CHECK(gs.openAdapter() >= 0);
     }
     checkNoViolations("spectrum");
+    CHECK_EQ(fakeusb::liveRadios(), 0);
+    CHECK_EQ(fakeusb::liveContexts(), 0);
+}
+
+// An RTL8812EU has other registers and no 2.4 GHz receiver.
+TEST(ModeSwitch, SpectrumWorksWithAnRtl8812eu)
+{
+    {
+        RunningGs gs(TransportKind::APFPV);
+        s_groundstation_config.wifiBand = GS_WIFI_BAND_5_8_GHZ;
+        REQUIRE(gs.chooseMode(TransportKind::Spectrum));
+        const gs::spectrum::SweepStep step = gs::spectrum::sweepSteps(gs::spectrum::Band::Ghz58)[4];
+        fakeusb::setChip(fakeusb::Chip::Rtl8822E);
+        fakeusb::setNoiseSource(step.channel);
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(waitUntil([]() { return !gs::spectrum::currentSpectrum()->signals.empty(); }));
+        for (const gs::spectrum::Signal& signal : gs::spectrum::currentSpectrum()->signals)
+        {
+            CHECK(std::abs(signal.mhz - step.center_mhz) < 16.0f);
+        }
+
+        gs::spectrum::allowSpectrumBands(GS_WIFI_BAND_2_4_GHZ);
+        CHECK(waitUntil([]()
+        {
+            return gs::spectrum::currentSpectrum()->message.find("2.4 GHz") != std::string::npos;
+        }));
+        CHECK(!gs::spectrum::currentSpectrum()->listening);
+        gs::spectrum::allowSpectrumBands(GS_WIFI_BAND_5_8_GHZ);
+        CHECK(waitUntil([]() { return gs::spectrum::currentSpectrum()->listening; }));
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+    }
+    checkNoViolations("spectrum with an RTL8812EU");
     CHECK_EQ(fakeusb::liveRadios(), 0);
     CHECK_EQ(fakeusb::liveContexts(), 0);
 }

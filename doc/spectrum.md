@@ -6,7 +6,7 @@ See everything that is on the air, find out who is sending, and pick a free chan
 
 Select it in *Search & Connect -> Mode -> Spectrum*.
 
-You need an **RTL8812BU or RTL8822BU** adapter. The mode is in all ground stations: Linux, Android, Oculus Go and Oculus Quest.
+You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. RTL8812EU cards show 5.8 and 5.2 GHz only. The mode is in all ground stations: Linux, Android, Oculus Go and Oculus Quest.
 
 ## What it can recognize
 

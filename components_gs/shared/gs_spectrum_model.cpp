@@ -40,6 +40,10 @@ constexpr float kCameraReachMhz = 16.0f;
 // Avatar at 5770 MHz showed it at 5744 and 5797 MHz, 5 to 30 dB weaker than the signal.
 constexpr float kSpreadReachMhz = 30.0f;
 constexpr float kSpreadDb = 4.0f;
+// Analog video has weak side lines: one at 5835 MHz, 31 dB below the carrier at 5825 MHz, even
+// showed the rhythm of the TV lines and was taken for a second transmitter.
+constexpr float kAnalogSpreadReachMhz = 15.0f;
+constexpr float kAnalogSpreadDb = 15.0f;
 // Pause before the next closer look at a signal, by whether it was recognized.
 constexpr double kLookAgainKnown = 20.0;
 constexpr double kLookAgainUnknown = 6.0;
@@ -428,15 +432,11 @@ float SpectrumModel::Track::reach() const
 
 //===================================================================================
 //===================================================================================
-// Whether a signal is only power that a stronger digital video transmitter spreads beside its
-// channel. A closer look at it may even recognize that transmitter. Another system stays a
-// signal of its own, and so does digital video of an unknown system.
+// Whether a signal is only power that a stronger video transmitter spreads beside its channel.
+// A closer look at it may even recognize that transmitter. Another system stays a signal of its
+// own, and so does digital video of an unknown system.
 bool SpectrumModel::isSpread(const Track& track, SignalKind kind) const
 {
-    if (recognized(kind) && !isCamera(kind) && kind != SignalKind::Avatar)
-    {
-        return false;
-    }
     if (kind == SignalKind::Digital && track.signal.width_mhz >= kPacketWidthMhz)
     {
         return false;
@@ -446,10 +446,13 @@ bool SpectrumModel::isSpread(const Track& track, SignalKind kind) const
                        [&](const Track& strong)
                        {
                            const SignalKind source = strong.signal.kind;
-                           return &strong != &track && (isCamera(source) || source == SignalKind::Avatar) &&
+                           const bool analog = source == SignalKind::Analog;
+                           return &strong != &track && (analog || isCamera(source) || source == SignalKind::Avatar) &&
                                   (!recognized(kind) || kind == source) &&
-                                  std::abs(strong.middle() - track.middle()) < kSpreadReachMhz &&
-                                  strong.signal.level_db >= track.signal.level_db + kSpreadDb;
+                                  std::abs(strong.middle() - track.middle()) <
+                                      (analog ? kAnalogSpreadReachMhz : kSpreadReachMhz) &&
+                                  strong.signal.level_db >=
+                                      track.signal.level_db + (analog ? kAnalogSpreadDb : kSpreadDb);
                        });
 }
 

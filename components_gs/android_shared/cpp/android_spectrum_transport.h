@@ -18,7 +18,7 @@
 // Spectrum mode: shows what is on the air in a band, whatever the transmitter.
 //
 // Unlike the channel scan it does not count packets but measures the received power itself,
-// from snapshots of the receiver's samples (RealtekIqCapture; RTL8822B adapters only). The
+// from snapshots of the receiver's samples (RealtekIqCapture; RTL8822B and RTL8822E adapters only). The
 // control thread of the adapter does everything in turn:
 //   - a pass over the band in 40 MHz wide steps, for the waterfall and the list of signals;
 //   - a closer look at one signal: analog video by its TV lines, others by the addresses of

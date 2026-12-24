@@ -48,7 +48,7 @@ struct UsbRadio
     std::string path;
     std::string netdev;
     unsigned address = 0;
-    // RTL8822B, the only chip the Spectrum mode can measure with.
+    // One of the chips the Spectrum mode can measure with.
     bool measures_spectrum = false;
 };
 
@@ -107,9 +107,9 @@ std::optional<UsbRadio> radioAtPort(const std::string& port)
     {
 #include "rtl_usb_ids.inc"
     };
-    static constexpr uint32_t rtl8822b_ids[] =
+    static constexpr uint32_t spectrum_ids[] =
     {
-#include "rtl8822b_usb_ids.inc"
+#include "spectrum_usb_ids.inc"
     };
     const fs::path device = kUsbDevices / port;
     unsigned vendor, product, bus, address;
@@ -121,8 +121,8 @@ std::optional<UsbRadio> radioAtPort(const std::string& port)
         return std::nullopt;
     }
     UsbRadio radio{port, fmt::format("/dev/bus/usb/{:03}/{:03}", bus, address), {}, address};
-    radio.measures_spectrum = std::find(std::begin(rtl8822b_ids), std::end(rtl8822b_ids), (vendor << 16) | product) !=
-                              std::end(rtl8822b_ids);
+    radio.measures_spectrum = std::find(std::begin(spectrum_ids), std::end(spectrum_ids), (vendor << 16) | product) !=
+                              std::end(spectrum_ids);
     std::error_code ec;
     for (const auto& interface : usbInterfaces(port))
     {
@@ -640,9 +640,9 @@ void LinuxTransportManager::Impl::resolvePorts(const gs::core::RXDescriptor& rx,
 
 //===================================================================================
 //===================================================================================
-// USB ports a mode may open, the preferred one first. The spectrum needs an RTL8822B. That may
-// be an adapter the other modes do not use: they take the first two, and a ground station with
-// two good receivers has its RTL8822B as the third.
+// USB ports a mode may open, the preferred one first. The spectrum needs an RTL8822B or
+// RTL8822E. That may be an adapter the other modes do not use: they take the first two, and a
+// ground station with two good receivers may have it as the third.
 std::vector<std::string> LinuxTransportManager::Impl::portsFor(TransportKind kind) const
 {
     std::vector<std::string> usable = ports;

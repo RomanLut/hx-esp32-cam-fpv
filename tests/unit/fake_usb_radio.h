@@ -31,9 +31,15 @@ int liveContexts();
 std::vector<std::string> violations();
 // How long the bring-up of a radio takes, as in Devourer's blocking Init(); 0 after reset().
 void setBringUpTime(int milliseconds);
-// Whether new radios are an RTL8822B, whose samples can be captured; an RTL8812A after
-// reset(). The captured samples are all zero except on the channel of setNoiseSource().
-void setSampleCapture(bool available);
+// Chip of the radios from now on, an RTL8812A after reset(). The samples of the others can be
+// captured. They are all zero except on the channel of setNoiseSource().
+enum class Chip
+{
+    Rtl8812A,
+    Rtl8822B,
+    Rtl8822E,
+};
+void setChip(Chip chip);
 // Channel on which the captured samples are noise, 0 = none and after reset().
 void setNoiseSource(int channel);
 // The adapter behind fd disappears: its register I/O throws from now on, as Devourer's

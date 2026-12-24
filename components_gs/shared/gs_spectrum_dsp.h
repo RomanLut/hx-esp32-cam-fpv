@@ -34,7 +34,8 @@ struct AnalogVideo
     float center_mhz = 0.0f;
 };
 
-// Mean power spectrum of the samples. The receiver's own spike in the middle is removed.
+// Mean power spectrum of the samples. The receiver's own line in the middle and wrong single
+// samples are removed.
 // The samples may be pieces of a longer capture, each of `piece` samples without a gap;
 // 0 = all in one piece.
 PowerSpectrum measurePower(const std::vector<IqSample>& samples, size_t piece = 0);

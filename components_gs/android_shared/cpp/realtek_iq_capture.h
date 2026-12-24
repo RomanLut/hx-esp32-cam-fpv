@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 #include "gs_spectrum_dsp.h"
@@ -10,9 +12,10 @@ struct libusb_device_handle;
 
 //===================================================================================
 //===================================================================================
-// Takes snapshots of the baseband samples of an RTL8822B (RTL8812BU, RTL8822BU).
+// Takes snapshots of the baseband samples of an RTL8822B (RTL8812BU, RTL8822BU) or an
+// RTL8822E (RTL8812EU, RTL8822EU).
 //
-// The chip has a logic analyzer that records its receiver's samples into 128 KB of its packet
+// These chips have a logic analyzer that records the receiver's samples into 128 KB of the packet
 // memory: 16384 samples, 0.8 ms at 20 MS/s. They are read back over USB, which takes about
 // a hundred times longer than recording them, so this gives snapshots, not a stream.
 // Packets are still received meanwhile. Every method throws std::runtime_error when the
@@ -20,6 +23,15 @@ struct libusb_device_handle;
 class RealtekIqCapture
 {
 public:
+    enum class Chip
+    {
+        Rtl8822B,
+        Rtl8822E,
+    };
+
+    // The chip with a name as Devourer reports it, if its samples can be recorded.
+    static std::optional<Chip> chipNamed(std::string_view name);
+
     // Samples per second of a capture.
     enum class Rate
     {
@@ -31,12 +43,22 @@ public:
 
     RealtekIqCapture(libusb_context* context, libusb_device_handle* handle) : m_context(context), m_handle(handle) {}
 
+    // Needed before everything else.
+    void setChip(Chip chip) { m_chip = chip; }
+
     // Sets the logic analyzer up. Needed again after every full channel or bandwidth change,
     // which resets it.
     void arm(Rate rate);
 
-    // Initial gain of both receiver paths, 0x1c (most sensitive) to 0x7f, about 1 dB per step.
-    void setGain(uint8_t gain_index);
+    enum class Gain
+    {
+        Normal,
+        // With this a camera beside the headset does not overload the receiver on other channels.
+        Low,
+    };
+
+    // Fixes the gain of the receiver until a packet comes.
+    void setGain(Gain gain);
 
     // Fills the packet memory with samples, which takes under a millisecond. Returns false
     // when the chip did not finish.
@@ -68,6 +90,7 @@ private:
 
     libusb_context* m_context;
     libusb_device_handle* m_handle;
+    Chip m_chip = Chip::Rtl8822B;
     uint32_t m_control = 0;
     uint32_t m_time_us = 0;
     uint32_t m_time_span_us = 0;

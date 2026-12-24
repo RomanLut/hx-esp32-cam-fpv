@@ -57,7 +57,7 @@ std::set<int> s_unplugged;
 fakeusb::Counters s_counters;
 int s_live_contexts = 0;
 std::atomic<int> s_bring_up_ms = {0};
-std::atomic<bool> s_sample_capture = {false};
+std::atomic<fakeusb::Chip> s_chip = {fakeusb::Chip::Rtl8812A};
 std::atomic<int> s_noise_channel = {0};
 
 //===================================================================================
@@ -190,8 +190,21 @@ public:
         devourer::AdapterCaps caps = {};
         caps.supported = true;
         caps.marketing_names = "RTL8812AU/RTL8812AR";
-        caps.chip_name = s_sample_capture ? "RTL8822B" : "RTL8812A";
-        caps.generation = s_sample_capture ? devourer::ChipGeneration::Jaguar2 : devourer::ChipGeneration::Jaguar1;
+        switch (s_chip.load())
+        {
+        case fakeusb::Chip::Rtl8812A:
+            caps.chip_name = "RTL8812A";
+            caps.generation = devourer::ChipGeneration::Jaguar1;
+            break;
+        case fakeusb::Chip::Rtl8822B:
+            caps.chip_name = "RTL8822B";
+            caps.generation = devourer::ChipGeneration::Jaguar2;
+            break;
+        case fakeusb::Chip::Rtl8822E:
+            caps.chip_name = "RTL8822E";
+            caps.generation = devourer::ChipGeneration::Jaguar3;
+            break;
+        }
         return caps;
     }
 
@@ -271,7 +284,7 @@ void reset()
     s_unplugged.clear();
     s_counters = {};
     s_bring_up_ms = 0;
-    s_sample_capture = false;
+    s_chip = Chip::Rtl8812A;
     s_noise_channel = 0;
 }
 
@@ -285,10 +298,10 @@ void setBringUpTime(int milliseconds)
 
 //===================================================================================
 //===================================================================================
-// Chooses the chip of the radios created from now on.
-void setSampleCapture(bool available)
+// Chooses the chip.
+void setChip(Chip chip)
 {
-    s_sample_capture = available;
+    s_chip = chip;
 }
 
 //===================================================================================
@@ -434,6 +447,13 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t re
         return LIBUSB_ERROR_NO_DEVICE;
     }
     s_counters.control_transfers++;
+    // Input, sample rate and gain of the logic analyzer have other registers on each chip.
+    const bool of_8822b = value == 0x08fc || value == 0x095c || value == 0x0c50 || value == 0x0e50;
+    const bool of_8822e = value == 0x1c3c || value == 0x1ce4 || value == 0x1cf4 || value == 0x1d70;
+    if ((of_8822b && s_chip != fakeusb::Chip::Rtl8822B) || (of_8822e && s_chip != fakeusb::Chip::Rtl8822E))
+    {
+        s_violations.push_back("register of another chip: " + std::to_string(value));
+    }
     if ((request_type & 0x80) != 0)
     {
         std::fill_n(data, length, static_cast<unsigned char>(0));

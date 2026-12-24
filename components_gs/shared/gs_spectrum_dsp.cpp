@@ -118,11 +118,48 @@ float bestSimilarity(const std::vector<float>& signal, float energy, int from, i
     return best;
 }
 
+//===================================================================================
+//===================================================================================
+// Marks samples in samples[begin, end) that stand out alone.
+//
+// With a strong transmitter just outside of the range received, an RTL8812EU gives wrong values
+// for a few percent of the samples, each one alone and up to 20 times too high. Such a spike
+// has all frequencies in it: analog video at 5825 MHz lifted the noise from 5785 to 5815 MHz by
+// 12 dB, which looked like digital video there. A real signal in this range lasts for more than
+// a sample, and noise never gets that far from its middle value.
+void findSpikes(const std::vector<IqSample>& samples, size_t begin, size_t end, std::vector<bool>& spikes)
+{
+    constexpr size_t kAround = 9;
+    constexpr int kTimesAmplitude = 5;
+    spikes.assign(end - begin, false);
+    if (end - begin < kAround)
+    {
+        return;
+    }
+    const auto power = [&](size_t n)
+    {
+        const int i = samples[n].i;
+        const int q = samples[n].q;
+        return i * i + q * q;
+    };
+    for (size_t n = begin; n < end; n++)
+    {
+        const size_t first = std::clamp(n, begin + kAround / 2, end - 1 - kAround / 2) - kAround / 2;
+        std::array<int, kAround> around;
+        for (size_t place = 0; place < kAround; place++)
+        {
+            around[place] = power(first + place);
+        }
+        std::nth_element(around.begin(), around.begin() + kAround / 2, around.end());
+        spikes[n - begin] = power(n) > kTimesAmplitude * kTimesAmplitude * std::max(around[kAround / 2], 1);
+    }
+}
+
 } // namespace
 
 //===================================================================================
 //===================================================================================
-// Averages the power of half-overlapping windows.
+// Averages the power of half-overlapping windows. Spikes count as zero.
 PowerSpectrum measurePower(const std::vector<IqSample>& samples, size_t piece)
 {
     static const FftTables s_tables;
@@ -133,14 +170,16 @@ PowerSpectrum measurePower(const std::vector<IqSample>& samples, size_t piece)
     std::array<float, kFftSize> sum = {};
     int windows = 0;
     std::array<std::complex<float>, kFftSize> data;
+    std::vector<bool> spikes;
     for (size_t begin = 0; begin + kFftSize <= samples.size(); begin += piece)
     {
         const size_t end = std::min(begin + piece, samples.size());
+        findSpikes(samples, begin, end, spikes);
         for (size_t start = begin; start + kFftSize <= end; start += kFftSize / 2)
         {
             for (int n = 0; n < kFftSize; n++)
             {
-                const IqSample& sample = samples[start + n];
+                const IqSample sample = spikes[start + n - begin] ? IqSample{} : samples[start + n];
                 data[s_tables.reversed[n]] = {static_cast<float>(sample.i) * s_tables.window[n],
                                               static_cast<float>(sample.q) * s_tables.window[n]};
             }

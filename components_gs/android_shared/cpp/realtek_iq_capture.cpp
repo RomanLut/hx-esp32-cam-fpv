@@ -221,26 +221,68 @@ void RealtekIqCapture::writeBetweenClocks(uint16_t reg, uint32_t value, uint32_t
 
 //===================================================================================
 //===================================================================================
-// Selects the receiver's samples as the analyzer's input and their rate.
+// Two generations of chips have the same analyzer, but not the same registers for its input.
+std::optional<RealtekIqCapture::Chip> RealtekIqCapture::chipNamed(std::string_view name)
+{
+    if (name == "RTL8822B")
+    {
+        return Chip::Rtl8822B;
+    }
+    if (name == "RTL8822E")
+    {
+        return Chip::Rtl8822E;
+    }
+    return std::nullopt;
+}
+
+//===================================================================================
+//===================================================================================
+// Selects the receiver's samples as the analyzer's input and their rate. The RTL8822E also
+// records its second antenna, in the upper half of the sample word, which is not used.
 void RealtekIqCapture::arm(Rate rate)
 {
     const uint32_t unit = rate == Rate::Mhz20 ? 3 : 2;
+    m_control = kRecordUnits << 8;
+    if (m_chip == Chip::Rtl8822E)
+    {
+        update32(0x1eb4, 1u << 23, 1u << 23);
+        update32(0x1ce4, 0xfc03e7ff, static_cast<uint32_t>(rate) << 8);
+        update32(0x1ce8, 0x060f83e0, 0);
+        write32(0x1cf0, 0);
+        update32(0x1c3c, 0x000fff00, 0x880u << 8);
+        update32(0x1cf4, 1u << 23, 1u << 23);
+        // Bit 30 would double the memory used and take it from the received packets.
+        update32(0x07cc, (1u << 30) | (7u << 16), unit << 16);
+        return;
+    }
     update32(0x08f8, 0x03c00000, 0);
     update32(0x08b4, 1u << 7, 1u << 7);
     update32(0x095c, 0x80000fe0, static_cast<uint32_t>(rate) << 5);
     write32(0x08fc, 0x880);
     update32(0x198c, 7, 7);
     update32(0x07cc, 7u << 18, unit << 18);
-    m_control = kRecordUnits << 8;
 }
 
 //===================================================================================
 //===================================================================================
-// The same registers the driver sets it with. Valid for the next recording.
-void RealtekIqCapture::setGain(uint8_t gain_index)
+// Writes the initial gain index of both receiver paths, about 1 dB per step, a higher number is
+// a lower gain. The same registers the driver sets it with. Valid for the next recording.
+//
+// RTL8812EU cards have a strong preamplifier: with the RTL8812BU's 0x20 an analog transmitter
+// in the same room drove the converter to its limits and lifted the noise beside it by 15 dB.
+// At 0x30 the noise of the receiver is still 12 dB above that of the converter, so weak
+// signals are not lost.
+void RealtekIqCapture::setGain(Gain gain)
 {
-    update32(0x0c50, 0x7f, gain_index);
-    update32(0x0e50, 0x7f, gain_index);
+    if (m_chip == Chip::Rtl8822E)
+    {
+        const uint32_t index = gain == Gain::Normal ? 0x30 : 0x48;
+        update32(0x1d70, 0x7f7f, index << 8 | index);
+        return;
+    }
+    const uint32_t index = gain == Gain::Normal ? 0x20 : 0x40;
+    update32(0x0c50, 0x7f, index);
+    update32(0x0e50, 0x7f, index);
 }
 
 //===================================================================================

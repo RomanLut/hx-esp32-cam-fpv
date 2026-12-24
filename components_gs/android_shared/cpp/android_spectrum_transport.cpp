@@ -7,7 +7,6 @@
 #include <cstring>
 #include <exception>
 #include <stdexcept>
-#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -27,10 +26,7 @@ using gs::spectrum::SignalKind;
 constexpr int kSweepPieces = 96;
 constexpr int kMinStepPieces = 8;
 constexpr float kLookRateMhz = 20.0f;
-// Initial gain of the receiver; a higher number is a lower gain. With kLowGain a camera beside
-// the headset no longer overloads the receiver on other channels.
-constexpr uint8_t kGain = 0x20;
-constexpr uint8_t kLowGain = 0x40;
+// Recordings with the low gain of a step that was overloaded.
 constexpr int kRepeats = 3;
 // For some milliseconds after a hop the receiver hears almost nothing, although all its channel
 // registers are correct already: with no wait, 2447 and 2472 MHz looked empty and a steady
@@ -181,12 +177,13 @@ void AndroidSpectrumTransport::publishMessage(const std::string& message)
 //===================================================================================
 //===================================================================================
 // The driver would adapt the receiver's gain to the packets on a channel, which would shift
-// the levels between the steps of a pass, so the gain stays fixed.
+// the levels between the steps of a pass, so the gain stays as RealtekIqCapture sets it.
 devourer::DeviceConfig AndroidSpectrumTransport::deviceConfig() const
 {
     devourer::DeviceConfig config = AndroidWifiScanTransport::deviceConfig();
     config.tuning.skip_dig = true;
-    config.rx.igi = kGain;
+    // On the RTL8822E this would limit the gain of a 40 MHz wide receiver.
+    config.tuning.wide_tx_igi_floor = 0;
     return config;
 }
 
@@ -250,12 +247,22 @@ void AndroidSpectrumTransport::controlLoop()
         }
         try
         {
-            if (std::string_view(radio->GetAdapterCaps().chip_name) != "RTL8822B")
+            const auto chip = RealtekIqCapture::chipNamed(radio->GetAdapterCaps().chip_name);
+            if (!chip)
             {
-                publishMessage("The spectrum needs an RTL8812BU or RTL8822BU adapter");
+                publishMessage("The spectrum needs an RTL8812BU, RTL8822BU or RTL8812EU adapter");
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 continue;
             }
+            // It would show an empty band with all channels free.
+            if (*chip == RealtekIqCapture::Chip::Rtl8822E &&
+                gs::spectrum::spectrumControl().band == Band::Ghz24)
+            {
+                publishMessage("RTL8812EU adapters do not receive 2.4 GHz");
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                continue;
+            }
+            capture.setChip(*chip);
             work(*radio, capture);
         }
         catch (const std::exception& ex)
@@ -333,6 +340,7 @@ bool AndroidSpectrumTransport::sweep(IRadio& radio, RealtekIqCapture& capture)
         m_hop_channel = first.Channel;
         m_hop_time = Clock::now();
         capture.arm(RealtekIqCapture::Rate::Mhz40);
+        capture.setGain(RealtekIqCapture::Gain::Normal);
         m_tuning = Tuning::Sweep;
         m_tuned_band = m_state->band;
     }
@@ -363,14 +371,14 @@ bool AndroidSpectrumTransport::sweep(IRadio& radio, RealtekIqCapture& capture)
         if (m_state->levels.addStep(n, gs::spectrum::measurePower(m_samples, RealtekIqCapture::kPiece)))
         {
             hop(radio, steps[n].channel);
-            capture.setGain(kLowGain);
+            capture.setGain(RealtekIqCapture::Gain::Low);
             settle();
             for (int repeat = 0; repeat < kRepeats && capture.record(); repeat++)
             {
                 capture.readPieces(pieces, m_samples);
                 m_state->levels.repeatStep(n, gs::spectrum::measurePower(m_samples, RealtekIqCapture::kPiece));
             }
-            capture.setGain(kGain);
+            capture.setGain(RealtekIqCapture::Gain::Normal);
         }
     }
     capture.release();
@@ -419,6 +427,7 @@ void AndroidSpectrumTransport::tuneForLook(IRadio& radio, RealtekIqCapture& capt
     m_hop_channel = channel;
     m_hop_time = Clock::now();
     capture.arm(RealtekIqCapture::Rate::Mhz20);
+    capture.setGain(RealtekIqCapture::Gain::Normal);
     m_tuning = Tuning::Look;
     m_tuned_band = m_state->band;
 }

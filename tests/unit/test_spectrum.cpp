@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -573,6 +574,21 @@ TEST(Spectrum, WhatAStrongTransmitterSpreadsIsNoSignal)
     CHECK(signals[3].kind == SignalKind::OpenIpc);
 }
 
+// A side line shows the TV lines too. Two transmitters of similar strength are two.
+TEST(Spectrum, ASideLineOfAnalogVideoIsNoTransmitter)
+{
+    for (const float level : {14.0f, 38.0f})
+    {
+        SpectrumModel model(Band::Ghz58);
+        const std::vector<std::vector<float>> on_air = {{5824.5f, 5.0f, 43.0f}, {5835.5f, 6.0f, level}};
+        model.addSweep(pass(Band::Ghz58, on_air), 0.0);
+        model.identify(5824.5f, SignalKind::Analog, false, 5824.5f, 0.0);
+        model.identify(5835.5f, SignalKind::Analog, false, 5835.5f, 0.0);
+        model.addSweep(pass(Band::Ghz58, on_air), 0.4);
+        CHECK_EQ(model.signals().size(), level < 20.0f ? size_t(1) : size_t(2));
+    }
+}
+
 // Wide enough for video and on the air all the time: an unknown system, however close.
 TEST(Spectrum, UnknownVideoBesideAStrongTransmitterStays)
 {
@@ -583,6 +599,29 @@ TEST(Spectrum, UnknownVideoBesideAStrongTransmitterStays)
     model.identify(5797.0f, SignalKind::Digital, false, std::nullopt, 0.0);
     model.addSweep(pass(Band::Ghz58, on_air), 0.4);
     CHECK_EQ(model.signals().size(), size_t(2));
+}
+
+// The driver of the RTL8822E tunes slowly to these middles of 40 MHz wide channels
+// (is_spur_combo_8822e).
+TEST(Spectrum, StepsAvoidTheSlowChannels)
+{
+    for (const Band band : {Band::Ghz52, Band::Ghz58})
+    {
+        const BandInfo& info = bandInfo(band);
+        float covered = info.from_mhz;
+        for (const SweepStep& step : sweepSteps(band))
+        {
+            for (const float slow : {5270.0f, 5510.0f, 5590.0f, 5755.0f, 5795.0f, 5835.0f})
+            {
+                CHECK(std::abs(step.center_mhz - slow) > 1.0f);
+            }
+            CHECK_EQ(step.from_mhz, covered);
+            CHECK(step.center_mhz - step.from_mhz <= 15.0f);
+            CHECK(step.to_mhz - step.center_mhz <= 15.0f);
+            covered = step.to_mhz;
+        }
+        CHECK_EQ(covered, info.to_mhz);
+    }
 }
 
 TEST(Spectrum, WaterfallStartsWithTheNewestRow)
@@ -638,6 +677,40 @@ TEST(Spectrum, PowerShowsAToneAtItsFrequency)
         const PowerSpectrum power = measurePower(tone, piece);
         CHECK_EQ(std::max_element(power.begin(), power.end()) - power.begin(), 128 + 32);
     }
+}
+
+// An RTL8812EU beside a strong transmitter: one sample in twenty is wrong.
+TEST(Spectrum, WrongSamplesDoNotLiftTheNoise)
+{
+    std::mt19937 random(5);
+    std::normal_distribution<float> spread(0.0f, 14.0f);
+    std::uniform_int_distribution<int> wrong(-380, 380);
+    std::vector<IqSample> clean(4096);
+    for (IqSample& sample : clean)
+    {
+        sample = {static_cast<int16_t>(spread(random)), static_cast<int16_t>(spread(random))};
+    }
+    std::vector<IqSample> spiky = clean;
+    for (size_t n = 7; n < spiky.size(); n += 13 + n % 11)
+    {
+        spiky[n] = {static_cast<int16_t>(wrong(random)), static_cast<int16_t>(wrong(random))};
+    }
+    const auto mean = [](const PowerSpectrum& power)
+    {
+        return std::accumulate(power.begin(), power.end(), 0.0f) / static_cast<float>(power.size());
+    };
+    for (const size_t piece : {size_t(0), size_t(256)})
+    {
+        CHECK(std::abs(mean(measurePower(spiky, piece)) - mean(measurePower(clean, piece))) < 1.5f);
+    }
+
+    // The start of a packet in the noise is no spike.
+    std::vector<IqSample> packet = clean;
+    for (size_t n = 2000; n < packet.size(); n++)
+    {
+        packet[n] = {static_cast<int16_t>(clean[n].i * 30), static_cast<int16_t>(clean[n].q * 30)};
+    }
+    CHECK(mean(measurePower(packet)) > mean(measurePower(clean)) + 25.0f);
 }
 
 TEST(Spectrum, AnalogVideoIsFoundAndNoiseIsNot)

@@ -79,8 +79,12 @@ std::vector<SweepStep> makeSteps(Band band)
     }
     else
     {
-        // The receiver is flat for 15 MHz on either side.
-        for (float center = info.from_mhz + 15.0f; center + 15.0f <= info.to_mhz + 1.0f; center += 30.0f)
+        // The receiver is flat for 15 MHz on either side. With 15 MHz at the start of the
+        // 5.8 GHz band there would be a step at 5835 MHz. That is one of the places where an
+        // RTL8822E has a spur of its own, and its driver takes 70 ms instead of 5 to tune
+        // there and away.
+        const float first = info.from_mhz + (band == Band::Ghz58 ? 10.0f : 15.0f);
+        for (float center = first; center + 15.0f <= info.to_mhz + 1.0f; center += 30.0f)
         {
             centers.push_back(center);
         }
