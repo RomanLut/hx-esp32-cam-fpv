@@ -2,24 +2,75 @@
 
 ## OSD Elements
 
+The status line is at the top of the screen. Warnings and active recordings have a red background. An element without data yet shows ```?```.
+
+The status line, the link quality gauges and the margin from the screen edge are set in ```Menu -> Ground Station Settings -> GS OSD```.
+
+### ESP32 air unit
+
 ![alt text](/doc/images/osd_elements.png "osd_elements")
 
 From left to right:
 
-* ```AIR:-10``` Air Unit RSSI in Dbm
-* ```GS:-14:-13``` GS RSSI in Dbm on each wifi card
-* Average wifi queue usage. Should be below 50%. Look for free wifi channel if it turns red frequently
-* actual MJPEG stream bandwidth in Mbps (without FEC encoding). Wifi stream bandwwith = MJPEG stream bandwidth * FEC_n / FEC_k (2x for FEC 6/12)
-* resolution
-* FPS at GS
-* ```!NO PING!``` Indicates that air unit does not receive GS packets (configuration packets, uplink Mavlink)
+* ```SPECTATOR``` (yellow) The camera is controlled by another GS, this GS only receives. See [Spectator mode](/doc/spectator_mode.md)
+* ```AIR:-62``` Air unit RSSI in dBm
+* ```GS:-58``` GS RSSI in dBm. With two wifi cards: ```GS:-58/-61```
+* ```19%``` Wifi queue usage. Should be below 50%. Look for a free wifi channel if it turns red frequently
+* ```8.5Mb``` Actual MJPEG stream bandwidth in Mbps (without FEC encoding). Wifi stream bandwidth = MJPEG stream bandwidth * FEC_n / FEC_k (2x for FEC 6/12)
+* ```800x456 50fps``` Selected resolution and frame rate
+* ```50``` FPS at GS. Red when frames were lost during the last second
+
+The following elements appear only when needed:
+
+* ```RC!``` Fewer than 10 RC packets per second are received
+* ```STAB``` [Image stabilization](/doc/image_stabilization.md) is enabled
+* ```BAT:75%``` Battery level of the GS device, red below 30% (Android and headsets only)
+* ```NO PING!``` Air unit does not receive GS packets (configuration packets, uplink Mavlink) (Linux GS only)
+* ```CHANNEL CONGESTED!``` More than 30% of the received wifi packets belong to other devices. Look for a free wifi channel
+* ```SD SLOW!``` SD card on the air unit is too slow to record video, frames are skipped (Linux GS only)
 * ```AIR``` Air unit is recording video to SD card
-* ```GS``` GS is recording video to SD card
+* ```GS``` GS is recording video
 * ```HQ DVR``` HQ DVR mode enabled
-* ```!SD SLOW!``` SD card on AIR unit is too slow to record video, frames are skipped
+* ```GS:90C``` GS CPU temperature is 80°C or higher. Throttling and degraded performance may occur
+* ```GS HOT```, ```GS OVERHEAT!``` The GS device reports a high or critical temperature (Android and headsets only)
+* ```Air:112C``` Air unit temperature is 110°C or higher (overheat)
+* ```Incompatible Air Unit firmware. Please update!``` Air unit and GS versions do not match (Linux GS only)
+* ```Displayport OSD Font Unexpected Format!``` The selected OSD font file can not be used
 * ```OFF``` Camera is stopped by RC channel
-* ```Air: 112°``` Air unit temperature exceeded 110° (overheat)
-* ```GS: 90°``` GS CPU temperature exceeded 80° (overheat). Throttling and degraded performance may occur.
+
+### OpenIPC camera
+
+In the OpenIPC modes (WFB-ng and APFPV) the status line shows, from left to right:
+
+* ```CH161``` Wifi channel. During a camera search, the channel being checked. In APFPV mode it is red until the GS is connected to the camera
+* ```-42dBm``` GS RSSI. Red below -80 dBm
+* ```GS:-42/-48``` WFB-ng mode with two wifi cards: RSSI in dBm of each card, instead of the single value. ```?``` means the card does not receive the camera. Red when no card receives better than -80 dBm
+* ```12.3Mb``` Video stream bandwidth in Mbps
+* ```H265 1280x720``` Video codec and resolution
+* ```60``` FPS at GS. Red below 20
+
+The following elements appear only when needed:
+
+* ```FEC 120/3``` WFB-ng mode: packets restored by FEC / packets lost, counted from the start of the session
+* ```Lost 3``` APFPV mode: packets lost, counted from the start of the session
+* ```Air:87C``` Camera temperature is 85°C or higher
+* ```OVERHEAT!``` Camera temperature is 100°C or higher
+* ```BAT:75%```, ```GS```, ```GS HOT```, ```GS OVERHEAT!``` and the OSD font warning are the same as for the ESP32 air unit
+
+### Messages
+
+A red message below the status line, as in the picture above, shows what the GS is waiting for, for example ```Initializing USB Wifi adapter...```, ```Connect a WiFi adapter```, ```Searching OpenIPC camera: channel 161``` or ```No OpenIPC video on channel 161```.
+
+### Link quality gauges
+
+![alt text](/doc/images/osd_link_quality_gauges.jpg "osd_link_quality_gauges")
+
+Two bars in the bottom corners of the screen:
+
+* **Bottom left** Video link quality: the share of video packets received by the GS
+* **Bottom right** RC link quality: the share of GS packets received by the air unit. Not shown for OpenIPC cameras
+
+A full green bar means that no packets are lost.
 
 ## OSD Menu navigation
 
@@ -69,21 +120,6 @@ The volume buttons do not change the sound volume while the GS is running.
 Press the touchpad until it clicks; swipes are not used. Holding it repeats the action. The Home button belongs to the headset system.
 
 See also [Oculus Go controls](/doc/ground_station_oculus_go.md#controls).
-
-## Image Flip and OSD Flip
-
-Two items in ```Menu -> Ground Station Settings -> Display Settings -> Screen``` turn the picture by 180 degrees. They work on every GS, including the headsets:
-
-* ```Image Flip``` turns only the video. Use it when the camera is mounted upside down.
-* ```OSD Flip``` turns only the OSD and the menu. Touch input follows the turned menu.
-
-Enable both when the display itself is mounted upside down.
-
-The flips affect only the GS screen. DVR recordings keep the original orientation.
-
-On Radxa, Image Flip draws the video with the GPU instead of the display layer, which adds some latency. OSD Flip does not.
-
-These items replace ```Vertical Flip```. If it was enabled, both new items are enabled after the update.
 
 ## GPIO Joystick button mapping
 
