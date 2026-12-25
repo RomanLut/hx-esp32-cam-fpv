@@ -116,6 +116,7 @@ private:
     static void prepareNextStabilization(const Output& output);
     bool uploadRgbOutput(Output& output);
     bool importDmabufOutput(Output& output);
+    void convertDmabufOutput(Output& output);
 
     bool m_external = false;
     bool m_analog = false;

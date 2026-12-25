@@ -1532,11 +1532,18 @@ void LinuxRawBroadcastTransport::process()
 
     process_rx_packets();
 
-    if (m_best_input_dBm != std::numeric_limits<int>::lowest())
-        m_latched_input_dBm = m_best_input_dBm.load();
-    m_best_input_dBm = std::numeric_limits<int>::lowest();
-
     Clock::time_point now = Clock::now();
+
+    // The strongest packet of a quarter second, see AndroidRawBroadcastTransport::process().
+    if (now - m_input_dBm_tp >= std::chrono::milliseconds(250))
+    {
+        const int best_input_dBm = m_best_input_dBm.exchange(std::numeric_limits<int>::lowest());
+        if (best_input_dBm != std::numeric_limits<int>::lowest())
+        {
+            m_latched_input_dBm = best_input_dBm;
+            m_input_dBm_tp = now;
+        }
+    }
 
     if (now - m_impl->rx.decoder.lastBlockTime() > std::chrono::seconds(2))
         m_latched_input_dBm = 0;

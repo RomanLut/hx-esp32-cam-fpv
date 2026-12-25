@@ -20,7 +20,8 @@ namespace gs::openipc
 // to the renderer, which samples them in place; RGA makes the small RGB copies image
 // stabilization and lens calibration need (or full RGB frames when the GPU cannot import
 // the buffers). Other hosts, or a board without the MPP device, decode with FFmpeg on the
-// session worker and publish RGB.
+// session worker: on a Raspberry Pi 4 H.265 in the hardware, into buffers the display can
+// show, otherwise on the CPU, and publish RGB.
 class OpenIpcVideoDecoder
 {
 public:
@@ -34,7 +35,7 @@ public:
         int height = 0;
         bool configured = false;
         bool h265 = false;
-        // Decoder in use, for the Statistics overlay ("Rockchip MPP", "FFmpeg hevc").
+        // Decoder in use, for the Statistics overlay ("Rockchip MPP", "Raspberry Pi H.265", "FFmpeg hevc").
         std::string backend;
     };
 
@@ -51,6 +52,7 @@ private:
     void releaseCodec();
     bool openFfmpeg(bool h265);
     void decodeFfmpeg(const AccessUnit& unit);
+    void publishHardwarePicture(uint32_t frame_id);
     bool openMpp(bool h265);
     void decodeMpp(const AccessUnit& unit, bool first);
     void runMppOutput(MppBackend& mpp);
@@ -67,8 +69,13 @@ private:
     AVCodecContext* m_codec = nullptr;
     AVFrame* m_frame = nullptr;
     SwsContext* m_scale = nullptr;
+    // Counts the access units given to FFmpeg, as the ids of their pictures.
+    uint32_t m_ffmpeg_units = 0;
+    // The hardware behind FFmpeg makes the pictures.
+    bool m_hardware_pictures = false;
     // Downscaled RGB copy for image stabilization (FFmpeg path).
     SwsContext* m_analysis_scale = nullptr;
+    // A picture as RGB, or the planes of a hardware picture for the stabilization.
     std::vector<uint8_t> m_rgb;
     std::vector<uint8_t> m_analysis;
 };

@@ -139,4 +139,45 @@ Vec2 calculateLensCorrectedSampleCoord(Vec2 normalized_coord,
         sample_y * fy_norm + cy_norm
     };
 }
+
+//===================================================================================
+//===================================================================================
+// Whether two sets of parameters give the same picture.
+bool sameLensCorrection(const LensCorrectionParams& a, const LensCorrectionParams& b)
+{
+    return a.enabled == b.enabled && a.has_camera_matrix == b.has_camera_matrix &&
+        a.fx_norm == b.fx_norm && a.fy_norm == b.fy_norm && a.cx_norm == b.cx_norm && a.cy_norm == b.cy_norm &&
+        a.k1 == b.k1 && a.k2 == b.k2 && a.k3 == b.k3 && a.p1 == b.p1 && a.p2 == b.p2;
+}
+
+//===================================================================================
+//===================================================================================
+// calculateLensCorrectedSampleCoord() for the centres of the "width" pixels of an output row. That one is
+// too slow to call for each pixel of a picture.
+void calculateLensCorrectedRow(float normalized_y,
+                               float aspect,
+                               const LensCorrectionParams& params,
+                               int width,
+                               float* sample_x,
+                               float* sample_y)
+{
+    // A copy: as far as the compiler knows, writing the results could change the parameters.
+    const LensCorrectionParams lens = params;
+    const float fx = lens.has_camera_matrix ? std::max(lens.fx_norm, 0.0001f) : 0.5f / aspect;
+    const float fy = lens.has_camera_matrix ? std::max(lens.fy_norm, 0.0001f) : 0.5f;
+    const float cx = lens.has_camera_matrix ? lens.cx_norm : 0.5f;
+    const float cy = lens.has_camera_matrix ? lens.cy_norm : 0.5f;
+    const float y = (normalized_y - cy) / fy;
+    const float pixels = static_cast<float>(width);
+    // Without a branch or a conversion the compiler makes vector code of it.
+    for (int column = 0; column < width; column++)
+    {
+        const float x = ((static_cast<float>(column) + 0.5f) / pixels - cx) / fx;
+        const float r2 = x * x + y * y;
+        const float radial = 1.0f + r2 * (lens.k1 + r2 * (lens.k2 + r2 * lens.k3));
+        const float xy2 = 2.0f * x * y;
+        sample_x[column] = (x * radial + lens.p1 * xy2 + lens.p2 * (r2 + 2.0f * x * x)) * fx + cx;
+        sample_y[column] = (y * radial + lens.p1 * (r2 + 2.0f * y * y) + lens.p2 * xy2) * fy + cy;
+    }
+}
 }

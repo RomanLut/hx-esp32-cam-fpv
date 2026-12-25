@@ -22,6 +22,8 @@ target_sources(gs_unit_tests PRIVATE
     test_screen_texture_map.cpp
     test_turned_rows.cpp
     test_lens_correction_cpu.cpp
+    test_nv12_picture.cpp
+    test_plane_turns.cpp
     test_wifi_scan_model.cpp
     test_fec.cpp
     test_linux_radio_slots.cpp
@@ -40,6 +42,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/gs_video_layout_shared.cpp
     ${GS_SHARED}/gs_lens_correction_cpu.cpp
     ${GS_SHARED}/gs_lens_correction_shared.cpp
+    ${GS_SHARED}/gs_nv12_picture.cpp
     ${GS_SHARED}/gs_wifi_scan_model.cpp
     ${GS_SHARED}/gs_analog_decoder.cpp
     ${GS_SHARED}/gs_analog_enlarger.cpp

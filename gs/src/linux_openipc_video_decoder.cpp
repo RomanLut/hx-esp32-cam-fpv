@@ -18,9 +18,12 @@ extern "C"
 #endif
 
 #include "gs_camera_calibration_shared.h"
+#include "gs_latency_trace.h"
 #include "gs_linux_dmabuf_frame.h"
 #include "gs_linux_runtime.h"
+#include "gs_nv12_picture.h"
 #include "gs_video_stabilization_shared.h"
+#include "linux_rpi_frame_buffers.h"
 #include "Log.h"
 
 namespace gs::openipc
@@ -204,6 +207,7 @@ void OpenIpcVideoDecoder::releaseCodec()
     m_scale = nullptr;
     sws_freeContext(m_analysis_scale);
     m_analysis_scale = nullptr;
+    m_hardware_pictures = false;
     std::lock_guard<std::mutex> lock(m_stats_mutex);
     m_stats.configured = false;
 }
@@ -261,7 +265,8 @@ void OpenIpcVideoDecoder::submitAccessUnit(const AccessUnit& unit, const AccessU
 
 //===================================================================================
 //===================================================================================
-// Opens FFmpeg's software decoder with the stream's parameter sets as extradata.
+// Opens FFmpeg's decoder with the stream's parameter sets as extradata. On a Raspberry Pi 4 it
+// can use the hardware for H.265; whether it does shows with the first picture.
 bool OpenIpcVideoDecoder::openFfmpeg(bool h265)
 {
     const auto* codec = avcodec_find_decoder(h265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
@@ -287,13 +292,14 @@ bool OpenIpcVideoDecoder::openFfmpeg(bool h265)
     }
     std::memcpy(m_codec->extradata, m_parameters.data(), m_parameters.size());
     m_codec->extradata_size = static_cast<int>(m_parameters.size());
+    const bool may_use_hardware = h265 && gs::rpi::useHardwareDecoder(m_codec);
     if (avcodec_open2(m_codec, codec, nullptr) < 0)
     {
         LOGE("Cannot initialize OpenIPC decoder {}", codec->name);
         releaseCodec();
         return false;
     }
-    LOGI("OpenIPC video uses FFmpeg software decoder {}", codec->name);
+    LOGI("OpenIPC video uses FFmpeg {} decoder {}", may_use_hardware ? "hardware" : "software", codec->name);
     return true;
 }
 
@@ -310,6 +316,11 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
         return;
     }
     std::memcpy(packet->data, unit.data.data(), unit.data.size());
+    const uint32_t frame_id = ++m_ffmpeg_units;
+    const Clock::time_point start = Clock::now();
+    gs::latency::markVideoPart(frame_id, start, start);
+    gs::latency::markFrameComplete(frame_id, start);
+    gs::latency::markDecodeStart(frame_id, start);
     const int result = avcodec_send_packet(m_codec, packet);
     av_packet_free(&packet);
     if (result < 0)
@@ -319,6 +330,18 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
     }
     while (avcodec_receive_frame(m_codec, m_frame) == 0)
     {
+        const bool hardware = gs::rpi::isHardwareFrame(m_frame);
+        if (hardware != m_hardware_pictures)
+        {
+            m_hardware_pictures = hardware;
+            std::lock_guard<std::mutex> lock(m_stats_mutex);
+            m_stats.backend = hardware ? "Raspberry Pi H.265" : std::string("FFmpeg ") + m_codec->codec->name;
+        }
+        if (hardware)
+        {
+            publishHardwarePicture(frame_id);
+            continue;
+        }
         const int w = m_frame->width;
         const int h = m_frame->height;
         m_scale = sws_getCachedContext(m_scale, w, h, static_cast<AVPixelFormat>(m_frame->format),
@@ -332,12 +355,11 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
         const int stride[] = {w * 3, 0, 0, 0};
         if (sws_scale(m_scale, m_frame->data, m_frame->linesize, 0, h, dst, stride) == h)
         {
-            uint64_t frame_id = 0;
             {
                 std::lock_guard<std::mutex> lock(m_stats_mutex);
                 m_stats.width = w;
                 m_stats.height = h;
-                frame_id = ++m_stats.decoded_frames;
+                m_stats.decoded_frames++;
             }
             gs::stabilization::StabilizationTransform transform = {};
             int analysis_width = 0;
@@ -357,20 +379,80 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
                                      analysis_dst, analysis_stride) == analysis_height;
                 if (analysed)
                 {
-                    transform = estimateStabilization(m_analysis, analysis_width, analysis_height, w, h,
-                                                      static_cast<uint32_t>(frame_id));
+                    transform = estimateStabilization(m_analysis, analysis_width, analysis_height, w, h, frame_id);
                 }
             }
             else
             {
                 gs::stabilization::resetRenderTrajectoryState();
             }
-            s_decoder.publishRgb(m_rgb, w, h, static_cast<uint32_t>(frame_id), transform);
+            gs::latency::markDecodeEnd(frame_id, Clock::now());
+            s_decoder.publishRgb(m_rgb, w, h, frame_id, transform);
             if (analysed)
             {
                 prepareNextStabilization(m_analysis, analysis_width, analysis_height);
             }
         }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Publishes m_frame, a picture in the buffer of the Raspberry Pi's decoder, without a copy: the display shows it, or
+// the renderer makes RGB of it if the video layer is off.
+void OpenIpcVideoDecoder::publishHardwarePicture(uint32_t frame_id)
+{
+    const std::shared_ptr<LinuxDmabufFrame> picture = gs::rpi::wrapFrame(m_frame);
+    if (picture == nullptr)
+    {
+        return;
+    }
+    const int width = picture->width;
+    const int height = picture->height;
+    {
+        std::lock_guard<std::mutex> lock(m_stats_mutex);
+        m_stats.width = width;
+        m_stats.height = height;
+        m_stats.decoded_frames++;
+    }
+    gs::stabilization::StabilizationTransform transform = {};
+    int analysis_width = 0;
+    int analysis_height = 0;
+    bool analysed = false;
+    if (gs::stabilization::isEnabled())
+    {
+        const size_t luma_size = static_cast<size_t>(width) * height;
+        const size_t column_step = static_cast<size_t>(picture->column_height) * Nv12Columns::kColumnWidth;
+        m_rgb.resize(luma_size * 3 / 2);
+        picture->beginCpuRead();
+        copyColumnRows(picture->pixels, column_step, width, 0, height, m_rgb.data(), static_cast<size_t>(width));
+        copyColumnRows(picture->pixels + picture->plane_offsets[1], column_step, width, 0, height / 2,
+                       m_rgb.data() + luma_size, static_cast<size_t>(width));
+        picture->endCpuRead();
+        stabilizationAnalysisSize(width, height, analysis_width, analysis_height);
+        m_analysis_scale = sws_getCachedContext(m_analysis_scale, width, height, AV_PIX_FMT_NV12,
+                                                analysis_width, analysis_height, AV_PIX_FMT_RGB24,
+                                                SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+        m_analysis.resize(static_cast<size_t>(analysis_width) * analysis_height * 3);
+        const uint8_t* const planes[] = {m_rgb.data(), m_rgb.data() + luma_size, nullptr, nullptr};
+        const int strides[] = {width, width, 0, 0};
+        uint8_t* const target[] = {m_analysis.data(), nullptr, nullptr, nullptr};
+        const int target_strides[] = {analysis_width * 3, 0, 0, 0};
+        analysed = m_analysis_scale != nullptr &&
+                   sws_scale(m_analysis_scale, planes, strides, 0, height, target, target_strides) == analysis_height;
+        if (analysed)
+        {
+            transform = estimateStabilization(m_analysis, analysis_width, analysis_height, width, height, frame_id);
+        }
+    }
+    else
+    {
+        gs::stabilization::resetRenderTrajectoryState();
+    }
+    s_decoder.publishDmabuf(picture, frame_id, transform);
+    if (analysed)
+    {
+        prepareNextStabilization(m_analysis, analysis_width, analysis_height);
     }
 }
 

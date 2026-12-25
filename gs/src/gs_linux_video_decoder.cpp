@@ -14,6 +14,7 @@
 #include "Pool.h"
 #include "gs_gl_debug.h"
 #include "gs_analog_painter.h"
+#include "gs_nv12_picture.h"
 #include "gs_stats.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_jpeg_stream_decoder.h"
@@ -172,6 +173,8 @@ struct gs_linux_video_decoder::Impl
         gs::stabilization::StabilizationTransform stabilization_transform = {};
     };
     std::optional<KeptPicture> kept_picture;
+    // Render thread only: see convertDmabufOutput().
+    std::unique_ptr<gs::RowWorkers> convert_workers;
 
     gs::render::VideoPostprocessingParams current_postprocessing_params = {};
     gs::stabilization::StabilizationTransform current_stabilization_transform = {};
@@ -889,13 +892,17 @@ size_t gs_linux_video_decoder::lock_output()
         m_texture_external = false;
         uploaded = true;
     }
-    else if (output.dmabuf)
+    else if (output.dmabuf && output.dmabuf->column_height == 0)
     {
         // Calibration capture of these frames runs on the decoder thread (no RGB here).
         uploaded = importDmabufOutput(output);
     }
     else
     {
+        if (output.dmabuf)
+        {
+            convertDmabufOutput(output);
+        }
         gs::calibration::captureReadyRgbFrame(output.rgb_data.data(),
                                               output.rgb_data.size(),
                                               output.width,
@@ -1014,6 +1021,28 @@ bool gs_linux_video_decoder::uploadRgbOutput(Output& output)
     m_texture = output.texture;
     m_texture_external = false;
     return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Makes RGB of a decoder buffer of the Raspberry Pi 4, for everything the display cannot do itself (VR mode, stabilization,
+// calibration). The GPU driver of its system (Mesa 19) cannot read a picture in columns.
+void gs_linux_video_decoder::convertDmabufOutput(Output& output)
+{
+    const LinuxDmabufFrame& frame = *output.dmabuf;
+    if (m_impl->convert_workers == nullptr)
+    {
+        m_impl->convert_workers = std::make_unique<gs::RowWorkers>(2);
+    }
+    gs::Nv12Columns picture;
+    picture.luma = frame.pixels;
+    picture.chroma = frame.pixels + frame.plane_offsets[1];
+    picture.column_step = static_cast<size_t>(frame.column_height) * gs::Nv12Columns::kColumnWidth;
+    picture.width = frame.width;
+    picture.height = frame.height;
+    frame.beginCpuRead();
+    gs::convertToRgb(picture, static_cast<gs::YuvMatrix>(frame.color_space), frame.full_range, *m_impl->convert_workers, output.rgb_data);
+    frame.endCpuRead();
 }
 
 //===================================================================================

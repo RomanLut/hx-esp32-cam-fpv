@@ -87,6 +87,7 @@ private:
 
     std::atomic_int m_best_input_dBm = {0};
     std::atomic_int m_latched_input_dBm = {0};
+    Clock::time_point m_input_dBm_tp = {};  // when it was taken; by process() only
 
     size_t m_data_stats_rate = 0;
     size_t m_data_stats_data_accumulated = 0;

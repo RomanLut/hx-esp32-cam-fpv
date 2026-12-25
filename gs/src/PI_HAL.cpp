@@ -17,6 +17,7 @@
 #include <optional>
 #include <cfloat>
 #include <cstdlib>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -121,6 +122,50 @@ void pushInjectedSdlKeyTransition()
     event.key.keysym.sym = *keycode;
     event.key.keysym.scancode = SDL_GetScancodeFromKey(*keycode);
     SDL_PushEvent(&event);
+}
+
+//===================================================================================
+//===================================================================================
+// A number for the picture that this draw data makes: equal numbers mean equal pictures, as long as no texture is
+// changed in place.
+uint64_t drawDataContent(const ImDrawData* draw_data, float background_alpha, bool flipped)
+{
+    uint64_t hash = 0xcbf29ce484222325ull;
+    const auto add = [&hash](const void* data, size_t size)
+    {
+        const uint8_t* bytes = static_cast<const uint8_t*>(data);
+        for (; size >= sizeof(uint32_t); size -= sizeof(uint32_t), bytes += sizeof(uint32_t))
+        {
+            uint32_t word;
+            std::memcpy(&word, bytes, sizeof(word));
+            hash = (hash ^ word) * 0x100000001b3ull;
+            hash ^= hash >> 32;
+        }
+        for (; size > 0; size--, bytes++)
+        {
+            hash = (hash ^ *bytes) * 0x100000001b3ull;
+        }
+    };
+    add(&background_alpha, sizeof(background_alpha));
+    add(&flipped, sizeof(flipped));
+    add(&draw_data->DisplaySize, sizeof(draw_data->DisplaySize));
+    for (int n = 0; n < draw_data->CmdListsCount; n++)
+    {
+        const ImDrawList& list = *draw_data->CmdLists[n];
+        add(list.VtxBuffer.Data, static_cast<size_t>(list.VtxBuffer.size_in_bytes()));
+        add(list.IdxBuffer.Data, static_cast<size_t>(list.IdxBuffer.size_in_bytes()));
+        for (const ImDrawCmd& command : list.CmdBuffer)
+        {
+            // Field by field: the padding between them is not set.
+            const ImTextureID texture = command.GetTexID();
+            add(&command.ClipRect, sizeof(command.ClipRect));
+            add(&texture, sizeof(texture));
+            add(&command.VtxOffset, sizeof(command.VtxOffset));
+            add(&command.IdxOffset, sizeof(command.IdxOffset));
+            add(&command.ElemCount, sizeof(command.ElemCount));
+        }
+    }
+    return hash;
 }
 
 //===================================================================================
@@ -340,16 +385,18 @@ void mirrorDrawDataVertically(ImDrawData* draw_data, float surface_height)
 
 //===================================================================================
 //===================================================================================
-// Whether the video layer corrects the lens of this frame, on the CPU. Only video of the JPEG decoder, and only on the
-// Raspberry Pi 4: there the GPU path costs 38 ms at 1280x720 and the processor has the time. The Radxa ZERO 3 loses only
+// Whether the video layer corrects the lens of this frame, on the CPU. Only video of the JPEG decoder or in a buffer of the
+// H.265 decoder, and only on the Raspberry Pi 4: there the GPU path costs 38 ms at 1280x720 and the processor has the time. The Radxa ZERO 3 loses only
 // 7-12 ms on the GPU with a 1280x720 display; the CPU was not tried there.
 bool canCorrectLensOnCpu()
 {
     static const bool is_pi_4 = isRaspberryPi4();
-    return is_pi_4 &&
-        s_postprocessingState.postprocessing_location != 0 &&
-        !s_decoder.isExternalFrame() &&
-        !s_decoder.isAnalogFrame();
+    if (!is_pi_4 || s_decoder.isAnalogFrame())
+    {
+        return false;
+    }
+    // OpenIPC video has no postprocessing, so the setting where it runs does not matter.
+    return s_decoder.isExternalFrame() ? s_decoder.isVideoLayerFrame() : s_postprocessingState.postprocessing_location != 0;
 }
 
 //===================================================================================
@@ -358,10 +405,11 @@ bool canCorrectLensOnCpu()
 // display controller cannot do (warps other than canCorrectLensOnCpu(), the two VR eyes, GPU postprocessing, and on a slow processor
 // sharpness and sharp upscaling of the Analog mode)
 // or is not in a buffer it can read (OpenIPC video decoded to RGB). With Image Flip the video layer turns the pictures
-// it copies; OpenIPC video is not copied and needs the GPU for that.
+// it copies; OpenIPC video is not copied, and only the display of the Raspberry Pi can turn it.
 bool canUseVideoLayer()
 {
-    const bool gpu_postprocessing = !s_decoder.isAnalogFrame() && s_postprocessingState.postprocessing_location == 0 &&
+    const bool gpu_postprocessing = !s_decoder.isAnalogFrame() && !s_decoder.isExternalFrame() &&
+        s_postprocessingState.postprocessing_location == 0 &&
         (s_postprocessingState.jpeg_deblocking_enabled || s_postprocessingState.adaptive_dithering_level > 0);
     const bool gpu_adjustment = s_decoder.isAnalogFrame() && s_decoder.pictureAdjustment().changesPicture();
     return s_decoder.isVideoLayerFrame() &&
@@ -1053,29 +1101,30 @@ bool PI_HAL::update_display()
                                                         : gs::render::LensCorrectionParams{});
     if (video_layer.setEnabled(canUseVideoLayer()))
     {
-        // While the layer is on SDL must not swap: without a free OSD buffer skip this OSD.
-        if (!video_layer.beginOsd())
-        {
-            return true;
-        }
+        ImDrawData* osd_draw_data = ImGui::GetDrawData();
         // The display controller shows the video under this OSD. The clear is a premultiplied
         // black whose alpha dims the video while the menu is open, as the video shader does.
         const float dim = gs::menu::g_osdMenuController.isVisible() ? 1.0f - kRuntimeMenuImageBrightness : 0.0f;
+        gs::kms::VideoLayerLayout layout;
+        layout.screen_aspect = s_groundstation_config.screenAspectRatio;
+        layout.zoom = s_groundstation_config.screenZoom;
+        const uint64_t content = drawDataContent(osd_draw_data, dim, s_groundstation_config.osdFlip);
+        // While the layer is on SDL must not swap: without a free OSD buffer skip this OSD.
+        if (video_layer.osdIsShown(content, layout) || !video_layer.beginOsd())
+        {
+            return true;
+        }
         glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0, 0, 0, dim);
         glClear(GL_COLOR_BUFFER_BIT);
-        ImDrawData* osd_draw_data = ImGui::GetDrawData();
         if (s_groundstation_config.osdFlip)
         {
             rotateDrawData180(osd_draw_data, io.DisplaySize.x, io.DisplaySize.y);
         }
         mirrorDrawDataVertically(osd_draw_data, io.DisplaySize.y);
         ImGui_ImplOpenGL3_RenderDrawData(osd_draw_data);
-        gs::kms::VideoLayerLayout layout;
-        layout.screen_aspect = s_groundstation_config.screenAspectRatio;
-        layout.zoom = s_groundstation_config.screenZoom;
-        video_layer.endOsd(layout);
+        video_layer.endOsd(layout, content);
         // The next GPU-path swap has to report its frame even if the id is unchanged.
         m_impl->has_swapped_video_frame = false;
         const auto us = [](Clock::duration duration)

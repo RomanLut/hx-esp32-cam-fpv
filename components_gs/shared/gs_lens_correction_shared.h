@@ -39,7 +39,14 @@ struct LensCorrectionParams
 
 LensCorrectionParams buildLensCorrectionParams(const LensCorrectionState& state);
 bool isLensCorrectionEnabled(const LensCorrectionParams& params);
+bool sameLensCorrection(const LensCorrectionParams& a, const LensCorrectionParams& b);
 Vec2 calculateLensCorrectedSampleCoord(Vec2 normalized_coord,
                                        float aspect,
                                        const LensCorrectionParams& params);
+void calculateLensCorrectedRow(float normalized_y,
+                               float aspect,
+                               const LensCorrectionParams& params,
+                               int width,
+                               float* sample_x,
+                               float* sample_y);
 }

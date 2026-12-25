@@ -230,6 +230,27 @@ Lens correction runs on the CPU as well and adds little: measured one right afte
 | ![1280x720 30 fps](/doc/images/latency/rpi4_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/rpi4_800x456_30.svg) |
 | ![800x456 50 fps](/doc/images/latency/rpi4_800x456_50.svg) | |
 
+### Raspberry Pi 4 GS, OpenIPC WFB-ng, Monitor, HDMI 1280x720
+
+Air unit: RunCam WiFiLink (SSC338Q + IMX415), OpenIPC WFB-ng mode, H.265, channel 161, 20 MHz, one RTL8812AU. 60 Hz monitor (1280x720), sensor in the center of the screen. Processor clock 1000 MHz. Lens correction and image stabilization disabled. The last column is the median with lens correction enabled (50-68 trials), with the values of a wide-angle lens (k1 = -0.31). The latency with Skyzone SKY03O goggles instead of the monitor is about 8 ms less.
+
+Stream | Trials | min | **median** | mean | max | median with lens correction enabled
+------ | ------ | --- | ---------- | ---- | --- | --------------------------------------
+1920x1080 60 fps | 149 | 38.7 ms | **56.7 ms** | 59.9 ms | 147.2 ms | 62.8 ms
+1280x720 60 fps  | 68 | 34.5 ms | **49.3 ms** | 50.0 ms | 88.9 ms | 52.8 ms
+1280x720 120 fps | 71 | 33.9 ms | **43.5 ms** | 44.4 ms | 71.2 ms | 48.1 ms
+
+H.265 is decoded by the video chip of the Raspberry Pi 4 (about 6 ms for a 1920x1080 picture, 3.5 ms for 1280x720), and the pictures go to the screen without the GPU. Lens correction runs on the CPU. This needs the *libavcodec-dev* package of Raspberry Pi OS, which contains the hardware decoder; with another one the GS decodes on the CPU, at only about 15 fps with 1920x1080.
+
+Image stabilization and VR mode use the GPU. With a 1920x1080 stream they show only 13-14 fps on the Raspberry Pi 4: use 1280x720 with them.
+
+The largest values come from lost packets: the camera saw only the LED in the dark and sent about one packet per picture, so repairing a lost packet took several pictures. The camera settings were the same as in the Radxa test above. Latency at the full bitrate was not measured; larger pictures take longer to send and to decode.
+
+| | |
+|---|---|
+| ![1920x1080 60 fps](/doc/images/latency/rpi4_wfbng_1920x1080_60.svg) | ![1280x720 60 fps](/doc/images/latency/rpi4_wfbng_1280x720_60.svg) |
+| ![1280x720 120 fps](/doc/images/latency/rpi4_wfbng_1280x720_120.svg) | |
+
 ### Raspberry Pi Zero 2W GS, ESP32 RAW Broadcast, Monitor, HDMI 1280x720
 
 Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor (1280x720), sensor in the center of the screen. Postprocessing on GPU (the Raspberry Pi default), JPEG deblocking ON, adaptive dithering MED. The latency with Skyzone SKY03O goggles instead of the monitor is about 8 ms less.

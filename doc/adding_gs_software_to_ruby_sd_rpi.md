@@ -85,8 +85,13 @@ The following is the equivalent manual procedure.
      libdrm-dev libgbm-dev libgles2-mesa-dev libpcap-dev libturbojpeg0-dev \
      libts-dev libfreetype6-dev build-essential autoconf automake libtool \
      libasound2-dev libudev-dev libdbus-1-dev libxext-dev libsdl2-dev dkms \
-     git aircrack-ng cmake raspberrypi-kernel-headers
+     git aircrack-ng cmake raspberrypi-kernel-headers \
+     ninja-build libusb-1.0-0-dev libsodium-dev libavcodec-dev libavutil-dev \
+     libswscale-dev
    ```
+
+   On a Raspberry Pi 4, `libavcodec-dev` must be the package of Raspberry Pi OS:
+   it contains the hardware H.265 decoder used for OpenIPC video.
 
 5. Build and install SDL 2.32.10. Use one build job on RubyFPV Raspberry Pi
    images to keep memory usage predictable:

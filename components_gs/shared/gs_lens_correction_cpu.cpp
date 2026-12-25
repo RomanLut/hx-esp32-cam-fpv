@@ -23,16 +23,6 @@ constexpr float kWeightSum = 1 << kWeightBits;
 // How many output pixels ahead the source is fetched. The table has as many spare entries at its end.
 constexpr int kFetchAhead = 32;
 
-//===================================================================================
-//===================================================================================
-// Whether two sets of parameters give the same picture.
-bool sameLens(const LensCorrectionParams& a, const LensCorrectionParams& b)
-{
-    return a.enabled == b.enabled && a.has_camera_matrix == b.has_camera_matrix &&
-        a.fx_norm == b.fx_norm && a.fy_norm == b.fy_norm && a.cx_norm == b.cx_norm && a.cy_norm == b.cy_norm &&
-        a.k1 == b.k1 && a.k2 == b.k2 && a.k3 == b.k3 && a.p1 == b.p1 && a.p2 == b.p2;
-}
-
 }
 
 //===================================================================================
@@ -62,7 +52,7 @@ bool CpuLensCorrector::begin(int width, int height, int stride, const LensCorrec
     {
         return false;
     }
-    if (width != m_width || height != m_height || stride != m_stride || !sameLens(params, m_params))
+    if (width != m_width || height != m_height || stride != m_stride || !sameLensCorrection(params, m_params))
     {
         m_width = width;
         m_height = height;
@@ -85,8 +75,7 @@ bool CpuLensCorrector::begin(int width, int height, int stride, const LensCorrec
 
 //===================================================================================
 //===================================================================================
-// Calculates the source of every output pixel, like calculateLensCorrectedSampleCoord(), which is too
-// slow to call a million times. As in the shader, the lens belongs to the shown rows of the frame
+// Calculates the source of every output pixel. As in the shader, the lens belongs to the shown rows of the frame
 // (getDisplayFrameWindow), and the texture ends with the frame, not with these rows.
 void CpuLensCorrector::buildTable()
 {
@@ -99,28 +88,14 @@ void CpuLensCorrector::buildTable()
     const float window_height = static_cast<float>(window.visible_height);
     const float frame_width = static_cast<float>(m_width);
     const float aspect = frame_width / static_cast<float>(m_height);
-    const LensCorrectionParams& lens = m_params;
-    const float fx = lens.has_camera_matrix ? std::max(lens.fx_norm, 0.0001f) : 0.5f / aspect;
-    const float fy = lens.has_camera_matrix ? std::max(lens.fy_norm, 0.0001f) : 0.5f;
-    const float cx = lens.has_camera_matrix ? lens.cx_norm : 0.5f;
-    const float cy = lens.has_camera_matrix ? lens.cy_norm : 0.5f;
 
     std::vector<float> sample_x(width);
     std::vector<float> sample_y(width);
     int rows_needed = 0;
     for (int row = 0; row < m_height; row++)
     {
-        const float y = ((static_cast<float>(row) + 0.5f - window_top) / window_height - cy) / fy;
-        // Without a branch or a conversion the compiler makes vector code of it.
-        for (size_t column = 0; column < width; column++)
-        {
-            const float x = ((static_cast<float>(static_cast<int>(column)) + 0.5f) / frame_width - cx) / fx;
-            const float r2 = x * x + y * y;
-            const float radial = 1.0f + r2 * (lens.k1 + r2 * (lens.k2 + r2 * lens.k3));
-            const float xy2 = 2.0f * x * y;
-            sample_x[column] = (x * radial + lens.p1 * xy2 + lens.p2 * (r2 + 2.0f * x * x)) * fx + cx;
-            sample_y[column] = (y * radial + lens.p1 * (r2 + 2.0f * y * y) + lens.p2 * xy2) * fy + cy;
-        }
+        calculateLensCorrectedRow((static_cast<float>(row) + 0.5f - window_top) / window_height, aspect, m_params, m_width,
+                                  sample_x.data(), sample_y.data());
         SamplePoint* points = m_points.data() + static_cast<size_t>(row) * width;
         for (size_t column = 0; column < width; column++)
         {

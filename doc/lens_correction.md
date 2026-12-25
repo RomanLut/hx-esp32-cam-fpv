@@ -6,7 +6,7 @@ Every camera lens introduces some optical distortion. Wide-angle lenses — comm
 
 Lens correction compensates for this distortion by remapping each pixel in the frame so that straight lines in real life appear straight on screen. The correction is applied in real time on the ground station (GS), using the GPU.
 
-On the Raspberry Pi 4, ESP32 camera video is corrected on the CPU instead, because the GPU is slow there. It adds only 2-3 ms of latency, see [Latency](latency.md). This needs *Ground Station Settings -> Display Settings -> Postprocessing -> Postprocessing on: CPU*, which is the default. Image stabilization and VR mode still use the GPU, and then it also corrects the lens.
+On the Raspberry Pi 4, video is corrected on the CPU instead, because the GPU is slow there. It adds only 2-3 ms of latency to ESP32 camera video and 4-6 ms to OpenIPC video, see [Latency](latency.md). For an ESP32 camera this needs *Ground Station Settings -> Display Settings -> Postprocessing -> Postprocessing on: CPU*, which is the default. Image stabilization and VR mode still use the GPU, and then it also corrects the lens.
 
 ---
 

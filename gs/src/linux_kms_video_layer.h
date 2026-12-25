@@ -16,8 +16,10 @@ struct SDL_Window;
 // GPU. The CPU JPEG decoder's rows and those of analog video are copied into a scanout buffer; a hardware decoder's
 // NV12 buffer (OpenIPC) is scanned out in place. The display controller scales the video,
 // converts YUV and composes it with the OSD, which the GPU renders into another buffer.
-// It cannot turn a picture by 180 degrees, so for Image Flip the rows are turned while they are copied. Nor can it
-// correct the lens: for the JPEG decoder's rows two threads can do that instead of the copy.
+// Not every one can turn a picture by 180 degrees, so for Image Flip the rows are turned while they are copied; a decoder
+// buffer is turned by the display controller of the Raspberry Pi. None can
+// correct the lens: for the JPEG decoder's rows two threads can do that instead of the copy, and a decoder buffer that
+// the CPU can read is corrected into a scanout buffer.
 // Radxa ZERO 3 (RK3566): video on Esmart0, OSD on the primary plane SDL used.
 //
 // While active, this module owns the display: a presenter thread wakes shortly before each
@@ -61,9 +63,10 @@ public:
     bool setEnabled(bool enabled);
     bool active() const;
     // Render thread: turns the pictures that begin from now on by 180 degrees. Decoder buffers are not
-    // copied, so with this they need the GPU, see supportsDmabuf().
+    // copied, so with this they need the GPU if the display controller cannot turn them, see supportsDmabuf().
     void setImageFlip(bool flip);
-    // Render thread: the lens correction of the JPEG decoder's pictures that begin from now on.
+    // Render thread: the lens correction of the pictures that begin from now on, of the JPEG decoder and in decoder
+    // buffers the CPU can read.
     void setLensCorrection(const gs::render::LensCorrectionParams& params);
 
     // Modes of 1280x720 and 1920x1080 the display offers; empty when the mode cannot be changed.
@@ -81,7 +84,10 @@ public:
     // Render thread: binds the next OSD render target (transparent black is the caller's
     // clear). Row 0 of the target is the TOP screen line, i.e. GL output must be mirrored.
     bool beginOsd();
-    void endOsd(const VideoLayerLayout& layout);
+    // content is any number that differs for OSDs that look different.
+    void endOsd(const VideoLayerLayout& layout, uint64_t content);
+    // Before beginOsd(): the last OSD had the same content and is still there, so skip this one.
+    bool osdIsShown(uint64_t content, const VideoLayerLayout& layout) const;
     // Only when presentsAll(): instead of endOsd(), for a complete picture of the GPU path,
     // drawn in GL's own orientation. Waits until it is on screen and returns when that was;
     // false when it did not appear in time.
@@ -105,10 +111,11 @@ public:
     void abortAnalog();
 
     // Any thread: whether the layer can show this decoder buffer (the plane reads NV12, has
-    // the stream's YUV conversion, Image Flip is off, and the display driver refused no buffer so far).
+    // the stream's YUV conversion and can turn it if Image Flip is on, and the display driver refused no buffer so far).
     bool supportsDmabuf(const LinuxDmabufFrame& frame) const;
     // Decoder output thread: shows a complete decoder buffer at the next vblank and keeps it
-    // until another frame has replaced it on screen. False when the layer does not take it.
+    // until another frame has replaced it on screen. With lens correction the corrected copy is shown, and the call
+    // takes until it is made. False when the layer does not take it.
     bool showDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame, uint32_t frame_id);
 
 private:

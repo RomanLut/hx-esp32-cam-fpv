@@ -274,6 +274,7 @@ private:
         std::chrono::system_clock::now().time_since_epoch()).count()) & 0x00ffffffu;
     std::atomic<int> m_best_input_dbm = {0};
     std::atomic<int> m_latched_input_dbm = {0};
+    Clock::time_point m_input_dbm_tp = {};  // when it was taken; by process() only
     std::atomic<size_t> m_data_stats_rate = {0};
     std::atomic<size_t> m_data_stats_data_accumulated = {0};
     Clock::time_point m_data_stats_last_tp = Clock::now();

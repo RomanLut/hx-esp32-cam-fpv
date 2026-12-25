@@ -334,19 +334,25 @@ bool AndroidRawBroadcastTransport::supportsMenuSearchOrConnect() const
 // Updates transport data-rate and latched RSSI statistics from packets sent to the runtime.
 void AndroidRawBroadcastTransport::process()
 {
-    const int best_input_dbm = m_best_input_dbm.exchange(std::numeric_limits<int>::lowest());
-    if (best_input_dbm != std::numeric_limits<int>::lowest())
+    const Clock::time_point now = Clock::now();
+    // The strongest packet of a quarter second. With a value for every call the number in the bar flickers between
+    // two neighbours at the frame rate, and every change means a new OSD for the display.
+    if (now - m_input_dbm_tp >= std::chrono::milliseconds(250))
     {
-        m_latched_input_dbm.store(best_input_dbm);
+        const int best_input_dbm = m_best_input_dbm.exchange(std::numeric_limits<int>::lowest());
+        if (best_input_dbm != std::numeric_limits<int>::lowest())
+        {
+            m_latched_input_dbm.store(best_input_dbm);
+            m_input_dbm_tp = now;
+        }
     }
 
     const Clock::time_point last_rx = Clock::time_point(Clock::duration(m_last_rx_packet_tp.load()));
-    if (Clock::now() - last_rx > std::chrono::seconds(2))
+    if (now - last_rx > std::chrono::seconds(2))
     {
         m_latched_input_dbm.store(0);
     }
 
-    const Clock::time_point now = Clock::now();
     if (now - m_data_stats_last_tp >= std::chrono::seconds(1))
     {
         const float elapsed_seconds = std::chrono::duration<float>(now - m_data_stats_last_tp).count();
