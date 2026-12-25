@@ -65,6 +65,9 @@ public:
     void reset(TimePoint now);
 
     void setCallbacks(Callbacks callbacks);
+    // The interface receives nothing any more, e.g. its radio was unplugged: incomplete blocks do
+    // not wait for it. Its next packet makes it count again.
+    void forgetInterface(size_t interface_index);
 
     bool pushPacket(const uint8_t* data,
                     size_t size,
@@ -101,6 +104,7 @@ private:
 
     PacketPtr makePacket() const;
     BlockPtr makeBlock() const;
+    void setLastBlockIndexLocked(uint32_t block_index);
 
     void emitDecodedPacket(const PacketPtr& packet, uint32_t block_index);
     void pruneReceivedPacketIdsLocked(uint32_t newest_packet_index);
@@ -113,6 +117,8 @@ private:
     std::deque<BlockPtr> m_block_queue;
     std::deque<uint32_t> m_received_packet_ids;
     std::vector<uint32_t> m_last_packet_id_by_interface;
+    // The last block each interface received something of; kForgotten: see forgetInterface().
+    static constexpr uint32_t kForgotten = 0xffffffffu;
     std::vector<uint32_t> m_last_block_index_by_interface;
     std::vector<const gf*> m_fec_src_packet_ptrs;
     std::vector<gf*> m_fec_dst_packet_ptrs;

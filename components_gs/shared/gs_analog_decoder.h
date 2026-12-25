@@ -1,9 +1,13 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace gs::analog
@@ -11,8 +15,8 @@ namespace gs::analog
 
 //===================================================================================
 //===================================================================================
-// Decodes NTSC and PAL video from the 5 MS/s two-antenna sample stream of an RTL8822B
-// (realtek_iq_stream.h) in real time. Finds out itself which of the two it is. The picture is black
+// Decodes NTSC and PAL video from the 5 MS/s two-antenna sample stream of an RTL8822B or
+// RTL8822E (realtek_iq_stream.h) in real time. Finds out itself which of the two it is. The picture is black
 // and white, or in colour if wanted and if the signal is good enough for it.
 //
 // Phases are 16 bit numbers, 65536 for a full turn, so differences wrap by themselves. The phase
@@ -24,6 +28,10 @@ namespace gs::analog
 // The colour carrier, 3.58 MHz in NTSC and 4.43 MHz in PAL, is above half the sample rate: each
 // antenna alone sees it at 1.42 or 0.57 MHz, mixed with the fine detail of the brightness. The two of them together, at uneven times, tell both
 // apart: a filter over the samples of both passes the carrier and nothing of the brightness.
+//
+// The work of a line has two parts. What it teaches about the signal the next line needs at once, so this
+// is done in order. Its colour and its pixels nothing waits for before the next field: a second thread can
+// draw them, for processors whose cores are too slow to do both. The pictures are the same.
 class AnalogDecoder
 {
 public:
@@ -47,6 +55,10 @@ public:
         // The second field of a frame. The picture is drawn at the same height for both.
         bool second = false;
         uint32_t number = 0;
+        // When it was complete: samples since the start of the decoder, with the missing ones.
+        uint64_t sample = 0;
+        // Share of the lines with a sync pulse where it belongs. Below a fifth in noise alone.
+        float good_lines = 0;
     };
 
     struct Stats
@@ -58,6 +70,10 @@ public:
         bool pal = false;
         // Signal to noise ratio of the receiver, measured in the sync pulses.
         float snr_db = 0;
+        // The same for each antenna alone. Low for an antenna that hears something else than the camera.
+        std::array<float, 2> antenna_snr_db = {};
+        // What that noise is in the brightness, root mean square, as a share of white.
+        float picture_noise = 0;
         float period_us = 0;
         float sync_depth_mhz = 0;
         float skew_ns = 0;
@@ -69,8 +85,18 @@ public:
     };
 
     using FieldCallback = std::function<void(const Field&)>;
+    // Rows of a field from "from" to before "to" are ready, while the ones below them still arrive. Number and sample
+    // of the field are not known yet. The rows come in their order, but a field that breaks off is followed by row 0
+    // of the next one without having been complete.
+    using RowsCallback = std::function<void(const Field&, int from, int to)>;
 
-    explicit AnalogDecoder(FieldCallback on_field);
+    // With a second thread the callbacks run on that one, otherwise within push(). The field has the same pixels as
+    // the rows before it.
+    explicit AnalogDecoder(FieldCallback on_field, bool second_thread = false, RowsCallback on_rows = nullptr);
+    // Draws what is left first.
+    ~AnalogDecoder();
+    AnalogDecoder(const AnalogDecoder&) = delete;
+    AnalogDecoder& operator=(const AnalogDecoder&) = delete;
 
     // Takes samples as the adapter sends them: antenna A in bits 0-23, B in bits 24-47.
     void push(const uint64_t* samples, size_t count);
@@ -81,6 +107,8 @@ public:
     void reset();
     // Whether to decode the colour, off at the start.
     void setColour(bool wanted);
+    // Waits until all lines so far are drawn and the callback has returned from their fields.
+    void finish();
 
     Stats stats() const;
 
@@ -118,6 +146,8 @@ private:
         float red = 1;
         // Row in the picture, or negative.
         int row = -1;
+        // Whether its sync pulse is where it belongs.
+        bool good = false;
     };
 
     // What the receiver of an antenna adds to its samples: an offset, and Q a little larger than I or
@@ -225,6 +255,63 @@ private:
     static const Standard kNtsc;
     static const Standard kPal;
 
+    // How the colour of a field is averaged, see finishColour().
+    struct ColourMean
+    {
+        // How much of the colour is shown.
+        float colour = 0;
+        // Share of the new field where nothing moves.
+        float still = 0;
+        // How much coarser the colour gets, 0 to 1.
+        float coarse = 0;
+        // How much paler it gets where something moves.
+        float fading = 0;
+        // Colour whose square is not larger than this is mostly noise.
+        float doubtful = 0;
+    };
+
+    // A line whose samples are decided, with all that drawing it needs.
+    struct Drawing
+    {
+        // Frequency above black, with 5 MHz added where they belong.
+        std::array<int32_t, kLineSamples> brightness;
+        const Standard* standard = nullptr;
+        int row = 0;
+        bool good = false;
+        // Place of the first pixel and from one to the next, in samples, and pixel value for a frequency.
+        float first_place = 0;
+        float step = 0;
+        float scale = 0;
+
+        // The rest is for the colour. These are the ones of the line.
+        bool in_colour = false;
+        std::array<int16_t, kLineSamples> added;
+        std::array<int16_t, kLineSamples> short_step;
+        float offset = 0;
+        float share_b = 0;
+        float carrier = 0;
+        float red = 1;
+        // And these those of the decoder at this line.
+        ColourFilter filter;
+        double carrier_step = 0;
+        float split = 0;
+        float depth = 0;
+        float burst = 0;
+        float swing = 0;
+        float colour_noise = 0;
+        float colour = 0;
+
+        // The field that the line is of.
+        int64_t field = 0;
+        bool second = false;
+        ColourMean mean;
+
+        // Set in the last line of a field.
+        bool ends_field = false;
+        uint32_t number = 0;
+        uint64_t sample = 0;
+    };
+
     void appendPhases(const uint64_t* samples, size_t count);
     void drop(size_t count);
     void clearLines();
@@ -236,22 +323,37 @@ private:
     void processLine();
     // Mean of the phase steps of both antennas, for the line whose first sample is given.
     void mixAntennas(int first, Line& line);
-    void trackSync(int first, const Line& line);
+    void trackSync(int first, Line& line);
     void trackVertical(const Line& line);
     // Teaches the curve of the echoes the levels that are known in every line, and what the picture shows.
     void learnFromSync(int first, const Line& line);
     void learnFromPicture(const Line& line, const std::array<int32_t, kLineSamples>& brightness);
-    void drawLine(const Line& above, const Line& line, const Line& below);
+    void decideLine(const Line& above, const Line& line, const Line& below, Drawing& drawing);
     void designColourFilter();
     void designBurstFilter();
     void trackBurst(int first, const Line& line);
-    void drawColour(const Line& line, std::array<int32_t, kLineSamples>& brightness);
-    void steadyPicture(bool second);
-    void finishColour(bool second);
+    ColourMean planColour();
     // Square of what the noise of the phases becomes behind the colour filter.
     float colourNoise() const;
 
+    // Room for the next line to draw, and its drawing: at once or by the second thread.
+    Drawing& nextDrawing();
+    void giveDrawing();
+    void waitForDrawing(uint64_t count);
+    void wakeSecondThread();
+    void runSecondThread();
+    // Called by the thread that draws. The members under "Drawn" below belong to it.
+    void drawLine(Drawing& drawing);
+    void drawColour(Drawing& drawing);
+    // These work on the rows from "from" to before "to", once the two rows below them are drawn.
+    void finishRows(const Drawing& drawing, int to);
+    // The shown picture of the field that a line is of.
+    Field shownField(const Drawing& drawing) const;
+    void steadyPicture(const Standard& standard, bool second, int from, int to);
+    void finishColour(const Standard& standard, bool second, const ColourMean& mean, int from, int to);
+
     FieldCallback m_on_field;
+    RowsCallback m_on_rows;
     std::vector<int16_t> m_phase_a;
     std::vector<int16_t> m_phase_b;
     // Strength of the samples, squared.
@@ -269,6 +371,8 @@ private:
     // Noise power of the antennas: mean square of the noise of a phase step in turns, times the power
     // of the signal. It does not change when the signal fades.
     std::array<float, 2> m_noise = {};
+    // The noise of a phase step of each antenna, in turns squared.
+    std::array<float, 2> m_antenna_noise = {};
     std::array<int, 2> m_noise_lines = {};
     // Mean square of the noise of a phase step of the mean, in turns squared.
     float m_step_noise = 0;
@@ -321,6 +425,20 @@ private:
     float m_burst_expected = 0;
     // Mean square of the noise of a phase of each antenna while colour is decoded, in radians squared.
     std::array<float, 2> m_phase_noise = {};
+    // Fields in the mean of the colour.
+    int m_colour_fields = 0;
+
+    // The line decided last, with 5 MHz added where they belong.
+    std::array<int32_t, kLineSamples> m_last_brightness = {};
+    int m_last_row = -2;
+    uint32_t m_field_number = 0;
+    // How the colour of the field in work is averaged, and which field that is.
+    ColourMean m_mean;
+    int64_t m_planned_field = -1;
+    Stats m_stats;
+
+    // Drawn: only the thread that draws may touch these, others after waitForDrawing().
+    //
     // Colour of the field as decoded, the mean over some fields, and what of it is shown.
     std::vector<int16_t> m_raw_u;
     std::vector<int16_t> m_raw_v;
@@ -328,24 +446,55 @@ private:
     std::vector<int16_t> m_mean_v;
     std::vector<int16_t> m_colour_u;
     std::vector<int16_t> m_colour_v;
-    // Fields in that mean.
-    int m_colour_fields = 0;
     // Brightness of the last two fields at the places of the colour, to see what moves.
     std::array<std::vector<uint8_t>, 2> m_before;
-
-    // The line drawn last, with 5 MHz added where they belong.
-    std::array<int32_t, kLineSamples> m_last_brightness = {};
-    int m_last_row = -2;
 
     std::vector<uint8_t> m_picture;
     // The last first and the last second field as decoded, and the picture made of them.
     std::array<std::vector<uint8_t>, 2> m_fields;
     std::vector<uint8_t> m_shown;
-    uint32_t m_field_number = 0;
-    Stats m_stats;
+    // The field in work, the row after the last one drawn, how many rows of the shown picture are finished, and
+    // how many good lines the field has.
+    int64_t m_drawn_field = -1;
+    int m_next_row = 0;
+    int m_finished_rows = 0;
+    int m_good_rows = 0;
+
+    // Lines to draw, in a ring, and how many were given to the second thread and drawn by it. At the end
+    // of a field it is busy for a while with handing the picture over.
+    static constexpr size_t kDrawings = 192;
+    std::vector<Drawing> m_drawings;
+    std::atomic<uint64_t> m_given = {0};
+    std::atomic<uint64_t> m_drawn = {0};
+    // The count that the first thread waits for.
+    std::atomic<uint64_t> m_awaited = {UINT64_MAX};
+    // Lines given when each row was drawn last: the hint from the last picture needs that to be over.
+    std::array<uint64_t, kMaxHeight> m_row_given = {};
+    std::mutex m_mutex;
+    std::condition_variable m_more;
+    std::condition_variable m_less;
+    bool m_stopping = false;
+    std::thread m_second_thread;
 };
 
-// Turns a field into an RGBA picture of the same size.
-void drawField(const AnalogDecoder::Field& field, uint8_t* rgba);
+// Turns a field into an RGBA picture of the same size, or only the rows from "from" to before "to" of it.
+void drawField(const AnalogDecoder::Field& field, uint8_t* rgba, int from, int to);
+inline void drawField(const AnalogDecoder::Field& field, uint8_t* rgba)
+{
+    drawField(field, rgba, 0, field.height);
+}
+
+// Width of a 16:9 picture with square pixels, always even: 426 for 240 rows, 512 for 288.
+constexpr int wideWidth(int height)
+{
+    return height * 16 / 9 / 2 * 2;
+}
+// Stretches an RGBA picture to wideWidth(height), or only the rows from "from" to before "to" of it. "wide" must not
+// overlap "rgba".
+void widenPicture(const uint8_t* rgba, int width, int height, uint8_t* wide, int from, int to);
+inline void widenPicture(const uint8_t* rgba, int width, int height, uint8_t* wide)
+{
+    widenPicture(rgba, width, height, wide, 0, height);
+}
 
 } // namespace gs::analog

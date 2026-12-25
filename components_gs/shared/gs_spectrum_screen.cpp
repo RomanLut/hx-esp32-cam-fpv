@@ -52,7 +52,8 @@ constexpr float kPictureHeight = 192.0f;
 
 constexpr ImU32 kColorCurveField = IM_COL32(79, 195, 174, 102);
 constexpr ImU32 kColorHold = IM_COL32(255, 255, 255, 140);
-constexpr ImU32 kColorCard = IM_COL32(8, 10, 12, 255);
+// A warm brown gray: the noise in the waterfall is nearly black and teal.
+constexpr ImU32 kColorCard = IM_COL32(84, 74, 58, 255);
 constexpr ImU32 kColorChip = IM_COL32(255, 255, 255, 36);
 constexpr ImU32 kColorTakenField = IM_COL32(232, 80, 79, 153);
 constexpr ImU32 kColorNearField = IM_COL32(240, 146, 60, 115);
@@ -422,6 +423,7 @@ private:
                       const auto rank = [this](const Signal* signal)
                       {
                           const bool video = signal->kind == SignalKind::Analog || signal->kind == SignalKind::Avatar ||
+                                             signal->kind == SignalKind::Dji || signal->kind == SignalKind::HdZero ||
                                              signal->kind == SignalKind::Esp32 || signal->kind == SignalKind::OpenIpc;
                           return signal == m_target ? 0 : video ? 1 : 2;
                       };
@@ -578,25 +580,26 @@ private:
         }
     }
 
-    // Picture of the analog signal, on the side away from it.
+    // Picture of the analog signal, on the side away from it. It starts below the level graph,
+    // which stays visible, and covers the waterfall and most channel rows.
     void drawCard()
     {
         const bool target_right = x(m_target->mhz) > m_left + m_plot * 0.5f;
         const float left = target_right ? m_left + 8.0f : m_left + m_plot - 8.0f - kCardWidth;
-        const float top = kCurveTop + 26.0f;
+        const float top = kWaterfallTop + 8.0f + 3.0f * kRowHeight;
         rect(left, top, kCardWidth, kCardHeight, kColorCard);
         const float picture_x = left + 10.0f;
         const float picture_y = top + 10.0f;
-        const bool ready = m_state.still.size() ==
-                           static_cast<size_t>(gs::spectrum::kStillWidth) * gs::spectrum::kStillHeight;
+        constexpr size_t kPixels = static_cast<size_t>(gs::spectrum::kStillWidth) * gs::spectrum::kStillHeight;
+        const bool ready = m_state.still.size() == kPixels * 3;
         if (ready)
         {
             if (s_still.id == 0 || s_still.revision != m_state.revision)
             {
-                s_still.rgba.resize(m_state.still.size() * 4);
-                for (size_t n = 0; n < m_state.still.size(); n++)
+                s_still.rgba.resize(kPixels * 4);
+                for (size_t n = 0; n < kPixels; n++)
                 {
-                    std::fill_n(s_still.rgba.begin() + n * 4, 3, m_state.still[n]);
+                    std::copy_n(m_state.still.begin() + n * 3, 3, s_still.rgba.begin() + n * 4);
                     s_still.rgba[n * 4 + 3] = 255;
                 }
                 s_still.upload(gs::spectrum::kStillWidth, gs::spectrum::kStillHeight);

@@ -34,8 +34,8 @@ namespace gs::jpeg
 // 1280x720 frame there. This version evaluates 8 edges per NEON step (vertical edges are
 // gathered from 64-pixel chunks with table lookups), uses integer lumas for the weight test
 // and fixed-point blends; only the weight's smoothstep is float. Output differs from the
-// GPU filter by at most ~1 LSB. The scalar path (frame edges, non-AArch64) computes the
-// same integers.
+// GPU filter by at most ~1 LSB. The scalar path (frame edges, CPUs without NEON) computes
+// the same integers.
 class CpuDeblocker
 {
 public:

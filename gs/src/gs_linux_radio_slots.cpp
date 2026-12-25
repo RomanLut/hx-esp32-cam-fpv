@@ -1,0 +1,91 @@
+#include "gs_linux_radio_slots.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// Reports whether one of the radios sits in the port.
+bool hasPort(const std::vector<UsbRadioAddress>& radios, const std::string& port)
+{
+    return std::any_of(radios.begin(), radios.end(), [&port](const UsbRadioAddress& radio)
+    {
+        return radio.port == port;
+    });
+}
+
+} // namespace
+
+//===================================================================================
+//===================================================================================
+// Sets the ports of the session's first radios.
+void LinuxRadioSlots::select(std::vector<std::string> ports, bool take_new_ports)
+{
+    m_ports = std::move(ports);
+    m_take_new_ports = take_new_ports;
+}
+
+//===================================================================================
+//===================================================================================
+// Gives settled radios in other ports the empty slots, in the order of present. A slot is
+// empty only when its radio was missing in two calls: a radio that just enumerates again
+// (Devourer or a kernel driver reset it) must not lose its slot to a third one.
+bool LinuxRadioSlots::update(const std::vector<UsbRadioAddress>& present)
+{
+    m_settled.clear();
+    for (const UsbRadioAddress& radio : present)
+    {
+        if (std::find(m_previous.begin(), m_previous.end(), radio) != m_previous.end())
+        {
+            m_settled.push_back(radio);
+        }
+    }
+
+    bool changed = false;
+    if (m_take_new_ports)
+    {
+        for (const UsbRadioAddress& radio : m_settled)
+        {
+            if (slotOf(radio.port) != 0)
+            {
+                continue;
+            }
+            const auto empty = std::find_if(m_ports.begin(), m_ports.end(), [&](const std::string& port)
+            {
+                return !hasPort(present, port) && !hasPort(m_previous, port);
+            });
+            if (empty != m_ports.end())
+            {
+                *empty = radio.port;
+                changed = true;
+            }
+            else if (m_ports.size() < kCount)
+            {
+                m_ports.push_back(radio.port);
+                changed = true;
+            }
+        }
+    }
+    m_previous = present;
+    return changed;
+}
+
+//===================================================================================
+//===================================================================================
+// Reports whether the radio was on the bus under this address in the last two updates.
+bool LinuxRadioSlots::isSettled(const UsbRadioAddress& radio) const
+{
+    return std::find(m_settled.begin(), m_settled.end(), radio) != m_settled.end();
+}
+
+//===================================================================================
+//===================================================================================
+// Finds the slot of a port.
+size_t LinuxRadioSlots::slotOf(const std::string& port) const
+{
+    const auto it = std::find(m_ports.begin(), m_ports.end(), port);
+    return it != m_ports.end() ? static_cast<size_t>(it - m_ports.begin()) + 1 : 0;
+}

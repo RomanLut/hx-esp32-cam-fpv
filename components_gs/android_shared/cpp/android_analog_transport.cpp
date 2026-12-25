@@ -5,16 +5,20 @@
 #include <cmath>
 #include <exception>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 
+#include <pthread.h>
+#include <sched.h>
 #include <sys/resource.h>
 
 #include "Log.h"
 #include "flight_osd.h"
 #include "gs_analog_radio.h"
 #include "gs_analog_search.h"
+#include "gs_interrupt_core.h"
 #include "gs_spectrum_dsp.h"
 #include "realtek_iq_capture.h"
 #include "realtek_iq_stream.h"
@@ -29,11 +33,32 @@ constexpr uint32_t kBanks = 128;
 constexpr double kBankSeconds = RealtekIqStream::kBankSamples / 5e6;
 // Gain that suits a camera in the same room; the levels correct it within half a second.
 constexpr int kFirstGainIndex = 0x38;
+// Level without a signal at the highest gain, measured at 5.6 and 5.8 GHz.
+constexpr float kNoiseLevel8822b = 48.0f;
+constexpr float kNoiseLevel8822e = 88.0f;
 constexpr auto kGainPeriod = std::chrono::milliseconds(100);
-// The picture of a camera that was switched off goes away after this.
+// Banks that may still be on their way when a setting is changed: one is being recorded, one sent, and the
+// USB thread may be a little late.
+constexpr uint32_t kBanksUnderWay = 4;
+// Without a field for so long, the last good picture is shown.
 constexpr auto kPictureTimeout = std::chrono::milliseconds(500);
+// A good picture has at most so much less good lines than the best ones lately. What counts as that falls by the
+// second value with every field, so that a signal that stays weak has good pictures too. Real recordings had 0.94
+// to 1.00 good lines down to 7 dB, and the last field after the camera was gone 0.10 to 0.92.
+constexpr float kGoodLines = 0.03f;
+constexpr float kUsualLinesFall = 0.002f;
 constexpr uint32_t kStatusBanks = 305;                // half a second
 constexpr uint32_t kLogBanks = 20 * kStatusBanks;
+// The Cortex-A55 of the Radxa ZERO 3 needs 103 % of a core for a picture in colour with one thread. The
+// Oculus Go needs 69 %, and its other cores are busy.
+#ifdef __ANDROID__
+constexpr bool kSecondThread = false;
+#else
+constexpr bool kSecondThread = true;
+#endif
+// Real-time priorities on Linux, below that of the thread that sends the pictures to the display.
+constexpr int kEventPriority = 11;
+constexpr int kDecodePriority = 10;
 
 //===================================================================================
 //===================================================================================
@@ -51,8 +76,20 @@ SelectedChannel receiverChannel(int channel)
 // Puts the calling thread before the others of the app, like the threads that draw the screen.
 // The samples come without a pause: on the Oculus Go with all cores busy, blocks waited up to
 // 56 ms for a thread of normal priority.
-void raiseThreadPriority()
+//
+// On Linux the thread gets a real-time priority. On the Radxa ZERO 3 the lines were decoded up to 11 ms late
+// without it, now up to 2 ms, and the display has to wait for the latest ones. None of these threads needs a
+// whole core.
+void raiseThreadPriority([[maybe_unused]] int realtime)
 {
+#ifndef __ANDROID__
+    sched_param parameters = {};
+    parameters.sched_priority = realtime;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &parameters) == 0)
+    {
+        return;
+    }
+#endif
     constexpr int kUrgentDisplay = -8;
     if (setpriority(PRIO_PROCESS, 0, kUrgentDisplay) != 0)
     {
@@ -90,17 +127,18 @@ class RecordingReceiver final : public gs::analog::SearchReceiver
 {
 public:
     // stopped tells whether the adapter is to be stopped. The stream only sets the radio up.
-    RecordingReceiver(IRadio& radio, RealtekIqStream& stream, RealtekIqCapture& capture, std::function<bool()> stopped)
+    RecordingReceiver(IRadio& radio, RealtekIqChip chip, RealtekIqStream& stream, RealtekIqCapture& capture, std::function<bool()> stopped)
         : m_radio(radio), m_stream(stream), m_capture(capture), m_stopped(std::move(stopped))
     {
+        m_capture.setChip(chip);
+        m_first_gain = m_capture.gainIndex(RealtekIqCapture::Gain::Normal);
         SelectedChannel first = {};
         first.Channel = kFirstChannel;
         first.ChannelWidth = CHANNEL_WIDTH_20;
         m_radio.SetMonitorChannel(first);
         // For one antenna, as that leaves the narrow filter of a 20 MHz channel on at both: the wide one
         // of the stream lets reflections of cameras 15 to 20 MHz away through.
-        m_stream.prepareRadio(kGainIndex, 2, 0);
-        m_capture.setChip(RealtekIqCapture::Chip::Rtl8822B);
+        m_stream.prepareRadio(m_first_gain, 2, 0);
         m_capture.armBoth(RealtekIqCapture::Rate::Mhz20);
     }
 
@@ -113,16 +151,16 @@ public:
         record(whole);
         // A camera in the same room overloads the receiver at the gain that finds the weak ones: the
         // harmonics fill the whole range, and it seems weak.
-        int gain = kGainIndex;
+        int gain = m_first_gain;
         while (level() > kOverloaded && gain < gs::analog::kMaxGainIndex)
         {
             gain = gs::analog::nextGainIndex(gain, level());
             setGain(gain);
             record(whole);
         }
-        if (gain != kGainIndex)
+        if (gain != m_first_gain)
         {
-            setGain(kGainIndex);
+            setGain(m_first_gain);
         }
 
         // The antenna that shows video, else the one that hears more: that may be something else than
@@ -145,7 +183,7 @@ public:
             }
         }
         // 1 dB less gain per step.
-        result.noise_db += static_cast<float>(gain - kGainIndex);
+        result.noise_db += static_cast<float>(gain - m_first_gain);
         return result;
     }
 
@@ -153,8 +191,6 @@ public:
 
 private:
     static constexpr uint8_t kFirstChannel = 165;
-    // As RealtekIqCapture::Gain::Normal.
-    static constexpr int kGainIndex = 0x20;
     // Half of what the samples reach to.
     static constexpr float kOverloaded = 1000.0f;
     static constexpr int kPieces = 6;
@@ -201,6 +237,8 @@ private:
     RealtekIqStream& m_stream;
     RealtekIqCapture& m_capture;
     std::function<bool()> m_stopped;
+    // Finds the weak cameras.
+    int m_first_gain = 0;
     RealtekIqCapture::BothAntennas m_samples;
 };
 
@@ -237,6 +275,7 @@ void AndroidAnalogTransport::deactivate()
     AndroidWifiScanTransport::deactivate();
     m_recorder.stop();
     setReception({});
+    hidePicture();
 }
 
 //===================================================================================
@@ -254,7 +293,7 @@ std::string AndroidAnalogTransport::getTransportMessage() const
 {
     if (m_unsuitable_adapter)
     {
-        return "Analog needs an RTL8812BU or RTL8822BU adapter";
+        return "Analog needs an RTL8812BU, RTL8822BU or RTL8812EU adapter";
     }
     return AndroidWifiScanTransport::getTransportMessage();
 }
@@ -313,12 +352,14 @@ AndroidAnalogTransport::Reception AndroidAnalogTransport::reception() const
 
 //===================================================================================
 //===================================================================================
-// The driver leaves the gain alone and does not read the chip's temperature beside the stream.
+// The driver leaves the gain alone, and does not read the chip's temperature or its packets beside the
+// stream.
 devourer::DeviceConfig AndroidAnalogTransport::deviceConfig() const
 {
     devourer::DeviceConfig config = AndroidWifiScanTransport::deviceConfig();
     config.tuning.skip_dig = true;
     config.tuning.thermal_track = false;
+    config.tuning.j3_runtime_thread = false;
     return config;
 }
 
@@ -327,7 +368,7 @@ devourer::DeviceConfig AndroidAnalogTransport::deviceConfig() const
 // The thread of the USB events hands the received blocks on: late, and blocks get lost.
 void AndroidAnalogTransport::prepareEventThread()
 {
-    raiseThreadPriority();
+    raiseThreadPriority(kEventPriority);
 }
 
 //===================================================================================
@@ -340,7 +381,8 @@ void AndroidAnalogTransport::controlLoop()
     {
         return;
     }
-    m_unsuitable_adapter = RealtekIqCapture::chipNamed(radio->GetAdapterCaps().chip_name) != RealtekIqCapture::Chip::Rtl8822B;
+    const std::optional<RealtekIqChip> chip = realtekIqChipNamed(radio->GetAdapterCaps().chip_name);
+    m_unsuitable_adapter = !chip;
     if (m_unsuitable_adapter)
     {
         // Stays open: the controller takes a suitable one when it is plugged in.
@@ -351,18 +393,20 @@ void AndroidAnalogTransport::controlLoop()
         m_unsuitable_adapter = false;
         return;
     }
+    m_noise_level = chip == RealtekIqChip::Rtl8822E ? kNoiseLevel8822e : kNoiseLevel8822b;
+    m_can_choose_antennas = chip == RealtekIqChip::Rtl8822E;
     m_gain_index[0] = kFirstGainIndex;
     m_gain_index[1] = kFirstGainIndex;
     try
     {
         int tuned = gs::analog::selectedChannel();
         radio->InitWrite(receiverChannel(tuned));
-        RealtekIqStream stream(usbContext(), usbHandle(), kBanks);
+        RealtekIqStream stream(usbContext(), usbHandle(), *chip, kBanks);
         while (!controlStopRequested())
         {
             if (gs::analog::searchWanted())
             {
-                search(*radio, stream);
+                search(*radio, *chip, stream);
                 // Its tuning is another one, also for the same channel.
                 tuned = -1;
                 continue;
@@ -380,20 +424,18 @@ void AndroidAnalogTransport::controlLoop()
     {
         abandonRadio(*radio, ex.what());
     }
-    hidePicture();
     setReception({});
 }
 
 //===================================================================================
 //===================================================================================
 // Looks for the next camera. The channel found is received after that like one the user has chosen.
-void AndroidAnalogTransport::search(IRadio& radio, RealtekIqStream& stream)
+void AndroidAnalogTransport::search(IRadio& radio, RealtekIqChip chip, RealtekIqStream& stream)
 {
-    hidePicture();
     setReception({});
     const Clock::time_point start = Clock::now();
     RealtekIqCapture capture(usbContext(), usbHandle());
-    RecordingReceiver receiver(radio, stream, capture, [this] { return controlStopRequested(); });
+    RecordingReceiver receiver(radio, chip, stream, capture, [this] { return controlStopRequested(); });
     gs::analog::runSearch(receiver);
     // The next full tuning must not find the analyzer still set up.
     capture.release();
@@ -411,16 +453,24 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
 {
     const gs::analog::Channel& info = gs::analog::channels()[static_cast<size_t>(channel)];
     LOGI("Analog: receiving {} {} MHz", info.name, info.mhz);
-    // What is on the screen is from another channel.
-    hidePicture();
     setReception({});
-    m_levels[0] = 0.0f;
-    m_levels[1] = 0.0f;
+    for (size_t n = 0; n < m_levels.size(); n++)
+    {
+        m_levels[n] = Level{0.0f, kNoBank};
+        m_measure_from[n] = 0;
+    }
+    m_first_snr_db = 0.0f;
 
     stream.prepareRadio(kFirstGainIndex);
+    m_antenna_choice = {};
+    m_both_antennas = !m_can_choose_antennas;
+    if (m_can_choose_antennas)
+    {
+        stream.useAntennaB(false);
+        m_gain_index[1] = m_gain_index[0].load();
+    }
     stream.setGain(0, m_gain_index[0]);
     stream.setGain(1, m_gain_index[1]);
-    stream.start({});
 
     std::atomic<bool> ended = {false};
     // Ends the thread also when the stream throws.
@@ -435,10 +485,18 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
         std::atomic<bool>& ended;
         std::thread thread;
     };
+    try
     {
+        stream.start({});
         const Joined decoding = {ended, std::thread([&]
                                                     {
-                                                        raiseThreadPriority();
+                                                        raiseThreadPriority(kDecodePriority);
+#ifndef __ANDROID__
+                                                        if (!gs::avoidInterruptCore())
+                                                        {
+                                                            LOGW("Analog: the decoder stays on the core of the interrupts");
+                                                        }
+#endif
                                                         decode(stream, ended);
                                                     })};
         Clock::time_point next_gain = Clock::now() + kGainPeriod;
@@ -465,6 +523,19 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
             }
         }
     }
+    catch (const std::exception&)
+    {
+        // One failed transfer does not mean that the adapter is gone.
+        try
+        {
+            stream.stop();
+        }
+        catch (const std::exception& ex)
+        {
+            LOGW("Analog: the program in the adapter could not be ended: {}", ex.what());
+        }
+        throw;
+    }
     stream.stop();
 }
 
@@ -473,35 +544,96 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
 // Sets the gain of each antenna by what it received since the last time.
 void AndroidAnalogTransport::followLevels(RealtekIqStream& stream)
 {
-    for (int antenna = 0; antenna < 2; antenna++)
+    if (const std::optional<float> level = measuredLevel(0); m_can_choose_antennas && level)
     {
-        const size_t n = static_cast<size_t>(antenna);
-        const float level = m_levels[n];
-        const int before = m_gain_index[n];
-        const int index = level > 0.0f ? gs::analog::nextGainIndex(before, level) : before;
+        followAntennaChoice(stream, *level);
+    }
+    for (size_t antenna = 0; antenna < 2; antenna++)
+    {
+        const int before = m_gain_index[antenna];
+        int index = before;
+        if (antenna == 1 && !m_both_antennas)
+        {
+            // Both levels are of antenna A and its gain. Antenna B gets the same one, so that it starts near
+            // its own when it is needed.
+            index = m_gain_index[0];
+        }
+        else if (const std::optional<float> level = measuredLevel(antenna); level && *level > 0.0f)
+        {
+            index = gs::analog::nextGainIndex(before, *level);
+        }
         if (index != before)
         {
-            stream.setGain(antenna, index);
-            m_gain_index[n] = index;
+            setGain(stream, antenna, index);
         }
     }
 }
 
 //===================================================================================
 //===================================================================================
-// Decodes the samples as they come, on its own thread.
+// Changes between antenna A twice and both antennas. A level of zero is one too: a dead antenna.
+void AndroidAnalogTransport::followAntennaChoice(RealtekIqStream& stream, float level)
+{
+    const float snr_db = m_first_snr_db;
+    const bool both = m_antenna_choice.update(gs::analog::signalPower(m_gain_index[0], level, m_noise_level), reception().video, snr_db);
+    if (both == m_both_antennas)
+    {
+        return;
+    }
+    LOGI("Analog: {}, antenna A has level {:.0f} at gain {:#x} and {:.0f} dB", both ? "both antennas" : "antenna A only", level, m_gain_index[0].load(), snr_db);
+    // The gain of antenna B stays until its own level is known, the one so far was of antenna A.
+    m_measure_from[1] = kNoBank;
+    stream.useAntennaB(both);
+    m_both_antennas = both;
+    measureAgain(stream, 1);
+}
+
+//===================================================================================
+//===================================================================================
+// Changes the gain of an antenna.
+void AndroidAnalogTransport::setGain(RealtekIqStream& stream, size_t antenna, int index)
+{
+    m_measure_from[antenna] = kNoBank;
+    stream.setGain(static_cast<int>(antenna), index);
+    m_gain_index[antenna] = index;
+    measureAgain(stream, antenna);
+}
+
+//===================================================================================
+//===================================================================================
+// Lets the level of an antenna be measured from the first bank on that has its new settings.
+void AndroidAnalogTransport::measureAgain(const RealtekIqStream& stream, size_t antenna)
+{
+    m_measure_from[antenna] = stream.banks() + kBanksUnderWay;
+}
+
+//===================================================================================
+//===================================================================================
+// The level that belongs to the present settings.
+std::optional<float> AndroidAnalogTransport::measuredLevel(size_t antenna) const
+{
+    const Level level = m_levels[antenna];
+    return level.from != kNoBank && level.from == m_measure_from[antenna] ? std::optional<float>(level.level) : std::nullopt;
+}
+
+//===================================================================================
+//===================================================================================
+// Decodes the samples as they come, on its own thread. The decoder may have a second one, which then shows the
+// fields.
 void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<bool>& ended)
 {
-    uint32_t fields = 0;
-    Clock::time_point last_field = Clock::now();
+    std::atomic<uint32_t> fields = {0};
+    std::atomic<Clock::time_point> last_field = {Clock::now()};
     m_last_field_time = -1.0;
+    m_usual_lines = 0.0f;
     uint32_t expected_sequence = 0;
     AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
     {
         fields++;
         last_field = Clock::now();
-        showField(field, expected_sequence * kBankSeconds);
-    });
+        showField(field, static_cast<double>(field.sample) * kBankSeconds / RealtekIqStream::kBankSamples);
+    }, kSecondThread, [this](const AnalogDecoder::Field& field, int from, int to) { showRows(field, from, to); });
+    decoder.setColour(true);
 
     uint32_t next = 0;
     uint32_t lost = 0;
@@ -511,7 +643,7 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
     uint32_t log_fields = 0;
     uint32_t log_lost = 0;
     std::array<float, 2> powers = {};
-    uint32_t power_banks = 0;
+    std::array<uint32_t, 2> power_banks = {};
     while (!ended)
     {
         const uint32_t have = stream.banks();
@@ -537,20 +669,27 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
         const std::array<float, 2> levels = measureLevels(bank);
         for (size_t n = 0; n < levels.size(); n++)
         {
-            const float before = m_levels[n];
-            m_levels[n] = before > 0.0f ? before + (levels[n] - before) * 0.1f : levels[n];
-            powers[n] += gs::analog::signalPower(m_gain_index[n], levels[n]);
+            const uint32_t from = m_measure_from[n];
+            if (next < from)
+            {
+                // Recorded with other settings.
+                continue;
+            }
+            const Level before = m_levels[n];
+            m_levels[n] = Level{before.from == from ? before.level + (levels[n] - before.level) * 0.1f : levels[n], from};
+            powers[n] += gs::analog::signalPower(m_gain_index[n], levels[n], m_noise_level);
+            power_banks[n]++;
         }
-        power_banks++;
-        decoder.setColour(gs::analog::colourWanted());
         decoder.push(reinterpret_cast<const uint64_t*>(bank), RealtekIqStream::kBankSamples);
         const Clock::time_point now = Clock::now();
         longest_delay_ms = std::max(longest_delay_ms, std::chrono::duration<double, std::milli>(now - stream.arrival(next)).count());
         next++;
 
-        if (now - last_field > kPictureTimeout)
+        if (now - last_field.load() > kPictureTimeout)
         {
-            hidePicture();
+            // A field may still be on its way to the screen.
+            decoder.finish();
+            showGoodPicture();
         }
         if (next % kStatusBanks == 0)
         {
@@ -561,73 +700,162 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
             result.fields_per_second = static_cast<float>((fields - status_fields) / (kStatusBanks * kBankSeconds));
             if (result.video)
             {
-                result.strength = gs::analog::signalStrength(std::max(powers[0], powers[1]) / static_cast<float>(power_banks));
+                const auto mean = [&](size_t n) { return powers[n] / static_cast<float>(std::max(power_banks[n], 1u)); };
+                result.strength = gs::analog::signalStrength(std::max(mean(0), mean(1)));
             }
+            m_first_snr_db = result.video ? stats.antenna_snr_db[0] : 0.0f;
             setReception(result);
+            gs::analog::setPictureNoise(stats.picture_noise);
             powers = {};
-            power_banks = 0;
+            power_banks = {};
             status_fields = fields;
         }
         if (next % kLogBanks == 0)
         {
             const AnalogDecoder::Stats stats = decoder.stats();
             const uint32_t lines = stats.lines - log_start.lines;
-            LOGI("Analog: {:.2f} fields/s, {} of {} lines bad, {:.0f} dB, strength {:.0f}%, colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}",
-                 (fields - log_fields) / (kLogBanks * kBankSeconds), lines - (stats.good_lines - log_start.good_lines), lines, stats.snr_db, 100 * reception().strength,
+            LOGI("Analog: {:.2f} fields/s, {} of {} lines bad, {:.0f} dB ({:.0f}/{:.0f}), strength {:.0f}%, colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}, {}",
+                 (fields - log_fields) / (kLogBanks * kBankSeconds), lines - (stats.good_lines - log_start.good_lines), lines, stats.snr_db, stats.antenna_snr_db[0],
+                 stats.antenna_snr_db[1], 100 * reception().strength,
                  100 * stats.colour, stats.burst_snr,
-                 stats.acquisitions - log_start.acquisitions, lost - log_lost, longest_delay_ms, m_levels[0].load(), m_levels[1].load(), m_gain_index[0].load(),
-                 m_gain_index[1].load());
+                 stats.acquisitions - log_start.acquisitions, lost - log_lost, longest_delay_ms, m_levels[0].load().level, m_levels[1].load().level, m_gain_index[0].load(),
+                 m_gain_index[1].load(), m_both_antennas ? "both antennas" : "antenna A only");
             log_start = stats;
             log_fields = fields;
             log_lost = lost;
             longest_delay_ms = 0.0;
         }
     }
+    decoder.finish();
+    showGoodPicture();
 }
 
 //===================================================================================
 //===================================================================================
-// Passes a picture on. The renderer and the recorder keep some for a while, the others are used
-// again.
+// Finds memory for the next picture. The renderer and the recorder keep some for a while, the others are used again.
+void AndroidAnalogTransport::beginPicture(const AnalogDecoder::Field& field)
+{
+    m_picture.reset();
+    for (const Pixels& picture : m_pictures)
+    {
+        if (picture.use_count() == 1)
+        {
+            std::atomic_thread_fence(std::memory_order_acquire);
+            m_picture = picture;
+            break;
+        }
+    }
+    if (!m_picture)
+    {
+        m_picture = std::make_shared<std::vector<uint8_t>>();
+        m_pictures.push_back(m_picture);
+    }
+    m_picture_width = gs::analog::widePicture() ? gs::analog::wideWidth(field.height) : field.width;
+    m_picture->resize(static_cast<size_t>(4 * m_picture_width * field.height));
+    m_narrow_picture.resize(static_cast<size_t>(4 * field.width * field.height));
+}
+
+//===================================================================================
+//===================================================================================
+// Draws the rows of a field that are ready.
+void AndroidAnalogTransport::showRows(const AnalogDecoder::Field& field, int from, int to)
+{
+    if (!m_frame_sink)
+    {
+        return;
+    }
+    if (from == 0)
+    {
+        beginPicture(field);
+    }
+    if (m_picture_width != field.width)
+    {
+        gs::analog::drawField(field, m_narrow_picture.data(), from, to);
+        gs::analog::widenPicture(m_narrow_picture.data(), field.width, field.height, m_picture->data(), from, to);
+    }
+    else
+    {
+        gs::analog::drawField(field, m_picture->data(), from, to);
+    }
+    if (m_row_sink)
+    {
+        m_row_sink(m_picture, m_picture_width, field.height, to);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Passes a complete picture on. All its rows are drawn.
 void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double time)
 {
     if (!m_frame_sink)
     {
         return;
     }
-    const size_t size = static_cast<size_t>(4 * field.width * field.height);
-    Pixels free;
-    for (const Pixels& picture : m_pictures)
     {
-        if (picture.use_count() == 1)
+        const std::lock_guard<std::mutex> lock(m_last_good_mutex);
+        m_on_screen = m_picture.get();
+        m_usual_lines = std::max(field.good_lines, m_usual_lines - kUsualLinesFall);
+        if (field.good_lines >= m_usual_lines - kGoodLines)
         {
-            std::atomic_thread_fence(std::memory_order_acquire);
-            free = picture;
-            break;
+            m_last_good = Shown{m_picture, m_picture_width, field.height};
         }
     }
-    if (!free)
-    {
-        free = std::make_shared<std::vector<uint8_t>>();
-        m_pictures.push_back(free);
-    }
-    free->resize(size);
-    gs::analog::drawField(field, free->data());
     m_picture_shown = true;
-    m_frame_sink(free, field.width, field.height, ++m_picture_number);
+    m_frame_sink(m_picture, m_picture_width, field.height, ++m_picture_number);
 
     const uint8_t fps = field.pal ? 50 : 60;
     const long steps = m_last_field_time >= 0.0 ? std::lround((time - m_last_field_time) * fps) : 1;
     m_recorded_number += static_cast<uint32_t>(std::max(steps, 1L));
     m_last_field_time = time;
-    m_recorder.add(free, field.width, field.height, fps, m_recorded_number);
+    m_recorder.add(m_picture, m_picture_width, field.height, fps, m_recorded_number);
 }
 
 //===================================================================================
 //===================================================================================
-// Takes the last picture from the screen.
+// Shows the last good picture if another one is on the screen.
+void AndroidAnalogTransport::showGoodPicture()
+{
+    {
+        const std::lock_guard<std::mutex> lock(m_last_good_mutex);
+        if (m_on_screen == m_last_good.pixels.get())
+        {
+            return;
+        }
+    }
+    showLastPicture();
+}
+
+//===================================================================================
+//===================================================================================
+// Also called on the thread of the user interface, after a playback.
+bool AndroidAnalogTransport::showLastPicture()
+{
+    Shown last;
+    {
+        const std::lock_guard<std::mutex> lock(m_last_good_mutex);
+        last = m_last_good;
+        m_on_screen = last.pixels.get();
+    }
+    if (!last.pixels || !m_frame_sink)
+    {
+        return false;
+    }
+    m_picture_shown = true;
+    m_frame_sink(last.pixels, last.width, last.height, ++m_picture_number);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Takes the last picture from the screen: the mode is left.
 void AndroidAnalogTransport::hidePicture()
 {
+    {
+        const std::lock_guard<std::mutex> lock(m_last_good_mutex);
+        m_last_good = {};
+        m_on_screen = nullptr;
+    }
     if (m_picture_shown && m_frame_sink)
     {
         m_frame_sink(nullptr, 0, 0, ++m_picture_number);

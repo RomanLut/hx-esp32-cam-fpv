@@ -10,6 +10,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -42,9 +43,14 @@ extern "C"
 
 #include "../../components/common/Clock.h"
 #include "../../components_gs/mcp/gs_mcp_server.h"
+#include "../../components_gs/shared/gs_interrupt_core.h"
 #include "Log.h"
+#include "gs_display_sync.h"
 #include "gs_latency_trace.h"
+#include "gs_lens_correction_cpu.h"
+#include "gs_turned_rows.h"
 #include "gs_video_layout_shared.h"
+#include "linux_display_clock.h"
 
 namespace gs::kms
 {
@@ -57,6 +63,8 @@ constexpr size_t kVideoBuffers = 5;
 constexpr size_t kOsdBuffers = 4;
 constexpr int kEventTimeoutMs = 100;
 constexpr auto kStatsPeriod = std::chrono::seconds(2);
+// Longest wait for a picture of the GPU path to appear on screen.
+constexpr auto kPictureTimeout = std::chrono::milliseconds(200);
 // A decoder buffer's framebuffer is removed after this many frames without use (the decoder
 // freed its pool, e.g. for a new resolution). Decoders cycle through ~5-20 buffers.
 constexpr uint64_t kDmabufIdleFrames = 120;
@@ -80,6 +88,7 @@ struct Plane
 {
     uint32_t id = 0;
     std::map<std::string, uint32_t> props;
+    bool reflect_y = false;  // can scan a buffer out bottom row first
 };
 
 //===================================================================================
@@ -102,6 +111,10 @@ struct VideoBuffer
     std::shared_ptr<const LinuxDmabufFrame> dmabuf;
     uint32_t dmabuf_fb = 0;
 
+    // Analog video: the display can keep in step with it.
+    bool analog = false;
+    // The picture is written turned by 180 degrees.
+    bool turned = false;
     uint32_t frame_id = 0;
     // All rows written / sent to the display.
     TimePoint complete_tp = {};
@@ -123,7 +136,8 @@ struct DmabufFramebuffer
 
 //===================================================================================
 //===================================================================================
-// GPU render target for the OSD that is scanned out directly.
+// GPU render target for the OSD that is scanned out directly. Once the layer presents every
+// picture (see setMode) it also takes those of the GPU path, video and OSD in one.
 struct OsdBuffer
 {
     uint32_t handle = 0;
@@ -133,6 +147,9 @@ struct OsdBuffer
     GLuint texture = 0;
     GLuint framebuffer = 0;
     EGLSyncKHR fence = EGL_NO_SYNC_KHR;
+    // Rendered in GL's orientation (first row = bottom line): the plane mirrors it.
+    bool bottom_up = false;
+    TimePoint shown_tp = {};
 };
 
 //===================================================================================
@@ -169,11 +186,15 @@ struct Stats
 //===================================================================================
 // State shared by the render thread (OSD), the decoder threads (video rows) and the
 // presenter thread. mutex guards everything below it; buffers are written outside the
-// lock by the thread that holds them (decode_buffer / osd_rendering).
+// lock by the thread that holds them (decode_buffer / analog_buffer / osd_rendering).
 struct VideoLayer::Impl
 {
     int fd = -1;
     uint32_t crtc_id = 0;
+    uint32_t connector_id = 0;
+    uint32_t connector_crtc_prop = 0;
+    uint32_t crtc_mode_prop = 0;
+    uint32_t crtc_active_prop = 0;
     uint32_t vblank_pipe_bits = 0;
     Clock::duration refresh_period{};
     Plane osd_plane;
@@ -181,24 +202,57 @@ struct VideoLayer::Impl
     bool video_plane_nv12 = false;
     int display_width = 0;
     int display_height = 0;
+    // Modes setMode() can switch to and their timings; the mode in use.
+    std::vector<DisplayVideoMode> modes;
+    std::vector<drmModeModeInfo> mode_timings;
+    // The same modes 0.1 % slower, 59.94 instead of 60 Hz, as NTSC cameras run; clock 0 if not offered.
+    std::vector<drmModeModeInfo> slower_timings;
+    DisplayVideoMode current_mode;
+
+    // Keeps the display in step with an analog camera. The clock is only open while the display runs in one
+    // of slower_timings.
+    DisplayClock display_clock;
+    std::unique_ptr<gs::display::DisplaySync> display_sync;
+    std::atomic<bool> sync_wanted{false};
+    bool sync_refused = false;
+    bool runs_slower = false;
+    // Analog pictures shown without a pause.
+    uint32_t analog_pictures = 0;
+    TimePoint analog_since = {};
+    TimePoint analog_last = {};
 
     EGLDisplay egl_display = EGL_NO_DISPLAY;
     PFNEGLCREATEIMAGEKHRPROC create_image = nullptr;
+    PFNEGLDESTROYIMAGEKHRPROC destroy_image = nullptr;
     PFNEGLCREATESYNCKHRPROC create_sync = nullptr;
     PFNEGLDESTROYSYNCKHRPROC destroy_sync = nullptr;
     PFNEGLCLIENTWAITSYNCKHRPROC client_wait_sync = nullptr;
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_target_texture = nullptr;
 
-    // Commit this long before the vblank. The kernel programs a non-blocking commit from a
-    // worker thread, and registers written after the vblank only take effect one later.
+    // Commit this long before the vblank. Registers written after the vblank only take effect one
+    // later.
     // Radxa: the kernel's memory clock scaling (devfreq dmc) switches in the vblank and holds up
     // a commit meanwhile. At a light load (800x456 camera) it switches ~3 times a second and
     // 2-7% of the flips land one refresh late ("missed" in the KMSLAYER log); with dmc/min_freq
     // at 780 MHz, or at 1280x720 where the clock is steady, almost none do.
+    // Raspberry Pi, firmware display driver (vc4-fkms-v3d): the limit is 1.6 ms. A later commit is
+    // shown one refresh late, and the driver still reports it as shown in time.
     Clock::duration commit_lead = envMs("GS_KMS_LEAD_MS", 2.0);
+    // The firmware display driver of the Raspberry Pi passes every plane of a commit to the closed
+    // firmware on its own, and the firmware does not always show them together. With the OSD and
+    // the video in every commit, 30 fps video came a refresh later than the OSD in two of three
+    // frames, and the driver's flip events and vblank times do not show it (measured by reading
+    // the display lists of the HVS). At 50 fps, with a commit at every refresh, only one frame in
+    // ten was late. So a commit has only the plane that changed, and the video goes first: median
+    // latency at 30 fps 83 -> 70 ms, at 50 fps the same as before.
+    bool one_plane_per_refresh = false;
 
     std::atomic<bool> ready{false};
-    std::atomic<bool> enabled{false};
+    std::atomic<bool> enabled{false};  // video goes to its plane
+    std::atomic<bool> running{false};  // the presenter commits; like enabled until setMode()
+    // Set by the first setMode(): SDL cannot present in the new mode (see there), so the
+    // layer presents every picture until the process ends.
+    std::atomic<bool> presents_all{false};
 
     std::mutex mutex;
     std::condition_variable cv;
@@ -208,6 +262,7 @@ struct VideoLayer::Impl
 
     std::array<VideoBuffer, kVideoBuffers> video;
     int decode_buffer = -1;
+    int analog_buffer = -1;   // being filled by analogRowsReady()
     int ready_buffer = -1;    // newest complete frame, not shown yet
     int pending_buffer = -1;  // committed, flip not done
     int screen_buffer = -1;
@@ -215,8 +270,12 @@ struct VideoLayer::Impl
     std::vector<DmabufFramebuffer> dmabuf_fbs;
     uint64_t dmabuf_frames = 0;
     std::atomic<bool> dmabuf_refused{false};
+    std::atomic<bool> image_flip{false};
     int copied_rows = 0;      // decoder side only
     int decode_stride = 0;
+    gs::render::LensCorrectionParams lens;  // guarded by mutex
+    bool lens_frame = false;  // decoder side only: the frame being decoded goes through lens_corrector
+    int analog_rows = 0;      // by the thread that paints analog video
     bool hide = false;
     bool layout_changed = false;
     VideoLayerLayout layout;
@@ -226,6 +285,7 @@ struct VideoLayer::Impl
     std::deque<int> osd_queue;
     int osd_pending = -1;
     int osd_screen = -1;
+    std::condition_variable osd_cv;  // osd_screen changed
 
     Stats stats;
     TimePoint stats_start = {};
@@ -233,23 +293,53 @@ struct VideoLayer::Impl
     bool openDisplay();
     bool findPlanes();
     bool initEgl();
-    bool createOsdBuffers();
+    void findModes(drmModeRes* resources);
+    uint32_t findProperty(uint32_t object_id, uint32_t object_type, const char* name) const;
+    bool createOsdBuffers(std::array<OsdBuffer, kOsdBuffers>& buffers, int width, int height);
+    void destroyOsdBuffer(OsdBuffer& buffer);
+    bool switchDisplay(const DisplayVideoMode& mode, const drmModeModeInfo& timing, bool slower);
+    void forgetPicturesLocked(std::vector<std::shared_ptr<const LinuxDmabufFrame>>& released);
+    int commitMode(uint32_t mode_blob, const OsdBuffer& picture, int width, int height, uint32_t flags);
+    void submitOsd(bool bottom_up);
     bool createVideoBuffer(VideoBuffer& buffer, int width, int height);
     void destroyVideoBuffer(VideoBuffer& buffer);
     int freeSlotLocked() const;
+    bool takeVideoBuffer(int& holder, int width, int height, uint32_t frame_id);
+    void queueVideoBufferLocked(int index);
     uint32_t dmabufFramebufferLocked(const LinuxDmabufFrame& frame);
     void releaseDmabufSlotsLocked(std::vector<std::shared_ptr<const LinuxDmabufFrame>>& released);
     void removeUnusedDmabufFramebuffersLocked(uint64_t idle_frames);
     bool queryVblank(bool wait_next, TimePoint& vblank) const;
     Placement place(const VideoBuffer& buffer) const;
     void takeFinishedOsdLocked();
-    int commit(int osd_index, int video_index, const Placement& placement, uint32_t flags);
+    struct ChangedPlanes
+    {
+        bool osd = true;
+        bool video = true;
+    };
+    int commit(int osd_index, int video_index, const Placement& placement, uint32_t flags, ChangedPlanes planes);
     bool waitFlip(TimePoint& vblank);
     void presenterLoop();
     void presenterThread();
     void reportShownLocked(const VideoBuffer& buffer, TimePoint vblank);
+    size_t currentModeIndex() const;
+    bool canFollowAnalog() const;
+    void openDisplayClock(const drmModeModeInfo& timing);
+    void followAnalogLocked(const VideoBuffer& buffer, TimePoint vblank);
     void logStatsLocked(TimePoint now);
+
+    // Last member: its threads write to the buffers above, so they are joined first.
+    gs::render::CpuLensCorrector lens_corrector;
 };
+
+//===================================================================================
+//===================================================================================
+// Time between two vblanks of a mode.
+static Clock::duration refreshPeriod(const drmModeModeInfo& mode)
+{
+    return std::chrono::duration_cast<Clock::duration>(
+        Ms(static_cast<double>(mode.htotal) * mode.vtotal / mode.clock));
+}
 
 //===================================================================================
 //===================================================================================
@@ -280,6 +370,15 @@ bool VideoLayer::Impl::openDisplay()
         LOGW("Video layer: SDL's DRM device not found");
         return false;
     }
+    // The directory is there without this display driver too, the device in it is not.
+    if (DIR* firmware_display = opendir("/sys/bus/platform/drivers/vc4_firmware_kms"))
+    {
+        while (const dirent* entry = readdir(firmware_display))
+        {
+            one_plane_per_refresh |= std::strstr(entry->d_name, ".firmwarekms") != nullptr;
+        }
+        closedir(firmware_display);
+    }
     if (drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) != 0 ||
         drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1) != 0)
     {
@@ -298,16 +397,103 @@ bool VideoLayer::Impl::openDisplay()
         if (crtc != nullptr && crtc->mode_valid && crtc->mode.clock > 0)
         {
             crtc_id = crtc->crtc_id;
-            refresh_period = std::chrono::duration_cast<Clock::duration>(
-                Ms(static_cast<double>(crtc->mode.htotal) * crtc->mode.vtotal / crtc->mode.clock));
+            current_mode = {crtc->mode.hdisplay, crtc->mode.vdisplay, static_cast<int>(crtc->mode.vrefresh)};
+            refresh_period = refreshPeriod(crtc->mode);
             vblank_pipe_bits = pipe == 1
                 ? static_cast<uint32_t>(DRM_VBLANK_SECONDARY)
                 : (static_cast<uint32_t>(pipe) << DRM_VBLANK_HIGH_CRTC_SHIFT) & DRM_VBLANK_HIGH_CRTC_MASK;
         }
         drmModeFreeCrtc(crtc);
     }
+    if (crtc_id != 0)
+    {
+        findModes(resources);
+    }
     drmModeFreeResources(resources);
     return crtc_id != 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Id of a property of a CRTC or connector, 0 when it has none of this name.
+uint32_t VideoLayer::Impl::findProperty(uint32_t object_id, uint32_t object_type, const char* name) const
+{
+    uint32_t id = 0;
+    drmModeObjectProperties* properties = drmModeObjectGetProperties(fd, object_id, object_type);
+    for (uint32_t i = 0; properties != nullptr && i < properties->count_props && id == 0; i++)
+    {
+        drmModePropertyRes* property = drmModeGetProperty(fd, properties->props[i]);
+        if (property != nullptr && std::strcmp(property->name, name) == 0)
+        {
+            id = property->prop_id;
+        }
+        drmModeFreeProperty(property);
+    }
+    drmModeFreeObjectProperties(properties);
+    return id;
+}
+
+//===================================================================================
+//===================================================================================
+// Finds the connector on our CRTC and the modes it offers in the sizes of the Screen menu.
+// Without them (no modes) the layer still works, but the mode cannot be changed.
+void VideoLayer::Impl::findModes(drmModeRes* resources)
+{
+    for (int i = 0; i < resources->count_connectors && connector_id == 0; i++)
+    {
+        // "Current" does not probe the display again, which takes a while.
+        drmModeConnector* connector = drmModeGetConnectorCurrent(fd, resources->connectors[i]);
+        drmModeEncoder* encoder = connector != nullptr && connector->encoder_id != 0
+            ? drmModeGetEncoder(fd, connector->encoder_id)
+            : nullptr;
+        if (encoder != nullptr && encoder->crtc_id == crtc_id)
+        {
+            connector_id = connector->connector_id;
+            for (int j = 0; j < connector->count_modes; j++)
+            {
+                const drmModeModeInfo& timing = connector->modes[j];
+                const DisplayVideoMode mode = {timing.hdisplay, timing.vdisplay, static_cast<int>(timing.vrefresh)};
+                const bool offered = (mode.width == 1280 && mode.height == 720) ||
+                                     (mode.width == 1920 && mode.height == 1080);
+                // A display lists some rates twice (60 and 59.94 Hz): the first one is used,
+                // as SDL does at start. For the other one see followAnalog().
+                if (offered && timing.clock > 0 &&
+                    (timing.flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN)) == 0 &&
+                    std::find(modes.begin(), modes.end(), mode) == modes.end())
+                {
+                    modes.push_back(mode);
+                    mode_timings.push_back(timing);
+                    drmModeModeInfo slower = {};
+                    for (int k = 0; k < connector->count_modes; k++)
+                    {
+                        const drmModeModeInfo& other = connector->modes[k];
+                        const double part = static_cast<double>(other.clock) / timing.clock;
+                        if (other.hdisplay == timing.hdisplay && other.vdisplay == timing.vdisplay &&
+                            other.htotal == timing.htotal && other.vtotal == timing.vtotal &&
+                            (other.flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN)) == 0 && part > 0.9989 && part < 0.9991)
+                        {
+                            slower = other;
+                        }
+                    }
+                    slower_timings.push_back(slower);
+                }
+            }
+        }
+        drmModeFreeEncoder(encoder);
+        drmModeFreeConnector(connector);
+    }
+    if (connector_id != 0)
+    {
+        connector_crtc_prop = findProperty(connector_id, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID");
+    }
+    crtc_mode_prop = findProperty(crtc_id, DRM_MODE_OBJECT_CRTC, "MODE_ID");
+    crtc_active_prop = findProperty(crtc_id, DRM_MODE_OBJECT_CRTC, "ACTIVE");
+    if (connector_crtc_prop == 0 || crtc_mode_prop == 0 || crtc_active_prop == 0)
+    {
+        modes.clear();
+        mode_timings.clear();
+        slower_timings.clear();
+    }
 }
 
 //===================================================================================
@@ -363,6 +549,10 @@ bool VideoLayer::Impl::findPlanes()
             {
                 cluster = cluster || std::strncmp(property->enums[k].name, "Cluster", 7) == 0;
             }
+            for (int k = 0; std::strcmp(property->name, "rotation") == 0 && k < property->count_enums; k++)
+            {
+                candidate.reflect_y = candidate.reflect_y || std::strcmp(property->enums[k].name, "reflect-y") == 0;
+            }
             drmModeFreeProperty(property);
         }
         drmModeFreeObjectProperties(properties);
@@ -385,6 +575,13 @@ bool VideoLayer::Impl::findPlanes()
         LOGI("Video layer: not available, no suitable planes (OSD {}, video {})", osd_plane.id, video_plane.id);
         return false;
     }
+    if (!osd_plane.reflect_y)
+    {
+        // The pictures of the GPU path could not be shown after a change of the mode.
+        modes.clear();
+        mode_timings.clear();
+        slower_timings.clear();
+    }
     return true;
 }
 
@@ -397,25 +594,28 @@ bool VideoLayer::Impl::initEgl()
         reinterpret_cast<EGLDisplay (*)()>(SDL_GL_GetProcAddress("eglGetCurrentDisplay"));
     egl_display = get_display != nullptr ? get_display() : EGL_NO_DISPLAY;
     create_image = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(SDL_GL_GetProcAddress("eglCreateImageKHR"));
+    destroy_image = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(SDL_GL_GetProcAddress("eglDestroyImageKHR"));
     create_sync = reinterpret_cast<PFNEGLCREATESYNCKHRPROC>(SDL_GL_GetProcAddress("eglCreateSyncKHR"));
     destroy_sync = reinterpret_cast<PFNEGLDESTROYSYNCKHRPROC>(SDL_GL_GetProcAddress("eglDestroySyncKHR"));
     client_wait_sync = reinterpret_cast<PFNEGLCLIENTWAITSYNCKHRPROC>(SDL_GL_GetProcAddress("eglClientWaitSyncKHR"));
     image_target_texture =
         reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(SDL_GL_GetProcAddress("glEGLImageTargetTexture2DOES"));
-    return egl_display != EGL_NO_DISPLAY && create_image != nullptr && create_sync != nullptr &&
+    return egl_display != EGL_NO_DISPLAY && create_image != nullptr && destroy_image != nullptr &&
+           create_sync != nullptr &&
            destroy_sync != nullptr && client_wait_sync != nullptr && image_target_texture != nullptr;
 }
 
 //===================================================================================
 //===================================================================================
-// Allocates the OSD buffers as DRM dumb buffers and wraps each as a GL render target.
-bool VideoLayer::Impl::createOsdBuffers()
+// Allocates OSD buffers of the screen's size as DRM dumb buffers and wraps each as a GL render
+// target. After a failure the caller destroys those that were made.
+bool VideoLayer::Impl::createOsdBuffers(std::array<OsdBuffer, kOsdBuffers>& buffers, int width, int height)
 {
-    for (OsdBuffer& buffer : osd)
+    for (OsdBuffer& buffer : buffers)
     {
         drm_mode_create_dumb create = {};
-        create.width = static_cast<uint32_t>(display_width);
-        create.height = static_cast<uint32_t>(display_height);
+        create.width = static_cast<uint32_t>(width);
+        create.height = static_cast<uint32_t>(height);
         create.bpp = 32;
         if (drmIoctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &create) != 0)
         {
@@ -434,8 +634,8 @@ bool VideoLayer::Impl::createOsdBuffers()
             return false;
         }
         const EGLint attributes[] = {
-            EGL_WIDTH, display_width,
-            EGL_HEIGHT, display_height,
+            EGL_WIDTH, width,
+            EGL_HEIGHT, height,
             EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(DRM_FORMAT_ARGB8888),
             EGL_DMA_BUF_PLANE0_FD_EXT, buffer.prime_fd,
             EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
@@ -464,6 +664,44 @@ bool VideoLayer::Impl::createOsdBuffers()
         }
     }
     return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Frees an OSD buffer that is not on screen (render thread, GL context current).
+void VideoLayer::Impl::destroyOsdBuffer(OsdBuffer& buffer)
+{
+    if (buffer.fence != EGL_NO_SYNC_KHR)
+    {
+        destroy_sync(egl_display, buffer.fence);
+    }
+    if (buffer.framebuffer != 0)
+    {
+        glDeleteFramebuffers(1, &buffer.framebuffer);
+    }
+    if (buffer.texture != 0)
+    {
+        glDeleteTextures(1, &buffer.texture);
+    }
+    if (buffer.image != EGL_NO_IMAGE_KHR)
+    {
+        destroy_image(egl_display, buffer.image);
+    }
+    if (buffer.prime_fd >= 0)
+    {
+        close(buffer.prime_fd);
+    }
+    if (buffer.fb != 0)
+    {
+        drmModeRmFB(fd, buffer.fb);
+    }
+    if (buffer.handle != 0)
+    {
+        drm_mode_destroy_dumb destroy = {};
+        destroy.handle = buffer.handle;
+        drmIoctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
+    }
+    buffer = OsdBuffer{};
 }
 
 //===================================================================================
@@ -539,12 +777,75 @@ int VideoLayer::Impl::freeSlotLocked() const
     for (int i = 0; i < static_cast<int>(kVideoBuffers); i++)
     {
         if (i != ready_buffer && i != pending_buffer && i != screen_buffer && i != hiding_buffer &&
-            i != decode_buffer)
+            i != decode_buffer && i != analog_buffer)
         {
             return i;
         }
     }
     return -1;
+}
+
+//===================================================================================
+//===================================================================================
+// Reserves a free scanout buffer of the right size for a new frame. "holder" is decode_buffer or
+// analog_buffer: it is set before the lock is released, because the start of a playback and the last
+// analog picture can ask for a buffer at the same moment. It is -1 when there is none.
+bool VideoLayer::Impl::takeVideoBuffer(int& holder, int width, int height, uint32_t frame_id)
+{
+    int index = -1;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        index = freeSlotLocked();
+        holder = index;
+    }
+    if (index < 0)
+    {
+        return false;
+    }
+    VideoBuffer& buffer = video[static_cast<size_t>(index)];
+    if (buffer.width != width || buffer.height != height)
+    {
+        // The presenter looks for decoder frames in all slots, reserved or not: a slot only changes under the lock.
+        VideoBuffer old;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            std::swap(old, buffer);
+        }
+        destroyVideoBuffer(old);
+        VideoBuffer fresh;
+        const bool created = createVideoBuffer(fresh, width, height);
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!created)
+        {
+            holder = -1;
+            return false;
+        }
+        std::swap(buffer, fresh);
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    // A decoder frame dropped by hideVideo() may still sit in the slot.
+    buffer.dmabuf.reset();
+    buffer.dmabuf_fb = 0;
+    buffer.frame_id = frame_id;
+    buffer.analog = false;
+    // For the whole picture, also when the setting changes in the middle of it.
+    buffer.turned = image_flip.load();
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Lets a completely written buffer wait for the next vblank in place of an older one.
+void VideoLayer::Impl::queueVideoBufferLocked(int index)
+{
+    // Drain the write-combining buffers before the display may read the rows.
+    __sync_synchronize();
+    video[static_cast<size_t>(index)].complete_tp = Clock::now();
+    if (ready_buffer >= 0)
+    {
+        stats.dropped++;
+    }
+    ready_buffer = index;
 }
 
 //===================================================================================
@@ -676,7 +977,7 @@ Placement VideoLayer::Impl::place(const VideoBuffer& buffer) const
 
     const gs::render::DisplayFrameWindow window =
         gs::render::getDisplayFrameWindow(frame_width, frame_height);
-    const float window_top = std::round(window.v_top * static_cast<float>(frame_height));
+    const float window_top = std::round((buffer.turned ? 1.0f - window.v_bottom : window.v_top) * static_cast<float>(frame_height));
     const float window_height = static_cast<float>(window.visible_height);
 
     Placement p;
@@ -717,6 +1018,73 @@ void VideoLayer::Impl::reportShownLocked(const VideoBuffer& buffer, TimePoint vb
         gs::mcp::noteExternalVideoFrameShown();
     }
     stats.last_row_to_display_ms.push_back(Ms(vblank - buffer.complete_tp).count());
+    if (buffer.analog)
+    {
+        followAnalogLocked(buffer, vblank);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Index of the mode in use, or the number of modes if it is none of them.
+size_t VideoLayer::Impl::currentModeIndex() const
+{
+    return static_cast<size_t>(std::find(modes.begin(), modes.end(), current_mode) - modes.begin());
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the display has a mode for followAnalog() and does not run in it yet.
+bool VideoLayer::Impl::canFollowAnalog() const
+{
+    const size_t index = currentModeIndex();
+    return !runs_slower && !sync_refused && index < modes.size() && slower_timings[index].clock != 0 && DisplayClock::isAvailable();
+}
+
+//===================================================================================
+//===================================================================================
+// After a change of the mode: the display can be kept in step from now on, if its clock allows it.
+void VideoLayer::Impl::openDisplayClock(const drmModeModeInfo& timing)
+{
+    if (display_clock.open(timing.clock))
+    {
+        // A little earlier than the commit, as the presenter may wake up late.
+        display_sync = std::make_unique<gs::display::DisplaySync>(display_clock.slowest(), display_clock.fastest(),
+                                                                  Ms(refreshPeriod(timing)).count(), Ms(commit_lead).count() + 0.2);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Corrects the clock of the display by the time that an analog picture had to wait. Without the mode for it,
+// asks the render thread to switch once pictures have come at the camera's rate for two seconds. A PAL camera
+// is not followed: 50 pictures do not fit into 60 refreshes.
+void VideoLayer::Impl::followAnalogLocked(const VideoBuffer& buffer, TimePoint vblank)
+{
+    if (display_clock.isOpen())
+    {
+        if (display_sync->shown(Ms(vblank - buffer.complete_tp).count()))
+        {
+            display_clock.set(display_sync->ppm());
+        }
+        return;
+    }
+    constexpr auto kPause = std::chrono::milliseconds(100);
+    constexpr auto kSteady = std::chrono::seconds(2);
+    if (analog_pictures > 0 && vblank - analog_last < kPause && vblank - analog_since < kSteady)
+    {
+        analog_pictures++;
+        analog_last = vblank;
+        return;
+    }
+    const double seconds = Ms(analog_last - analog_since).count() / 1000.0;
+    if (seconds > 1.5 && analog_pictures > 59.0 * seconds && canFollowAnalog())
+    {
+        sync_wanted.store(true);
+    }
+    analog_pictures = 1;
+    analog_since = vblank;
+    analog_last = vblank;
 }
 
 //===================================================================================
@@ -771,8 +1139,9 @@ static uint64_t planeColorSpace(const LinuxDmabufFrame& frame)
 
 //===================================================================================
 //===================================================================================
-// Commits both planes. A negative video_index turns the video plane off.
-int VideoLayer::Impl::commit(int osd_index, int video_index, const Placement& placement, uint32_t flags)
+// Commits the given planes; the others stay as they are. A negative video_index turns the video
+// plane off.
+int VideoLayer::Impl::commit(int osd_index, int video_index, const Placement& placement, uint32_t flags, ChangedPlanes planes)
 {
     drmModeAtomicReq* request = drmModeAtomicAlloc();
     if (request == nullptr)
@@ -787,9 +1156,14 @@ int VideoLayer::Impl::commit(int osd_index, int video_index, const Placement& pl
             drmModeAtomicAddProperty(request, plane.id, property->second, value);
         }
     };
-    if (osd_index >= 0)
+    if (planes.osd && osd_index >= 0)
     {
-        set(osd_plane, "FB_ID", osd[static_cast<size_t>(osd_index)].fb);
+        const OsdBuffer& buffer = osd[static_cast<size_t>(osd_index)];
+        set(osd_plane, "FB_ID", buffer.fb);
+        if (osd_plane.reflect_y)
+        {
+            set(osd_plane, "rotation", DRM_MODE_ROTATE_0 | (buffer.bottom_up ? DRM_MODE_REFLECT_Y : 0));
+        }
         set(osd_plane, "CRTC_ID", crtc_id);
         set(osd_plane, "CRTC_X", 0);
         set(osd_plane, "CRTC_Y", 0);
@@ -801,7 +1175,7 @@ int VideoLayer::Impl::commit(int osd_index, int video_index, const Placement& pl
         set(osd_plane, "SRC_H", static_cast<uint64_t>(display_height) << 16);
         set(osd_plane, "zpos", 1);
     }
-    if (video_index >= 0)
+    if (planes.video && video_index >= 0)
     {
         const VideoBuffer& buffer = video[static_cast<size_t>(video_index)];
         set(video_plane, "FB_ID", buffer.dmabuf ? buffer.dmabuf_fb : buffer.fb);
@@ -817,12 +1191,54 @@ int VideoLayer::Impl::commit(int osd_index, int video_index, const Placement& pl
         set(video_plane, "SRC_H", static_cast<uint64_t>(placement.src_h) << 16);
         set(video_plane, "zpos", 0);
     }
-    else
+    else if (planes.video)
     {
         set(video_plane, "FB_ID", 0);
         set(video_plane, "CRTC_ID", 0);
     }
     const int result = drmModeAtomicCommit(fd, request, flags, this) == 0 ? 0 : -errno;
+    drmModeAtomicFree(request);
+    return result;
+}
+
+//===================================================================================
+//===================================================================================
+// Commits a display mode together with its first picture, without video. Blocks until the
+// display runs in the mode (or only checks it, with DRM_MODE_ATOMIC_TEST_ONLY).
+int VideoLayer::Impl::commitMode(uint32_t mode_blob, const OsdBuffer& picture, int width, int height, uint32_t flags)
+{
+    drmModeAtomicReq* request = drmModeAtomicAlloc();
+    if (request == nullptr)
+    {
+        return -ENOMEM;
+    }
+    drmModeAtomicAddProperty(request, connector_id, connector_crtc_prop, crtc_id);
+    drmModeAtomicAddProperty(request, crtc_id, crtc_mode_prop, mode_blob);
+    drmModeAtomicAddProperty(request, crtc_id, crtc_active_prop, 1);
+    const std::pair<const char*, uint64_t> osd_values[] = {
+        {"FB_ID", picture.fb},
+        {"CRTC_ID", crtc_id},
+        {"CRTC_X", 0},
+        {"CRTC_Y", 0},
+        {"CRTC_W", static_cast<uint64_t>(width)},
+        {"CRTC_H", static_cast<uint64_t>(height)},
+        {"SRC_X", 0},
+        {"SRC_Y", 0},
+        {"SRC_W", static_cast<uint64_t>(width) << 16},
+        {"SRC_H", static_cast<uint64_t>(height) << 16},
+        // The driver has to accept the mirrored buffers of the GPU path too.
+        {"rotation", DRM_MODE_ROTATE_0 | DRM_MODE_REFLECT_Y},
+        {"zpos", 1},
+    };
+    for (const auto& [name, value] : osd_values)
+    {
+        drmModeAtomicAddProperty(request, osd_plane.id, osd_plane.props.at(name), value);
+    }
+    drmModeAtomicAddProperty(request, video_plane.id, video_plane.props.at("FB_ID"), 0);
+    drmModeAtomicAddProperty(request, video_plane.id, video_plane.props.at("CRTC_ID"), 0);
+    const int result = drmModeAtomicCommit(fd, request, flags | DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr) == 0
+        ? 0
+        : -errno;
     drmModeAtomicFree(request);
     return result;
 }
@@ -875,12 +1291,22 @@ void VideoLayer::Impl::logStatsLocked(TimePoint now)
     {
         return delays.empty() ? 0.0 : delays[static_cast<size_t>(q * static_cast<double>(delays.size() - 1) + 0.5)];
     };
+    std::string sync;
+    if (display_clock.isOpen())
+    {
+        if (stats.frames == 0)
+        {
+            display_sync->stopped();
+            display_clock.set(display_sync->ppm());
+        }
+        sync = fmt::format(" | sync off by {:.1f} from {:.1f} ms, {:.0f} ppm", display_sync->error(), display_sync->target(), display_sync->ppm());
+    }
     LOGI("KMSLAYER {:.1f}s frames={} dropped={} flips={} missed={} failed={} | "
-         "last row>display {:.1f}/{:.1f}/{:.1f}",
+         "last row>display {:.1f}/{:.1f}/{:.1f}{}",
          Ms(now - stats_start).count() / 1000.0,
          stats.frames, stats.dropped,
          stats.flips, stats.missed, stats.failed,
-         quantile(0.5), quantile(0.95), quantile(1.0));
+         quantile(0.5), quantile(0.95), quantile(1.0), sync);
     stats = Stats{};
     stats_start = now;
 }
@@ -888,7 +1314,9 @@ void VideoLayer::Impl::logStatsLocked(TimePoint now)
 //===================================================================================
 //===================================================================================
 // Presents until the layer is switched off: once per refresh, commit_lead before the vblank,
-// commits the newest complete video frame and OSD if either changed.
+// commits the newest complete video frame and OSD if either changed. With one plane per refresh
+// (see one_plane_per_refresh) a new OSD waits while there is new video, but not for long: video
+// at the rate of the display leaves no free refresh, and then both go together.
 //
 // Showing a frame that is still arriving was tried and removed: the display reads a frame
 // in 16.7 ms while it takes ~31 ms to arrive at 30 fps, so scanout can start before the last
@@ -897,12 +1325,18 @@ void VideoLayer::Impl::logStatsLocked(TimePoint now)
 // per 30-40 s on a clean bench link).
 void VideoLayer::Impl::presenterLoop()
 {
+    // Refreshes a new OSD waits for video at most. 50 fps video on a 60 Hz display leaves every
+    // sixth refresh free, sometimes a bit later.
+    constexpr int kMaxOsdWait = 8;
+    int osd_waits = 0;
+    // The planes are not known to show our pictures: at the start and after a failed commit.
+    bool commit_all = true;
     TimePoint last_vblank{};
     if (!queryVblank(true, last_vblank))
     {
         last_vblank = Clock::now();
     }
-    while (enabled.load())
+    while (running.load())
     {
         TimePoint now = Clock::now();
         TimePoint target = last_vblank + refresh_period;
@@ -916,6 +1350,7 @@ void VideoLayer::Impl::presenterLoop()
         int next_video = -1;
         int next_osd = -1;
         bool changed = false;
+        ChangedPlanes planes;
         Placement placement;
         // Decoder frames that left the screen; dropped outside the lock.
         std::vector<std::shared_ptr<const LinuxDmabufFrame>> released;
@@ -923,16 +1358,29 @@ void VideoLayer::Impl::presenterLoop()
             std::lock_guard<std::mutex> lock(mutex);
             logStatsLocked(now);
             takeFinishedOsdLocked();
-            next_osd = osd_pending >= 0 ? osd_pending : osd_screen;
-            changed = osd_pending >= 0 || layout_changed || hide;
-            if (hide)
+            if (one_plane_per_refresh && !commit_all)
+            {
+                planes.osd = osd_pending >= 0;
+                planes.video = ready_buffer >= 0 || layout_changed || hide;
+                if (planes.osd && planes.video)
+                {
+                    osd_waits++;
+                    planes.osd = osd_waits > kMaxOsdWait;
+                }
+                if (planes.osd)
+                {
+                    osd_waits = 0;
+                }
+            }
+            changed = planes.video && (layout_changed || hide);
+            if (planes.video && hide)
             {
                 hide = false;
                 hiding_buffer = screen_buffer;
                 screen_buffer = -1;
             }
             next_video = screen_buffer;
-            if (ready_buffer >= 0)
+            if (planes.video && ready_buffer >= 0)
             {
                 next_video = ready_buffer;
                 ready_buffer = -1;
@@ -948,7 +1396,15 @@ void VideoLayer::Impl::presenterLoop()
                 }
                 placement = place(buffer);
             }
-            layout_changed = false;
+            else
+            {
+                // Without video the OSD plane is in every commit: a commit with nothing but a plane
+                // that is off already has no CRTC, and the kernel refuses its flip event (EINVAL).
+                planes.osd = true;
+            }
+            next_osd = planes.osd && osd_pending >= 0 ? osd_pending : osd_screen;
+            changed |= next_osd != osd_screen;
+            layout_changed &= !planes.video;
         }
         if (!changed || next_osd < 0)
         {
@@ -966,8 +1422,9 @@ void VideoLayer::Impl::presenterLoop()
             continue;
         }
 
-        const int result = commit(next_osd, next_video, placement,
-                                  DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT);
+        // Not DRM_MODE_ATOMIC_NONBLOCK: then a kernel thread of normal priority writes the registers, and while
+        // the decoder threads are busy it does so too late for this vblank.
+        const int result = commit(next_osd, next_video, placement, DRM_MODE_PAGE_FLIP_EVENT, planes);
         TimePoint vblank = target;
         const bool flipped = result == 0 && waitFlip(vblank);
 
@@ -976,6 +1433,7 @@ void VideoLayer::Impl::presenterLoop()
         {
             // Nothing changed on screen: keep a complete frame and the OSD for the next vblank.
             stats.failed++;
+            commit_all = true;
             if (pending_buffer >= 0)
             {
                 if (ready_buffer < 0)
@@ -993,12 +1451,24 @@ void VideoLayer::Impl::presenterLoop()
             last_vblank = target;
             if (result == -EINVAL || result == -EACCES)
             {
-                LOGE("Video layer: commit failed ({}), using the GPU path: video {}x{}+{}+{} -> {}x{}+{}+{}",
-                     std::strerror(-result),
-                     placement.src_w, placement.src_h, placement.src_x, placement.src_y,
-                     placement.dst_w, placement.dst_h, placement.dst_x, placement.dst_y);
-                ready.store(false);
+                if (ready.exchange(false))
+                {
+                    LOGE("Video layer: commit failed ({}), using the GPU path: video {}x{}+{}+{} -> {}x{}+{}+{}",
+                         std::strerror(-result),
+                         placement.src_w, placement.src_h, placement.src_x, placement.src_y,
+                         placement.dst_w, placement.dst_h, placement.dst_x, placement.dst_y);
+                }
                 enabled.store(false);
+                if (presents_all.load())
+                {
+                    // Keep presenting: the GPU path has no other way to the screen.
+                    ready_buffer = -1;
+                    hide = true;
+                }
+                else
+                {
+                    running.store(false);
+                }
             }
             continue;
         }
@@ -1006,6 +1476,7 @@ void VideoLayer::Impl::presenterLoop()
         {
             LOGW("Video layer: no flip event for a commit");
         }
+        commit_all = false;
         stats.flips++;
         if (vblank - target > refresh_period / 2)
         {
@@ -1027,10 +1498,12 @@ void VideoLayer::Impl::presenterLoop()
             // The stream ended or changed: do not hold on to the decoder's memory.
             removeUnusedDmabufFramebuffersLocked(0);
         }
-        if (osd_pending >= 0)
+        if (planes.osd && osd_pending >= 0)
         {
             osd_screen = osd_pending;
             osd_pending = -1;
+            osd[static_cast<size_t>(osd_screen)].shown_tp = vblank;
+            osd_cv.notify_all();
         }
     }
 }
@@ -1048,10 +1521,14 @@ void VideoLayer::Impl::presenterThread()
     {
         LOGW("Video layer: no real-time priority for the presenter thread");
     }
+    if (!avoidInterruptCore())
+    {
+        LOGW("Video layer: the presenter thread stays on the core of the interrupts");
+    }
     std::unique_lock<std::mutex> lock(mutex);
     while (true)
     {
-        cv.wait(lock, [this] { return enabled.load(); });
+        cv.wait(lock, [this] { return running.load(); });
         presenting = true;
         stats = Stats{};
         stats_start = Clock::now();
@@ -1093,7 +1570,8 @@ bool VideoLayer::init(SDL_Window* window, int display_width, int display_height)
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     SDL_GL_SwapWindow(window);
-    if (!m_impl->openDisplay() || !m_impl->findPlanes() || !m_impl->initEgl() || !m_impl->createOsdBuffers())
+    if (!m_impl->openDisplay() || !m_impl->findPlanes() || !m_impl->initEgl() ||
+        !m_impl->createOsdBuffers(m_impl->osd, display_width, display_height))
     {
         return false;
     }
@@ -1112,13 +1590,43 @@ bool VideoLayer::active() const
 
 //===================================================================================
 //===================================================================================
+void VideoLayer::setImageFlip(bool flip)
+{
+    m_impl->image_flip.store(flip);
+}
+
+//===================================================================================
+//===================================================================================
+void VideoLayer::setLensCorrection(const gs::render::LensCorrectionParams& params)
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    m_impl->lens = params;
+}
+
+//===================================================================================
+//===================================================================================
 // Switches the layer on or off. Switching off waits for the presenter to stop and removes
-// the video plane; the last OSD stays up until SDL's next swap replaces it.
+// the video plane; the last OSD stays up until SDL's next swap replaces it. After setMode()
+// the presenter goes on, and only the video plane is switched.
 bool VideoLayer::setEnabled(bool enabled)
 {
     Impl& impl = *m_impl;
     enabled = enabled && impl.ready.load();
     std::unique_lock<std::mutex> lock(impl.mutex);
+    if (impl.presents_all.load())
+    {
+        if (impl.enabled.load() != enabled)
+        {
+            LOGI("Video layer: {}", enabled ? "on" : "off");
+            impl.enabled.store(enabled);
+            if (!enabled)
+            {
+                impl.ready_buffer = -1;
+                impl.hide = true;
+            }
+        }
+        return enabled;
+    }
     if (enabled)
     {
         if (!impl.enabled.load())
@@ -1126,6 +1634,7 @@ bool VideoLayer::setEnabled(bool enabled)
             impl.owns_display = true;
             LOGI("Video layer: on");
             impl.enabled.store(true);
+            impl.running.store(true);
             if (!impl.thread.joinable())
             {
                 impl.thread = std::thread(&Impl::presenterThread, &impl);
@@ -1141,31 +1650,195 @@ bool VideoLayer::setEnabled(bool enabled)
     }
     // The presenter may have switched itself off already after a failed commit.
     impl.enabled.store(false);
+    impl.running.store(false);
     impl.cv.wait(lock, [&impl] { return !impl.presenting; });
-    const int result = impl.commit(-1, -1, Placement{}, 0);
+    const int result = impl.commit(-1, -1, Placement{}, 0, Impl::ChangedPlanes{});
     LOGI("Video layer: off{}", result == 0 ? "" : " (plane could not be disabled)");
-    for (const int index : impl.osd_queue)
-    {
-        OsdBuffer& buffer = impl.osd[static_cast<size_t>(index)];
-        if (buffer.fence != EGL_NO_SYNC_KHR)
-        {
-            impl.destroy_sync(impl.egl_display, buffer.fence);
-            buffer.fence = EGL_NO_SYNC_KHR;
-        }
-    }
-    impl.osd_queue.clear();
-    impl.osd_pending = -1;
-    impl.osd_screen = -1;
-    impl.ready_buffer = -1;
-    impl.pending_buffer = -1;
-    impl.screen_buffer = -1;
-    impl.hiding_buffer = -1;
     std::vector<std::shared_ptr<const LinuxDmabufFrame>> released;
-    impl.releaseDmabufSlotsLocked(released);
-    impl.removeUnusedDmabufFramebuffersLocked(0);
+    impl.forgetPicturesLocked(released);
     impl.owns_display = false;
     lock.unlock();
     return false;
+}
+
+//===================================================================================
+//===================================================================================
+// Forgets all OSD and video pictures: none of them is on screen any more. The presenter does
+// not run. The caller drops the released decoder frames after unlocking.
+void VideoLayer::Impl::forgetPicturesLocked(std::vector<std::shared_ptr<const LinuxDmabufFrame>>& released)
+{
+    for (const int index : osd_queue)
+    {
+        OsdBuffer& buffer = osd[static_cast<size_t>(index)];
+        if (buffer.fence != EGL_NO_SYNC_KHR)
+        {
+            destroy_sync(egl_display, buffer.fence);
+            buffer.fence = EGL_NO_SYNC_KHR;
+        }
+    }
+    osd_queue.clear();
+    osd_pending = -1;
+    osd_screen = -1;
+    ready_buffer = -1;
+    pending_buffer = -1;
+    screen_buffer = -1;
+    hiding_buffer = -1;
+    releaseDmabufSlotsLocked(released);
+    removeUnusedDmabufFramebuffersLocked(0);
+}
+
+//===================================================================================
+//===================================================================================
+const std::vector<DisplayVideoMode>& VideoLayer::modes() const
+{
+    return m_impl->modes;
+}
+
+//===================================================================================
+//===================================================================================
+bool VideoLayer::presentsAll() const
+{
+    return m_impl->presents_all.load();
+}
+
+//===================================================================================
+//===================================================================================
+// Switches the display to one of modes(). From then on the layer presents every picture, also
+// those of the GPU path (endPicture), and SDL must not swap any more.
+//
+// SDL is not asked to change the mode, because SDL 2.0.14 (Debian 11) only gets it right before
+// the first swap: SetDisplayMode makes a new surface without freeing the old one, keeps the old
+// plane size, and the next swap releases the old surface's buffer to the new one.
+// If the display refuses the mode, everything stays as it was.
+bool VideoLayer::setMode(const DisplayVideoMode& mode)
+{
+    Impl& impl = *m_impl;
+    const auto found = std::find(impl.modes.begin(), impl.modes.end(), mode);
+    if (found == impl.modes.end())
+    {
+        return false;
+    }
+    if (mode == impl.current_mode)
+    {
+        return true;
+    }
+    // After an analog camera the display would soon go back to the slower timing and be dark a second time.
+    const size_t index = static_cast<size_t>(found - impl.modes.begin());
+    const bool slower = impl.runs_slower && impl.slower_timings[index].clock != 0;
+    return impl.switchDisplay(mode, slower ? impl.slower_timings[index] : impl.mode_timings[index], slower);
+}
+
+//===================================================================================
+//===================================================================================
+// Lets the display run at the rate of the analog camera, once the presenter asks for it. The display is dark
+// for a moment, only this one time.
+void VideoLayer::followAnalog()
+{
+    Impl& impl = *m_impl;
+    if (impl.sync_wanted.exchange(false) && impl.canFollowAnalog())
+    {
+        impl.sync_refused = !impl.switchDisplay(impl.current_mode, impl.slower_timings[impl.currentModeIndex()], true);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Switches to a mode in one of its timings, see setMode().
+bool VideoLayer::Impl::switchDisplay(const DisplayVideoMode& mode, const drmModeModeInfo& timing, bool slower)
+{
+    Impl& impl = *this;
+    std::array<OsdBuffer, kOsdBuffers> buffers;
+    const auto destroy_buffers = [&impl, &buffers]
+    {
+        for (OsdBuffer& buffer : buffers)
+        {
+            impl.destroyOsdBuffer(buffer);
+        }
+    };
+    if (!impl.createOsdBuffers(buffers, mode.width, mode.height))
+    {
+        destroy_buffers();
+        return false;
+    }
+    // The mode starts with a black picture.
+    glBindFramebuffer(GL_FRAMEBUFFER, buffers[0].framebuffer);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glFinish();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    buffers[0].bottom_up = true;
+
+    std::unique_lock<std::mutex> lock(impl.mutex);
+    const bool was_enabled = impl.enabled.load();
+    const bool was_running = impl.running.load();
+    impl.enabled.store(false);
+    impl.running.store(false);
+    impl.cv.wait(lock, [&impl] { return !impl.presenting; });
+    // Nobody else touches the planes now. Decoders need the mutex while the display switches.
+    // The driver sets the clock anew with the mode.
+    impl.display_clock.close();
+    lock.unlock();
+
+    uint32_t blob = 0;
+    int result = drmModeCreatePropertyBlob(impl.fd, &timing, sizeof(timing), &blob) == 0 ? 0 : -errno;
+    if (result == 0)
+    {
+        result = impl.commitMode(blob, buffers[0], mode.width, mode.height, DRM_MODE_ATOMIC_TEST_ONLY);
+    }
+    if (result == 0)
+    {
+        result = impl.commitMode(blob, buffers[0], mode.width, mode.height, 0);
+    }
+    if (blob != 0)
+    {
+        drmModeDestroyPropertyBlob(impl.fd, blob);
+    }
+
+    lock.lock();
+    if (result != 0)
+    {
+        if (impl.runs_slower)
+        {
+            impl.openDisplayClock(impl.slower_timings[impl.currentModeIndex()]);
+        }
+        impl.enabled.store(was_enabled);
+        impl.running.store(was_running);
+        impl.cv.notify_all();
+        lock.unlock();
+        destroy_buffers();
+        LOGE("Video layer: the display refused {}x{} {} Hz: {}",
+             mode.width, mode.height, mode.refresh_hz, std::strerror(-result));
+        return false;
+    }
+
+    // Dropped after the lock (the lock is released below).
+    std::vector<std::shared_ptr<const LinuxDmabufFrame>> released;
+    impl.forgetPicturesLocked(released);
+    std::swap(impl.osd, buffers);
+    impl.osd_screen = 0;
+    impl.display_width = mode.width;
+    impl.display_height = mode.height;
+    impl.refresh_period = refreshPeriod(timing);
+    impl.current_mode = mode;
+    impl.runs_slower = slower;
+    if (slower)
+    {
+        impl.openDisplayClock(timing);
+    }
+    impl.owns_display = true;
+    impl.presents_all.store(true);
+    impl.running.store(true);
+    if (!impl.thread.joinable())
+    {
+        impl.thread = std::thread(&Impl::presenterThread, &impl);
+    }
+    impl.cv.notify_all();
+    lock.unlock();
+    destroy_buffers();
+    LOGI("Video layer: display switched to {}x{} {} Hz, refresh {:.3f} ms",
+         mode.width, mode.height, mode.refresh_hz, Ms(refreshPeriod(timing)).count());
+    return true;
 }
 
 //===================================================================================
@@ -1209,19 +1882,48 @@ bool VideoLayer::beginOsd()
 
 //===================================================================================
 //===================================================================================
-// Submits the OSD rendered since beginOsd with a GPU fence, so the presenter never shows
+// Queues the buffer rendered since beginOsd with a GPU fence, so the presenter never shows
 // a half-drawn one.
+void VideoLayer::Impl::submitOsd(bool bottom_up)
+{
+    const EGLint attributes[] = {EGL_NONE};
+    const EGLSyncKHR fence = create_sync(egl_display, EGL_SYNC_FENCE_KHR, attributes);
+    glFlush();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    std::lock_guard<std::mutex> lock(mutex);
+    OsdBuffer& buffer = osd[static_cast<size_t>(osd_rendering)];
+    buffer.fence = fence;
+    buffer.bottom_up = bottom_up;
+    osd_queue.push_back(osd_rendering);
+    osd_rendering = -1;
+}
+
+//===================================================================================
+//===================================================================================
+// Submits a picture of the GPU path and waits until it is on screen, as SDL's blocking swap
+// does: without the wait the render thread would queue pictures and add latency.
+bool VideoLayer::endPicture(TimePoint& shown)
+{
+    Impl& impl = *m_impl;
+    const int index = impl.osd_rendering;
+    impl.submitOsd(true);
+    std::unique_lock<std::mutex> lock(impl.mutex);
+    if (!impl.osd_cv.wait_for(lock, kPictureTimeout, [&impl, index] { return impl.osd_screen == index; }))
+    {
+        return false;
+    }
+    shown = impl.osd[static_cast<size_t>(index)].shown_tp;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Submits the OSD drawn over the video plane.
 void VideoLayer::endOsd(const VideoLayerLayout& layout)
 {
     Impl& impl = *m_impl;
-    const EGLint attributes[] = {EGL_NONE};
-    const EGLSyncKHR fence = impl.create_sync(impl.egl_display, EGL_SYNC_FENCE_KHR, attributes);
-    glFlush();
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    impl.submitOsd(false);
     std::lock_guard<std::mutex> lock(impl.mutex);
-    impl.osd[static_cast<size_t>(impl.osd_rendering)].fence = fence;
-    impl.osd_queue.push_back(impl.osd_rendering);
-    impl.osd_rendering = -1;
     if (!(impl.layout == layout))
     {
         impl.layout = layout;
@@ -1240,6 +1942,21 @@ void VideoLayer::hideVideo()
 
 //===================================================================================
 //===================================================================================
+// Copies one row of a picture. A turned picture is filled from its last row on.
+static void copyRow(VideoBuffer& buffer, const uint8_t* from, int row)
+{
+    if (buffer.turned)
+    {
+        copyTurnedRow(from, buffer.map + static_cast<size_t>(buffer.height - 1 - row) * buffer.pitch, static_cast<size_t>(buffer.width));
+    }
+    else
+    {
+        std::memcpy(buffer.map + static_cast<size_t>(row) * buffer.pitch, from, static_cast<size_t>(buffer.width) * 3);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Takes a free scanout buffer for a new frame.
 bool VideoLayer::beginFrame(uint32_t frame_id, int width, int height, int stride)
 {
@@ -1248,33 +1965,36 @@ bool VideoLayer::beginFrame(uint32_t frame_id, int width, int height, int stride
     {
         return false;
     }
-    int index = -1;
-    {
-        std::lock_guard<std::mutex> lock(impl.mutex);
-        index = impl.freeSlotLocked();
-    }
-    if (index < 0)
+    if (!impl.takeVideoBuffer(impl.decode_buffer, width, height, frame_id))
     {
         return false;
     }
-    VideoBuffer& buffer = impl.video[static_cast<size_t>(index)];
-    if (buffer.width != width || buffer.height != height)
-    {
-        impl.destroyVideoBuffer(buffer);
-        if (!impl.createVideoBuffer(buffer, width, height))
-        {
-            return false;
-        }
-    }
-    std::lock_guard<std::mutex> lock(impl.mutex);
-    // A decoder frame dropped by hideVideo() may still sit in the slot.
-    buffer.dmabuf.reset();
-    buffer.dmabuf_fb = 0;
-    buffer.frame_id = frame_id;
     impl.copied_rows = 0;
     impl.decode_stride = stride;
-    impl.decode_buffer = index;
+    gs::render::LensCorrectionParams lens;
+    {
+        std::lock_guard<std::mutex> lock(impl.mutex);
+        lens = impl.lens;
+    }
+    VideoBuffer& buffer = impl.video[static_cast<size_t>(impl.decode_buffer)];
+    impl.lens_frame = impl.lens_corrector.begin(width, height, stride, lens, [&buffer](int row, const uint8_t* pixels)
+    {
+        copyRow(buffer, pixels, row);
+    });
     return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Copies the rows from "copied" to before "rows" of a picture, and counts them.
+static void copyRows(VideoBuffer& buffer, const uint8_t* pixels, size_t stride, int& copied, int rows)
+{
+    rows = std::min(rows, buffer.height);
+    for (int row = copied; row < rows; row++)
+    {
+        copyRow(buffer, pixels + static_cast<size_t>(row) * stride, row);
+    }
+    copied = std::max(copied, rows);
 }
 
 //===================================================================================
@@ -1283,6 +2003,7 @@ bool VideoLayer::beginFrame(uint32_t frame_id, int width, int height, int stride
 // last rows are left to copy when it completes. The decoder does not write there
 // directly: the mapping is write-combined, and deblocking and dithering read back their
 // rows, which is an order of magnitude slower on uncached memory than this copy.
+// With lens correction its threads write the rows, when all rows they are made of are in.
 void VideoLayer::rowsReady(const uint8_t* pixels, int rows)
 {
     Impl& impl = *m_impl;
@@ -1291,15 +2012,13 @@ void VideoLayer::rowsReady(const uint8_t* pixels, int rows)
     {
         return;
     }
-    VideoBuffer& buffer = impl.video[static_cast<size_t>(index)];
-    rows = std::min(rows, buffer.height);
-    for (int row = impl.copied_rows; row < rows; row++)
+    if (impl.lens_frame)
     {
-        std::memcpy(buffer.map + static_cast<size_t>(row) * buffer.pitch,
-                    pixels + static_cast<size_t>(row) * static_cast<size_t>(impl.decode_stride),
-                    static_cast<size_t>(buffer.width) * 3);
+        impl.lens_corrector.rowsReady(pixels, rows);
+        impl.copied_rows = std::max(impl.copied_rows, rows);
+        return;
     }
-    impl.copied_rows = std::max(impl.copied_rows, rows);
+    copyRows(impl.video[static_cast<size_t>(index)], pixels, static_cast<size_t>(impl.decode_stride), impl.copied_rows, rows);
 }
 
 //===================================================================================
@@ -1308,6 +2027,11 @@ void VideoLayer::rowsReady(const uint8_t* pixels, int rows)
 void VideoLayer::finishFrame()
 {
     Impl& impl = *m_impl;
+    if (impl.lens_frame)
+    {
+        impl.lens_corrector.finish();
+        impl.lens_frame = false;
+    }
     std::lock_guard<std::mutex> lock(impl.mutex);
     const int index = impl.decode_buffer;
     if (index < 0)
@@ -1321,14 +2045,7 @@ void VideoLayer::finishFrame()
         // Incomplete, or switched off while the frame was decoded: do not keep it.
         return;
     }
-    // Drain the write-combining buffers before the display may read the rows.
-    __sync_synchronize();
-    buffer.complete_tp = Clock::now();
-    if (impl.ready_buffer >= 0)
-    {
-        impl.stats.dropped++;
-    }
-    impl.ready_buffer = index;
+    impl.queueVideoBufferLocked(index);
 }
 
 //===================================================================================
@@ -1337,8 +2054,71 @@ void VideoLayer::finishFrame()
 void VideoLayer::abortFrame()
 {
     Impl& impl = *m_impl;
+    impl.lens_corrector.cancel();
+    impl.lens_frame = false;
     std::lock_guard<std::mutex> lock(impl.mutex);
     impl.decode_buffer = -1;
+}
+
+//===================================================================================
+//===================================================================================
+// Analog video has a scanout buffer of its own, not the one of the JPEG decoder.
+bool VideoLayer::beginAnalog(int width, int height)
+{
+    Impl& impl = *m_impl;
+    impl.analog_rows = 0;
+    if (!active() || !impl.takeVideoBuffer(impl.analog_buffer, width, height, 0))
+    {
+        abortAnalog();
+        return false;
+    }
+    impl.video[static_cast<size_t>(impl.analog_buffer)].analog = true;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Copies rows of analog video while the next ones are painted.
+void VideoLayer::analogRowsReady(const uint8_t* pixels, int rows)
+{
+    Impl& impl = *m_impl;
+    if (impl.analog_buffer >= 0)
+    {
+        VideoBuffer& buffer = impl.video[static_cast<size_t>(impl.analog_buffer)];
+        copyRows(buffer, pixels, static_cast<size_t>(buffer.width) * 3, impl.analog_rows, rows);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// All rows are in: the picture waits for the next vblank.
+void VideoLayer::showAnalog(uint32_t frame_id)
+{
+    Impl& impl = *m_impl;
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    const int index = impl.analog_buffer;
+    if (index < 0)
+    {
+        return;
+    }
+    impl.analog_buffer = -1;
+    VideoBuffer& buffer = impl.video[static_cast<size_t>(index)];
+    if (impl.analog_rows < buffer.height || !active())
+    {
+        return;
+    }
+    buffer.frame_id = frame_id;
+    impl.queueVideoBufferLocked(index);
+}
+
+//===================================================================================
+//===================================================================================
+// The picture will not be completed.
+void VideoLayer::abortAnalog()
+{
+    Impl& impl = *m_impl;
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    impl.analog_buffer = -1;
 }
 
 //===================================================================================
@@ -1347,6 +2127,7 @@ void VideoLayer::abortFrame()
 bool VideoLayer::supportsDmabuf(const LinuxDmabufFrame& frame) const
 {
     return m_impl->ready.load() && m_impl->video_plane_nv12 && !m_impl->dmabuf_refused.load() &&
+           !m_impl->image_flip.load() &&
            frame.drm_format == kDrmFormatNv12 &&
            (!frame.full_range || frame.color_space == LinuxDmabufFrame::ColorSpace::Bt601);
 }
@@ -1377,9 +2158,11 @@ bool VideoLayer::showDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame, uint3
         return false;
     }
     VideoBuffer& buffer = impl.video[static_cast<size_t>(index)];
+    buffer.turned = false;
     buffer.dmabuf = std::move(frame);
     buffer.dmabuf_fb = fb;
     buffer.frame_id = frame_id;
+    buffer.analog = false;
     buffer.complete_tp = Clock::now();
     if (impl.ready_buffer >= 0)
     {

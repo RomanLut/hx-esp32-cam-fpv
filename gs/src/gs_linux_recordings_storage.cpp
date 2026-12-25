@@ -4,7 +4,11 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
 #include <string>
+
+#include "Log.h"
 
 namespace
 {
@@ -78,10 +82,11 @@ std::string LinuxRecordingsStorage::recordingDirectory() const
 
 //===================================================================================
 //===================================================================================
-// Opens a Linux recording file for shared recording output.
+// Opens a Linux recording file for shared recording output. Never an existing one ("x"):
+// it would be emptied.
 bool LinuxRecordingsStorage::openRecordingFile(const std::string& path)
 {
-    m_record_file = std::fopen(path.c_str(), "wb+");
+    m_record_file = std::fopen(path.c_str(), "wb+x");
     return m_record_file != nullptr;
 }
 
@@ -104,22 +109,34 @@ bool LinuxRecordingsStorage::seekRecordingFile(long offset, int origin)
 //===================================================================================
 //===================================================================================
 // Flushes buffered Linux recording data to disk.
-void LinuxRecordingsStorage::flushRecordingFile()
+bool LinuxRecordingsStorage::flushRecordingFile()
 {
-    if (m_record_file != nullptr)
+    if (m_record_file == nullptr)
     {
-        std::fflush(m_record_file);
+        return false;
     }
+    if (std::fflush(m_record_file) != 0)
+    {
+        LOGW("recording flush failed errno={} ({})", errno, std::strerror(errno));
+        return false;
+    }
+    return true;
 }
 
 //===================================================================================
 //===================================================================================
 // Closes the active Linux recording file.
-void LinuxRecordingsStorage::closeRecordingFile()
+bool LinuxRecordingsStorage::closeRecordingFile()
 {
-    if (m_record_file != nullptr)
+    if (m_record_file == nullptr)
     {
-        std::fclose(m_record_file);
-        m_record_file = nullptr;
+        return true;
     }
+    const bool closed = std::fclose(m_record_file) == 0;
+    if (!closed)
+    {
+        LOGW("recording close failed errno={} ({})", errno, std::strerror(errno));
+    }
+    m_record_file = nullptr;
+    return closed;
 }

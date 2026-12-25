@@ -219,6 +219,8 @@ protected:
 private:
     // Stops the recorder if needed and finalizes an open MediaStore entry (once).
     void finishRecordingLocked();
+    // Publishes the finished file of a running recording and opens its next one.
+    void continueRecordingLocked();
 
     // Steady-clock epoch, not time_point::min(): now - min() overflows.
     Clock::time_point m_last_status_tp = {};
@@ -239,6 +241,9 @@ private:
     // finalized). Kept apart from the recorder, which can close its file by itself.
     std::mutex m_recording_mutex;
     bool m_recording_transaction = false;
+    // First file of the recording and the number of its files so far.
+    std::string m_recording_path;
+    int m_recording_files = 0;
     bool m_live_suspended_for_playback = false;
 };
 

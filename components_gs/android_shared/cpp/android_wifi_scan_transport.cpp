@@ -72,7 +72,8 @@ void AndroidWifiScanTransport::deactivate()
 //===================================================================================
 std::string AndroidWifiScanTransport::getTransportMessage() const
 {
-    if (m_active && !isUsbAdapterRunning())
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_active && (m_device == nullptr || m_device_should_stop.load()))
     {
         using namespace std::chrono_literals;
         const Clock::time_point now = Clock::now();
@@ -234,6 +235,11 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
                     onFrame(packet);
                 },
                 initialChannel());
+            // Devourer also returns when no USB transfer can be submitted any more.
+            if (!m_device_should_stop.load())
+            {
+                abandonRadio(*dev, "the receive loop ended");
+            }
         }
         catch (const std::exception& ex)
         {

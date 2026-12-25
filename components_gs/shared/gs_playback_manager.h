@@ -67,8 +67,8 @@ protected:
         uint32_t chunk_size = 0;
     };
 
-    bool readAviHeader(FILE* file, uint32_t& fps, uint32_t& total_frames);
-    bool buildAviFrameIndex(FILE* file, uint32_t total_frames, std::vector<AviFrameIndex>& frame_index);
+    bool readAviHeader(FILE* file, uint32_t& fps);
+    bool buildAviFrameIndex(FILE* file, std::vector<AviFrameIndex>& frame_index);
     bool readAviFrameAt(FILE* file, const AviFrameIndex& frame_index, std::vector<uint8_t>& jpeg_frame);
     void runPlaybackFile(std::string path);
     int speedMultiplier() const;

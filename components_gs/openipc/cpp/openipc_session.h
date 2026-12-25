@@ -165,7 +165,12 @@ public:
 
     // Recording of the received stream (MP4, no re-encoding).
     bool startRecording(int fd, const std::string& path);
-    void stopRecording();
+    // The camera changed the stream (a new resolution): the recording goes on once
+    // continueRecording() brings its next file.
+    bool recordingNeedsNextFile() const;
+    bool continueRecording(int fd, const std::string& path);
+    // False when the end of the file could not be written.
+    bool stopRecording();
     bool isRecording() const;
 
     Status status() const;

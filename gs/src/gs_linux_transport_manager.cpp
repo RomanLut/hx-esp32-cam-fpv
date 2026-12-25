@@ -21,10 +21,16 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "android_analog_transport.h"
 #include "android_spectrum_transport.h"
 #include "android_wifi_scan_transport.h"
+#include "gs_linux_radio_slots.h"
+#include "gs_linux_runtime.h"
 #include "gs_linux_startup.h"
+#include "gs_linux_video_decoder.h"
+#include "gs_playback_manager.h"
 #include "gs_runtime_core.h"
+#include "gs_runtime_state.h"
 #include "gs_shared_runtime.h"
 #include "gs_test_transport.h"
 #include "ISerialTelemetry.h"
@@ -48,8 +54,8 @@ struct UsbRadio
     std::string path;
     std::string netdev;
     unsigned address = 0;
-    // One of the chips the Spectrum mode can measure with.
-    bool measures_spectrum = false;
+    // RTL8822B or RTL8822E: the Spectrum and Analog modes can read the samples of its receiver.
+    bool gives_samples = false;
 };
 
 const fs::path kUsbDevices = "/sys/bus/usb/devices";
@@ -107,9 +113,9 @@ std::optional<UsbRadio> radioAtPort(const std::string& port)
     {
 #include "rtl_usb_ids.inc"
     };
-    static constexpr uint32_t spectrum_ids[] =
+    static constexpr uint32_t sampling_ids[] =
     {
-#include "spectrum_usb_ids.inc"
+#include "sampling_usb_ids.inc"
     };
     const fs::path device = kUsbDevices / port;
     unsigned vendor, product, bus, address;
@@ -121,8 +127,8 @@ std::optional<UsbRadio> radioAtPort(const std::string& port)
         return std::nullopt;
     }
     UsbRadio radio{port, fmt::format("/dev/bus/usb/{:03}/{:03}", bus, address), {}, address};
-    radio.measures_spectrum = std::find(std::begin(spectrum_ids), std::end(spectrum_ids), (vendor << 16) | product) !=
-                              std::end(spectrum_ids);
+    radio.gives_samples = std::find(std::begin(sampling_ids), std::end(sampling_ids), (vendor << 16) | product) !=
+                          std::end(sampling_ids);
     std::error_code ec;
     for (const auto& interface : usbInterfaces(port))
     {
@@ -258,6 +264,11 @@ void releaseKernelDrivers(const std::vector<std::string>& ports)
     std::set<std::string> loaded;
     for (const auto& port : ports)
     {
+        // A slot keeps its port while its radio is away. Something else may sit there by now.
+        if (!radioAtPort(port))
+        {
+            continue;
+        }
         for (const auto& interface : usbInterfaces(port))
         {
             std::string alias, resolved;
@@ -334,6 +345,11 @@ void bindKernelDrivers(const std::vector<std::string>& ports)
     std::vector<fs::path> unbound;
     for (const auto& port : ports)
     {
+        // Something else may sit in the port of a radio that is away.
+        if (!radioAtPort(port))
+        {
+            continue;
+        }
         for (const auto& interface : usbInterfaces(port))
         {
             if (!fs::exists(interface / "driver"))
@@ -466,10 +482,38 @@ std::string radioPort(const std::string& name, const std::vector<UsbRadio>& radi
 
 //===================================================================================
 //===================================================================================
+// Tells a sysfs port name ("5-1.2") from the name of a network interface or a usbfs node.
+bool isPortName(const std::string& name)
+{
+    return !name.empty() && name[0] >= '0' && name[0] <= '9' && name.find('-') != std::string::npos &&
+           name.find_first_not_of("0123456789.-") == std::string::npos;
+}
+
+//===================================================================================
+//===================================================================================
+// Name of a radio slot in the menu and the settings.
+std::string slotLabel(size_t slot)
+{
+    return "RTL USB Adapter " + std::to_string(slot);
+}
+
+//===================================================================================
+//===================================================================================
+// Reports whether udev still works on events, the state "udevadm settle" waits for. For a radio
+// that was just plugged in it may be loading the kernel driver, and 88XXau_wfb resets the
+// adapter when it binds: Devourer must not open it before that is over, and
+// releaseKernelDrivers() finds only a driver that is already bound.
+bool udevIsBusy()
+{
+    return fs::exists("/run/udev/queue");
+}
+
+//===================================================================================
+//===================================================================================
 // Reports whether a mode drives the radios through Devourer rather than the kernel.
 bool usesDevourer(TransportKind kind)
 {
-    return kind == TransportKind::RawBroadcast || gs::core::isMeasurementTransportKind(kind) ||
+    return kind == TransportKind::RawBroadcast || gs::core::usesOwnAdapterTransport(kind) ||
            kind == TransportKind::OpenIpcWfb || kind == TransportKind::OpenIpcApfpv;
 }
 
@@ -561,6 +605,7 @@ struct LinuxTransportManager::Impl
     GSTestTransport test;
     AndroidWifiScanTransport scan;
     AndroidSpectrumTransport spectrum;
+    AndroidAnalogTransport analog;
     gs::openipc::OpenIpcWfbTransport wfb{raw};
     gs::openipc::OpenIpcApfpvTransport station{raw};
     std::array<bool, static_cast<size_t>(TransportKind::Count)> initialized = {};
@@ -572,22 +617,41 @@ struct LinuxTransportManager::Impl
         unsigned address;
     };
     std::vector<OpenRadio> descriptors;
-    // USB ports of the selected radios; index + 1 is the "RTL USB Adapter" number.
-    std::vector<std::string> ports;
-    // The TX radio as configured (port, or an "RTL USB Adapter N" label), and its slot.
+    // The radios ESP32 APFPV was started with, with their network interfaces.
+    struct KernelRadio
+    {
+        UsbRadioAddress radio;
+        std::string netdev;
+    };
+    std::vector<KernelRadio> kernel_radios;
+    // The USB ports of the radios. Their slot is the "RTL USB Adapter" number.
+    LinuxRadioSlots slots;
+    bool take_new_ports = false;
+    // Radios the current mode could not use. They are not tried again until they are plugged in
+    // again (a new address) or another mode is chosen: the same attempt would fail the same way.
+    std::vector<UsbRadioAddress> refused;
+    // The TX radio: an "RTL USB Adapter N" label, or the configured name when that is no radio.
     std::string tx_interface;
-    size_t tx_slot = 0;
     bool ports_resolved = false;
 
-    // Stops Devourer and closes the descriptors. An adapter that left the bus while
+    // Stops Devourer and closes the descriptors, except one that a trapped worker still uses
+    // (see closeRadio()). An adapter that left the bus while
     // Devourer powered it down is waited for, so the next mode opens it at its port.
     void closeRadios()
     {
-        raw.stopUsbAdapter();
         scan.stopUsbAdapter();
         spectrum.stopUsbAdapter();
-        std::vector<OpenRadio> detached;
+        analog.stopUsbAdapter();
+        std::vector<OpenRadio> stopped;
         for (const auto& radio : descriptors)
+        {
+            if (raw.stopUsbAdapter(radio.fd))
+            {
+                stopped.push_back(radio);
+            }
+        }
+        std::vector<OpenRadio> detached;
+        for (const auto& radio : stopped)
         {
             if (!usbDeviceResponds(radio.fd))
             {
@@ -596,6 +660,8 @@ struct LinuxTransportManager::Impl
             close(radio.fd);
         }
         descriptors.clear();
+        kernel_radios.clear();
+        refused.clear();
         for (const auto& radio : detached)
         {
             waitForReenumeration(radio.port, radio.address);
@@ -604,6 +670,12 @@ struct LinuxTransportManager::Impl
 
     void resolvePorts(const gs::core::RXDescriptor& rx, const gs::core::TXDescriptor& tx);
     std::vector<std::string> portsFor(TransportKind kind) const;
+    std::vector<std::string> portsToOpen(TransportKind kind) const;
+    bool isRefused(const UsbRadioAddress& radio) const;
+    AndroidWifiScanTransport* measuringTransport(TransportKind kind);
+    bool isRunning(TransportKind kind, const OpenRadio& radio);
+    void closeRadio(TransportKind kind, const OpenRadio& radio);
+    void forgetEmptySlots();
     void handOver(TransportKind kind, gs::core::RXDescriptor& rx, gs::core::TXDescriptor& tx);
 };
 
@@ -615,59 +687,180 @@ struct LinuxTransportManager::Impl
 void LinuxTransportManager::Impl::resolvePorts(const gs::core::RXDescriptor& rx, const gs::core::TXDescriptor& tx)
 {
     const auto radios = usbRadios();
+    std::vector<std::string> ports;
     for (const auto& name : rx.interfaces)
     {
-        const std::string port = radioPort(name, radios);
+        std::string port = radioPort(name, radios);
+        if (port.empty() && isPortName(name))
+        {
+            LOGW("No supported USB radio at port {} yet", name);
+            port = name;
+        }
         if (port.empty())
         {
             LOGW("RX interface {} is not a supported USB radio", name);
         }
-        else if (ports.size() < 2 && std::find(ports.begin(), ports.end(), port) == ports.end())
+        else if (ports.size() < LinuxRadioSlots::kCount && std::find(ports.begin(), ports.end(), port) == ports.end())
         {
             ports.push_back(port);
         }
     }
-    const std::string tx_port = radioPort(tx.interface, radios);
-    const auto it = std::find(ports.begin(), ports.end(), tx_port);
-    tx_slot = it != ports.end() ? static_cast<size_t>(it - ports.begin()) + 1 : 0;
-    tx_interface = tx_slot != 0 ? tx_port : tx.interface;
     for (size_t i = 0; i < ports.size(); i++)
     {
-        LOGI("RTL USB Adapter {}: USB port {}", i + 1, ports[i]);
+        LOGI("{}: USB port {}", slotLabel(i + 1), ports[i]);
     }
+    slots.select(std::move(ports), take_new_ports);
+    // By slot, not by port: a card that replaces the TX radio in another port takes its slot.
+    const size_t tx_slot = slots.slotOf(radioPort(tx.interface, radios));
+    tx_interface = tx_slot != 0 ? slotLabel(tx_slot) : tx.interface;
     ports_resolved = true;
 }
 
 //===================================================================================
 //===================================================================================
-// USB ports a mode may open, the preferred one first. The spectrum needs an RTL8822B or
-// RTL8822E. That may be an adapter the other modes do not use: they take the first two, and a
-// ground station with two good receivers may have it as the third.
+// USB ports a mode may open, the preferred one first. The spectrum and analog video need an RTL8822B or
+// RTL8822E. That may be an adapter the other modes do not use: they take the first two, and a ground
+// station with two good receivers may have it as the third.
 std::vector<std::string> LinuxTransportManager::Impl::portsFor(TransportKind kind) const
 {
-    std::vector<std::string> usable = ports;
-    if (kind != TransportKind::Spectrum)
+    std::vector<std::string> usable = slots.ports();
+    if (kind != TransportKind::Spectrum && kind != TransportKind::Analog)
     {
         return usable;
     }
-    const auto measures = [](const std::string& port)
+    // One that failed is not suitable: it would hide a working one.
+    const auto is_suitable = [this](const UsbRadio& radio)
+    {
+        return radio.gives_samples && !isRefused({radio.port, radio.address});
+    };
+    const auto suitable = [&is_suitable](const std::string& port)
     {
         const auto radio = radioAtPort(port);
-        return radio && radio->measures_spectrum;
+        return radio && is_suitable(*radio);
     };
-    if (std::none_of(usable.begin(), usable.end(), measures))
+    if (std::none_of(usable.begin(), usable.end(), suitable))
     {
         for (const auto& radio : usbRadios())
         {
-            if (radio.measures_spectrum)
+            if (is_suitable(radio))
             {
                 usable.push_back(radio.port);
                 break;
             }
         }
     }
-    std::stable_partition(usable.begin(), usable.end(), measures);
+    std::stable_partition(usable.begin(), usable.end(), suitable);
     return usable;
+}
+
+//===================================================================================
+//===================================================================================
+// Ports with a radio that the mode should open now. The measuring modes and the analog mode use
+// one radio: they get a list to try in this order while none is open.
+std::vector<std::string> LinuxTransportManager::Impl::portsToOpen(TransportKind kind) const
+{
+    std::vector<std::string> closed;
+    if (gs::core::usesOwnAdapterTransport(kind) && !descriptors.empty())
+    {
+        return closed;
+    }
+    for (const auto& port : portsFor(kind))
+    {
+        const auto radio = radioAtPort(port);
+        const bool is_open = std::any_of(descriptors.begin(), descriptors.end(), [&port](const OpenRadio& open_radio)
+        {
+            return open_radio.port == port;
+        });
+        if (radio && !is_open && !isRefused({port, radio->address}))
+        {
+            closed.push_back(port);
+        }
+    }
+    return closed;
+}
+
+//===================================================================================
+//===================================================================================
+// Reports whether the current mode already failed to use the radio.
+bool LinuxTransportManager::Impl::isRefused(const UsbRadioAddress& radio) const
+{
+    return std::find(refused.begin(), refused.end(), radio) != refused.end();
+}
+
+//===================================================================================
+//===================================================================================
+// The transport that owns the radio itself in the Wi-Fi scan, Spectrum and Analog modes; nullptr
+// for the modes that share the raw transport.
+AndroidWifiScanTransport* LinuxTransportManager::Impl::measuringTransport(TransportKind kind)
+{
+    switch (kind)
+    {
+    case TransportKind::WifiChannelScan: return &scan;
+    case TransportKind::Spectrum: return &spectrum;
+    case TransportKind::Analog: return &analog;
+    default: return nullptr;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Reports whether the mode still works with the radio. A radio that stopped answering, or whose
+// bring-up failed after it was opened, is refused from then on. One that the mode only wants to
+// start anew (another adapter was chosen in OpenIPC APFPV) is not.
+bool LinuxTransportManager::Impl::isRunning(TransportKind kind, const OpenRadio& radio)
+{
+    using State = AndroidRawBroadcastTransport::UsbAdapterState;
+    AndroidWifiScanTransport* const measuring = measuringTransport(kind);
+    const State state = measuring == nullptr ? raw.usbAdapterState(radio.fd) :
+        measuring->isUsbAdapterRunning() ? State::Running : State::Failed;
+    if (state == State::Failed)
+    {
+        LOGE("The radio at USB port {} stopped working", radio.port);
+        refused.push_back({radio.port, radio.address});
+    }
+    return state == State::Running;
+}
+
+//===================================================================================
+//===================================================================================
+// Takes the slots without a radio out of the reception: the FEC decoder would wait for packets of
+// the radio that was unplugged, and its last signal strength would stay on the screen.
+void LinuxTransportManager::Impl::forgetEmptySlots()
+{
+    for (size_t slot = 1; slot <= LinuxRadioSlots::kCount; slot++)
+    {
+        if (std::none_of(descriptors.begin(), descriptors.end(), [&](const OpenRadio& radio)
+        {
+            return slots.slotOf(radio.port) == slot;
+        }))
+        {
+            s_runtimeCore.rx_decoder.forgetInterface(slot - 1);
+            std::lock_guard<std::mutex> lock(s_gs_stats_mutex);
+            s_gs_stats.rssiDbm[slot - 1] = 0;
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Stops Devourer for one radio and closes its descriptor. The other radio keeps receiving.
+void LinuxTransportManager::Impl::closeRadio(TransportKind kind, const OpenRadio& radio)
+{
+    bool released = true;
+    if (AndroidWifiScanTransport* const measuring = measuringTransport(kind))
+    {
+        measuring->stopUsbAdapter();
+    }
+    else
+    {
+        released = raw.stopUsbAdapter(radio.fd);
+    }
+    // A worker trapped in the driver still uses the descriptor. Closed, its number could be given
+    // to the next radio, and the worker would then write to that one.
+    if (released)
+    {
+        close(radio.fd);
+    }
 }
 
 //===================================================================================
@@ -681,20 +874,26 @@ void LinuxTransportManager::Impl::handOver(TransportKind kind,
 {
     if (kind == TransportKind::APFPV)
     {
+        const std::vector<std::string>& ports = slots.ports();
         bindKernelDrivers(ports);
         rx.interfaces.clear();
+        kernel_radios.clear();
         std::string tx_netdev;
         for (size_t i = 0; i < ports.size(); i++)
         {
             const auto radio = radioAtPort(ports[i]);
             if (!radio || radio->netdev.empty())
             {
-                LOGW("RTL USB Adapter {} (USB port {}) has no network interface", i + 1, ports[i]);
+                LOGW("{} (USB port {}) has no network interface", slotLabel(i + 1), ports[i]);
+                if (radio)
+                {
+                    refused.push_back({ports[i], radio->address});
+                }
                 continue;
             }
             rx.interfaces.push_back(radio->netdev);
-            const std::string label = "RTL USB Adapter " + std::to_string(i + 1);
-            if (i + 1 == tx_slot || tx_interface == label)
+            kernel_radios.push_back({{ports[i], radio->address}, radio->netdev});
+            if (tx_interface == slotLabel(i + 1))
             {
                 tx_netdev = radio->netdev;
             }
@@ -704,7 +903,7 @@ void LinuxTransportManager::Impl::handOver(TransportKind kind,
     else if (usesDevourer(kind))
     {
         releaseKernelDrivers(portsFor(kind));
-        rx.interfaces = ports;
+        rx.interfaces = slots.ports();
         tx.interface = tx_interface;
     }
 }
@@ -716,6 +915,30 @@ LinuxTransportManager::LinuxTransportManager() : m_impl(std::make_unique<Impl>()
 {
     AndroidRawBroadcastTransport::setUsbLockDirectory("/tmp");
     gs::openipc::OpenIpcWfbTransport::setKeyPath(fs::exists("gs.key") ? "gs.key" : "build/usb/gs.key");
+    // The playback of a recording has the screen for itself.
+    const auto screen_is_taken = []() { return s_playbackManager != nullptr && s_playbackManager->status().active; };
+    m_impl->analog.setRowSink([screen_is_taken](const AndroidAnalogTransport::Pixels& pixels, int width, int height, int rows)
+    {
+        if (!screen_is_taken())
+        {
+            s_decoder.addAnalogRows(pixels, width, height, rows);
+        }
+    });
+    m_impl->analog.setFrameSink([screen_is_taken](const AndroidAnalogTransport::Pixels& pixels, int width, int height, uint32_t number)
+    {
+        if (screen_is_taken())
+        {
+            return;
+        }
+        if (pixels)
+        {
+            s_decoder.publishAnalog(pixels, width, height, number);
+        }
+        else
+        {
+            s_decoder.publishNoPicture();
+        }
+    });
 }
 
 //===================================================================================
@@ -737,6 +960,7 @@ LinuxTransportManager::~LinuxTransportManager()
 // that reset used to drop the adapter off USB at every start after a clean GS exit.
 void LinuxTransportManager::shutdown()
 {
+    std::lock_guard<std::mutex> radios_lock(m_radios_mutex);
     if (m_shut_down)
     {
         return;
@@ -747,6 +971,14 @@ void LinuxTransportManager::shutdown()
         m_active_transport->deactivate();
     }
     m_impl->closeRadios();
+}
+
+//===================================================================================
+//===================================================================================
+// After a playback, which had the screen.
+bool LinuxTransportManager::showLastAnalogPicture()
+{
+    return activeKind() == TransportKind::Analog && m_impl->analog.showLastPicture();
 }
 
 //===================================================================================
@@ -763,19 +995,35 @@ bool LinuxTransportManager::prepareTransportSwitch(TransportKind, TransportKind 
 
 //===================================================================================
 //===================================================================================
-// Hand the radios to the mode, then, for Devourer modes, open each selected USB port
-// after activation sets the frame format and channel.
+// Lets radios in other ports fill the empty slots.
+void LinuxTransportManager::takeNewRadios()
+{
+    m_impl->take_new_ports = true;
+}
+
+//===================================================================================
+//===================================================================================
+// Hand the radios to the mode, then, for Devourer modes, open them after activation sets the
+// frame format and channel. A mode works without a radio too: it shows that none was found, and
+// followRadios() opens the one that is plugged in later.
 bool LinuxTransportManager::switchTransport(TransportKind kind)
 {
     if (m_active_transport && kind == activeKind())
     {
         return true;
     }
+    std::lock_guard<std::mutex> radios_lock(m_radios_mutex);
+    if (m_shut_down)
+    {
+        return false;
+    }
+    const bool is_first_mode = m_active_transport == nullptr;
     if (!m_impl->ports_resolved)
     {
         m_impl->resolvePorts(m_rx_descriptor, m_tx_descriptor);
+        s_isDual = m_impl->slots.ports().size() > 1;
     }
-    if (!m_active_transport)
+    if (is_first_mode)
     {
         // The first mode has no predecessor, so prepareTransportSwitch() does not run.
         m_impl->handOver(kind, m_rx_descriptor, m_tx_descriptor);
@@ -792,44 +1040,217 @@ bool LinuxTransportManager::switchTransport(TransportKind kind)
     {
         m_impl->raw.setTxPower(s_groundstation_config.txPower);
     }
-    // The usbfs node is looked up by port at every open: it changes whenever an
-    // adapter re-enumerates. The slot is pinned to the port so "RTL USB Adapter N"
-    // keeps its number when the other adapter is missing or fails to start.
-    // The measuring modes use one adapter: the first one that starts.
-    AndroidWifiScanTransport* const measuring = kind == TransportKind::WifiChannelScan ? &m_impl->scan :
-        kind == TransportKind::Spectrum ? &m_impl->spectrum : nullptr;
-    const std::vector<std::string> ports = m_impl->portsFor(kind);
-    for (size_t i = 0; i < ports.size(); i++)
+    if (is_first_mode && udevIsBusy())
     {
-        const auto radio = radioAtPort(ports[i]);
+        LOGI("udev is still setting up devices, the radios are opened after that");
+        return true;
+    }
+    const std::vector<std::string> ports = m_impl->portsToOpen(kind);
+    if (ports.empty())
+    {
+        LOGW("No supported USB radio found, waiting for one to be plugged in");
+    }
+    openRadios(ports);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Opens the radios at the given ports for the active Devourer mode.
+// The usbfs node is looked up by port at every open: it changes whenever an adapter
+// re-enumerates. The slot is pinned to the port so "RTL USB Adapter N" keeps its number when the
+// other adapter is missing or fails to start. The measuring modes and the analog mode use one
+// adapter: the first one that starts.
+void LinuxTransportManager::openRadios(const std::vector<std::string>& ports)
+{
+    AndroidWifiScanTransport* const measuring = m_impl->measuringTransport(activeKind());
+    for (const std::string& port : ports)
+    {
+        const auto radio = radioAtPort(port);
         if (!radio)
         {
-            LOGE("No supported radio at USB port {}", ports[i]);
+            LOGE("No supported radio at USB port {}", port);
             continue;
         }
         const int fd = open(radio->path.c_str(), O_RDWR | O_CLOEXEC);
         if (fd < 0)
         {
             LOGE("Cannot open {}: {}", radio->path, strerror(errno));
+            m_impl->refused.push_back({port, radio->address});
             continue;
         }
         const bool started = measuring != nullptr ? measuring->startUsbAdapter(fd) :
-            m_impl->raw.startUsbAdapter(fd, false, static_cast<int>(i + 1)) ==
+            m_impl->raw.startUsbAdapter(fd, false, static_cast<int>(m_impl->slots.slotOf(port))) ==
                 AndroidRawBroadcastTransport::UsbAdapterStartResult::Started;
         if (!started)
         {
             close(fd);
-            LOGE("Devourer could not claim {} (USB port {})", radio->path, ports[i]);
+            LOGE("Devourer could not claim {} (USB port {})", radio->path, port);
+            m_impl->refused.push_back({port, radio->address});
             continue;
         }
-        m_impl->descriptors.push_back({fd, ports[i], radio->address});
-        LOGI("Devourer opened {} (USB port {})", radio->path, ports[i]);
+        m_impl->descriptors.push_back({fd, port, radio->address});
+        LOGI("Devourer opened {} (USB port {})", radio->path, port);
         if (measuring != nullptr)
         {
             break;
         }
     }
-    return !m_impl->descriptors.empty();
+}
+
+//===================================================================================
+//===================================================================================
+// Compares the radios on the bus with the ones in use. The port and the address in sysfs tell all
+// of it without touching a radio: a card that was pulled out is gone there, and one that was put
+// back or enumerated again has a new address.
+void LinuxTransportManager::followRadios()
+{
+    std::lock_guard<std::mutex> radios_lock(m_radios_mutex);
+    if (m_shut_down || m_active_transport == nullptr)
+    {
+        return;
+    }
+    std::vector<UsbRadioAddress> present;
+    for (const auto& radio : usbRadios())
+    {
+        present.push_back({radio.port, radio.address});
+    }
+    // A radio that left is a new one when it returns, even if it got the same address again.
+    auto& refused = m_impl->refused;
+    refused.erase(std::remove_if(refused.begin(), refused.end(), [&present](const UsbRadioAddress& radio)
+    {
+        return std::find(present.begin(), present.end(), radio) == present.end();
+    }), refused.end());
+    if (m_impl->slots.update(present))
+    {
+        const auto& ports = m_impl->slots.ports();
+        for (size_t i = 0; i < ports.size(); i++)
+        {
+            LOGI("{}: USB port {}", slotLabel(i + 1), ports[i]);
+        }
+        s_isDual = ports.size() > 1;
+    }
+    if (activeKind() == TransportKind::APFPV)
+    {
+        followKernelRadios();
+    }
+    else if (usesDevourer(activeKind()))
+    {
+        followDevourerRadios();
+        if (activeKind() == TransportKind::RawBroadcast)
+        {
+            m_impl->forgetEmptySlots();
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Closes the radios that left the bus or stopped working and opens the ones that came, while the
+// mode and the other radio go on.
+void LinuxTransportManager::followDevourerRadios()
+{
+    const TransportKind kind = activeKind();
+    auto& open_radios = m_impl->descriptors;
+    for (size_t i = 0; i < open_radios.size();)
+    {
+        const Impl::OpenRadio open_radio = open_radios[i];
+        const auto radio = radioAtPort(open_radio.port);
+        bool close_it = !radio || radio->address != open_radio.address;
+        if (close_it)
+        {
+            LOGW("The radio at USB port {} was unplugged", open_radio.port);
+        }
+        else if (!m_impl->isRunning(kind, open_radio))
+        {
+            close_it = true;
+        }
+        else if ((kind == TransportKind::Spectrum || kind == TransportKind::Analog) && !radio->gives_samples)
+        {
+            // These modes open any radio when there is no suitable one, to say what is wrong with
+            // it. A suitable one replaces it.
+            const auto better = radioAtPort(m_impl->portsFor(kind).front());
+            close_it = better && better->gives_samples && m_impl->slots.isSettled({better->port, better->address}) &&
+                       !m_impl->isRefused({better->port, better->address});
+        }
+        if (!close_it)
+        {
+            i++;
+            continue;
+        }
+        open_radios.erase(open_radios.begin() + static_cast<std::ptrdiff_t>(i));
+        m_impl->closeRadio(kind, open_radio);
+    }
+
+    std::vector<std::string> ports = m_impl->portsToOpen(kind);
+    ports.erase(std::remove_if(ports.begin(), ports.end(), [this](const std::string& port)
+    {
+        const auto radio = radioAtPort(port);
+        return !radio || !m_impl->slots.isSettled({port, radio->address});
+    }), ports.end());
+    if (ports.empty() || udevIsBusy())
+    {
+        return;
+    }
+    // All radios of the mode, also the open ones: the blacklist is written anew for them. The
+    // open ones are bound to usbfs and stay as they are.
+    releaseKernelDrivers(m_impl->portsFor(kind));
+    openRadios(ports);
+}
+
+//===================================================================================
+//===================================================================================
+// Gives ESP32 APFPV the network interfaces of the radios that are there now. That ends its
+// connection, so it does not happen while the radio in use is there.
+void LinuxTransportManager::followKernelRadios()
+{
+    // A new name counts as a new radio: udev renames an interface some time after the driver made it.
+    const auto is_present = [](const Impl::KernelRadio& known)
+    {
+        const auto radio = radioAtPort(known.radio.port);
+        return radio && radio->address == known.radio.address && radio->netdev == known.netdev;
+    };
+    const auto& known_radios = m_impl->kernel_radios;
+    const std::string used = m_impl->apfpv.interfaceInUse();
+    bool changed = false;
+    bool connection_lost = false;
+    for (const auto& known : known_radios)
+    {
+        if (is_present(known))
+        {
+            if (known.netdev == used)
+            {
+                return;
+            }
+        }
+        else
+        {
+            changed = true;
+            connection_lost |= known.netdev == used;
+        }
+    }
+    for (const auto& port : m_impl->slots.ports())
+    {
+        const auto radio = radioAtPort(port);
+        if (!radio)
+        {
+            continue;
+        }
+        const UsbRadioAddress address{port, radio->address};
+        // A refused one had no network interface. It may have got it later.
+        changed |= m_impl->slots.isSettled(address) && (!m_impl->isRefused(address) || !radio->netdev.empty()) &&
+                   std::none_of(known_radios.begin(), known_radios.end(), [&address](const Impl::KernelRadio& known)
+        {
+            return known.radio == address;
+        });
+    }
+    if (!changed || udevIsBusy())
+    {
+        return;
+    }
+    LOGI("The USB radios changed");
+    m_impl->handOver(TransportKind::APFPV, m_rx_descriptor, m_tx_descriptor);
+    m_impl->apfpv.changeInterfaces(m_rx_descriptor, m_tx_descriptor, connection_lost);
 }
 
 //===================================================================================
@@ -852,7 +1273,7 @@ void LinuxTransportManager::forwardTelemetry()
 
 //===================================================================================
 //===================================================================================
-// Supply the live OpenIPC radio and decoder measurements to the shared overlay.
+// Supply the live OpenIPC or analog reception to the shared overlay.
 void LinuxTransportManager::populateRadioOverlay(gs::imgui::TopOverlayData& input) const
 {
     if (const auto* link = dynamic_cast<const gs::openipc::OpenIpcTransportBase*>(m_active_transport))
@@ -860,11 +1281,16 @@ void LinuxTransportManager::populateRadioOverlay(gs::imgui::TopOverlayData& inpu
         input.external_link_chips = link->overlayChips();
         input.external_video_quality = link->videoQuality();
     }
+    else if (m_active_transport == &m_impl->analog)
+    {
+        input.external_link_chips = m_impl->analog.overlayChips();
+        input.external_video_quality = m_impl->analog.videoQuality();
+    }
 }
 
 //===================================================================================
 //===================================================================================
-// Resolve the radio, station, scan, spectrum or test backend for a menu selection.
+// Resolve the radio, station, scan, spectrum, analog or test backend for a menu selection.
 gs::core::ITransport& LinuxTransportManager::resolveTransport(TransportKind kind)
 {
     switch (kind)
@@ -873,6 +1299,7 @@ gs::core::ITransport& LinuxTransportManager::resolveTransport(TransportKind kind
     case TransportKind::TestTransport: return m_impl->test;
     case TransportKind::WifiChannelScan: return m_impl->scan;
     case TransportKind::Spectrum: return m_impl->spectrum;
+    case TransportKind::Analog: return m_impl->analog;
     case TransportKind::OpenIpcWfb: return m_impl->wfb;
     case TransportKind::OpenIpcApfpv: return m_impl->station;
     default: return m_impl->raw;

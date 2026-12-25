@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 #include <arpa/inet.h>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 
 #include "Log.h"
+#include "android_external_video.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_config.h"
 #include "gs_shared_state.h"
@@ -131,6 +133,33 @@ float AndroidRuntimePlatformServices::getCpuTemperatureCelsius() const
     // thermal severity id in the existing stats panel until that UI gets a
     // dedicated thermal-status label.
     return static_cast<float>(s_android_thermal_status.load());
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the refresh rate of a headset, and whether the video takes the fast path now (direct video, in
+// every GS mode), e.g. "72Hz, fast path". Empty on a phone.
+std::string AndroidRuntimePlatformServices::getDisplayModeSummary() const
+{
+    const int count = std::min(s_headsetDisplayInfo.refreshRateCount.load(std::memory_order_acquire), HeadsetDisplayInfo::kMaxRefreshRates);
+    if (count <= 0)
+    {
+        return {};
+    }
+    // The saved rate may not be one this headset offers; it then runs at the nearest.
+    const float wanted = static_cast<float>(s_groundstation_config.screenVrRefreshHz);
+    float rate = s_headsetDisplayInfo.refreshRatesHz[0].load(std::memory_order_relaxed);
+    for (int i = 1; i < count; i++)
+    {
+        const float other = s_headsetDisplayInfo.refreshRatesHz[i].load(std::memory_order_relaxed);
+        if (std::fabs(other - wanted) < std::fabs(rate - wanted))
+        {
+            rate = other;
+        }
+    }
+    const std::string summary = std::to_string(std::lround(rate)) + "Hz";
+    // Stabilization and lens correction need the renderer, and only the Go's compositor has direct video.
+    return gs::video::isDirectVideo() ? summary + ", fast path" : summary;
 }
 
 //===================================================================================

@@ -22,6 +22,8 @@ public:
 private:
     void submitPlaybackFrame(const std::vector<uint8_t>& jpeg_frame, uint32_t current_frame) override;
     void logPlaybackFailure(const std::string& message) override;
+    void endPlayback();
+    void showLastReceivedPicture();
 
     std::thread m_thread;
 };

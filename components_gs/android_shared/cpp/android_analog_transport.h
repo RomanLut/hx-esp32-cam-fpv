@@ -6,20 +6,23 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "android_wifi_scan_transport.h"
 #include "gs_analog_decoder.h"
+#include "gs_analog_radio.h"
 #include "gs_analog_recorder.h"
 #include "gs_top_overlay_shared.h"
+#include "realtek_iq_chip.h"
 
 class RealtekIqStream;
 
 //===================================================================================
 //===================================================================================
-// Analog mode: shows the picture of an analog video camera, received with an RTL8812BU or
-// RTL8822BU adapter.
+// Analog mode: shows the picture of an analog video camera, received with an RTL8812BU,
+// RTL8822BU or RTL8812EU adapter.
 //
 // The adapter does not know analog video. RealtekIqStream turns it into a plain receiver that
 // sends its samples, and AnalogDecoder makes the picture from them. Two threads: the control
@@ -30,16 +33,20 @@ class RealtekIqStream;
 class AndroidAnalogTransport final : public AndroidWifiScanTransport
 {
 public:
-    // An RGBA picture. No picture (nullptr) means that the last one shall go from the screen.
-    // Called on the decoding thread and the control thread, which are joined when the mode is left:
-    // it must not wait for the thread that does that.
+    // An RGBA picture. No picture (nullptr) means that the last one shall go from the screen, which only happens
+    // when the mode is left. Mostly called on the decoding thread, which is joined then: it must not wait for the
+    // thread that does that.
     using Pixels = std::shared_ptr<std::vector<uint8_t>>;
     using FrameSink = std::function<void(const Pixels& pixels, int width, int height, uint32_t number)>;
+    // The first "rows" rows of the next picture are ready, the others are still being received. The frame sink gets
+    // the same pixels when it is complete, or others if it never was. Always on the decoding thread.
+    using RowSink = std::function<void(const Pixels& pixels, int width, int height, int rows)>;
 
     ~AndroidAnalogTransport() override;
 
     // To be set before the mode is entered.
     void setFrameSink(FrameSink sink) { m_frame_sink = std::move(sink); }
+    void setRowSink(RowSink sink) { m_row_sink = std::move(sink); }
 
     void activate() override;
     void deactivate() override;
@@ -52,6 +59,8 @@ public:
     float videoQuality() const;
     // Whether the last call of the frame sink had a picture.
     bool isPictureShown() const { return m_picture_shown; }
+    // Gives the frame sink the last good picture again. False if there was none since the mode was entered.
+    bool showLastPicture();
 
 protected:
     void startSweep() override {}
@@ -74,29 +83,78 @@ private:
         float strength = 0.0f;
     };
 
-    void search(IRadio& radio, RealtekIqStream& stream);
+    void search(IRadio& radio, RealtekIqChip chip, RealtekIqStream& stream);
     void receiveChannel(RealtekIqStream& stream, int channel);
     void decode(RealtekIqStream& stream, const std::atomic<bool>& ended);
     void followLevels(RealtekIqStream& stream);
+    void followAntennaChoice(RealtekIqStream& stream, float level);
+    void setGain(RealtekIqStream& stream, size_t antenna, int index);
+    void measureAgain(const RealtekIqStream& stream, size_t antenna);
+    // Level of an antenna with its present settings, none before there is a measurement.
+    std::optional<float> measuredLevel(size_t antenna) const;
+    void beginPicture(const gs::analog::AnalogDecoder::Field& field);
+    void showRows(const gs::analog::AnalogDecoder::Field& field, int from, int to);
     // time is that of the field in the sample stream, in seconds.
     void showField(const gs::analog::AnalogDecoder::Field& field, double time);
+    void showGoodPicture();
     void hidePicture();
     void setReception(const Reception& reception);
     Reception reception() const;
 
     FrameSink m_frame_sink;
+    RowSink m_row_sink;
     std::vector<Pixels> m_pictures;
-    uint32_t m_picture_number = 0;
+    // The picture in work and its width, which is that of the field or wider.
+    Pixels m_picture;
+    int m_picture_width = 0;
+    // The picture as decoded, while it is stretched to 16:9.
+    std::vector<uint8_t> m_narrow_picture;
+    std::atomic<uint32_t> m_picture_number = {0};
     std::atomic<bool> m_picture_shown = {false};
+
+    // The last good picture stays on the screen without a reception. What the decoder makes while a camera goes
+    // away is mostly snow.
+    struct Shown
+    {
+        Pixels pixels;
+        int width = 0;
+        int height = 0;
+    };
+    std::mutex m_last_good_mutex;
+    Shown m_last_good;
+    // Only compared with that of the last good one, which keeps its memory from being used again.
+    const std::vector<uint8_t>* m_on_screen = nullptr;
+    // Share of good lines that the pictures have lately.
+    float m_usual_lines = 0.0f;
 
     gs::analog::AnalogRecorder m_recorder;
     // Counts pictures as if none was ever missing, by their time.
     uint32_t m_recorded_number = 0;
     double m_last_field_time = -1.0;
 
-    // Root mean square of the samples of both antennas, by the decoding thread.
-    std::array<std::atomic<float>, 2> m_levels = {};
+    // Root mean square of the samples of an antenna, measured from a bank on.
+    struct Level
+    {
+        float level;
+        uint32_t from;
+    };
+    // Set while the gain or the source of an antenna is being changed: no bank counts.
+    static constexpr uint32_t kNoBank = 0xffffffff;
+
+    // By the decoding thread.
+    std::array<std::atomic<Level>, 2> m_levels = {Level{0.0f, kNoBank}, Level{0.0f, kNoBank}};
+    // By the control thread: the first bank recorded with the present settings of each antenna. A level that
+    // was measured from another bank on says nothing about them.
+    std::array<std::atomic<uint32_t>, 2> m_measure_from = {};
     std::array<std::atomic<int>, 2> m_gain_index = {};
+    // The receiver's own noise at the highest gain; depends on the chip.
+    float m_noise_level = 1.0f;
+    // The RTL8822E can deliver antenna A twice; the RTL8822B always gives both antennas.
+    bool m_can_choose_antennas = false;
+    gs::analog::AntennaChoice m_antenna_choice;
+    std::atomic<bool> m_both_antennas = {true};
+    // How well antenna A receives the video, 0 without video. By the decoding thread, twice a second.
+    std::atomic<float> m_first_snr_db = {0.0f};
 
     std::atomic<bool> m_unsuitable_adapter = {false};
     mutable std::mutex m_reception_mutex;

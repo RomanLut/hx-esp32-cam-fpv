@@ -1,6 +1,6 @@
 # Analog video over USB 2: PC test
 
-Streams the receiver's samples of an RTL8812BU / RTL8822BU without gaps at 5 MS/s, which fits into USB 2, and decodes analog video from them. It runs the streaming and the decoder of the ground station's [Analog](/doc/analog.md) mode without the ground station.
+Streams the receiver's samples of an RTL8812BU, RTL8822BU or RTL8812EU without gaps at 5 MS/s, which fits into USB 2, and decodes analog video from them. It runs the streaming and the decoder of the ground station's [Analog](/doc/analog.md) mode without the ground station.
 
 ## Files
 
@@ -15,8 +15,8 @@ Shared with the ground station:
 | File | Purpose |
 | --- | --- |
 | `components_gs/android_shared/cpp/realtek_iq_stream.h`, `.cpp` | Loads the program into the adapter and receives the samples. |
-| `components_gs/android_shared/cpp/realtek_stream_8822b.S` | Program for the adapter's own processor. Loaded into its RAM only; unplugging the adapter removes it. |
-| `components_gs/android_shared/cpp/realtek_stream_assemble.sh` | Makes `realtek_stream_8822b.inc` from it. Needs `binutils-mipsel-linux-gnu` and `xxd` (Ubuntu / WSL). |
+| `components_gs/android_shared/cpp/realtek_stream.S` | Program for the adapter's own processor, for both chips. Loaded into its RAM only; unplugging the adapter removes it. |
+| `components_gs/android_shared/cpp/realtek_stream_assemble.sh` | Makes `realtek_stream_8822b.inc` and `realtek_stream_8822e.inc` from it. Needs `binutils-mipsel-linux-gnu` and `xxd` (Ubuntu / WSL). |
 | `components_gs/shared/gs_analog_decoder.h`, `.cpp` | Real-time decoder, black and white or color: 320x240 for NTSC, 384x288 for PAL. |
 
 ## Build
@@ -60,7 +60,7 @@ analog_stream live 164 300 field
 decoder_bench camera.bin 20 field color
 ```
 
-`decoder_bench` decodes the recording 20 times, prints the processor time and writes the fields of the first round as `field_<n>.ppm`, or nothing with `-` in place of `field`. Without `color` the decoder works in black and white. It needs no adapter, so on a headset the GS may keep running.
+`decoder_bench` decodes the recording 20 times, prints the processor time and writes the fields of the first round as `field_<n>.ppm`, or nothing with `-` in place of `field`. Without `color` the decoder works in black and white. A `2` after that lets the decoder draw on a second thread, as in the ground station on Linux; it then prints the time of that thread too. It needs no adapter, so on a headset the GS may keep running.
 
 ## How it works
 
@@ -75,8 +75,26 @@ decoder_bench camera.bin 20 field color
 - The camera's second field lies half a row lower, as it should, but the OSD writes the same rows into both. So no fixed shift stops the picture and the letters from nodding, 25 times a second. The mean of the last two fields does, and is shown where nothing moves; where something moves only the new field is shown.
 - The color carrier (3.58 MHz in NTSC, 4.43 MHz in PAL) is above half the sample rate, so each antenna alone sees it at 1.42 or 0.57 MHz, mixed with the brightness. The uneven times of the two antennas tell them apart: `decode.py` shifts it back at the true sample times, the real-time decoder uses a filter over the samples of both that passes the carrier and stops the brightness. While one antenna is in a fade the filter leans on the other, as far as it can without coloured edges at the letters.
 - The color burst lies on black, so no brightness has to be kept out there and each antenna alone can measure it. With one antenna in a fade this gives a burst about 30 times stronger against the noise than the filter for the picture. So the decoder follows the carrier of a signal whose color is far below the noise in a single line, and averaging brings the color out.
-- The real-time decoder takes the carrier out of the brightness again and averages the color with the neighbouring rows and, where nothing moves, over the fields. It computes the noise of the color from the noise of the antennas: with little noise the mean goes over about five fields, with much noise over about 17, and the color gets coarser. Color that is not stronger than the noise left in the mean is held back, so grey areas stay grey; where something moves the color is pale for a moment.
-- Antenna B has a constant offset, about 14 of 2048. On a signal of 120 to 170 it turns the phase by 5 to 7 degrees, more than the whole color carrier of a weak camera (3.5 degrees): evenly bright areas get colored rings. The decoder measures the offset and removes it, which also makes the black and white picture about 2 dB cleaner.
+- The real-time decoder takes the carrier out of the brightness again and averages the color with the neighbouring rows and, where nothing moves, over the fields. It computes the noise of the color from the noise of the antennas: with little noise the mean goes over about five fields, with much noise over about 33, and the color gets coarser. A single field whose burst is lost in the noise does not end the color: the mean of the fields before stays, and the color fades out only when the burst stays away. Color that is not stronger than the noise left in the mean is held back, so grey areas stay grey; where something moves the color is pale for a moment.
+- Antenna B has a constant offset, about 14 of 2048. On a signal of 120 to 170 it turns the phase by 5 to 7 degrees, more than the whole color carrier of a weak camera (3.5 degrees): evenly bright areas get colored rings. The decoder measures the offset and removes it, which also makes the black and white picture about 2 dB cleaner. It leaves out overloaded samples and never takes an offset as large as the signal: seen from outside the circle of the samples its middle looks right too, and the picture stayed away after an overload.
+
+## RTL8812EU
+
+Its chip, the RTL8822E, has the same processor and logic analyzer as the RTL8822B of the RTL8812BU. What is different, all of it measured:
+
+- The upper half of a sample is the debug port. Port 0xa80 gives antenna B, port 0x880 antenna A a second time: their noise is then 75 % correlated, instead of 2 %, and the gain of antenna B does nothing.
+- The ground station uses antenna A twice while it is strong, and both antennas from below 20 dB above the noise, or after a second without video, until antenna A has been above 26 dB for 2 seconds and shows the video itself with more than 14 dB. The tool uses both, or antenna A twice with source 0. With antenna A twice the time between the halves of a sample depends on the filters only. With both antennas the echoes of the room change it, and with antenna B 13 to 20 dB weaker than A a bright flash became black on the screen. With antenna A twice none of 69 flashes did. When the port changes, no line is lost; the color is unsteady for a few fields.
+- Antenna B has Q before I and is 375 ns ahead: one sample and the 175 ns that the decoder needs. No different filters are necessary.
+- Antenna B has an offset of 60 to 90, which changes with the gain and the channel. The decoder removes it.
+- The USB side sees the first 0x6000 bytes of each 64 KB block behind the rest.
+- On the Oculus Go smaller packets are not faster: each takes 3 microframes of 125 us, also one of 12 KB. Five packets per block gave 35 MB/s, four give 43.7 MB/s.
+- Writes of 256 bytes into the packet memory hung the adapter until it lost its power. Writes of 4 bytes work.
+- The driver's own thread for received packets must be off (`tuning.j3_runtime_thread`), or it takes packets of the stream.
+- Its noise is 88 at the highest gain, 48 on the RTL8812BU.
+
+On the Oculus Go: 0 wrong bytes in 197 MB, 43.7 MB/s, 20 s without a gap, 59.90 fields per second and no bad line of 314 686. In the ground station 59.93 fields per second, 0 to 5 bad lines in 10 s, no lost block. The search found the camera (NTSC, A3) in 1.4 and 1.7 s.
+
+At high gain the signal sometimes drops by 10 dB and more for 30 to 64 us. Both antennas show it at the same gain, so it is not the way the samples are read; a transmitter nearby is likely, but this is not proven. With one antenna 12 dB weaker than the other it had the higher gain, and 0.1 to 0.3 % of the pixels had a visibly wrong color for one field.
 
 ## Measured
 
@@ -123,6 +141,18 @@ Live on the Oculus Go, receiving and decoding together, GS closed, with the firs
 
 Drawing the picture is not included.
 
+Radxa ZERO 3 (four Cortex-A55), adapter on a USB hub:
+
+| | USB network adapter on the same hub in use | Network adapter down |
+| --- | --- | --- |
+| Highest speed (5 MS/s needs 40.0 MB/s) | 35.9 MB/s | 40.8 and 42.9 MB/s |
+| Fields per second in the GS, NTSC, color | 9 to 35, often no video | 59.8 to 60.0 |
+| Lost blocks in 10 seconds (of 6100) | more than half | 0 |
+
+A card reader on the hub, which Linux asks for a card every 2 seconds, cost another 200 blocks in 10 seconds. The zeros are without that (`events_poll_msecs`).
+
+One thread is not enough there: the decoder took 103 % of a core in color and lost a quarter of the blocks. So on Linux it draws the lines on a second thread. The pictures are the same to the bit. Load in the GS, in percent of one core: decoding 85 to 88, drawing 44 to 48, USB 56 to 64; about 2.2 of the four cores in all, 70 to 72 degrees C.
+
 Real cameras tested: one NTSC, one PAL (both close by, 0 to 2 bad lines in 10 seconds). PAL color costs the same as NTSC color.
 
 Color, with an NTSC camera whose carrier is four times weaker than the standard asks for:
@@ -145,8 +175,34 @@ Color of raw recordings of a PAL camera with an equally weak carrier. "Before" i
 
 In the first two some colored noise is left. The measurements above are from before this change. On the same recordings in `decoder_bench` on the Oculus Go it took 45 % of a core instead of 39.5 % at 1.59 GHz. Live in the GS on the Go, with the steady picture as well, the decoding thread takes 69 % of a core at 1.13 GHz and the whole GS 141 %. There the color was complete in every 10 second report over a minute and a half at 22 to 28 dB, with no lost block. A camera with a full carrier was not tested.
 
+Weak signals: until then a single field with a weak burst wiped the mean of the color, which then started again with all its noise. The picture went grey about once a second and got colored dashes. Raw recordings of the PAL camera, some with noise added, before and after the change:
+
+| | Fields in color, before | Now | Times the color went away, before | Now |
+| --- | --- | --- | --- | --- |
+| RTL8812EU, 22 and 26 dB (antenna A and B) | nearly all | 100 % | 6 | 0 |
+| The same with noise added, 18 and 19 dB | 86 % | 100 % | 27 | 0 |
+| The same with more noise, 15 and 16 dB | 7 % | 99 % | | |
+| RTL8812BU with noise added, 14 and 15 dB | 0 % | 98 % | | |
+
+The noise of the color in the first one fell from 9.7 to 4.5 steps of 255.
+
+Then recordings of a really weak NTSC camera showed that even a burst far below its noise gives right colors after the mean over the fields. So color now starts at a burst of 0.08 times its noise in power instead of 0.3, and is full at 0.2 instead of 0.6:
+
+| | Fields in color, before | Now |
+| --- | --- | --- |
+| RTL8812EU, 9 and 4 dB | 58 %, hardly visible | 100 % |
+| RTL8812EU, 8 and -2 dB | 0 % | 97 % |
+| RTL8812BU, 18 and 11 dB | 100 % | 100 % |
+| RTL8812BU, PAL, noise added, 11 and 12 dB | 5 %, faint | 100 % |
+| The same with more noise, 7 and 8 dB | 0 % | 53 %, faint |
+
+At 8 dB the color has more noise (11 to 12 steps of 255). One early recording with wrong receive filters gets false color in 80 % of its fields.
+
+In the second of these recordings the black right edge of the picture was white in 23 % of the rows: a single antenna cannot tell white from black there. Now the decoder uses that a line always ends in black, and 0.6 % are left.
+
 ## Known limits
 
-- A weak signal is tested only with computed signals (`tests/unit/test_analog.cpp`) and with noise added to recordings. Real recordings go down to 25 dB. The RTL8812EU is not tested at all.
+- Weak signals are tested with computed ones (`tests/unit/test_analog.cpp`), with noise added to recordings and with recordings of an NTSC camera down to 8 dB, of a still scene. The RTL8812EU is tested with one NTSC and one PAL camera on the Oculus Go only. The change to both antennas has been tried by switching the port during a recording and with computed signals, not with a camera that goes away.
 - With one antenna without any signal, a pure white stripe over the whole width gets lost: it is 5 MHz above black, so nothing tells it from black.
+- With both antennas, a dark picture that suddenly turns fully white has colored stripes for one or two fields, and a start in the middle of such a white picture shows black and white exchanged for about 8 fields. Recorded with an LED in front of the camera on the RTL8812EU. With antenna A twice neither was seen.
 - `decode.py` takes about 10 s for a picture.

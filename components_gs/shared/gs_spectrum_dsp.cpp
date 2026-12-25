@@ -27,6 +27,87 @@ constexpr int kMinAvatarCaptures = 4;
 
 //===================================================================================
 //===================================================================================
+// Timing of the symbols of a digital video system.
+struct Rhythm
+{
+    DigitalSystem system;
+    // Without the copy in front.
+    float symbol_us;
+    float copy_us;
+    // From one symbol to the next, on average: DJI makes every 7th or 14th copy longer, as LTE does.
+    float period_us;
+    float min_strength;
+};
+
+// DJI: published measurements of O2 to O4 drones, checked with recordings of an Air 2S, an Air 3S
+// and a Mini 5 Pro. HDZero: 1024 samples and a copy of 32, at 27 or 17 MS/s; not checked with a
+// real one. Noise reaches 0.09 with DJI's timing and 0.15 with HDZero's, whose copies are shorter.
+constexpr std::array<Rhythm, SymbolRhythm::kRhythms> kRhythmTable = {{
+    {DigitalSystem::Dji, 1000.0f / 15.0f, 4.69f, 500.0f / 7.0f, 0.25f},
+    {DigitalSystem::Dji, 1000.0f / 30.0f, 2.34f, 500.0f / 14.0f, 0.25f},
+    {DigitalSystem::HdZero, 1024.0f / 27.0f, 32.0f / 27.0f, 1056.0f / 27.0f, 0.3f},
+    {DigitalSystem::HdZero, 1024.0f / 17.0f, 32.0f / 17.0f, 1056.0f / 17.0f, 0.3f},
+}};
+// A carrier without modulation and analog video of an even area resemble themselves at every
+// shift, OFDM only at the symbol length.
+constexpr std::array<float, 6> kBesideUs = {-3.7f, -2.3f, -1.1f, 1.3f, 2.1f, 3.9f};
+constexpr float kMinRhythmContrast = 1.8f;
+constexpr int kMinRhythmCaptures = 4;
+// Part of the copy that is compared: echoes and the averaged period blur its ends.
+constexpr float kCopyPart = 0.8f;
+
+//===================================================================================
+//===================================================================================
+// Similarity of the signal with itself `shift` samples later in the best place of the symbol,
+// 0..1, with all symbols of the capture laid over each other.
+float foldedSimilarity(const std::vector<std::complex<float>>& signal, size_t shift, float period, size_t window)
+{
+    const size_t bins = static_cast<size_t>(period);
+    std::vector<float> re(bins, 0.0f);
+    std::vector<float> im(bins, 0.0f);
+    std::vector<float> power(bins, 0.0f);
+    const size_t count = signal.size() - shift;
+    for (int symbol = 0;; symbol++)
+    {
+        const size_t start = static_cast<size_t>(std::lround(static_cast<float>(symbol) * period));
+        if (start >= count)
+        {
+            break;
+        }
+        const std::complex<float>* first = signal.data() + start;
+        const std::complex<float>* second = first + shift;
+        const size_t length = std::min(bins, count - start);
+        for (size_t n = 0; n < length; n++)
+        {
+            const std::complex<float> a = first[n];
+            const std::complex<float> b = second[n];
+            re[n] += a.real() * b.real() + a.imag() * b.imag();
+            im[n] += a.real() * b.imag() - a.imag() * b.real();
+            power[n] += 0.5f * (a.real() * a.real() + a.imag() * a.imag() + b.real() * b.real() + b.imag() * b.imag());
+        }
+    }
+    float best = 0.0f;
+    std::complex<double> sum;
+    double sum_power = 0.0;
+    for (size_t n = 0; n < bins + window; n++)
+    {
+        sum += std::complex<double>(re[n % bins], im[n % bins]);
+        sum_power += power[n % bins];
+        if (n >= window)
+        {
+            sum -= std::complex<double>(re[n - window], im[n - window]);
+            sum_power -= power[n - window];
+        }
+        if (n + 1 >= window && sum_power > 0.0)
+        {
+            best = std::max(best, static_cast<float>(std::abs(sum) / sum_power));
+        }
+    }
+    return std::min(best, 1.0f);
+}
+
+//===================================================================================
+//===================================================================================
 // Window and twiddle factors of the FFT, computed once.
 struct FftTables
 {
@@ -60,24 +141,63 @@ struct FftTables
 
 //===================================================================================
 //===================================================================================
-// In-place radix-2 FFT of samples stored in bit-reversed order.
-void transform(std::array<std::complex<float>, kFftSize>& data, const FftTables& tables)
+// Real and imaginary parts apart, which the compiler can make vector instructions of.
+struct FftData
 {
+    std::array<float, kFftSize> re;
+    std::array<float, kFftSize> im;
+};
+
+//===================================================================================
+//===================================================================================
+// In-place radix-2 FFT of samples stored in bit-reversed order.
+void transform(FftData& data, const FftTables& tables)
+{
+    std::array<float, kFftSize / 2> w_re;
+    std::array<float, kFftSize / 2> w_im;
     for (int half = 1; half < kFftSize; half *= 2)
     {
         const int step = kFftSize / (2 * half);
+        for (int n = 0; n < half; n++)
+        {
+            w_re[n] = tables.twiddle[n * step].real();
+            w_im[n] = tables.twiddle[n * step].imag();
+        }
         for (int start = 0; start < kFftSize; start += 2 * half)
         {
+            float* __restrict a_re = data.re.data() + start;
+            float* __restrict a_im = data.im.data() + start;
+            float* __restrict b_re = a_re + half;
+            float* __restrict b_im = a_im + half;
             for (int n = 0; n < half; n++)
             {
-                const std::complex<float> w = tables.twiddle[n * step];
-                const std::complex<float> b = data[start + n + half];
-                const std::complex<float> odd(b.real() * w.real() - b.imag() * w.imag(),
-                                              b.real() * w.imag() + b.imag() * w.real());
-                data[start + n + half] = data[start + n] - odd;
-                data[start + n] += odd;
+                const float odd_re = b_re[n] * w_re[n] - b_im[n] * w_im[n];
+                const float odd_im = b_re[n] * w_im[n] + b_im[n] * w_re[n];
+                b_re[n] = a_re[n] - odd_re;
+                b_im[n] = a_im[n] - odd_im;
+                a_re[n] += odd_re;
+                a_im[n] += odd_im;
             }
         }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Angles of the vectors, times a scale: std::atan2() to 0.00002, without a branch, so that the compiler can make vector
+// instructions of it. On the Raspberry Pi 4 it takes a fraction of the time.
+void scaledAngles(const float* __restrict x, const float* __restrict y, float scale, float* __restrict out, int count)
+{
+    for (int n = 0; n < count; n++)
+    {
+        const float ax = std::fabs(x[n]);
+        const float ay = std::fabs(y[n]);
+        const float t = std::min(ax, ay) / (std::max(ax, ay) + 1e-9f);
+        const float s = t * t;
+        float angle = t * (0.99997726f + s * (-0.33262347f + s * (0.19354346f + s * (-0.11643287f + s * (0.05265332f - s * 0.01172120f)))));
+        angle = ay > ax ? 0.5f * kPi - angle : angle;
+        angle = x[n] < 0.0f ? kPi - angle : angle;
+        out[n] = scale * (y[n] < 0.0f ? -angle : angle);
     }
 }
 
@@ -127,31 +247,60 @@ float bestSimilarity(const std::vector<float>& signal, float energy, int from, i
 // has all frequencies in it: analog video at 5825 MHz lifted the noise from 5785 to 5815 MHz by
 // 12 dB, which looked like digital video there. A real signal in this range lasts for more than
 // a sample, and noise never gets that far from its middle value.
-void findSpikes(const std::vector<IqSample>& samples, size_t begin, size_t end, std::vector<bool>& spikes)
+void findSpikes(const std::vector<IqSample>& samples, size_t begin, size_t end, std::vector<uint8_t>& spikes)
 {
     constexpr size_t kAround = 9;
     constexpr int kTimesAmplitude = 5;
-    spikes.assign(end - begin, false);
-    if (end - begin < kAround)
+    const size_t count = end - begin;
+    spikes.assign(count, 0);
+    if (count < kAround)
     {
         return;
     }
-    const auto power = [&](size_t n)
+    std::vector<int> power(count);
+    for (size_t n = 0; n < count; n++)
     {
-        const int i = samples[n].i;
-        const int q = samples[n].q;
-        return i * i + q * q;
-    };
-    for (size_t n = begin; n < end; n++)
+        const int i = samples[begin + n].i;
+        const int q = samples[begin + n].q;
+        power[n] = i * i + q * q;
+    }
+    // The middle value of the nine samples around each: these exchanges sort them so far that it is the fifth. All
+    // samples of a block go through the same ones, so that the compiler can make vector instructions of it.
+    constexpr std::array<std::array<uint8_t, 2>, 19> kExchanges = {{{1, 2}, {4, 5}, {7, 8}, {0, 1}, {3, 4}, {6, 7}, {1, 2}, {4, 5}, {7, 8}, {0, 3},
+                                                                    {5, 8}, {4, 7}, {3, 6}, {1, 4}, {2, 5}, {4, 7}, {4, 2}, {6, 4}, {4, 2}}};
+    constexpr size_t kBlock = 64;
+    std::array<std::array<int, kBlock>, kAround> around = {};
+    const size_t places = count - kAround + 1;
+    for (size_t first = 0; first < places; first += kBlock)
     {
-        const size_t first = std::clamp(n, begin + kAround / 2, end - 1 - kAround / 2) - kAround / 2;
-        std::array<int, kAround> around;
+        const size_t block = std::min(kBlock, places - first);
         for (size_t place = 0; place < kAround; place++)
         {
-            around[place] = power(first + place);
+            std::copy_n(power.data() + first + place, block, around[place].data());
         }
-        std::nth_element(around.begin(), around.begin() + kAround / 2, around.end());
-        spikes[n - begin] = power(n) > kTimesAmplitude * kTimesAmplitude * std::max(around[kAround / 2], 1);
+        for (const auto& [lower, higher] : kExchanges)
+        {
+            int* __restrict a = around[lower].data();
+            int* __restrict b = around[higher].data();
+            for (size_t n = 0; n < kBlock; n++)
+            {
+                const int low = std::min(a[n], b[n]);
+                b[n] = std::max(a[n], b[n]);
+                a[n] = low;
+            }
+        }
+        const int* middle = around[kAround / 2].data();
+        for (size_t n = 0; n < block; n++)
+        {
+            const int limit = kTimesAmplitude * kTimesAmplitude * std::max(middle[n], 1);
+            // The first and the last samples share the middle value of those at the ends.
+            const size_t from = first + n == 0 ? 0 : first + n + kAround / 2;
+            const size_t to = first + n == places - 1 ? count : first + n + kAround / 2 + 1;
+            for (size_t k = from; k < to; k++)
+            {
+                spikes[k] = power[k] > limit ? 1 : 0;
+            }
+        }
     }
 }
 
@@ -169,8 +318,8 @@ PowerSpectrum measurePower(const std::vector<IqSample>& samples, size_t piece)
     }
     std::array<float, kFftSize> sum = {};
     int windows = 0;
-    std::array<std::complex<float>, kFftSize> data;
-    std::vector<bool> spikes;
+    FftData data;
+    std::vector<uint8_t> spikes;
     for (size_t begin = 0; begin + kFftSize <= samples.size(); begin += piece)
     {
         const size_t end = std::min(begin + piece, samples.size());
@@ -179,14 +328,14 @@ PowerSpectrum measurePower(const std::vector<IqSample>& samples, size_t piece)
         {
             for (int n = 0; n < kFftSize; n++)
             {
-                const IqSample sample = spikes[start + n - begin] ? IqSample{} : samples[start + n];
-                data[s_tables.reversed[n]] = {static_cast<float>(sample.i) * s_tables.window[n],
-                                              static_cast<float>(sample.q) * s_tables.window[n]};
+                const IqSample sample = spikes[start + n - begin] != 0 ? IqSample{} : samples[start + n];
+                data.re[s_tables.reversed[n]] = static_cast<float>(sample.i) * s_tables.window[n];
+                data.im[s_tables.reversed[n]] = static_cast<float>(sample.q) * s_tables.window[n];
             }
             transform(data, s_tables);
             for (int n = 0; n < kFftSize; n++)
             {
-                sum[(n + kFftSize / 2) % kFftSize] += std::norm(data[n]);
+                sum[(n + kFftSize / 2) % kFftSize] += data.re[n] * data.re[n] + data.im[n] * data.im[n];
             }
             windows++;
         }
@@ -213,34 +362,50 @@ PowerSpectrum measurePower(const std::vector<IqSample>& samples, size_t piece)
 //===================================================================================
 // Turns the phase step between neighboring samples into a frequency. The short smoothing
 // keeps the video and removes most of the FM noise.
-std::vector<float> demodulateFm(const std::vector<IqSample>& samples, float rate_mhz)
+std::vector<float> demodulateFm(const std::vector<IqSample>& samples, float rate_mhz, std::vector<float>* unsmoothed)
 {
     constexpr std::array<float, 7> kSmooth = {0.0366f, 0.1250f, 0.2134f, 0.2500f, 0.2134f, 0.1250f, 0.0366f};
     constexpr int kHalf = static_cast<int>(kSmooth.size()) / 2;
     if (samples.size() < 2)
     {
+        if (unsmoothed != nullptr)
+        {
+            unsmoothed->clear();
+        }
         return {};
     }
     const int count = static_cast<int>(samples.size()) - 1;
     const float scale = rate_mhz / (2.0f * kPi);
-    std::vector<float> raw(count);
+    // Real and imaginary part of each sample times the conjugate of the one before.
+    std::vector<float> along(count);
+    std::vector<float> across(count);
     for (int n = 0; n < count; n++)
     {
         const float i0 = samples[n].i;
         const float q0 = samples[n].q;
         const float i1 = samples[n + 1].i;
         const float q1 = samples[n + 1].q;
-        raw[n] = std::atan2(q1 * i0 - i1 * q0, i1 * i0 + q1 * q0) * scale;
+        along[n] = i1 * i0 + q1 * q0;
+        across[n] = q1 * i0 - i1 * q0;
     }
+    std::vector<float> raw(count);
+    scaledAngles(along.data(), across.data(), scale, raw.data(), count);
+    // The ends go on with their last value.
+    std::vector<float> longer(count + 2 * kHalf);
+    std::fill_n(longer.begin(), kHalf, raw.front());
+    std::copy(raw.begin(), raw.end(), longer.begin() + kHalf);
+    std::fill_n(longer.end() - kHalf, kHalf, raw.back());
     std::vector<float> smooth(count);
+    const float* __restrict from = longer.data();
+    float* __restrict to = smooth.data();
+    static_assert(kSmooth.size() == 7);
     for (int n = 0; n < count; n++)
     {
-        float sum = 0.0f;
-        for (int k = -kHalf; k <= kHalf; k++)
-        {
-            sum += raw[std::clamp(n + k, 0, count - 1)] * kSmooth[k + kHalf];
-        }
-        smooth[n] = sum;
+        to[n] = kSmooth[0] * (from[n] + from[n + 6]) + kSmooth[1] * (from[n + 1] + from[n + 5]) + kSmooth[2] * (from[n + 2] + from[n + 4]) + kSmooth[3] * from[n + 3];
+    }
+    if (unsmoothed != nullptr)
+    {
+        *unsmoothed = std::move(raw);
     }
     return smooth;
 }
@@ -382,6 +547,86 @@ bool AvatarRhythm::found() const
 {
     return m_count >= kMinAvatarCaptures && strength() >= kMinAvatarStrength &&
            strength() >= kMinAvatarContrast * other();
+}
+
+//===================================================================================
+//===================================================================================
+// Adds the similarities of one capture.
+void SymbolRhythm::add(const std::vector<IqSample>& samples, float rate_mhz)
+{
+    if (static_cast<float>(samples.size()) < 400.0f * rate_mhz)
+    {
+        return;
+    }
+    std::complex<float> mean;
+    for (const IqSample& sample : samples)
+    {
+        mean += std::complex<float>(sample.i, sample.q);
+    }
+    mean /= static_cast<float>(samples.size());
+    std::vector<std::complex<float>> signal(samples.size());
+    std::transform(samples.begin(),
+                   samples.end(),
+                   signal.begin(),
+                   [mean](const IqSample& sample)
+                   {
+                       return std::complex<float>(sample.i, sample.q) - mean;
+                   });
+    for (size_t r = 0; r < kRhythms; r++)
+    {
+        const Rhythm& rhythm = kRhythmTable[r];
+        const float period = rhythm.period_us * rate_mhz;
+        const size_t window = static_cast<size_t>(rhythm.copy_us * rate_mhz * kCopyPart);
+        // The symbol length lies between two samples: the closer one resembles more.
+        const size_t shift = static_cast<size_t>(rhythm.symbol_us * rate_mhz);
+        const float similarity = std::max(foldedSimilarity(signal, shift, period, window),
+                                          foldedSimilarity(signal, shift + 1, period, window));
+        m_at_symbol[r] += similarity * similarity;
+        for (size_t n = 0; n < kShiftsBeside; n++)
+        {
+            const size_t beside = static_cast<size_t>((rhythm.symbol_us + kBesideUs[n]) * rate_mhz);
+            const float value = foldedSimilarity(signal, beside, period, window);
+            m_beside[r][n] += value * value;
+        }
+    }
+    m_count++;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the similarity at one of the symbol lengths.
+float SymbolRhythm::strength(size_t rhythm) const
+{
+    return m_count == 0 ? 0.0f : std::sqrt(m_at_symbol[rhythm] / static_cast<float>(m_count));
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the highest similarity at the shifts around it.
+float SymbolRhythm::other(size_t rhythm) const
+{
+    const std::array<float, kShiftsBeside>& beside = m_beside[rhythm];
+    return m_count == 0 ? 0.0f
+                        : std::sqrt(*std::max_element(beside.begin(), beside.end()) / static_cast<float>(m_count));
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the system whose symbol length stands out most, if any does clearly.
+DigitalSystem SymbolRhythm::system() const
+{
+    DigitalSystem result = DigitalSystem::None;
+    float best = 0.0f;
+    for (size_t r = 0; r < kRhythms && m_count >= kMinRhythmCaptures; r++)
+    {
+        if (strength(r) >= kRhythmTable[r].min_strength && strength(r) >= kMinRhythmContrast * other(r) &&
+            strength(r) > best)
+        {
+            best = strength(r);
+            result = kRhythmTable[r].system;
+        }
+    }
+    return result;
 }
 
 } // namespace gs::spectrum

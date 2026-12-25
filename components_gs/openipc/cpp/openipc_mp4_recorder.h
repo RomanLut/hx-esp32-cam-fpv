@@ -22,6 +22,9 @@ namespace gs::openipc
 // would write one fragment per slice. Fragmented MP4 keeps everything written so far
 // playable if the process is killed. Recording starts at the next keyframe. Samples
 // are timed by the camera's RTP timestamps.
+// A file describes one set of stream parameters, and with them one picture size: when
+// the camera changes them (a new resolution), the file is finished and the pictures from
+// the next keyframe on wait in memory until continueInto() brings the next file.
 class OpenIpcMp4Recorder
 {
 public:
@@ -29,9 +32,19 @@ public:
 
     // Takes ownership of fd (closed by stop()).
     bool start(int fd, const std::string& path);
-    void stop();
+    // False when the end of the file could not be written.
+    bool stop();
+    // Also true while the recording waits for its next file.
     bool isRecording() const;
+    // Samples written to the current/last file.
     uint64_t samplesWritten() const;
+
+    // The stream parameters changed: the finished file is closed, and the recording goes
+    // on when continueInto() is called. The recorder does not open files itself: on
+    // Android that is a MediaStore call, too slow for the thread that decodes the video.
+    bool needsNextFile() const;
+    // Takes ownership of fd, also when it returns false (no next file is needed).
+    bool continueInto(int fd, const std::string& path);
 
     void writeAccessUnit(const AccessUnit& unit, const AccessUnitAssembler& assembler, int width, int height);
 
@@ -48,9 +61,28 @@ public:
     static int64_t headerDurationUs(const uint8_t* header, size_t size);
 
 private:
-    bool openMuxLocked(const AccessUnit& unit, const AccessUnitAssembler& assembler, int width, int height);
+    // The stream parameters a file is written with (NAL units with start codes).
+    struct ParameterSets
+    {
+        std::vector<uint8_t> vps;
+        std::vector<uint8_t> sps;
+        std::vector<uint8_t> pps;
+
+        bool matches(const AccessUnitAssembler& assembler) const
+        {
+            return vps == assembler.vps() && sps == assembler.sps() && pps == assembler.pps();
+        }
+    };
+
+    static ParameterSets copyParameterSets(const AccessUnitAssembler& assembler);
+    void armLocked(int fd, const std::string& path);
+    void writeUnitLocked(const AccessUnit& unit, std::chrono::steady_clock::time_point arrival);
+    void holdUnitLocked(const AccessUnit& unit, const AccessUnitAssembler& assembler);
+    void loseHeldLocked(const char* reason);
+    void dropHeldLocked();
+    bool openMuxLocked(bool h265, int width, int height);
     bool writePendingLocked(uint32_t duration_90k);
-    void closeLocked();
+    bool closeLocked();
     void patchFileDurationLocked();
 
     mutable std::mutex m_mutex;
@@ -58,7 +90,22 @@ private:
     std::string m_path;
     MP4E_mux_tag* m_mux = nullptr;
     int m_track = -1;
+    // Codec of the recording, known from its first picture on and the same in all its files.
+    bool m_codec_known = false;
     bool m_h265 = false;
+    // Parameters of the open file, or of the held pictures.
+    ParameterSets m_parameters;
+
+    struct HeldUnit
+    {
+        AccessUnit unit;
+        std::chrono::steady_clock::time_point arrival;
+    };
+    // Pictures for the next file, the first one a keyframe.
+    bool m_needs_next_file = false;
+    std::vector<HeldUnit> m_held;
+    size_t m_held_bytes = 0;
+
     std::vector<uint8_t> m_pending;
     bool m_pending_keyframe = false;
     std::chrono::steady_clock::time_point m_pending_tp;

@@ -8,19 +8,23 @@
 #include <string>
 #include <vector>
 
+#include "realtek_iq_chip.h"
+
 struct libusb_context;
 struct libusb_device_handle;
 struct libusb_transfer;
 
 //===================================================================================
 //===================================================================================
-// Streams the baseband samples of an RTL8822B (RTL8812BU, RTL8822BU) without gaps, 5 MS/s from both
-// antennas, over USB 2.
+// Streams the baseband samples of an RTL8822B (RTL8812BU, RTL8822BU) or an RTL8822E (RTL8812EU,
+// RTL8822EU) without gaps, 5 MS/s from both antennas, over USB 2.
 //
 // The chip's logic analyzer records into 128 KB of its packet memory. A program of our own
-// (realtek_stream_8822b.S), loaded into the RAM of the chip's processor in place of the vendor
+// (realtek_stream.S), loaded into the RAM of the chip's processor in place of the vendor
 // firmware, sends each half while the other one is recorded. So no packets can be received or sent
-// meanwhile, and the driver has to bring the chip up again before it is used for Wi-Fi.
+// meanwhile, and the driver has to bring the chip up again before it is used for Wi-Fi. The driver must
+// not read from the USB endpoint of the packets beside the stream: for the RTL8822E that needs
+// tuning.j3_runtime_thread = false.
 //
 // Use it on the thread that tunes the radio. Every method that talks to the chip throws
 // std::runtime_error when it does not answer. The samples arrive on whichever thread handles the
@@ -29,6 +33,7 @@ class RealtekIqStream
 {
 public:
     // The samples come in banks. 8 bytes each: antenna A in bits 0-23, B in 24-47, I and Q of 12 bits.
+    // Antenna B is about 175 ns later in the signal than A, with both chips.
     static constexpr uint32_t kBankSamples = 8192;
     static constexpr uint32_t kBankSize = kBankSamples * 8;
 
@@ -51,25 +56,35 @@ public:
         uint32_t banks = 0x7fffffff;
         // Value that starts the logic analyzer.
         uint32_t arm = 0xcb;
+        // The bytes as the chip sends them, for tests. The RTL8822E has another format.
+        bool raw = false;
     };
 
     // Keeps the newest `slots` banks.
-    RealtekIqStream(libusb_context* context, libusb_device_handle* handle, uint32_t slots);
+    RealtekIqStream(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, uint32_t slots);
     // Ends the transfers, but does not touch the chip.
     ~RealtekIqStream();
     RealtekIqStream(const RealtekIqStream&) = delete;
     RealtekIqStream& operator=(const RealtekIqStream&) = delete;
 
+    // Whether the chip's program writes over this byte of a bank in the packet memory. It saves the bytes
+    // before that and sends them too.
+    bool isOverwritten(uint32_t byte) const;
+
     // Fixes the gain, keeps packets away from USB and selects the samples. Needed before each
     // start(), as tuning resets the logic analyzer. `rate` divides 80 MS/s by its power of two;
-    // source 4 are both antennas, 0 only the first.
+    // source 4 are both antennas, 0 only the first; the RTL8822E then gives that one twice.
     void prepareRadio(int gain_index, int rate = 4, int source = 4);
     // Gain of antenna A (0) or B (1): 1 dB less per step.
     void setGain(int antenna, int index);
+    // RTL8822E only, also while it streams: false gives antenna A in the place of B too, 175 ns later in the
+    // signal like B, and with the gain of A.
+    void useAntennaB(bool use);
 
     // Loads the program and starts it. The banks count from 0 again.
     void start(const Settings& settings);
-    // Lets the program end after the bank it is at, and takes in what it has sent.
+    // Lets the program end after the bank it is at, and takes in what it has sent. Also after an error of the
+    // transfers: a program that is left alone goes on sending until the chip is started again.
     void stop();
     // Throws if the USB transfers broke off (adapter unplugged).
     void check() const;
@@ -107,8 +122,13 @@ public:
     void readMemory(uint32_t address, void* data, uint32_t size);
 
 private:
+    // What differs in the chip's program between the chips.
+    struct Layout;
+    static const Layout& layoutOf(RealtekIqChip chip);
+
     static void onTransfer(libusb_transfer* transfer);
     void onPacket(const uint8_t* data, int size);
+    void convertSamples(const uint8_t* from, uint8_t* to);
 
     void read(uint16_t reg, void* data, int size);
     void write(uint16_t reg, const void* data, int size);
@@ -121,6 +141,8 @@ private:
 
     libusb_context* m_context;
     libusb_device_handle* m_handle;
+    const RealtekIqChip m_chip;
+    const Layout& m_layout;
     const uint32_t m_slots;
 
     std::vector<uint8_t> m_data;
@@ -130,6 +152,8 @@ private:
     std::vector<libusb_transfer*> m_transfers;
     std::atomic<int> m_active = {0};
     std::atomic<bool> m_cancelling = {false};
+    // Held while a transfer is submitted again, and to set m_cancelling.
+    std::mutex m_submit_mutex;
     // First error of a transfer, 0 = none.
     std::atomic<int> m_transfer_error = {0};
 
@@ -139,4 +163,9 @@ private:
     std::atomic<uint32_t> m_stray_packets = {0};
     // Large packets of the current bank so far; more than a bank has: wait for its end.
     int m_packet = 0;
+    // For the format of the RTL8822E: whether to change it, the bank being received, and the last sample
+    // of antenna B of the bank before.
+    bool m_convert = false;
+    std::vector<uint8_t> m_received;
+    uint64_t m_last_b = 0;
 };

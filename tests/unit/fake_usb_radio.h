@@ -43,24 +43,45 @@ enum class Chip
     Rtl8822E,
 };
 void setChip(Chip chip);
+Chip chip();
+// A sample as the RTL8822E gives it, from antenna A of one and B of another in the format of the RTL8822B.
+uint64_t rtl8822eSample(uint64_t a, uint64_t b);
 // Channel on which the captured samples are noise, 0 = none and after reset().
 void setNoiseSource(int channel);
 // Gives the samples of a recording made on a channel, in the format of the logic analyzer. Without a
 // source they are zero, or noise as above. Antenna B is only recorded when the analyzer is set to both.
+// The format is that of the RTL8822B; for the RTL8822E it is changed to its own.
 using RecordingSource = std::function<void(int channel, uint64_t* samples, size_t count)>;
 void setRecordingSource(RecordingSource source);
-// Gain of antenna A (0) or B (1) on an RTL8822B: 1 dB less per step.
+// Gain of antenna A (0) or B (1): 1 dB less per step.
 int gainIndex(int antenna);
+// What the RTL8822E records as the second half of its samples.
+int debugPort();
+constexpr int kPortAntennaA = 0x880;
+constexpr int kPortAntennaB = 0xa80;
+// Input and gains after each write of one of them, RTL8822E only.
+struct ReceiverState
+{
+    int port;
+    std::array<int, 2> gain_index;
+};
+std::vector<ReceiverState> receiverStates();
+// Lets the next write of a gain fail once, with the adapter still there.
+void failNextGainWrite();
 // Where the bulk transfers of the sample stream get their data. Called for each while the chip's
 // program runs, by turns on the threads that handle USB events, with the channel number and the
 // buffer; returns the size. Without a source the transfers wait until they are cancelled.
 using BulkSource = std::function<int(int channel, uint8_t* buffer, int size)>;
 void setBulkSource(BulkSource source);
+// How long it takes to submit a bulk transfer. A cancel meanwhile does not find it.
+void setBulkSubmitTime(int ms);
 // Times that the chip's program was started and ended.
 int programStarts();
 int programEnds();
 // The adapter behind fd disappears: its register I/O throws from now on, as Devourer's
 // does, and its RX loop ends with an exception.
 void unplug(int fd);
+// The RX loops of all adapters return, as Devourer's do when no transfer can be submitted.
+void endReceiveLoops();
 
 }

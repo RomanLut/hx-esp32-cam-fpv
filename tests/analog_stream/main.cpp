@@ -1,4 +1,4 @@
-// Test of gapless sample streaming from an RTL8812BU / RTL8822BU over USB 2, see README.md.
+// Test of gapless sample streaming from an RTL8812BU, RTL8822BU or RTL8812EU over USB 2, see README.md.
 
 #include <algorithm>
 #include <atomic>
@@ -10,6 +10,7 @@
 #include <ctime>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -25,7 +26,6 @@
 #include "realtek_iq_stream.h"
 #include "UsbOpen.h"
 #include "WiFiDriver.h"
-#include "jaguar2/RtlJaguar2Device.h"
 
 namespace
 {
@@ -35,9 +35,6 @@ using gs::analog::AnalogDecoder;
 constexpr uint32_t kBankSize = RealtekIqStream::kBankSize;
 // Where the banks lie in the packet memory.
 constexpr uint32_t kRing = 0x20000;
-// The program overwrites this many bytes at these distances.
-constexpr uint32_t kHeaderSize = 24;
-constexpr uint32_t kPacketSize = 16352;
 
 using Report = RealtekIqStream::Report;
 
@@ -137,7 +134,7 @@ bool printTiming(const std::vector<Report>& reports, double period_us)
 //===================================================================================
 //===================================================================================
 // Sends a known pattern: finds errors of the transport without the radio, and its highest speed.
-bool testTransport(libusb_context* context, libusb_device_handle* handle, uint32_t banks)
+bool testTransport(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, uint32_t banks)
 {
     std::vector<uint8_t> pattern(2 * kBankSize);
     uint32_t random = 1;
@@ -146,7 +143,7 @@ bool testTransport(libusb_context* context, libusb_device_handle* handle, uint32
         random = random * 1664525 + 1013904223;
         byte = static_cast<uint8_t>(random >> 24);
     }
-    RealtekIqStream stream(context, handle, banks);
+    RealtekIqStream stream(context, handle, chip, banks);
     stream.prepareRadio(0x20, 4, 0);
     stream.writeMemory(kRing, pattern.data(), static_cast<uint32_t>(pattern.size()));
     RealtekIqStream::Settings settings;
@@ -154,6 +151,7 @@ bool testTransport(libusb_context* context, libusb_device_handle* handle, uint32
     settings.period_fifths = 0;
     settings.banks = banks;
     settings.arm = 0;
+    settings.raw = true;
     stream.start(settings);
     waitForBanks(stream, banks);
     const std::vector<Report> reports = copyReports(stream);
@@ -165,8 +163,7 @@ bool testTransport(libusb_context* context, libusb_device_handle* handle, uint32
         for (uint32_t n = 0; n < kBankSize; n++)
         {
             // From the third bank on the headers of the round before are in the memory.
-            const bool overwritten = n < 4 * kPacketSize && n % kPacketSize < kHeaderSize;
-            wrong += got[n] != want[n] && !(bank >= 2 && overwritten) ? 1 : 0;
+            wrong += got[n] != want[n] && !(bank >= 2 && stream.isOverwritten(n)) ? 1 : 0;
         }
     }
     double speed = 0;
@@ -182,12 +179,12 @@ bool testTransport(libusb_context* context, libusb_device_handle* handle, uint32
 //===================================================================================
 //===================================================================================
 // Records samples to a file: 8 bytes each, antenna A in bits 0-23 and B in 24-47, I and Q of 12 bits.
-bool record(libusb_context* context, libusb_device_handle* handle, double seconds, int gain_index, int rate, int source, const std::string& file,
+bool record(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, double seconds, int gain_index, int rate, int source, const std::string& file,
             const std::vector<std::string>& changes)
 {
     const uint32_t period_fifths = 512u << rate;      // 8192 samples at 80 MS/s >> rate, in 1/5 us
     const uint32_t banks = static_cast<uint32_t>(seconds * 5e6 / period_fifths);
-    RealtekIqStream stream(context, handle, banks);
+    RealtekIqStream stream(context, handle, chip, banks);
     stream.prepareRadio(gain_index, rate, source);
     for (const std::string& change : changes)         // register=value/mask, all hexadecimal
     {
@@ -250,15 +247,16 @@ double processorSeconds([[maybe_unused]] bool whole_program)
 //===================================================================================
 // Receives and decodes at the same time. Prints a line every 10 seconds and keeps one picture of
 // each, written at the end so that the storage does not disturb the test.
-bool live(libusb_context* context, libusb_device_handle* handle, double seconds, int gain_index, const std::string& prefix)
+bool live(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, double seconds, int gain_index, const std::string& prefix, int source)
 {
     constexpr uint32_t kSlots = 128;                  // 210 ms
     constexpr uint32_t kBanksPerSecond = 610;
     constexpr uint32_t kInterval = 10 * kBanksPerSecond;
     constexpr double kBankMs = 1.6384;
     const uint32_t banks = static_cast<uint32_t>(seconds * 1000 / kBankMs);
-    RealtekIqStream stream(context, handle, kSlots);
-    stream.prepareRadio(gain_index);
+    RealtekIqStream stream(context, handle, chip, kSlots);
+    stream.prepareRadio(gain_index, 4, source);
+    printf("%s\n", source == 4 ? "both antennas" : chip == RealtekIqChip::Rtl8822E ? "antenna A twice" : "antenna A only");
 
     std::atomic<bool> ended = {false};
     uint32_t skipped = 0;
@@ -387,7 +385,7 @@ bool live(libusb_context* context, libusb_device_handle* handle, double seconds,
 //===================================================================================
 //===================================================================================
 // Usage: analog_stream test [blocks] | record <channel> <seconds> <file> [gain index] [rate] [source]
-//        | live <channel> <seconds> [picture prefix] [gain index]
+//        | live <channel> <seconds> [picture prefix] [gain index] [source]
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -397,19 +395,19 @@ int main(int argc, char** argv)
     const std::string mode = argc > 1 ? argv[1] : "";
     if (mode != "test" && !(mode == "record" && argc > 4) && !(mode == "live" && argc > 3))
     {
-        printf("analog_stream test [blocks of 64 KB, all kept in memory: 6000]\nanalog_stream record <channel> <seconds> <file> [gain index, 0x38] [rate: 5 = 2.5, 4 = 5 MS/s] [source: 0 = antenna A, 4 = both] [register=value/mask ...]\nanalog_stream live <channel> <seconds> [picture prefix] [gain index, 0x38]\n");
+        printf("analog_stream test [blocks of 64 KB, all kept in memory: 6000]\nanalog_stream record <channel> <seconds> <file> [gain index, 0x38] [rate: 5 = 2.5, 4 = 5 MS/s] [source: 0 = antenna A, on the RTL8812EU twice, 4 = both] [register=value/mask ...]\nanalog_stream live <channel> <seconds> [picture prefix] [gain index, 0x38] [source: 4 = both, 0 = RTL8812EU: antenna A twice, as the ground station with a strong signal]\n");
         return 2;
     }
     libusb_context* context = nullptr;
     libusb_init(&context);
     libusb_device_handle* handle = nullptr;
-    for (const auto& id : {std::pair<int, int>{0x2357, 0x0138}, {0x2357, 0x012d}, {0x2357, 0x0115}, {0x0bda, 0xb812}, {0x0bda, 0xb82c}})
+    for (const auto& id : {std::pair<int, int>{0x2357, 0x0138}, {0x2357, 0x012d}, {0x2357, 0x0115}, {0x0bda, 0xb812}, {0x0bda, 0xb82c}, {0x0bda, 0xa81a}})
     {
         handle = handle != nullptr ? handle : libusb_open_device_with_vid_pid(context, static_cast<uint16_t>(id.first), static_cast<uint16_t>(id.second));
     }
     if (handle == nullptr)
     {
-        printf("no RTL8812BU / RTL8822BU adapter\n");
+        printf("no RTL8812BU, RTL8822BU or RTL8812EU adapter\n");
         return 1;
     }
     printf("USB %s\n", libusb_get_device_speed(libusb_get_device(handle)) >= LIBUSB_SPEED_SUPER ? "3" : "2");
@@ -422,6 +420,7 @@ int main(int argc, char** argv)
         devourer::DeviceConfig config;
         config.tuning.skip_dig = true;
         config.tuning.thermal_track = false;          // no register access beside the stream
+        config.tuning.j3_runtime_thread = false;      // it would take packets of the stream
 #ifdef __ANDROID__
         config.usb.lock_dir = "/data/local/tmp";      // there is no /tmp
 #endif
@@ -433,9 +432,14 @@ int main(int argc, char** argv)
         }
         WiFiDriver driver(log);
         auto radio = driver.CreateRadio(handle, context, lock, config);
-        if (dynamic_cast<RtlJaguar2Device*>(radio.get()) == nullptr)
+        if (!radio)
         {
-            throw std::runtime_error("not an RTL8822B");
+            throw std::runtime_error("the adapter does not answer");
+        }
+        const std::optional<RealtekIqChip> chip = realtekIqChipNamed(radio->GetAdapterCaps().chip_name);
+        if (!chip)
+        {
+            throw std::runtime_error("neither an RTL8822B nor an RTL8822E");
         }
         SelectedChannel channel = {};
         channel.Channel = static_cast<uint8_t>(mode != "test" ? atoi(argv[2]) : 165);
@@ -444,15 +448,16 @@ int main(int argc, char** argv)
         const EventThread events(context);
         if (mode == "test")
         {
-            result = testTransport(context, handle, argc > 2 ? static_cast<uint32_t>(atoi(argv[2])) : 6000) ? 0 : 1;
+            result = testTransport(context, handle, *chip, argc > 2 ? static_cast<uint32_t>(atoi(argv[2])) : 6000) ? 0 : 1;
         }
         else if (mode == "live")
         {
-            result = live(context, handle, atof(argv[3]), argc > 5 ? static_cast<int>(strtol(argv[5], nullptr, 0)) : 0x38, argc > 4 ? argv[4] : "") ? 0 : 1;
+            result = live(context, handle, *chip, atof(argv[3]), argc > 5 ? static_cast<int>(strtol(argv[5], nullptr, 0)) : 0x38, argc > 4 ? argv[4] : "",
+                          argc > 6 ? atoi(argv[6]) : 4) ? 0 : 1;
         }
         else
         {
-            result = record(context, handle, atof(argv[3]), argc > 5 ? static_cast<int>(strtol(argv[5], nullptr, 0)) : 0x38,
+            result = record(context, handle, *chip, atof(argv[3]), argc > 5 ? static_cast<int>(strtol(argv[5], nullptr, 0)) : 0x38,
                             argc > 6 ? atoi(argv[6]) : 4, argc > 7 ? atoi(argv[7]) : 4, argv[4],
                             std::vector<std::string>(argv + std::min(argc, 8), argv + argc)) ? 0 : 1;
         }

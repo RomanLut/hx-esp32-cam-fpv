@@ -19,14 +19,14 @@ namespace
 
 //===================================================================================
 //===================================================================================
-// Processor time of this thread in seconds.
-double threadSeconds()
+// Processor time of this thread, or of all threads, in seconds.
+double processorSeconds([[maybe_unused]] bool all_threads)
 {
 #ifdef _WIN32
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 #else
     timespec time = {};
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
+    clock_gettime(all_threads ? CLOCK_PROCESS_CPUTIME_ID : CLOCK_THREAD_CPUTIME_ID, &time);
     return static_cast<double>(time.tv_sec) + static_cast<double>(time.tv_nsec) * 1e-9;
 #endif
 }
@@ -35,12 +35,12 @@ double threadSeconds()
 
 //===================================================================================
 //===================================================================================
-// Usage: decoder_bench <recording> [rounds] [picture prefix] [color]
+// Usage: decoder_bench <recording> [rounds] [picture prefix] [color] [threads]
 int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        printf("decoder_bench <recording> [rounds] [picture prefix or -] [color]\n");
+        printf("decoder_bench <recording> [rounds] [picture prefix or -] [color or -] [threads, 1 or 2]\n");
         return 2;
     }
     std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
@@ -55,12 +55,15 @@ int main(int argc, char** argv)
     const int rounds = argc > 2 ? atoi(argv[2]) : 1;
     const bool pictures = argc > 3 && std::string(argv[3]) != "-";
     const bool colour = argc > 4 && std::string(argv[4]) == "color";
+    const bool second_thread = argc > 5 && atoi(argv[5]) == 2;
     constexpr size_t kBank = 8192;
     double total = 0;
     // The search for the lines runs once, so it is kept apart from the blocks after it.
     double worst_search = 0;
     double worst = 0;
     double drawing = 0;
+    const double before = processorSeconds(true);
+    const auto clock_before = std::chrono::steady_clock::now();
     std::vector<uint8_t> rgba(4 * AnalogDecoder::kMaxWidth * AnalogDecoder::kMaxHeight);
     uint32_t fields = 0;
     AnalogDecoder::Stats stats;
@@ -69,9 +72,9 @@ int main(int argc, char** argv)
         AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
         {
             fields++;
-            const double start = threadSeconds();
+            const double start = processorSeconds(false);
             gs::analog::drawField(field, rgba.data());
-            drawing += threadSeconds() - start;
+            drawing += processorSeconds(false) - start;
             if (pictures && round == 0)
             {
                 std::ofstream out(std::string(argv[3]) + "_" + std::to_string(field.number) + ".ppm", std::ios::binary);
@@ -81,20 +84,23 @@ int main(int argc, char** argv)
                     out.write(reinterpret_cast<const char*>(&rgba[4 * n]), 3);
                 }
             }
-        });
+        }, second_thread);
         decoder.setColour(colour);
         for (size_t n = 0; n + kBank <= samples.size(); n += kBank)
         {
             const uint32_t lines_before = decoder.stats().lines;
-            const double start = threadSeconds();
+            const double start = processorSeconds(false);
             decoder.push(&samples[n], kBank);
-            const double spent = threadSeconds() - start;
+            const double spent = processorSeconds(false) - start;
             total += spent;
             double& longest = lines_before == 0 ? worst_search : worst;
             longest = std::max(longest, spent);
         }
         stats = decoder.stats();
+        decoder.finish();
     }
+    const double all = processorSeconds(true) - before;
+    const double clock = std::chrono::duration<double>(std::chrono::steady_clock::now() - clock_before).count();
     const double signal = static_cast<double>(samples.size() / kBank * kBank) / 5e6 * rounds;
     printf("%.2f s of signal, %u fields (%.1f per second), %u of %u lines good, acquired %u times\n", signal, fields, fields / signal,
            stats.good_lines, stats.lines, stats.acquisitions);
@@ -106,5 +112,10 @@ int main(int argc, char** argv)
     printf("drawing the pictures %.1f %% of one core, included below unless pictures are written\n", 100 * drawing / signal);
     printf("processor time %.1f %% of one core, longest block %.2f ms, %.2f ms while searching (a block lasts 1.64 ms)\n",
            100 * total / signal, 1000 * worst, 1000 * worst_search);
+    if (second_thread)
+    {
+        // The first thread waits when the second one is behind, so the clock shows whether both keep up.
+        printf("second thread %.1f %% of one core, both took %.1f %% of the time of the signal\n", 100 * (all - total) / signal, 100 * clock / signal);
+    }
     return 0;
 }

@@ -333,7 +333,10 @@ devourer device the raw transport owns.
   the recording; the movie header duration is patched when the file is closed (each
   mvhd/tkhd/mdhd is checked to be long enough for its version's fields; otherwise the
   header is left as minimp4 wrote it). Each recording measures its own frame interval
-  (the fallback duration does not carry over from the previous file). A file
+  (the fallback duration does not carry over from the previous file). When the camera
+  changes the parameter sets (a new resolution), the recorder closes the file and holds
+  the pictures from the next keyframe on in memory; the next transport poll opens
+  `<name>_2.mp4` (`_3`, ...) for them. The track size is read from the SPS. A file
   cut off by a crash stays playable up to its last complete fragment. Start, stop,
   mode switches and transport teardown finish a recording under one recording mutex;
   a recording that closes itself (write error, storage full) is finalized on the next

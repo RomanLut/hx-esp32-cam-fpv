@@ -60,6 +60,41 @@ GsRuntimeCore::~GsRuntimeCore()
     }
 }
 
+//===================================================================================
+//===================================================================================
+// Keeps a copy of a complete picture.
+void LastPicture::set(const std::vector<uint8_t>& jpeg, uint32_t frame_id)
+{
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_jpeg = jpeg;
+    m_frame_id = frame_id;
+}
+
+//===================================================================================
+//===================================================================================
+// Forgets the picture: another mode begins.
+void LastPicture::clear()
+{
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_jpeg.clear();
+}
+
+//===================================================================================
+//===================================================================================
+// The picture in a buffer as the JPEG decoders take it.
+gs::core::VideoFrameAssembler::FrameBufferPtr LastPicture::get(uint32_t& frame_id) const
+{
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_jpeg.empty())
+    {
+        return nullptr;
+    }
+    auto buffer = std::make_shared<gs::core::VideoFrameAssembler::FrameBuffer>();
+    buffer->data = m_jpeg;
+    frame_id = m_frame_id;
+    return buffer;
+}
+
 void GsRuntimeCore::resetState(uint16_t gs_device_id_value, bool clear_apfpv_state)
 {
     gs_device_id = gs_device_id_value;

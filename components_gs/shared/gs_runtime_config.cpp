@@ -78,19 +78,18 @@ bool requestSelectedTransportReconnectLocked()
         LOGW("requestSelectedTransportReconnect transport returned false");
         return false;
     }
-
-    if (s_RuntimePlatformServices != nullptr)
-    {
-        s_RuntimePlatformServices->invalidateDisplayedVideoFrame();
-    }
+    // The last picture stays: only another mode takes it from the screen.
     return true;
 }
 
 //===================================================================================
 //===================================================================================
 // Runs the selected transport reconnect sequence while the transport-processing loop is explicitly paused.
+// The lock is needed too: the loop may be busy for longer than the pause is waited for, e.g. while the
+// Linux GS takes over a radio that was just plugged in.
 bool requestSelectedTransportReconnectWhilePaused()
 {
+    std::lock_guard<std::mutex> transport_lock(s_transport_mutex);
     if (s_transport == nullptr)
     {
         LOGW("requestSelectedTransportReconnect failed: no active transport");
@@ -104,11 +103,7 @@ bool requestSelectedTransportReconnectWhilePaused()
         LOGW("requestSelectedTransportReconnect transport returned false");
         return false;
     }
-
-    if (s_RuntimePlatformServices != nullptr)
-    {
-        s_RuntimePlatformServices->invalidateDisplayedVideoFrame();
-    }
+    // The last picture stays: only another mode takes it from the screen.
     return true;
 }
 
@@ -265,6 +260,7 @@ bool switchActiveTransport(gs::core::TransportKind kind)
     s_settingsStorage.saveGroundStationConfig();
     s_runtimeCore.gs_device_id = s_groundstation_config.deviceId;
     s_runtimeCore.resetTransportRuntime(*s_transport, Clock::now());
+    s_runtimeCore.last_picture.clear();
     if (s_RuntimePlatformServices != nullptr)
     {
         s_RuntimePlatformServices->invalidateDisplayedVideoFrame();

@@ -49,7 +49,7 @@ struct libusb_device_handle
     std::atomic<int> recorded_channel = {0};
     // The memories behind the register window and the copy engine: packet memory and code.
     std::vector<uint8_t> packet_memory = std::vector<uint8_t>(0x40000);
-    std::vector<uint8_t> code_memory = std::vector<uint8_t>(0x20000);
+    std::vector<uint8_t> code_memory = std::vector<uint8_t>(0x40000);
     uint32_t window = 0;
     uint32_t copy_source = 0;
     uint32_t copy_target = 0;
@@ -71,8 +71,13 @@ std::atomic<int> s_bring_up_ms = {0};
 std::atomic<fakeusb::Chip> s_chip = {fakeusb::Chip::Rtl8812A};
 std::atomic<int> s_noise_channel = {0};
 fakeusb::BulkSource s_bulk_source;
+std::atomic<int> s_bulk_submit_ms = {0};
 fakeusb::RecordingSource s_recording_source;
 std::array<std::atomic<int>, 2> s_gain_index = {};
+std::atomic<int> s_debug_port = {0};
+std::vector<fakeusb::ReceiverState> s_receiver_states;
+std::atomic<bool> s_fail_gain_write = {false};
+std::atomic<bool> s_receive_loops_end = {false};
 int s_analyzer_source = 0;
 int s_program_starts = 0;
 int s_program_ends = 0;
@@ -142,7 +147,7 @@ public:
         packet.RxAtrib.data_rate = 0x04;
         packet.RxAtrib.rssi[0] = 60;
         packet.Data = frame;
-        while (!m_stop.load())
+        while (!m_stop.load() && !s_receive_loops_end.load())
         {
             registerWrite("RX loop");
             on_packet(packet);
@@ -299,14 +304,21 @@ void reset()
     std::lock_guard<std::mutex> lock(s_mutex);
     s_violations.clear();
     s_unplugged.clear();
+    s_receive_loops_end = false;
     s_counters = {};
     s_bring_up_ms = 0;
     s_chip = Chip::Rtl8812A;
     s_noise_channel = 0;
     s_bulk_source = nullptr;
+    s_bulk_submit_ms = 0;
     s_recording_source = nullptr;
     s_program_starts = 0;
     s_program_ends = 0;
+    s_gain_index[0] = 0;
+    s_gain_index[1] = 0;
+    s_debug_port = 0;
+    s_receiver_states.clear();
+    s_fail_gain_write = false;
 }
 
 //===================================================================================
@@ -323,6 +335,24 @@ void setBringUpTime(int milliseconds)
 void setChip(Chip chip)
 {
     s_chip = chip;
+}
+
+//===================================================================================
+//===================================================================================
+// The chip of the radios. Without the lock: the recording source asks while it is held.
+Chip chip()
+{
+    return s_chip;
+}
+
+//===================================================================================
+//===================================================================================
+// Q of antenna B comes before I, and both 8 bits higher than on the RTL8822B.
+uint64_t rtl8822eSample(uint64_t a, uint64_t b)
+{
+    const uint64_t i = b >> 24 & 0xfff;
+    const uint64_t q = b >> 36 & 0xfff;
+    return (a & 0xffffff) | q << 32 | i << 44;
 }
 
 //===================================================================================
@@ -348,6 +378,39 @@ void setRecordingSource(RecordingSource source)
 int gainIndex(int antenna)
 {
     return s_gain_index[static_cast<size_t>(antenna)];
+}
+
+//===================================================================================
+//===================================================================================
+// The input that was chosen last.
+int debugPort()
+{
+    return s_debug_port;
+}
+
+//===================================================================================
+//===================================================================================
+// All changes of the receiver since reset().
+std::vector<ReceiverState> receiverStates()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_receiver_states;
+}
+
+//===================================================================================
+//===================================================================================
+// As when a transfer is lost on the bus.
+void failNextGainWrite()
+{
+    s_fail_gain_write = true;
+}
+
+//===================================================================================
+//===================================================================================
+// Sets how long submitting a bulk transfer takes from now on.
+void setBulkSubmitTime(int ms)
+{
+    s_bulk_submit_ms = ms;
 }
 
 //===================================================================================
@@ -420,6 +483,14 @@ void unplug(int fd)
 {
     std::lock_guard<std::mutex> lock(s_mutex);
     s_unplugged.insert(fd);
+}
+
+//===================================================================================
+//===================================================================================
+// Makes the RX loops return without an exception.
+void endReceiveLoops()
+{
+    s_receive_loops_end = true;
 }
 
 }
@@ -580,9 +651,40 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t re
     {
         std::fill_n(data, length, static_cast<unsigned char>(0));
     }
+    if (!read && (value == 0x0c50 || value == 0x0e50 || value == 0x1d70) && s_fail_gain_write.exchange(false))
+    {
+        return LIBUSB_ERROR_TIMEOUT;
+    }
+    if (!read && value >= 0x8000 && value < 0x9000 && length > 4 && s_chip == fakeusb::Chip::Rtl8822E)
+    {
+        s_violations.push_back("the RTL8822E hangs after a long write into its packet memory");
+    }
     if (!read && length == 4 && (value == 0x0c50 || value == 0x0e50))
     {
         s_gain_index[value == 0x0c50 ? 0 : 1] = data[0] & 0x7f;
+    }
+    if (!read && value == 0x1c3c && length == 4)
+    {
+        s_debug_port = (data[1] | data[2] << 8) & 0xfff;
+    }
+    if (value == 0x1d70 && length == 4)
+    {
+        // One register for both antennas.
+        for (size_t antenna = 0; antenna < 2; antenna++)
+        {
+            if (read)
+            {
+                data[antenna] = static_cast<unsigned char>(s_gain_index[antenna]);
+            }
+            else
+            {
+                s_gain_index[antenna] = data[antenna] & 0x7f;
+            }
+        }
+    }
+    if (!read && (value == 0x1c3c || value == 0x1d70) && length == 4)
+    {
+        s_receiver_states.push_back({s_debug_port, {s_gain_index[0], s_gain_index[1]}});
     }
     if (!read && length == 4 && value == 0x095c)
     {
@@ -605,7 +707,12 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t re
                 std::vector<uint64_t> samples(kCount);
                 s_recording_source(handle->channel, samples.data(), samples.size());
                 constexpr int kBothAntennas = 4;
-                if (s_analyzer_source != kBothAntennas)
+                if (s_chip == fakeusb::Chip::Rtl8822E)
+                {
+                    // It always records both, and has Q of antenna B before I.
+                    std::for_each(samples.begin(), samples.end(), [](uint64_t& sample) { sample = fakeusb::rtl8822eSample(sample, sample); });
+                }
+                else if (s_analyzer_source != kBothAntennas)
                 {
                     std::for_each(samples.begin(), samples.end(), [](uint64_t& sample) { sample &= 0xffffff; });
                 }
@@ -663,6 +770,10 @@ int LIBUSB_CALL libusb_submit_transfer(struct libusb_transfer* transfer)
 {
     libusb_context* context = transfer->dev_handle->context;
     transfer->status = LIBUSB_TRANSFER_COMPLETED;
+    if (transfer->type == LIBUSB_TRANSFER_TYPE_BULK)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(s_bulk_submit_ms.load()));
+    }
     std::lock_guard<std::mutex> lock(context->queue_mutex);
     context->queue.push_back(transfer);
     return LIBUSB_SUCCESS;
@@ -673,6 +784,7 @@ int LIBUSB_CALL libusb_submit_transfer(struct libusb_transfer* transfer)
 static bool completeOneTransfer(libusb_context* context)
 {
     libusb_transfer* transfer = nullptr;
+    fakeusb::BulkSource source;
     {
         std::lock_guard<std::mutex> lock(context->queue_mutex);
         if (!context->cancelled.empty())
@@ -690,6 +802,23 @@ static bool completeOneTransfer(libusb_context* context)
         {
             transfer = context->queue.front();
             context->queue.pop_front();
+            if (transfer->type == LIBUSB_TRANSFER_TYPE_BULK)
+            {
+                libusb_device_handle* handle = transfer->dev_handle;
+                std::lock_guard<std::mutex> state_lock(s_mutex);
+                source = handle->program_runs ? s_bulk_source : nullptr;
+                if (s_unplugged.count(handle->fd) != 0)
+                {
+                    transfer->status = LIBUSB_TRANSFER_NO_DEVICE;
+                }
+                else if (!source)
+                {
+                    // Waits on. A control transfer may be behind it. The lock is still held: a cancel
+                    // finds a waiting transfer at any time, as in libusb.
+                    context->queue.push_back(transfer);
+                    return false;
+                }
+            }
         }
     }
     if (transfer->status == LIBUSB_TRANSFER_CANCELLED)
@@ -699,23 +828,8 @@ static bool completeOneTransfer(libusb_context* context)
     }
     if (transfer->type == LIBUSB_TRANSFER_TYPE_BULK)
     {
-        libusb_device_handle* handle = transfer->dev_handle;
-        fakeusb::BulkSource source;
-        bool unplugged = false;
-        {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            unplugged = s_unplugged.count(handle->fd) != 0;
-            source = handle->program_runs ? s_bulk_source : nullptr;
-        }
-        if (!unplugged && !source)
-        {
-            // Waits on. A control transfer may be behind it.
-            std::lock_guard<std::mutex> lock(context->queue_mutex);
-            context->queue.push_back(transfer);
-            return false;
-        }
-        transfer->status = unplugged ? LIBUSB_TRANSFER_NO_DEVICE : LIBUSB_TRANSFER_COMPLETED;
-        transfer->actual_length = unplugged ? 0 : source(handle->channel, transfer->buffer, transfer->length);
+        const bool unplugged = transfer->status == LIBUSB_TRANSFER_NO_DEVICE;
+        transfer->actual_length = unplugged ? 0 : source(transfer->dev_handle->channel, transfer->buffer, transfer->length);
         transfer->callback(transfer);
         return true;
     }

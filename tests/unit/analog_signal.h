@@ -91,3 +91,33 @@ private:
     std::vector<double> m_history = std::vector<double>(2 * kSteps + 1, 0.0);
     std::mt19937 m_random{1};
 };
+
+//===================================================================================
+//===================================================================================
+// The receiver between an AnalogSignal and the sample stream: antennas that receive differently well, the
+// gain, the receiver's own noise and the end of the range of a sample.
+class AnalogReceiver
+{
+public:
+    // What an antenna receives, as the level of the samples at gain index 0x38.
+    struct Antenna
+    {
+        float camera = 170.0f;
+        // Another transmitter on the channel, like noise.
+        float other = 0.0f;
+        // Gives zero, not even noise.
+        bool dead = false;
+    };
+
+    // noise_level is that of the receiver's own noise at gain index 0x1c.
+    explicit AnalogReceiver(float noise_level);
+    // Changes samples of an AnalogSignal. The gain is 1 dB less per step of the index. For antenna A twice give
+    // it as both antennas.
+    void receive(uint64_t* samples, size_t count, const std::array<Antenna, 2>& antennas, const std::array<int, 2>& gain_index);
+
+private:
+    float m_noise_level;
+    // Normally distributed. Computing it for every sample takes too long.
+    std::vector<float> m_noise;
+    std::mt19937 m_random{2};
+};

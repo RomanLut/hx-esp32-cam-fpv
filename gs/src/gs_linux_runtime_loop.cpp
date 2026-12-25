@@ -12,6 +12,9 @@
 #include <vector>
 #include <unistd.h>
 
+#include "gs_analog_search.h"
+#include "gs_analog_search_screen.h"
+#include "gs_linux_log_limit.h"
 #include "gs_linux_transport_manager.h"
 #include "PI_HAL.h"
 #include "cpu_temp.h"
@@ -28,6 +31,7 @@
 #include "gs_recordings_storage.h"
 #include "gs_playback_manager.h"
 #include "gs_runtime_frame_ui.h"
+#include "gs_runtime_input.h"
 #include "gs_latency_trace.h"
 #include "gs_runtime_menu_ui.h"
 #include "gs_shared_state.h"
@@ -317,6 +321,22 @@ void comms_thread_proc()
             {
                 last_uart_apply_tp = now_uart;
                 applySelectedTelemetryUart();
+            }
+        }
+
+        // Radios that were plugged in or out. Twice a second: a new one is opened when two checks
+        // saw it, see LinuxRadioSlots.
+        {
+            static Clock::time_point last_radio_check_tp = Clock::time_point{};
+            if (Clock::now() - last_radio_check_tp >= std::chrono::milliseconds(500))
+            {
+                std::unique_lock<std::mutex> transport_lock(s_transport_mutex, std::try_to_lock);
+                if (transport_lock.owns_lock())
+                {
+                    getLinuxTransportManager().followRadios();
+                    limitLinuxLogSize();
+                    last_radio_check_tp = Clock::now();
+                }
             }
         }
 
@@ -624,6 +644,11 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             }
             input.video_fec_k = s_runtimeCore.rx_decoder_k;
             input.video_fec_n = s_runtimeCore.rx_decoder_n;
+            if (currentTransportKind() == gs::core::TransportKind::TestTransport)
+            {
+                std::lock_guard<std::mutex> stats_lock(s_gs_stats_mutex);
+                populateTestOverlayState(s_last_gs_stats, input);
+            }
             input.air_in_packet_rate = air_stats.inPacketRate;
             input.image_stabilization_enabled = s_imageStabilizationState.enabled;
             // Test and Wi-Fi Scan synthesize local air-to-ground packets but do not
@@ -635,6 +660,7 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             input.sd_slow = air_stats_valid && s_SDSlow;
             input.air_record = air_stats_valid && s_air_record;
             input.gs_record = s_recordingsStorage->isRecording();
+            input.gs_record_alert = s_recordingsStorage->recordingAlert();
             input.hq_dvr = air_stats_valid && air_stats.hq_dvr_mode != 0;
             input.gs_temp_celsius = s_RuntimePlatformServices->getCpuTemperatureCelsius();
             input.osd_font_error = s_flightOSD.isFontError();
@@ -655,6 +681,18 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
                 gs::imgui::drawLinkQualityGauges(input, overlay_width, display_size.y);
             }
             //------------------------------------------------
+
+            if (currentTransportKind() == gs::core::TransportKind::Analog)
+            {
+                if (gs::analog::takeChannelFound())
+                {
+                    s_settingsStorage.saveGroundStationConfig();
+                }
+                if (!ignore_keys && (s_playbackManager == nullptr || !s_playbackManager->status().active))
+                {
+                    gs::imgui::drawAnalogSearch(*ImGui::GetWindowDrawList(), overlay_width, display_size.y);
+                }
+            }
 
             if (frame_ui.overlay_stats_visible)
             {
@@ -705,14 +743,24 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             : ImGui::GetIO().DisplaySize.x;
         menu_ui.surface_height = ImGui::GetIO().DisplaySize.y;
         drawRuntimeMenuOverlay(menu_ui);
-        gs::menu::g_osdMenuController.draw(config);
+        // Before the menu, which opens with Enter: the key that stops a search does nothing else.
+        const bool search_stopped = !menu_visible && !playback_active &&
+            currentTransportKind() == gs::core::TransportKind::Analog &&
+            gs::runtime::handleAnalogSearchKeysFromImGui();
+        if (!search_stopped)
+        {
+            gs::menu::g_osdMenuController.draw(config);
+        }
         RuntimeMenuUiState touch_nav_ui = menu_ui;
         touch_nav_ui.visible = menu_visible || playback_active || gs::calibration::isActive();
         touch_nav_ui.gs_recording = s_recordingsStorage != nullptr && s_recordingsStorage->isRecording();
         touch_nav_ui.air_recording = s_air_record;
         drawRuntimeMenuTouchNav(touch_nav_ui);
 
-        handleRenderHotkeys(config, ignore_keys);
+        if (!search_stopped)
+        {
+            handleRenderHotkeys(config, ignore_keys);
+        }
         processPendingRestart(argv);
         processPendingWifiChannelChange();
 

@@ -32,11 +32,8 @@ public:
               const gs::core::TXDescriptor& tx_descriptor) override;
 
 protected:
-    // Override: fill m_static_jpeg with the embedded blue gradient.
-    bool loadStaticJpeg() override;
-
-    // Override: measure() and, unless it wants to be called again sooner, queue a blank OSD.
-    void queueStatsOsdPacket(Clock::time_point now) override;
+    // Override: measure() and, unless it wants to be called again sooner, send a blank OSD.
+    void sendStatsOsdPacket(Clock::time_point now) override;
 
     // Start of the measurements; again after a change of the band setting.
     virtual void startSweep();

@@ -152,3 +152,48 @@ void AnalogSignal::skip(size_t count)
         step();
     }
 }
+
+//===================================================================================
+//===================================================================================
+// Prepares the noise.
+AnalogReceiver::AnalogReceiver(float noise_level) : m_noise_level(noise_level), m_noise(65536)
+{
+    std::normal_distribution<float> noise(0.0f, 0.70710678f);
+    for (float& value : m_noise)
+    {
+        value = noise(m_random);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Every antenna has its own part of the noise, another one in every call.
+void AnalogReceiver::receive(uint64_t* samples, size_t count, const std::array<Antenna, 2>& antennas, const std::array<int, 2>& gain_index)
+{
+    constexpr int kUsualGain = 0x38;
+    constexpr int kHighestGain = 0x1c;
+    const auto gain = [](int db) { return std::pow(10.0f, 0.05f * static_cast<float>(db)); };
+    for (size_t antenna = 0; antenna < 2; antenna++)
+    {
+        const Antenna& received = antennas[antenna];
+        const float signal = received.dead ? 0.0f : received.camera * gain(kUsualGain - gain_index[antenna]) / kAmplitude;
+        const float other = received.other * gain(kUsualGain - gain_index[antenna]);
+        const float own = m_noise_level * gain(kHighestGain - gain_index[antenna]);
+        const float noise = received.dead ? 0.0f : std::sqrt(other * other + own * own);
+        const int shift = antenna == 0 ? 0 : 24;
+        size_t place = m_random() % m_noise.size();
+        const auto part = [&](uint64_t bits)
+        {
+            const float before = static_cast<float>(static_cast<int32_t>(static_cast<uint32_t>(bits & 0xfff) << 20) >> 20);
+            const float value = before * signal + m_noise[place] * noise;
+            place = (place + 1) % m_noise.size();
+            return static_cast<uint64_t>(static_cast<uint32_t>(std::lrint(std::clamp(value, -2047.0f, 2047.0f))) & 0xfffu);
+        };
+        for (size_t n = 0; n < count; n++)
+        {
+            const uint64_t i = part(samples[n] >> shift);
+            const uint64_t q = part(samples[n] >> (shift + 12));
+            samples[n] = (samples[n] & ~(0xffffffull << shift)) | (i | q << 12) << shift;
+        }
+    }
+}

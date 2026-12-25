@@ -19,7 +19,8 @@ struct Output;
 // GL texture on the render thread (lock_output). OpenIPC video arrives already decoded,
 // either as RGB (publishRgb) or as a hardware decoder's YUV DMA buffer (publishDmabuf),
 // which the KMS video layer scans out, or the render thread imports as an external texture,
-// without any upload.
+// without any upload. Analog video arrives as RGBA (addAnalogRows, publishAnalog) and is painted on a
+// thread of its own.
 class gs_linux_video_decoder : public gs::jpeg::FrameSink
 {
 public:
@@ -37,6 +38,14 @@ public:
     void publishDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame,
                        uint32_t frame_id,
                        const gs::stabilization::StabilizationTransform& stabilization_transform);
+    // Pictures of an analog camera: rows of one that is still arriving, and the whole one. No picture takes the
+    // last one from the screen. Never wait for the render thread, which joins the calling thread when it leaves
+    // the mode.
+    void addAnalogRows(const std::shared_ptr<std::vector<uint8_t>>& rgba, int width, int height, int rows);
+    void publishAnalog(const std::shared_ptr<std::vector<uint8_t>>& rgba, int width, int height, uint32_t frame_id);
+    void publishNoPicture();
+    // Something else has the screen: pictures of the analog camera are ignored, also one in work.
+    void pauseAnalog(bool paused);
     // False once the render thread failed to import a DMA buffer (no EGL dma-buf import
     // or external textures on this GPU): decoders then publish RGB instead.
     bool dmabufImportAvailable() const
@@ -54,14 +63,30 @@ public:
     gs::stabilization::StabilizationTransform getRenderStabilizationTransform() const;
     bool unlock_output();
     void invalidate_displayed_frame();
+    // For a playback: remembers the decoded picture (OpenIPC) on the screen, and shows it again. False if there is
+    // none. JPEG and analog pictures are kept where they are received.
+    void keepExternalPicture();
+    bool showKeptPicture();
+    void forgetKeptPicture();
 
     bool isAspect16x9();
     bool isExternalFrame() const
     {
         return m_external;
     }
-    // The KMS video layer can show the current frame: JPEG video, or a hardware decoder's
-    // buffer the display controller can read. False for OpenIPC video decoded to RGB.
+    // Analog video: like OpenIPC video it gets no JPEG postprocessing.
+    bool isAnalogFrame() const
+    {
+        return m_analog;
+    }
+    // What the shader still has to do to the current analog frame.
+    const gs::render::PictureAdjustment& pictureAdjustment() const
+    {
+        return m_adjustment;
+    }
+    // The KMS video layer can show the current frame: JPEG video, analog video with nothing left for the
+    // shader, or a hardware decoder's buffer the display controller can read. False for OpenIPC video
+    // decoded to RGB.
     bool isVideoLayerFrame() const
     {
         return m_video_layer_frame;
@@ -87,10 +112,14 @@ public:
 
 private:
 
+    static void stabilizeRgbOutput(Output& output);
+    static void prepareNextStabilization(const Output& output);
     bool uploadRgbOutput(Output& output);
     bool importDmabufOutput(Output& output);
 
     bool m_external = false;
+    bool m_analog = false;
+    gs::render::PictureAdjustment m_adjustment = {};
     bool m_texture_external = false;
     bool m_video_layer_frame = true;
     std::atomic<bool> m_dmabuf_import_failed = false;

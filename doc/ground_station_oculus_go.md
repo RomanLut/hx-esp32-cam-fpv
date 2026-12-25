@@ -129,9 +129,13 @@ adb shell settings put secure accessibility_enabled 1
 
 **Ground Station Settings... → Display Settings... → VR Settings...** sets the virtual screen shape (flat or curved), distance (1.0–3.0 m), curvature (30–85°) and tilt, like the Quest app. The passthrough option is not available: the Go has no cameras. The gray **Resolution** line shows how many headset display pixels the virtual screen covers at the current settings. On the Go, a 1.2 m distance shows the 800x456 video mode (displayed as 800x450, see below) almost pixel-for-pixel, and 2.0 m gives 480x270.
 
-**Refresh rate** switches the Go display between 60 Hz (default) and 72 Hz. At 72 Hz video reaches the eye about 5 ms sooner, but 30 fps video no longer divides the refresh rate evenly: frames are shown for two and three refreshes in turn, which can look like slight judder. Choose the one you prefer.
-
 The 800x456 video mode is drawn as 800x450 (3 rows trimmed at the top and at the bottom) so that it fills the 16:9 screen exactly; the camera rounds the 16:9 height up to the JPEG 8-row grid.
+
+# Refresh rate
+
+**Ground Station Settings... → Display Settings... → Screen... → Refresh rate** switches the Go display between 60 Hz (default) and 72 Hz. At 72 Hz video reaches the eye about 5 ms sooner, but 30 fps video no longer divides the refresh rate evenly: frames are shown for two and three refreshes in turn, which can look like slight judder. Choose the one you prefer.
+
+The **Display** line at the bottom of the same page shows the rate in use. **fast path** after it means that the video goes to the display without the extra drawing step of the ground station, which gives the lowest latency. Lens correction and image stabilization need that step and switch the fast path off.
 
 # Installing Wi-Fi adapters inside the headset
 
@@ -139,10 +143,23 @@ The Go's micro-USB port cannot provide enough power for a Wi-Fi adapter, so a po
 
 ![alt text](/doc/images/oculus_go_usb_hub_power_sch.png "Powering the USB hub from the Oculus Go battery")
 
-The 5 V on the micro-USB port is used only as a signal to switch the hub on. When it appears, Q2 pulls the gate of Q1 low, and Q1 connects the battery to the TPS61088 boost converter, which supplies 5 V to the hub. When it disappears, R1 turns Q1 off and the hub is disconnected from the battery.
+TPS61088 boost converter module, with the **5V** jumper soldered:
 
-- **Tie the ID pin of the micro-USB connector to GND** (not shown on the schematic). This switches the Go's port to host mode.
-- **Do not connect micro-USB VBUS to the hub's +5V.** VBUS goes only to R2.
+![alt text](/doc/images/tps61088_module.jpg "TPS61088 boost converter module set to 5 V")
+
+The USB-C connector is the external 5 V input, for example from a power bank, and charges the Go through the micro-USB plug. For the hub, the 5 V on micro-USB VBUS is only a signal to switch on; it comes from the Go or from the USB-C input. When it appears, Q2 pulls the gate of Q1 low, and Q1 connects the battery to the TPS61088 boost converter, which supplies 5 V to the hub. When it disappears, R1 turns Q1 off and the hub is disconnected from the battery.
+
+- **Tie the ID pin of the micro-USB connector to GND**. This switches the Go's port to host mode.
+- **Do not connect micro-USB VBUS to the hub's +5V.** VBUS goes only to R2 and to VBUS of the USB-C connector.
+- **Connect external power before turning the Go on**, otherwise it will not charge: the adapters are already communicating, and the Go has decided that the hub is not powered. To start charging while the Go is on, replug the micro-USB connector.
+- **The USB-C connector needs a 5.1 kOhm resistor from CC1 to GND and another from CC2 to GND.** Without them a USB-C to USB-C cable gives no power. Many USB-C breakout boards already have them.
+- Note that microusb host specs require 124kOhm resistor from ID to GND for powered hub, but on Oculus Go it does not matter.
 - **Q1 is required.** The EN pin of the TPS61088 stops only the boost: battery voltage still passes to the output, so EN cannot power the hub down.
 - **Q1 must have a low voltage drop at 1 A with only 2.5 V between gate and source.** The gate is driven from the battery voltage, which falls as the battery discharges. Choose a logic-level P-channel MOSFET with on-resistance specified at V<sub>GS</sub> = -2.5 V. The FDS6679 on the schematic is specified only down to -4.5 V, and its gate threshold can be as high as -3 V, so some parts may not turn on fully from a low battery.
-- **Q1 and the battery wires carry more current than the hub draws**, because the converter raises the voltage: 1 A at 5 V takes about 1.6 A from a 3.5 V battery.
+- **Q1 and the battery wires carry more current than the hub draws**, because the converter raises the voltage: 1 A at 5 V takes about 1.6 A from a 3.5 V battery. Observer consumption with rtl8812au+rtl8822bu: 140 mA idle, 240 ma analog receiver, 410mA esp32cam raw broadcast
+- Antena near volume button is Wifi+BT, oo oposite size - Wifi.
+
+# References
+
+Oculus Go internals 
+https://apps.fcc.gov/oetcf/eas/reports/ViewExhibitReport.cfm?mode=Exhibits&RequestTimeout=500&calledFromFrame=N&application_id=vWoQQLG2XetNkeI%2BQjGw4A%3D%3D&fcc_id=2AGOZMH-A

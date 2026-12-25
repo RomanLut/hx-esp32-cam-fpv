@@ -222,6 +222,7 @@ private:
     bool createDirectFrameSurfaceLocked();
     void destroyDirectFrameSurfaceLocked();
     void drawDirectFrameLocked();
+    int directFrameScaleLocked() const;
     void releaseDirectFramesLocked();
     void destroyExternalVideoLocked();
     bool latchExternalVideoFrameLocked(uint32_t frames);

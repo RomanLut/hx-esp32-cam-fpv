@@ -13,6 +13,7 @@
 #include "core/osd_menu_imgui_shared.h"
 #include "core/transport_kind.h"
 #include "gs_recordings_storage.h"
+#include "gs_display_mode.h"
 #include "gs_openipc_config.h"
 #include "gs_shared_state.h"
 
@@ -99,6 +100,13 @@ private:
     // only writer) is first drawn; a different one is applied on the next start.
     int m_start_video_mode_width = 0;
     int m_start_video_mode_height = 0;
+    // A mode the display was switched to that the user has not confirmed yet. It is only saved
+    // when they do; otherwise the previous one returns at the deadline.
+    bool m_video_mode_test = false;
+    DisplayVideoMode m_video_mode_wanted = {};
+    DisplayVideoMode m_video_mode_previous = {};
+    int m_video_mode_refresh_setting_hz = 0;
+    Clock::time_point m_video_mode_deadline = {};
     Clock::time_point m_image_stabilization_last_adjust_tp = {};
     Clock::time_point m_image_stabilization_repeat_start_tp = {};
     int m_image_stabilization_repeat_item = -1;
@@ -158,6 +166,7 @@ private:
     void goBack();
 
     void drawMainMenu(Ground2Air_Config_Packet& config);
+    void drawMainMenuCameraItems(Ground2Air_Config_Packet& config);
     void drawCameraSettingsMenu(Ground2Air_Config_Packet& config);
     void drawCameraModeMenu(Ground2Air_Config_Packet& config);
     void drawResolutionMenu(Ground2Air_Config_Packet& config);
@@ -177,6 +186,11 @@ private:
     void drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config);
     void drawGSScreenMenu(Ground2Air_Config_Packet& config);
     void drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config);
+    void drawGSRefreshRateMenu();
+    void drawGSVideoModeConfirmMenu();
+    void startVideoModeTest(const DisplayVideoMode& mode, int refresh_setting_hz);
+    void updateVideoModeTest();
+    void revertVideoMode();
     void drawGSPostprocessingMenu(Ground2Air_Config_Packet& config);
     void drawGSVRModeMenu(Ground2Air_Config_Packet& config);
     void drawGSVRSettingsMenu(Ground2Air_Config_Packet& config);
@@ -208,6 +222,7 @@ private:
     bool m_analog_searched = false;
     void drawAnalogMainMenu();
     void drawAnalogChannelMenu();
+    void drawAnalogPictureMenu();
     void drawAnalogChannelItem(int item_index);
     void drawOpenIpcMainMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcChannelMenu(Ground2Air_Config_Packet& config);

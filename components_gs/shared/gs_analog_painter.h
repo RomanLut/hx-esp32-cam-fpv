@@ -1,0 +1,124 @@
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "gs_analog_enlarger.h"
+#include "gs_analog_radio.h"
+
+namespace gs::analog
+{
+
+//===================================================================================
+//===================================================================================
+// Paints the pictures of an analog camera for the screen without the GPU: their colours, and with "Sharp" upscaling
+// or changed sharpness twice as large, see PictureEnlarger.
+//
+// It has a thread of its own, as enlarging a picture full of detail takes most of the time until the next one. The
+// thread starts with the first rows of a picture, while the others are still being received, so the last ones are
+// painted soon after they came. When it cannot keep up it leaves out whole pictures.
+class PicturePainter
+{
+public:
+    using Pixels = std::shared_ptr<std::vector<uint8_t>>;
+
+    // How a picture shall look.
+    struct Look
+    {
+        PictureColours colours;
+        // Twice as large, as "detail" says.
+        bool enlarge = false;
+        PictureEnlarger::Detail detail;
+    };
+
+    // Takes the painted pictures, on the thread of the painter.
+    class Target
+    {
+    public:
+        virtual ~Target() = default;
+        // How the picture that begins shall look.
+        virtual Look look() = 0;
+        // Memory for a picture of RGB pixels without gaps between the rows.
+        virtual uint8_t* beginPicture(int width, int height) = 0;
+        // The first "rows" rows will not change any more.
+        virtual void rowsPainted(int rows) = 0;
+        // The picture is complete. It is not the next one if some were left out.
+        virtual void finishPicture(uint32_t number) = 0;
+        // The picture will not be finished: its rest does not come, or nobody wants it any more.
+        virtual void abandonPicture() = 0;
+    };
+
+    explicit PicturePainter(Target& target) : m_target(target) {}
+    ~PicturePainter();
+    PicturePainter(const PicturePainter&) = delete;
+    PicturePainter& operator=(const PicturePainter&) = delete;
+
+    // The first "rows" rows of an RGBA picture are ready. They must not change any more. Other pixels, or fewer rows,
+    // than in the last call begin another picture. Does not wait for the painting.
+    void addRows(const Pixels& pixels, int width, int height, int rows);
+    // The same for the whole picture, whose number is known now.
+    void addPicture(const Pixels& pixels, int width, int height, uint32_t number);
+    // Forgets what is not painted yet. Afterwards no picture is finished before the next rows come. Does not wait for
+    // the painting.
+    void clear();
+    // The same, and while it is paused all rows are ignored.
+    void pause(bool paused);
+    // Waits until everything so far is painted.
+    void finish();
+    // Pictures left out so far because there was no time for them.
+    uint32_t leftOut() const { return m_left_out; }
+
+private:
+    struct Job
+    {
+        Pixels pixels;
+        int width = 0;
+        int height = 0;
+        int rows = 0;
+        bool complete = false;
+        uint32_t number = 0;
+        uint64_t id = 0;
+    };
+
+    void add(const Pixels& pixels, int width, int height, int rows, bool complete, uint32_t number);
+    bool hasWork() const;
+    bool hasLeftover() const;
+    void run();
+    void paint(const Job& job);
+    void finishPicture(const Job& job);
+
+    Target& m_target;
+
+    mutable std::mutex m_mutex;
+    std::condition_variable m_more;
+    std::condition_variable m_idle;
+    // The picture in work and the one after it.
+    std::deque<Job> m_jobs;
+    uint64_t m_last_id = 0;
+    bool m_busy = false;
+    bool m_stopping = false;
+    bool m_paused = false;
+    // Held while the target gets a complete picture. Never taken with m_mutex held.
+    std::mutex m_finishing;
+    std::thread m_thread;
+    std::atomic<uint32_t> m_left_out = {0};
+
+    // By the thread of the painter, under the lock where others look at them: the picture it works on, 0 for none, and
+    // how many rows of it are painted.
+    uint64_t m_painted_id = 0;
+    int m_painted_rows = 0;
+    // Only by that thread.
+    Look m_look;
+    uint8_t* m_out = nullptr;
+    std::vector<uint8_t> m_small;
+    PictureEnlarger m_enlarger;
+};
+
+} // namespace gs::analog

@@ -37,6 +37,8 @@ namespace
 
 constexpr int kScrollableMenuVisibleItems = 7;
 constexpr uint32_t kMavlinkBaudrates[] = {115200, 57600, 38400, 19200, 9600, 4800};
+// Goggles can take ~3 s to show a new mode; the rest is for reaching "Keep".
+constexpr auto kVideoModeTestTime = std::chrono::seconds(15);
 constexpr float kScreenZoomStep = 0.01f;
 constexpr float kScreenZoomStepScale = 100.0f;
 constexpr float kScreenVrSeparationMin = -0.30f;
@@ -864,6 +866,8 @@ void OSDMenuController::drawMenuWindow(const char* window_name,
 // Main draw entry point; handles menu open/close logic and draws one canonical UI copy.
 void OSDMenuController::draw(Ground2Air_Config_Packet& config)
 {
+    this->updateVideoModeTest();
+
     const bool image_histogram_visible = this->visible && isImageHistogramMenu(this->menuId);
     gs::image_histogram::setCollectionEnabled(image_histogram_visible);
 
@@ -925,9 +929,7 @@ void OSDMenuController::draw(Ground2Air_Config_Packet& config)
 
         if (isMenuOpenPressed() || isMenuRightClickPressed())
         {
-            this->visible = true;
-            this->menuId = OSDMenuId::Main;
-            this->selectedItem = 0;
+            this->open();
             return;
         }
         else
@@ -987,6 +989,8 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::GSWifiSettings: this->drawGSWifiSettingsMenu(config); break;
         case OSDMenuId::GSScreen: this->drawGSScreenMenu(config); break;
         case OSDMenuId::GSDisplayScreen: this->drawGSDisplayScreenMenu(config); break;
+        case OSDMenuId::GSRefreshRate: this->drawGSRefreshRateMenu(); break;
+        case OSDMenuId::GSVideoModeConfirm: this->drawGSVideoModeConfirmMenu(); break;
         case OSDMenuId::GSPostprocessing: this->drawGSPostprocessingMenu(config); break;
         case OSDMenuId::GSVRMode: this->drawGSVRModeMenu(config); break;
         case OSDMenuId::GSVRSettings: this->drawGSVRSettingsMenu(config); break;
@@ -1024,6 +1028,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::OpenIpcCameraPassword: this->drawOpenIpcCameraPasswordMenu(config); break;
         case OSDMenuId::TextKeyboard: this->drawTextKeyboardMenu(config); break;
         case OSDMenuId::AnalogChannel: this->drawAnalogChannelMenu(); break;
+        case OSDMenuId::AnalogPicture: this->drawAnalogPictureMenu(); break;
     }
 
     if (isImageHistogramMenu(drawn_menu_id))
@@ -1034,48 +1039,10 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
 
 //===================================================================================
 //===================================================================================
-// Draws the main top-level OSD menu with connection, resolution, and settings options.
-void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
+// Rows 1-5 of the main menu: the settings of the ESP32 camera and of the link to it.
+void OSDMenuController::drawMainMenuCameraItems(Ground2Air_Config_Packet& config)
 {
-    if (gs::core::isOpenIpcTransportKind(currentTransportKind()) && s_openipcControl != nullptr)
-    {
-        // OpenIPC cameras have nothing of the esp32 air-unit settings: the whole menu
-        // structure is OpenIPC's, sharing Search & Connect and Ground Station.
-        drawOpenIpcMainMenu(config);
-        return;
-    }
-    if (currentTransportKind() == gs::core::TransportKind::Analog)
-    {
-        drawAnalogMainMenu();
-        return;
-    }
     const auto& gs_config = s_groundstation_config;
-    {
-        char buf[256];
-        sprintf(buf,
-                "ESP32-CAM-FPV v%s.%d %s%s##title0",
-                FW_VERSION,
-                PACKET_VERSION,
-                s_isDual ? "D " : "",
-                gs::menu::getCameraName(s_isOV5640, s_isOV3660));
-        this->drawMenuTitle( buf );
-    }
-
-    {
-        if ( this->drawMenuItem( "Search & Connect...", 0) )
-        {
-            const gs::core::TransportKind transport_kind = currentTransportKind();
-            // RAW Broadcast and APFPV both expose Search as the second row, so focus
-            // the action users normally enter this menu to run instead of Mode.
-            const int initial_item =
-                transport_kind == gs::core::TransportKind::RawBroadcast ||
-                transport_kind == gs::core::TransportKind::APFPV ||
-                gs::core::isOpenIpcTransportKind(transport_kind)
-                    ? 1
-                    : 0;
-            this->goForward(OSDMenuId::Search, initial_item);
-        }
-    }
 
     {
         char buf[256];
@@ -1146,8 +1113,62 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
             commitGround2AirConfig(config);
         }
     }
+}
 
-    if ( this->drawMenuItem( "Ground Station Settings...", 6) )
+//===================================================================================
+//===================================================================================
+// Draws the main top-level OSD menu with connection, resolution, and settings options.
+void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
+{
+    if (gs::core::isOpenIpcTransportKind(currentTransportKind()) && s_openipcControl != nullptr)
+    {
+        // OpenIPC cameras have nothing of the esp32 air-unit settings: the whole menu
+        // structure is OpenIPC's, sharing Search & Connect and Ground Station.
+        drawOpenIpcMainMenu(config);
+        return;
+    }
+    if (currentTransportKind() == gs::core::TransportKind::Analog)
+    {
+        drawAnalogMainMenu();
+        return;
+    }
+    {
+        char buf[256];
+        sprintf(buf,
+                "ESP32-CAM-FPV v%s.%d %s%s##title0",
+                FW_VERSION,
+                PACKET_VERSION,
+                s_isDual ? "D " : "",
+                gs::menu::getCameraName(s_isOV5640, s_isOV3660));
+        this->drawMenuTitle( buf );
+    }
+
+    {
+        if ( this->drawMenuItem( "Search & Connect...", 0) )
+        {
+            const gs::core::TransportKind transport_kind = currentTransportKind();
+            // RAW Broadcast and APFPV both expose Search as the second row, so focus
+            // the action users normally enter this menu to run instead of Mode.
+            const int initial_item =
+                transport_kind == gs::core::TransportKind::RawBroadcast ||
+                transport_kind == gs::core::TransportKind::APFPV ||
+                gs::core::isOpenIpcTransportKind(transport_kind)
+                    ? 1
+                    : 0;
+            this->goForward(OSDMenuId::Search, initial_item);
+        }
+    }
+
+    // The spectrum analyzer and the channel scan have no camera to set up.
+    const bool has_camera =
+        currentTransportKind() != gs::core::TransportKind::Spectrum &&
+        currentTransportKind() != gs::core::TransportKind::WifiChannelScan;
+    if (has_camera)
+    {
+        this->drawMainMenuCameraItems(config);
+    }
+
+    if ( this->drawMenuItem( "Ground Station Settings...", has_camera ? 6 : 1) )
     {
         this->goForward( OSDMenuId::GSSettings, 0 );
     }
@@ -1156,6 +1177,7 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
 
     drawLargeGapIfTallScreen();
 
+    if (has_camera)
     {
         std::string line = this->formatAirStorageStatusLine(
             s_SDDetected,
@@ -2705,8 +2727,26 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
 
 //===================================================================================
 //===================================================================================
+// Refresh rates the display offers in the size of a mode, ascending.
+static std::vector<int> refreshRatesOf(const std::vector<DisplayVideoMode>& modes, const DisplayVideoMode& size)
+{
+    std::vector<int> rates;
+    for (const DisplayVideoMode& mode : modes)
+    {
+        if (mode.width == size.width && mode.height == size.height)
+        {
+            rates.push_back(mode.refresh_hz);
+        }
+    }
+    std::sort(rates.begin(), rates.end());
+    return rates;
+}
+
+//===================================================================================
+//===================================================================================
 // Draws the output screen settings: video mode (Linux GS only), how the picture fits the
-// screen, its orientation and presentation, and the display mode in use.
+// screen, display refresh rate (headsets and Radxa displays with several rates), its orientation
+// and presentation, and the display mode in use.
 void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config)
 {
     (void)config;
@@ -2714,7 +2754,30 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
     this->drawMenuTitle( "GS Display -> Screen" );
 
     int next_screen_item_index = 0;
-    if (s_RuntimePlatformServices != nullptr && s_RuntimePlatformServices->supportsVideoModeSelection())
+    // Not empty where the display can switch while the GS runs (Radxa).
+    const std::vector<DisplayVideoMode> video_modes = s_RuntimePlatformServices != nullptr
+        ? s_RuntimePlatformServices->getVideoModes()
+        : std::vector<DisplayVideoMode>();
+    const DisplayVideoMode active_mode = video_modes.empty()
+        ? DisplayVideoMode()
+        : s_RuntimePlatformServices->getActiveVideoMode();
+    if (!video_modes.empty())
+    {
+        const bool full_hd = active_mode.height != 1080;
+        const int other = gs::display::pickDisplayMode(video_modes,
+                                                       full_hd ? 1920 : 1280,
+                                                       full_hd ? 1080 : 720,
+                                                       gs_config.videoModeRefreshHz);
+        char buf[256];
+        snprintf(buf, sizeof(buf), "Video Mode: %dx%d%s##video_mode",
+                 active_mode.width, active_mode.height, other < 0 ? " (the only one)" : "");
+        if ( this->drawMenuItem( buf, next_screen_item_index++) && other >= 0 )
+        {
+            this->startVideoModeTest(video_modes[static_cast<size_t>(other)], gs_config.videoModeRefreshHz);
+            return;
+        }
+    }
+    else if (s_RuntimePlatformServices != nullptr && s_RuntimePlatformServices->supportsVideoModeSelection())
     {
         if (m_start_video_mode_width == 0)
         {
@@ -2768,6 +2831,81 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         this->drawMenuItem( buf, zoom_item_index);
     }
 
+    if (std::count_if(video_modes.begin(), video_modes.end(), [&active_mode](const DisplayVideoMode& mode)
+        {
+            return mode.width == active_mode.width && mode.height == active_mode.height;
+        }) > 1)
+    {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "Refresh rate: %d Hz##video_refresh", active_mode.refresh_hz);
+        if ( this->drawMenuChoiceItem( buf, next_screen_item_index++) )
+        {
+            const std::vector<int> rates = refreshRatesOf(video_modes, active_mode);
+            const auto current = std::find(rates.begin(), rates.end(), active_mode.refresh_hz);
+            this->goToChoices( OSDMenuId::GSRefreshRate, static_cast<int>(current - rates.begin()) );
+            return;
+        }
+    }
+
+    bool refresh_handled = false;
+#if defined(GS_HEADSET)
+    // Shown only when the headset runtime publishes more than one display refresh rate
+    // (Oculus Go: 60 / 72 Hz, Quest 2: 60 / 72 / 80 / 90 / 120 Hz). Left/Right step through
+    // the rates, Enter cycles them.
+    [[maybe_unused]] bool refresh_focused = false;
+    {
+        float rates[HeadsetDisplayInfo::kMaxRefreshRates] = {};
+        const int rate_count = std::min(s_headsetDisplayInfo.refreshRateCount.load(std::memory_order_acquire),
+                                        HeadsetDisplayInfo::kMaxRefreshRates);
+        for (int i = 0; i < rate_count; i++)
+        {
+            rates[i] = s_headsetDisplayInfo.refreshRatesHz[i].load(std::memory_order_relaxed);
+        }
+        if (rate_count > 1)
+        {
+            // The saved rate may not be one this headset offers; show the nearest.
+            int current = 0;
+            for (int i = 1; i < rate_count; i++)
+            {
+                if (std::fabs(rates[i] - gs_config.screenVrRefreshHz) < std::fabs(rates[current] - gs_config.screenVrRefreshHz))
+                {
+                    current = i;
+                }
+            }
+            int selected = current;
+            const int item = next_screen_item_index++;
+            refresh_focused = (this->selectedItem == item);
+            if (m_draw_mode == DrawMode::Interactive && refresh_focused && !this->keyHandled)
+            {
+                if (isMenuAdjustIncreasePressed())
+                {
+                    selected = std::min(current + 1, rate_count - 1);
+                    this->keyHandled = true;
+                    refresh_handled = true;
+                }
+                else if (isMenuAdjustDecreasePressed())
+                {
+                    selected = std::max(current - 1, 0);
+                    this->keyHandled = true;
+                    refresh_handled = true;
+                }
+            }
+            char buf[256];
+            sprintf(buf, "<>Refresh rate: %d Hz##vr_refresh", static_cast<int>(std::lround(rates[selected])));
+            if ( this->drawMenuItem( buf, item) )
+            {
+                selected = (current + 1) % rate_count;
+            }
+            const int selected_hz = static_cast<int>(std::lround(rates[selected]));
+            if (selected_hz != gs_config.screenVrRefreshHz)
+            {
+                gs_config.screenVrRefreshHz = selected_hz;
+                s_settingsStorage.saveGroundStationConfig();
+            }
+        }
+    }
+#endif
+
     {
         char buf[256];
         sprintf(buf, "Image Flip: %s##4", gs_config.imageFlip ? "ON" : "OFF");
@@ -2811,7 +2949,7 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
             sprintf(buf, "Display: %s##status_display_mode", display_mode.c_str());
             this->drawStatus( buf );
         }
-        if (s_RuntimePlatformServices->supportsVideoModeSelection() &&
+        if (video_modes.empty() && s_RuntimePlatformServices->supportsVideoModeSelection() &&
             (gs_config.videoModeWidth != m_start_video_mode_width ||
              gs_config.videoModeHeight != m_start_video_mode_height))
         {
@@ -2819,9 +2957,161 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         }
     }
 
-    if (!zoom_handled && this->exitKeyPressed())
+#if defined(GS_HEADSET_PASSTHROUGH)
+    // Measured on the Go: 72 Hz shows video ~5 ms sooner than 60 Hz (shorter display
+    // pipeline), but 30 fps video no longer divides the refresh rate, so its frames
+    // are shown for 2 and 3 refreshes in turn. Quest 2 at 30 fps (median/p95 last
+    // packet -> display): 72 Hz 26/32 ms, 90 Hz 23/28 ms, 120 Hz 20/24 ms; 90 and
+    // 120 Hz divide 30 fps evenly. The Go menu shows no hint; its guide explains the
+    // choice.
+    if (refresh_focused)
+    {
+        drawLargeGapIfTallScreen();
+        this->drawStatus("Higher rate: lower latency, video may judder##vr_refresh_hint");
+    }
+#endif
+
+    if (!zoom_handled && !refresh_handled && this->exitKeyPressed())
     {
         this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Draws the refresh rates of the display in the current size (Radxa). A choice is switched to
+// at once and has to be confirmed.
+void OSDMenuController::drawGSRefreshRateMenu()
+{
+    this->drawMenuTitle( "Screen -> Refresh rate" );
+
+    const DisplayVideoMode active_mode = s_RuntimePlatformServices->getActiveVideoMode();
+    int item = 0;
+    for (const int rate : refreshRatesOf(s_RuntimePlatformServices->getVideoModes(), active_mode))
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%d Hz##refresh_%d", rate, rate);
+        if ( this->drawMenuItem( buf, item++) )
+        {
+            // Keep and Go back lead to the Screen page, not to this one.
+            this->goBack();
+            if (rate != active_mode.refresh_hz)
+            {
+                this->startVideoModeTest({active_mode.width, active_mode.height, rate}, rate);
+            }
+            return;
+        }
+    }
+
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Switches the display to a mode for a trial and asks whether to keep it.
+// refresh_setting_hz is saved as the refresh rate setting with it.
+void OSDMenuController::startVideoModeTest(const DisplayVideoMode& mode, int refresh_setting_hz)
+{
+    m_video_mode_test = true;
+    m_video_mode_wanted = mode;
+    m_video_mode_previous = s_RuntimePlatformServices->getActiveVideoMode();
+    m_video_mode_refresh_setting_hz = refresh_setting_hz;
+    m_video_mode_deadline = {};
+    s_RuntimePlatformServices->requestVideoMode(mode);
+    // "Go back" is selected: a key pressed on a dark screen must not keep the mode.
+    this->goForward( OSDMenuId::GSVideoModeConfirm, 1 );
+}
+
+//===================================================================================
+//===================================================================================
+// Returns to the previous mode at the end of the trial, also when the menu was closed or
+// left meanwhile. Called every frame.
+void OSDMenuController::updateVideoModeTest()
+{
+    if (!m_video_mode_test || s_RuntimePlatformServices->isVideoModeChangePending())
+    {
+        return;
+    }
+    if (m_video_mode_deadline == Clock::time_point{})
+    {
+        // The switch itself blocks the frame, so the time starts after it.
+        m_video_mode_deadline = Clock::now() + kVideoModeTestTime;
+        // Refused: nothing to return from. The page says so.
+        m_video_mode_test = s_RuntimePlatformServices->getActiveVideoMode() == m_video_mode_wanted;
+    }
+    else if (Clock::now() >= m_video_mode_deadline)
+    {
+        this->revertVideoMode();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Ends the trial and switches the display back.
+void OSDMenuController::revertVideoMode()
+{
+    m_video_mode_test = false;
+    s_RuntimePlatformServices->requestVideoMode(m_video_mode_previous);
+    if (this->menuId == OSDMenuId::GSVideoModeConfirm)
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Draws the question whether to keep the mode the display was just switched to.
+void OSDMenuController::drawGSVideoModeConfirmMenu()
+{
+    this->drawMenuTitle( "Keep this video mode ?" );
+    char buf[128];
+
+    if (s_RuntimePlatformServices->isVideoModeChangePending())
+    {
+        this->drawStatus( "Switching...##video_mode_switching" );
+        return;
+    }
+
+    if (!m_video_mode_test)
+    {
+        const bool leave = this->drawMenuItem( "Back##video_mode_back", 0);
+        this->drawLargeGapIfTallScreen();
+        snprintf(buf, sizeof(buf), "The display refused %dx%d %d Hz##video_mode_refused",
+                 m_video_mode_wanted.width, m_video_mode_wanted.height, m_video_mode_wanted.refresh_hz);
+        this->drawStatusError( buf );
+        if (leave || this->exitKeyPressed())
+        {
+            this->goBack();
+        }
+        return;
+    }
+
+    if ( this->drawMenuItem( "Keep##video_mode_keep", 0) )
+    {
+        m_video_mode_test = false;
+        s_groundstation_config.videoModeWidth = m_video_mode_wanted.width;
+        s_groundstation_config.videoModeHeight = m_video_mode_wanted.height;
+        s_groundstation_config.videoModeRefreshHz = m_video_mode_refresh_setting_hz;
+        s_settingsStorage.saveGroundStationConfig();
+        this->goBack();
+        return;
+    }
+    const bool revert = this->drawMenuItem( "Go back##video_mode_revert", 1);
+
+    this->drawLargeGapIfTallScreen();
+    snprintf(buf, sizeof(buf), "%dx%d %d Hz##video_mode_tested",
+             m_video_mode_wanted.width, m_video_mode_wanted.height, m_video_mode_wanted.refresh_hz);
+    this->drawStatus( buf );
+    const auto left = std::chrono::duration_cast<std::chrono::seconds>(m_video_mode_deadline - Clock::now()).count();
+    snprintf(buf, sizeof(buf), "Goes back by itself in %d s##video_mode_time_left", std::max(0, static_cast<int>(left) + 1));
+    this->drawStatus( buf );
+
+    if (revert || this->exitKeyPressed())
+    {
+        this->revertVideoMode();
     }
 }
 
@@ -3008,9 +3298,8 @@ static bool estimateHeadsetScreenPixels(const TGroundstationConfig& gs_config, b
 //===================================================================================
 //===================================================================================
 // Draws the headset VR settings submenu: screen shape/curvature (curved-capable
-// runtimes), distance, tilt, display refresh rate (runtimes that publish several rates),
-// passthrough (passthrough-capable runtimes) and a gray estimate of the display pixels
-// the screen covers.
+// runtimes), distance, tilt, passthrough (passthrough-capable runtimes) and a gray
+// estimate of the display pixels the screen covers.
 void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
 {
     (void)config;
@@ -3115,64 +3404,6 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
         this->drawMenuItem( buf, item);
     }
 
-#if defined(GS_HEADSET)
-    // Shown only when the headset runtime publishes more than one display refresh rate
-    // (Oculus Go: 60 / 72 Hz, Quest 2: 60 / 72 / 80 / 90 / 120 Hz). Left/Right step through
-    // the rates, Enter cycles them.
-    [[maybe_unused]] bool refresh_focused = false;
-    {
-        float rates[HeadsetDisplayInfo::kMaxRefreshRates] = {};
-        const int rate_count = std::min(s_headsetDisplayInfo.refreshRateCount.load(std::memory_order_acquire),
-                                        HeadsetDisplayInfo::kMaxRefreshRates);
-        for (int i = 0; i < rate_count; i++)
-        {
-            rates[i] = s_headsetDisplayInfo.refreshRatesHz[i].load(std::memory_order_relaxed);
-        }
-        if (rate_count > 1)
-        {
-            // The saved rate may not be one this headset offers; show the nearest.
-            int current = 0;
-            for (int i = 1; i < rate_count; i++)
-            {
-                if (std::fabs(rates[i] - gs_config.screenVrRefreshHz) < std::fabs(rates[current] - gs_config.screenVrRefreshHz))
-                {
-                    current = i;
-                }
-            }
-            int selected = current;
-            const int item = next_item++;
-            refresh_focused = (this->selectedItem == item);
-            if (m_draw_mode == DrawMode::Interactive && refresh_focused && !this->keyHandled)
-            {
-                if (isMenuAdjustIncreasePressed())
-                {
-                    selected = std::min(current + 1, rate_count - 1);
-                    this->keyHandled = true;
-                    adjust_handled = true;
-                }
-                else if (isMenuAdjustDecreasePressed())
-                {
-                    selected = std::max(current - 1, 0);
-                    this->keyHandled = true;
-                    adjust_handled = true;
-                }
-            }
-            char buf[256];
-            sprintf(buf, "<>Refresh rate: %d Hz##vr_refresh", static_cast<int>(std::lround(rates[selected])));
-            if ( this->drawMenuItem( buf, item) )
-            {
-                selected = (current + 1) % rate_count;
-            }
-            const int selected_hz = static_cast<int>(std::lround(rates[selected]));
-            if (selected_hz != gs_config.screenVrRefreshHz)
-            {
-                gs_config.screenVrRefreshHz = selected_hz;
-                s_settingsStorage.saveGroundStationConfig();
-            }
-        }
-    }
-#endif
-
 #if defined(GS_HEADSET_PASSTHROUGH)
     // Only headsets with camera passthrough define GS_HEADSET_PASSTHROUGH (Quest via
     // XR_FB_passthrough); the Oculus Go has no cameras, so the item is hidden there.
@@ -3204,18 +3435,6 @@ void OSDMenuController::drawGSVRSettingsMenu(Ground2Air_Config_Packet& config)
         }
         drawLargeGapIfTallScreen();
         this->drawStatus(buf);
-        // Measured on the Go: 72 Hz shows video ~5 ms sooner than 60 Hz (shorter display
-        // pipeline), but 30 fps video no longer divides the refresh rate, so its frames
-        // are shown for 2 and 3 refreshes in turn. Quest 2 at 30 fps (median/p95 last
-        // packet -> display): 72 Hz 26/32 ms, 90 Hz 23/28 ms, 120 Hz 20/24 ms; 90 and
-        // 120 Hz divide 30 fps evenly. The Go menu shows no hint; its guide explains the
-        // choice.
-#if defined(GS_HEADSET_PASSTHROUGH)
-        if (refresh_focused)
-        {
-            this->drawStatus("Higher rate: lower latency, video may judder##vr_refresh_hint");
-        }
-#endif
     }
 #endif
 
@@ -4086,6 +4305,13 @@ void OSDMenuController::drawSearchModeMenu(Ground2Air_Config_Packet& config)
                 beginSelectedTransportSearchOrConnect(config, this->search_tp);
             }
 
+            // These modes have nothing to set in the menu, which would only cover their picture.
+            if (kind == gs::core::TransportKind::Spectrum || kind == gs::core::TransportKind::TestTransport)
+            {
+                this->close();
+                return;
+            }
+
             this->goBack();
             return;
         }
@@ -4642,14 +4868,10 @@ void OSDMenuController::drawAnalogMainMenu()
         return;
     }
 
+    if (this->drawMenuItem("Picture...##analog_picture", 1))
     {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "Color: %s##analog_color", gs::analog::colourWanted() ? "On" : "Off");
-        if (this->drawMenuItem(buf, 1))
-        {
-            gs::analog::setColourWanted(!gs::analog::colourWanted());
-            s_settingsStorage.saveGroundStationConfig();
-        }
+        this->goForward(OSDMenuId::AnalogPicture, 0);
+        return;
     }
 
     if (this->drawMenuItem("Ground Station Settings...##analog_gs", 2))
@@ -4661,6 +4883,56 @@ void OSDMenuController::drawAnalogMainMenu()
     if (this->exitKeyPressed())
     {
         this->visible = false;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// How the picture of the analog camera is drawn. The picture behind the menu follows at once.
+void OSDMenuController::drawAnalogPictureMenu()
+{
+    this->drawMenuTitle("Analog -> Picture");
+
+    char buf[64];
+    snprintf(buf, sizeof(buf), "Aspect: %s##analog_aspect", gs::analog::widePicture() ? "16:9" : "4:3");
+    if (this->drawMenuItem(buf, 0))
+    {
+        gs::analog::setWidePicture(!gs::analog::widePicture());
+        s_settingsStorage.saveGroundStationConfig();
+    }
+
+    gs::analog::PictureSettings picture = gs::analog::pictureSettings();
+    snprintf(buf, sizeof(buf), "Upscaling: %s##analog_upscaling", picture.sharp_scaling ? "Sharp" : "Smooth");
+    if (this->drawMenuItem(buf, 1))
+    {
+        picture.sharp_scaling = !picture.sharp_scaling;
+        gs::analog::setPictureSettings(picture);
+        s_settingsStorage.saveGroundStationConfig();
+    }
+
+    int item = 2;
+    // Left on a value lowers it and does not leave the page.
+    bool adjusted = false;
+    for (const auto& [name, value] : {std::pair{"Sharpness", &picture.sharpness},
+                                      std::pair{"Brightness", &picture.brightness},
+                                      std::pair{"Contrast", &picture.contrast},
+                                      std::pair{"Saturation", &picture.saturation}})
+    {
+        const int before = *value;
+        adjusted |= this->adjustSelectedValue(item, *value, -gs::analog::PictureSettings::kSteps, gs::analog::PictureSettings::kSteps);
+        if (*value != before)
+        {
+            gs::analog::setPictureSettings(picture);
+            s_settingsStorage.saveGroundStationConfig();
+        }
+        snprintf(buf, sizeof(buf), *value == 0 ? "<>%s: %d##analog_%s" : "<>%s: %+d##analog_%s", name, *value, name);
+        this->drawMenuItem(buf, item);
+        item++;
+    }
+
+    if (!adjusted && this->exitKeyPressed())
+    {
+        this->goBack();
     }
 }
 

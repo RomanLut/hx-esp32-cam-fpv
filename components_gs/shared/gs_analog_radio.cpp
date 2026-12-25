@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <mutex>
+
+#include "gs_analog_neon.h"
 
 namespace gs::analog
 {
@@ -10,7 +13,21 @@ namespace
 {
 
 std::atomic<int> s_selected_channel = {0};
-std::atomic<bool> s_colour_wanted = {true};
+std::atomic<bool> s_wide_picture = {false};
+std::atomic<float> s_picture_noise = {0.0f};
+// Guards the settings of the picture: they are too large for an atomic.
+std::mutex s_picture_settings_mutex;
+PictureSettings s_picture_settings;
+
+//===================================================================================
+//===================================================================================
+// The numbers of copyPicture(): shares of the pixel itself and of its red, green and blue, and what is added.
+struct PictureShares
+{
+    int16_t own;
+    std::array<int16_t, 3> grey;
+    int16_t rest;
+};
 
 } // namespace
 
@@ -78,18 +95,108 @@ void selectChannel(int index)
 
 //===================================================================================
 //===================================================================================
-// Whether the user wants a picture in colour.
-bool colourWanted()
+// Whether the picture of the camera is 16:9 and not 4:3.
+bool widePicture()
 {
-    return s_colour_wanted;
+    return s_wide_picture;
 }
 
 //===================================================================================
 //===================================================================================
-// Switches the colour. The decoder follows by itself.
-void setColourWanted(bool wanted)
+// Chooses the shape of the picture. It changes with the next field.
+void setWidePicture(bool wide)
 {
-    s_colour_wanted = wanted;
+    s_wide_picture = wide;
+}
+
+//===================================================================================
+//===================================================================================
+// How the picture shall be drawn.
+PictureSettings pictureSettings()
+{
+    std::lock_guard<std::mutex> lock(s_picture_settings_mutex);
+    return s_picture_settings;
+}
+
+//===================================================================================
+//===================================================================================
+// Changes how the picture is drawn, from the next one on. Values out of range are limited: they can
+// come from a settings file.
+void setPictureSettings(const PictureSettings& settings)
+{
+    PictureSettings limited = settings;
+    for (int* value : {&limited.sharpness, &limited.brightness, &limited.contrast, &limited.saturation})
+    {
+        *value = std::clamp(*value, -PictureSettings::kSteps, PictureSettings::kSteps);
+    }
+    std::lock_guard<std::mutex> lock(s_picture_settings_mutex);
+    s_picture_settings = limited;
+}
+
+//===================================================================================
+//===================================================================================
+// Turns the steps of the menu into numbers. The lowest saturation is black and white.
+PictureColours pictureColours(const PictureSettings& settings)
+{
+    PictureColours result;
+    result.saturation = 1.0f + 0.5f * static_cast<float>(settings.saturation);
+    result.contrast = 1.0f + 0.15f * static_cast<float>(settings.contrast);
+    result.brightness = 0.06f * static_cast<float>(settings.brightness);
+    return result;
+}
+
+//===================================================================================
+//===================================================================================
+// The end of adjustedPicture() in gs_video_shader_renderer.cpp, in 16 bit numbers: a share of the pixel, a share of
+// its brightness and a constant. The Radxa shows such a picture without the GPU, which saves more than 30 ms.
+void copyPicture(const uint8_t* rgba, uint8_t* rgb, size_t pixels, const PictureColours& colours)
+{
+    // The shares are up to 2.6, and a product loses 15 bits: pixels with 6 more bits become sums with 4 more.
+    const auto share = [](float value)
+    {
+        return static_cast<int16_t>(std::lround(8192.0f * value));
+    };
+    const float grey = colours.contrast * (1.0f - colours.saturation);
+    const PictureShares shares = {
+        share(colours.contrast * colours.saturation),
+        {share(0.299f * grey), share(0.587f * grey), share(0.114f * grey)},
+        static_cast<int16_t>(std::lround(16.0f * 255.0f * (0.5f - 0.5f * colours.contrast + colours.brightness))),
+    };
+    size_t n = 0;
+#if GS_ANALOG_NEON
+    n = neon::copyPicture(rgba, rgb, pixels, shares);
+#endif
+    const auto product = [](int value, int16_t factor)
+    {
+        return (64 * value * factor + (1 << 14)) >> 15;
+    };
+    // Written out for each colour: so the compiler makes vector instructions of it, which is six times faster.
+    for (; n < pixels; n++)
+    {
+        const int r = rgba[4 * n];
+        const int g = rgba[4 * n + 1];
+        const int b = rgba[4 * n + 2];
+        const int same = product(r, shares.grey[0]) + product(g, shares.grey[1]) + product(b, shares.grey[2]) + shares.rest + 8;
+        rgb[3 * n] = static_cast<uint8_t>(std::clamp((product(r, shares.own) + same) >> 4, 0, 255));
+        rgb[3 * n + 1] = static_cast<uint8_t>(std::clamp((product(g, shares.own) + same) >> 4, 0, 255));
+        rgb[3 * n + 2] = static_cast<uint8_t>(std::clamp((product(b, shares.own) + same) >> 4, 0, 255));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The noise of the present picture.
+float pictureNoise()
+{
+    return s_picture_noise;
+}
+
+//===================================================================================
+//===================================================================================
+// Tells the noise of the pictures that follow.
+void setPictureNoise(float noise)
+{
+    s_picture_noise = noise;
 }
 
 //===================================================================================
@@ -125,12 +232,11 @@ int nextGainIndex(int index, float level)
 //===================================================================================
 //===================================================================================
 // The gain is set so that the samples always have about the same level: the strength of the signal is
-// in the level and the gain together. Without a signal an RTL8812BU gives a level of 48 at the highest
-// gain, which is its own noise.
-float signalPower(int index, float level)
+// in the level and the gain together. noise_level is what the receiver gives without a signal at the
+// highest gain: its own noise.
+float signalPower(int index, float level, float noise_level)
 {
-    constexpr float kNoiseLevel = 48.0f;
-    const float ratio = level / kNoiseLevel;
+    const float ratio = level / noise_level;
     const float power = ratio * ratio * std::pow(10.0f, 0.1f * static_cast<float>(index - kMinGainIndex));
     return std::max(power - 1.0f, 0.0f);
 }
@@ -144,6 +250,38 @@ float signalStrength(float power)
     constexpr float kStrongest = 45.0f;
     const float db = 10.0f * std::log10(std::max(power, 1e-3f));
     return std::clamp((db - kWeakest) / (kStrongest - kWeakest), 0.0f, 1.0f);
+}
+
+//===================================================================================
+//===================================================================================
+// The decoder tells white from black by how far the signal turns in the 175 ns between the two halves of
+// a sample. For one antenna taken twice that depends on the filters only. Between two antennas the
+// echoes of the room change it, for each frequency differently, and in bad places so much that bright
+// areas become black. So the second antenna is for a first one that is too weak for a clean picture.
+// The colour is unsteady for a few fields after a change: it must not go back and forth.
+//
+// The first antenna may also hear another transmitter that is stronger than the camera, which only the
+// second one receives. So a strong first antenna without video is not enough, and with both antennas it has
+// to receive the video itself before the second one is given up.
+bool AntennaChoice::update(float power, bool video, float snr_db)
+{
+    constexpr float kWeak = 100.0f;      // 20 dB
+    constexpr float kStrong = 400.0f;    // 26 dB
+    constexpr float kUsableSnrDb = 14.0f;
+    constexpr int kGoodUpdates = 20;
+    // Finding the video takes a part of a second.
+    constexpr int kMissingUpdates = 10;
+    if (!m_both)
+    {
+        m_updates_without_video = video ? 0 : m_updates_without_video + 1;
+        m_both = power < kWeak || m_updates_without_video >= kMissingUpdates;
+        m_good_updates = 0;
+        return m_both;
+    }
+    m_good_updates = power > kStrong && video && snr_db > kUsableSnrDb ? m_good_updates + 1 : 0;
+    m_both = m_good_updates < kGoodUpdates;
+    m_updates_without_video = 0;
+    return m_both;
 }
 
 } // namespace gs::analog

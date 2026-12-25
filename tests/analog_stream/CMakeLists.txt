@@ -1,12 +1,16 @@
 cmake_minimum_required(VERSION 3.20)
 project(analog_stream CXX C)
+
+find_package(Threads REQUIRED)
 set(CMAKE_CXX_STANDARD 20)
 
 set(DEVOURER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../components_gs/android_shared/devourer)
 set(DEVOURER_LIBRARY_ONLY ON)
-foreach(chip JAGUAR1 8814 JAGUAR2_8821C JAGUAR3_8822C JAGUAR3_8822E 8733B KESTREL_8852B KESTREL_8852C)
+foreach(chip JAGUAR1 8814 JAGUAR2_8821C JAGUAR3_8822C 8733B KESTREL_8852B KESTREL_8852C)
   set(DEVOURER_${chip} OFF CACHE BOOL "" FORCE)
 endforeach()
+# It was off before the RTL8812EU, and older build folders remember that.
+set(DEVOURER_JAGUAR3_8822E ON CACHE BOOL "" FORCE)
 if(WIN32)
   # Unpacked libusb release: LIBUSB_ROOT/include and LIBUSB_ROOT/VS2022/MS64/dll.
   set(LIBUSB_DLL ${LIBUSB_ROOT}/VS2022/MS64/dll)
@@ -47,3 +51,7 @@ endif()
 
 add_executable(decoder_bench decoder_bench.cpp ${DECODER})
 target_include_directories(decoder_bench PRIVATE ${GS_DIR}/shared)
+
+# The decoder can use a second thread.
+target_link_libraries(analog_stream PRIVATE Threads::Threads)
+target_link_libraries(decoder_bench PRIVATE Threads::Threads)

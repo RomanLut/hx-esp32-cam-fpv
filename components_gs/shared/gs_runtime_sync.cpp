@@ -13,6 +13,20 @@
 
 //===================================================================================
 //===================================================================================
+// Shows measured loopback payload and complete received frames on both GS platforms.
+// Linux normally counts decoder outputs, which can fall behind the receiver.
+void populateTestOverlayState(const GSStats& stats, gs::imgui::TopOverlayData& input)
+{
+    input.video_fps = stats.receivedCompletedFrames + stats.restoredCompletedFrames;
+    input.throughput_mbps = stats.loopbackJpegBytes * 8.0f / 1'000'000.0f;
+    input.video_received_packet_count = stats.inUniquePacketCounter;
+    input.video_last_packet_index = stats.lastPacketIndex;
+    input.video_fec_k = input.config.dataChannel.fec_codec_k;
+    input.video_fec_n = input.config.dataChannel.fec_codec_n;
+}
+
+//===================================================================================
+//===================================================================================
 // Populates session-owned overlay warnings identically for every GS renderer.
 void populateSessionOverlayState(gs::core::GsSessionCore& session,
                                  Clock::time_point now,
@@ -170,11 +184,16 @@ RuntimeSyncState collectRuntimeSyncState(GsRuntimeCore& core,
     overlay_input.video_last_packet_index = decoder_stats.last_packet_index;
     overlay_input.video_fec_k = core.rx_decoder_k;
     overlay_input.video_fec_n = core.rx_decoder_n;
+    if (core.groundstation_config.transportKind == gs::core::TransportKind::TestTransport)
+    {
+        populateTestOverlayState(core.last_ground_stats, overlay_input);
+    }
     overlay_input.gs_out_packet_rate = core.last_ground_stats.outPacketCounter;
     overlay_input.air_in_packet_rate = display_air_stats.inPacketRate;
     overlay_input.image_stabilization_enabled = s_imageStabilizationState.enabled;
     overlay_input.air_record = air_stats_valid && display_air_stats.air_record_state != 0;
     overlay_input.gs_record = s_recordingsStorage->isRecording();
+    overlay_input.gs_record_alert = s_recordingsStorage->recordingAlert();
     overlay_input.hq_dvr = air_stats_valid && display_air_stats.hq_dvr_mode != 0;
     overlay_input.gs_temp_celsius = s_RuntimePlatformServices != nullptr
         ? s_RuntimePlatformServices->getCpuTemperatureCelsius()

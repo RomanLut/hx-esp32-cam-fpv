@@ -285,6 +285,8 @@ void GsVideoRenderer::takeOfferedFrameLocked()
     {
         m_discarded_pending_count.fetch_add(1);
     }
+    // Only analog cameras come this way.
+    frame.postprocessing_params.picture = gs::render::buildAnalogPictureAdjustment();
     releaseFrameRefLocked(m_pending_frame);
     m_pending_frame = std::move(frame);
     m_has_pending_frame = true;
@@ -2057,6 +2059,16 @@ void GsVideoRenderer::syncDirectFramesLocked()
 
 //===================================================================================
 //===================================================================================
+// How many times larger than the frame it is drawn into the compositor's window. The compositor can
+// only enlarge evenly, so a picture that shall follow its edges is enlarged here, to about the
+// resolution of the lenses.
+int GsVideoRenderer::directFrameScaleLocked() const
+{
+    return m_locked_frame.postprocessing_params.picture.follow_edges ? 3 : 1;
+}
+
+//===================================================================================
+//===================================================================================
 // Creates the EGL surface for frames of the current size on the compositor's window.
 bool GsVideoRenderer::createDirectFrameSurfaceLocked()
 {
@@ -2075,7 +2087,8 @@ bool GsVideoRenderer::createDirectFrameSurfaceLocked()
         return false;
     }
     ANativeWindow* window = static_cast<ANativeWindow*>(m_direct_frame_window);
-    ANativeWindow_setBuffersGeometry(window, m_frame_width, m_frame_height, WINDOW_FORMAT_RGBA_8888);
+    const int scale = directFrameScaleLocked();
+    ANativeWindow_setBuffersGeometry(window, scale * m_frame_width, scale * m_frame_height, WINDOW_FORMAT_RGBA_8888);
     const EGLSurface surface = eglCreateWindowSurface(display, config, window, nullptr);
     if (surface == EGL_NO_SURFACE)
     {
@@ -2083,8 +2096,8 @@ bool GsVideoRenderer::createDirectFrameSurfaceLocked()
         return false;
     }
     m_direct_frame_surface = surface;
-    m_direct_frame_width = m_frame_width;
-    m_direct_frame_height = m_frame_height;
+    m_direct_frame_width = scale * m_frame_width;
+    m_direct_frame_height = scale * m_frame_height;
     if (eglMakeCurrent(display, surface, surface, context) != EGL_TRUE)
     {
         LOGE("renderer: direct frame surface not usable: 0x{:X}", eglGetError());
@@ -2114,12 +2127,13 @@ void GsVideoRenderer::destroyDirectFrameSurfaceLocked()
 //===================================================================================
 //===================================================================================
 // Draws the uploaded frame into the compositor's window with the normal video shader. The
-// whole frame is drawn, unflipped and at its own size: letterbox, zoom, Image Flip, the
+// whole frame is drawn, unflipped and at a multiple of its own size: letterbox, zoom, Image Flip, the
 // rows cut from 800x456 (buildScreenTextureMap) and the menu's dimming are applied by the
 // compositor's layer.
 void GsVideoRenderer::drawDirectFrameLocked()
 {
-    const bool same_size = m_direct_frame_width == m_frame_width && m_direct_frame_height == m_frame_height;
+    const int scale = directFrameScaleLocked();
+    const bool same_size = m_direct_frame_width == scale * m_frame_width && m_direct_frame_height == scale * m_frame_height;
     bool drawn = (m_direct_frame_surface != nullptr && same_size) || createDirectFrameSurfaceLocked();
     if (drawn)
     {
@@ -2130,10 +2144,10 @@ void GsVideoRenderer::drawDirectFrameLocked()
         drawn = eglMakeCurrent(display, surface, surface, context) == EGL_TRUE;
         if (drawn)
         {
-            const float width = static_cast<float>(m_frame_width);
-            const float height = static_cast<float>(m_frame_height);
+            const float width = static_cast<float>(m_direct_frame_width);
+            const float height = static_cast<float>(m_direct_frame_height);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glViewport(0, 0, m_frame_width, m_frame_height);
+            glViewport(0, 0, m_direct_frame_width, m_direct_frame_height);
             glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
             gs::render::VideoQuad quad;
@@ -2168,6 +2182,7 @@ void GsVideoRenderer::drawDirectFrameLocked()
         releaseDirectFramesLocked();
         return;
     }
+    // Only their proportions count, which the scale does not change.
     gs::video::setExternalVideoBufferSize(m_frame_width, m_frame_height);
     gs::video::setExternalVideoFrameSize(m_frame_width, m_frame_height);
     gs::video::showRendererDirectVideo();

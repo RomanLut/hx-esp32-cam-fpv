@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "Log.h"
+#include "gs_analog_radio.h"
 #include "gs_shared_state.h"
 
 namespace
@@ -45,13 +46,17 @@ constexpr auto kListen = std::chrono::milliseconds(150);
 // A picture needs about 80 captures; the passes in between keep the waterfall moving.
 constexpr double kPictureSeriesSeconds = 1.5;
 constexpr int kCapturesPerRender = 4;
+// Root mean square of I and Q, which reach to 2047, above which the receiver distorts the signal.
+// 610 was clean. At 930, from a camera in the same room, I and Q were cut off: that adds a ripple at
+// four times the distance from the tuned frequency, which for dark gray is the color carrier.
+constexpr float kDistortedLevel = 650.0f;
 // Twice half a line of PAL or NTSC. In WSL the adapter is reached over the network (usbipd)
 // and the shortest span is 72 us, so no picture appears there: "Collecting lines" stays.
 constexpr uint32_t kMaxTimeSpanUs = 64;
 // Narrower signals without packets may be anything.
 constexpr float kMinVideoWidthMhz = 8.0f;
 constexpr float kMinVideoPresence = 0.6f;
-constexpr int kAvatarCaptures = 4;
+constexpr int kDigitalCaptures = 4;
 // Measured width of a signal that uses a single Wi-Fi channel.
 constexpr float kMaxChannelWidthMhz = 25.0f;
 
@@ -61,6 +66,19 @@ constexpr float kMaxChannelWidthMhz = 25.0f;
 double seconds()
 {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+//===================================================================================
+//===================================================================================
+// Level of the samples, the mean of I and Q, as gs::analog::nextGainIndex() wants it.
+float rootMeanSquare(const std::vector<gs::spectrum::IqSample>& samples)
+{
+    double sum = 0.0;
+    for (const gs::spectrum::IqSample& sample : samples)
+    {
+        sum += static_cast<double>(sample.i) * sample.i + static_cast<double>(sample.q) * sample.q;
+    }
+    return samples.empty() ? 0.0f : static_cast<float>(std::sqrt(sum / (2.0 * static_cast<double>(samples.size()))));
 }
 
 //===================================================================================
@@ -247,7 +265,7 @@ void AndroidSpectrumTransport::controlLoop()
         }
         try
         {
-            const auto chip = RealtekIqCapture::chipNamed(radio->GetAdapterCaps().chip_name);
+            const auto chip = realtekIqChipNamed(radio->GetAdapterCaps().chip_name);
             if (!chip)
             {
                 publishMessage("The spectrum needs an RTL8812BU, RTL8822BU or RTL8812EU adapter");
@@ -255,7 +273,7 @@ void AndroidSpectrumTransport::controlLoop()
                 continue;
             }
             // It would show an empty band with all channels free.
-            if (*chip == RealtekIqCapture::Chip::Rtl8822E &&
+            if (*chip == RealtekIqChip::Rtl8822E &&
                 gs::spectrum::spectrumControl().band == Band::Ghz24)
             {
                 publishMessage("RTL8812EU adapters do not receive 2.4 GHz");
@@ -444,6 +462,7 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
     m_beacon_channel = 0;
     gs::spectrum::AnalogVideo video;
     gs::spectrum::AvatarRhythm avatar;
+    gs::spectrum::SymbolRhythm rhythm;
     settle();
     if (capture.record())
     {
@@ -453,10 +472,12 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
         if (!video.found && couldBeDigitalVideo(signal))
         {
             avatar.add(m_samples, kLookRateMhz);
-            for (int n = 1; n < kAvatarCaptures && stillWanted() && capture.record(); n++)
+            rhythm.add(m_samples, kLookRateMhz);
+            for (int n = 1; n < kDigitalCaptures && stillWanted() && capture.record(); n++)
             {
                 capture.readAll(m_samples);
                 avatar.add(m_samples, kLookRateMhz);
+                rhythm.add(m_samples, kLookRateMhz);
             }
         }
     }
@@ -472,6 +493,14 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
     {
         kind = SignalKind::Avatar;
     }
+    else if (rhythm.system() == gs::spectrum::DigitalSystem::Dji)
+    {
+        kind = SignalKind::Dji;
+    }
+    else if (rhythm.system() == gs::spectrum::DigitalSystem::HdZero && gs::spectrum::isHdZeroChannel(signal.mhz))
+    {
+        kind = SignalKind::HdZero;
+    }
     else
     {
         const auto [sender, channel] = listenForPackets(radio, capture, signal);
@@ -484,7 +513,8 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
     }
     m_state->model.identify(signal.mhz, kind, video.pal, center, seconds());
     LOGI("Spectrum: {:.1f} MHz, {:.0f} MHz wide, {:.0f} dB, on air {:.0f}% is {} (line similarity {:.2f} at {:.1f} MHz, "
-         "Avatar {:.3f} beside {:.3f}, packets esp32 {} openipc {} other {})",
+         "Avatar {:.3f} beside {:.3f}, DJI {:.2f} beside {:.2f} and {:.2f} beside {:.2f}, "
+         "HDZero {:.2f} beside {:.2f} and {:.2f} beside {:.2f}, packets esp32 {} openipc {} other {})",
          signal.mhz,
          signal.width_mhz,
          signal.level_db,
@@ -494,6 +524,14 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
          video.center_mhz,
          avatar.strength(),
          avatar.other(),
+         rhythm.strength(0),
+         rhythm.other(0),
+         rhythm.strength(1),
+         rhythm.other(1),
+         rhythm.strength(2),
+         rhythm.other(2),
+         rhythm.strength(3),
+         rhythm.other(3),
          m_esp32_frames.load(),
          m_openipc_frames.load(),
          m_other_frames.load());
@@ -541,13 +579,15 @@ std::pair<SignalKind, int> AndroidSpectrumTransport::listenForPackets(IRadio& ra
 
 //===================================================================================
 //===================================================================================
-// Collects lines of the picture of an analog signal for a while and shows them as they come.
+// Collects lines of the picture of an analog signal for a while and shows them as they come. The gain
+// follows the strength of the signal, but never above the normal one.
 void AndroidSpectrumTransport::takePicture(IRadio& radio, RealtekIqCapture& capture, const Signal& signal)
 {
     if (m_still_mhz == 0.0f || std::abs(m_still_mhz - signal.mhz) > 6.0f || m_still_pal != signal.pal)
     {
         m_still_mhz = signal.mhz;
         m_still_pal = signal.pal;
+        m_still_gain = capture.gainIndex(RealtekIqCapture::Gain::Normal);
         m_still.reset(signal.pal);
         m_picture.clear();
         m_picture_share = 0.0f;
@@ -558,8 +598,10 @@ void AndroidSpectrumTransport::takePicture(IRadio& radio, RealtekIqCapture& capt
         return stillWanted() && (chosen == 0.0f || std::abs(chosen - signal.mhz) < 8.0f);
     };
     tuneForLook(radio, capture, gs::spectrum::tuneChannel(signal.mhz));
+    capture.setGainIndex(m_still_gain);
     settle();
     const double start = seconds();
+    float level = 0.0f;
     int good = 0;
     int taken = 0;
     while (seconds() - start < kPictureSeriesSeconds && same_target())
@@ -575,7 +617,19 @@ void AndroidSpectrumTransport::takePicture(IRadio& radio, RealtekIqCapture& capt
                         ? 0.0
                         : m_time_us + static_cast<double>(capture.recordTimeUs() - m_last_time_us);
         m_last_time_us = capture.recordTimeUs();
-        const std::vector<float> video = gs::spectrum::demodulateFm(m_samples, kLookRateMhz);
+        level = rootMeanSquare(m_samples);
+        const int gain = std::max(gs::analog::nextGainIndex(m_still_gain, level),
+                                  capture.gainIndex(RealtekIqCapture::Gain::Normal));
+        if (gain != m_still_gain)
+        {
+            m_still_gain = gain;
+            capture.setGainIndex(gain);
+            if (level > kDistortedLevel)
+            {
+                continue;
+            }
+        }
+        const std::vector<float> video = gs::spectrum::demodulateFm(m_samples, kLookRateMhz, &m_unsmoothed);
         if (taken++ == 0)
         {
             const gs::spectrum::AnalogVideo found = gs::spectrum::detectAnalogVideo(video, kLookRateMhz);
@@ -586,19 +640,26 @@ void AndroidSpectrumTransport::takePicture(IRadio& radio, RealtekIqCapture& capt
                                     found.found ? std::optional<float>(tuned + found.center_mhz) : std::nullopt,
                                     seconds());
         }
-        good += m_still.addCapture(video, kLookRateMhz, m_time_us) ? 1 : 0;
+        good += m_still.addCapture(video, m_unsmoothed, kLookRateMhz, m_time_us) ? 1 : 0;
         if (taken % kCapturesPerRender == 0)
         {
             m_picture_share = m_still.render(m_picture);
             publish();
         }
     }
+    // The next look at a signal does not set the gain again.
+    capture.setGain(RealtekIqCapture::Gain::Normal);
     capture.release();
-    LOGD("Spectrum: picture {} of {} captures good, {:.0f} ms each, {:.0f}% of the lines",
+    LOGD("Spectrum: picture {} of {} captures good, {:.0f} ms each, {:.0f}% of the lines, color in {:.0f}%, "
+         "burst {:.2f} MHz, gain index 0x{:02x}, level {:.0f}",
          good,
          taken,
          (seconds() - start) * 1e3 / std::max(taken, 1),
-         m_picture_share * 100.0f);
+         m_picture_share * 100.0f,
+         m_still.colorShare() * 100.0f,
+         m_still.burstMhz(),
+         m_still_gain,
+         level);
 }
 
 //===================================================================================

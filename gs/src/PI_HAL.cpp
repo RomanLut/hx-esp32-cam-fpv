@@ -38,6 +38,7 @@
 #include "linux_kms_present_tracker.h"
 #include "linux_kms_video_layer.h"
 #include "gs_runtime_platform_services.h"
+#include "utils/utils.h"
 #include "gs_camera_calibration_shared.h"
 
 #ifdef USE_MANGA_SCREEN2
@@ -273,8 +274,12 @@ void drawVideoInViewport(int quad_x,
         gs::render::buildLensCorrectionParams(s_lensCorrectionState);
     const gs::stabilization::StabilizationTransform stabilization_transform =
         s_decoder.getRenderStabilizationTransform();
-    const gs::render::VideoPostprocessingParams postprocessing_params =
+    gs::render::VideoPostprocessingParams postprocessing_params =
         s_decoder.get_postprocessing_params();
+    if (s_decoder.isAnalogFrame())
+    {
+        postprocessing_params.picture = s_decoder.pictureAdjustment();
+    }
     const float image_brightness = gs::menu::g_osdMenuController.isVisible()
         ? kRuntimeMenuImageBrightness
         : 1.0f;
@@ -335,18 +340,36 @@ void mirrorDrawDataVertically(ImDrawData* draw_data, float surface_height)
 
 //===================================================================================
 //===================================================================================
+// Whether the video layer corrects the lens of this frame, on the CPU. Only video of the JPEG decoder, and only on the
+// Raspberry Pi 4: there the GPU path costs 38 ms at 1280x720 and the processor has the time. The Radxa ZERO 3 loses only
+// 7-12 ms on the GPU with a 1280x720 display; the CPU was not tried there.
+bool canCorrectLensOnCpu()
+{
+    static const bool is_pi_4 = isRaspberryPi4();
+    return is_pi_4 &&
+        s_postprocessingState.postprocessing_location != 0 &&
+        !s_decoder.isExternalFrame() &&
+        !s_decoder.isAnalogFrame();
+}
+
+//===================================================================================
+//===================================================================================
 // Whether the video layer can show this frame: not when the picture needs something the
-// display controller cannot do (warps, the two VR eyes, Image Flip, GPU postprocessing)
-// or is not in a buffer it can read (OpenIPC video decoded to RGB).
+// display controller cannot do (warps other than canCorrectLensOnCpu(), the two VR eyes, GPU postprocessing, and on a slow processor
+// sharpness and sharp upscaling of the Analog mode)
+// or is not in a buffer it can read (OpenIPC video decoded to RGB). With Image Flip the video layer turns the pictures
+// it copies; OpenIPC video is not copied and needs the GPU for that.
 bool canUseVideoLayer()
 {
-    const bool gpu_postprocessing = s_postprocessingState.postprocessing_location == 0 &&
+    const bool gpu_postprocessing = !s_decoder.isAnalogFrame() && s_postprocessingState.postprocessing_location == 0 &&
         (s_postprocessingState.jpeg_deblocking_enabled || s_postprocessingState.adaptive_dithering_level > 0);
+    const bool gpu_adjustment = s_decoder.isAnalogFrame() && s_decoder.pictureAdjustment().changesPicture();
     return s_decoder.isVideoLayerFrame() &&
         !s_groundstation_config.vrMode &&
-        !s_groundstation_config.imageFlip &&
         !gpu_postprocessing &&
-        !gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState)) &&
+        !gpu_adjustment &&
+        (canCorrectLensOnCpu() ||
+         !gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState))) &&
         !gs::stabilization::isEnabled() &&
         !gs::calibration::isActive();
 }
@@ -400,6 +423,10 @@ struct PI_HAL::Impl
     uint32_t width = 1280;
     uint32_t height = 720;
     int refresh_rate = 0; //Hz, 0 if unknown
+    int wanted_refresh_rate = 0; //Hz, 0 for the highest
+
+    // Mode the menu asked for; applied before the next frame.
+    std::optional<DisplayVideoMode> requested_mode;
 
     bool fullscreen = true;
     bool vsync = true;
@@ -636,7 +663,7 @@ bool PI_HAL::init_display_sdl()
 
             if (SDL_GetClosestDisplayMode(0, &desiredMode, &closestMode))
             {
-                // Prefer the highest refresh mode among exact width/height matches.
+                // Among exact width/height matches take the wanted refresh rate, or the highest.
                 SDL_DisplayMode selectedMode = closestMode;
                 int best_refresh_rate = closestMode.refresh_rate;
                 int best_pixel_format = static_cast<int>(closestMode.format);
@@ -656,7 +683,8 @@ bool PI_HAL::init_display_sdl()
 
                     const int candidate_refresh_rate = candidate_mode.refresh_rate > 0 ? candidate_mode.refresh_rate : 0;
                     const int candidate_pixel_format = static_cast<int>(candidate_mode.format);
-                    const bool is_better_refresh = candidate_refresh_rate > best_refresh_rate;
+                    const bool is_better_refresh = gs::display::isBetterRefreshRate(
+                        candidate_refresh_rate, best_refresh_rate, m_impl->wanted_refresh_rate);
                     const bool is_refresh_tie_with_preferred_format =
                         (candidate_refresh_rate == best_refresh_rate) &&
                         (candidate_pixel_format == static_cast<int>(closestMode.format)) &&
@@ -762,8 +790,8 @@ bool PI_HAL::init_display_sdl()
          swap_interval_result,
          swap_interval_result == 0 ? "-" : SDL_GetError());
 
-    // Not on the Raspberry Pi: untested there, and it postprocesses on the GPU by default,
-    // which the layer cannot be combined with. Without init() the GPU path is always used.
+    // Not on a Raspberry Pi older than the 4: untested there, and it postprocesses on the GPU
+    // by default, which the layer cannot be combined with. Without init() the GPU path is always used.
     if (s_RuntimePlatformServices == nullptr || !s_RuntimePlatformServices->prefersGpuPostprocessingByDefault())
     {
         gs::kms::videoLayer().init(m_impl->window,
@@ -779,6 +807,11 @@ bool PI_HAL::init_display_sdl()
     io.KeyRepeatRate = 0.1f;
     //io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;     // Enable Keyboard Controls
     //io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;      // Enable Gamepad Controls
+
+    // Dear ImGui shows the mouse cursor all the time. On a console it is a layer of the display, which the picture hides
+    // only while the GPU draws it: hide it until somebody moves a mouse, see update_display().
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    SDL_ShowCursor(SDL_DISABLE);
 
     // Setup Dear ImGui style
     ImGui::StyleColorsDark();
@@ -869,9 +902,32 @@ void PI_HAL::shutdown_display()
 
 //===================================================================================
 //===================================================================================
+// Switches the display to the mode requested by the menu, between two frames.
+void PI_HAL::apply_requested_video_mode()
+{
+    if (!m_impl->requested_mode.has_value())
+    {
+        return;
+    }
+    const DisplayVideoMode mode = *m_impl->requested_mode;
+    if (gs::kms::videoLayer().setMode(mode))
+    {
+        m_impl->width = static_cast<uint32_t>(mode.width);
+        m_impl->height = static_cast<uint32_t>(mode.height);
+        m_impl->refresh_rate = mode.refresh_hz;
+    }
+    m_impl->requested_mode.reset();
+}
+
+//===================================================================================
+//===================================================================================
 // Updates SDL input, refreshes the live window layout, and renders one ImGui frame.
 bool PI_HAL::update_display()
 {
+    apply_requested_video_mode();
+    gs::kms::videoLayer().followAnalog();
+    // After a change of the mode the window keeps its old size, and SDL cannot swap any more.
+    const bool layer_presents_all = gs::kms::videoLayer().presentsAll();
     pushInjectedSdlKeyTransition();
 
     SDL_Event event;
@@ -885,12 +941,21 @@ bool PI_HAL::update_display()
         case SDL_MOUSEBUTTONUP:
             if (event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_RIGHT)
             {
-                queue_pointer_tap(static_cast<float>(event.button.x),
-                                  static_cast<float>(event.button.y));
+                uint32_t window_width = m_impl->width;
+                uint32_t window_height = m_impl->height;
+                refreshSdlWindowSize(m_impl->window, window_width, window_height);
+                queue_pointer_tap(static_cast<float>(event.button.x) * m_impl->width / window_width,
+                                  static_cast<float>(event.button.y) * m_impl->height / window_height);
+            }
+            break;
+        case SDL_MOUSEMOTION:
+            // The first one comes without a mouse and says that it did not move.
+            if (event.motion.xrel != 0 || event.motion.yrel != 0)
+            {
+                io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
             }
             break;
         case SDL_MOUSEBUTTONDOWN:
-        case SDL_MOUSEMOTION:
         case SDL_MOUSEWHEEL:
             break;
         case SDL_FINGERMOTION:
@@ -914,7 +979,10 @@ bool PI_HAL::update_display()
     // WSLg/SDL can clamp or resize the window after creation. VR layout must use
     // the live logical window size, otherwise the right eye can be placed beyond
     // ImGui's display rectangle and disappears on the right side of the screen.
-    refreshSdlWindowSize(m_impl->window, m_impl->width, m_impl->height);
+    if (!layer_presents_all)
+    {
+        refreshSdlWindowSize(m_impl->window, m_impl->width, m_impl->height);
+    }
 
     // Measure UI construction separately from GL submission and presentation.
     const Clock::time_point ui_build_begin = Clock::now();
@@ -929,6 +997,12 @@ bool PI_HAL::update_display()
     if (std::fabs(io.DisplayFramebufferScale.x - 1.0f) < 0.0001f &&
         std::fabs(io.DisplayFramebufferScale.y - 1.0f) < 0.0001f)
     {
+        io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+    }
+    if (layer_presents_all)
+    {
+        // The backend took the size from the SDL window.
+        io.DisplaySize = get_display_size();
         io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
     }
     io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
@@ -974,6 +1048,9 @@ bool PI_HAL::update_display()
     const Clock::time_point ui_build_end = Clock::now();
     const Clock::time_point gl_submit_begin = ui_build_end;
     gs::kms::VideoLayer& video_layer = gs::kms::videoLayer();
+    video_layer.setImageFlip(s_groundstation_config.imageFlip);
+    video_layer.setLensCorrection(canCorrectLensOnCpu() ? gs::render::buildLensCorrectionParams(s_lensCorrectionState)
+                                                        : gs::render::LensCorrectionParams{});
     if (video_layer.setEnabled(canUseVideoLayer()))
     {
         // While the layer is on SDL must not swap: without a free OSD buffer skip this OSD.
@@ -1014,6 +1091,10 @@ bool PI_HAL::update_display()
         s_gs_stats.renderGlSubmitMaxUS = std::max(s_gs_stats.renderGlSubmitMaxUS, gl_submit_us);
         s_gs_stats.renderSwapLastUS = 0;
         s_gs_stats.gpuWaitLastFrameMS = 0;
+        return true;
+    }
+    if (layer_presents_all && !video_layer.beginOsd())
+    {
         return true;
     }
     glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
@@ -1110,7 +1191,7 @@ bool PI_HAL::update_display()
     // non-null dispatch stubs for EGL names, yielding an invalid extension string.
     static const bool kms = SDL_GetCurrentVideoDriver() &&
         SDL_strcasecmp(SDL_GetCurrentVideoDriver(), "KMSDRM") == 0;
-    void* present_fence = kms && new_video_frame ? gs::linux_present::createGpuFence() : nullptr;
+    void* present_fence = kms && new_video_frame && !layer_presents_all ? gs::linux_present::createGpuFence() : nullptr;
 
     // The swap blocks until the flip, so its time is GPU work plus the wait for the next
     // vblank. The render loop is paced by decoded frames, not by vblanks, so with a 30 fps
@@ -1122,7 +1203,16 @@ bool PI_HAL::update_display()
     // 1920x1080. It is the same for ESP32 RGB and OpenIPC dma-buf frames, and it does
     // not change with CPU postprocessing off.
     const Clock::time_point swap_begin = Clock::now();
-    SDL_GL_SwapWindow(m_impl->window);
+    TimePoint shown_tp = {};
+    bool shown = false;
+    if (layer_presents_all)
+    {
+        shown = video_layer.endPicture(shown_tp);
+    }
+    else
+    {
+        SDL_GL_SwapWindow(m_impl->window);
+    }
     const Clock::time_point swap_end = Clock::now();
     if (has_uploaded_frame)
     {
@@ -1130,7 +1220,11 @@ bool PI_HAL::update_display()
     }
     if (new_video_frame)
     {
-        if (kms)
+        if (layer_presents_all)
+        {
+            gs::latency::markDisplayed(uploaded_frame_id, swap_end, shown ? shown_tp : swap_end);
+        }
+        else if (kms)
         {
             gs::linux_present::trackSwap(uploaded_frame_id, swap_end, present_fence);
         }
@@ -1373,6 +1467,40 @@ void PI_HAL::set_width( int w )
 void PI_HAL::set_height( int h )
 {
     m_impl->height = h;
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+//===================================================================================
+//===================================================================================
+// Sets the refresh rate to open the display with; 0 takes the highest.
+void PI_HAL::set_refresh_rate( int hz )
+{
+    m_impl->wanted_refresh_rate = hz;
+}
+
+//===================================================================================
+//===================================================================================
+// Modes the display can switch to while the GS runs.
+std::vector<DisplayVideoMode> PI_HAL::get_video_modes() const
+{
+    return gs::kms::videoLayer().modes();
+}
+
+//===================================================================================
+//===================================================================================
+// Asks for a mode of get_video_modes(); update_display() switches before its next frame.
+void PI_HAL::request_video_mode( const DisplayVideoMode& mode )
+{
+    m_impl->requested_mode = mode;
+}
+
+//===================================================================================
+//===================================================================================
+// True until a requested mode was tried.
+bool PI_HAL::is_video_mode_change_pending() const
+{
+    return m_impl->requested_mode.has_value();
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////

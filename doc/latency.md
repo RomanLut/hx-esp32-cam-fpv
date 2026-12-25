@@ -13,7 +13,7 @@ OS compositor buffering | 0 to 2 refresh periods (Android, desktop compositors)
 Display scanout | 0 to 1 refresh period, top to bottom of the screen
 Pixel response | <1 ms OLED, a few ms LCD
 
-Camera frames and display refreshes are not synchronized, so the latency varies by about one camera frame plus one refresh period.
+Camera frames and display refreshes are not synchronized, so the latency varies by about one camera frame plus one refresh period. The exception is an NTSC camera in Analog mode on a Radxa with a 60 Hz display.
 
 ## Measurements
 
@@ -120,7 +120,7 @@ The camera saw only the LED in the dark, so the stream was below 1 Mbit/s. A det
 
 ### Radxa ZERO 3W GS, ESP32 RAW Broadcast, Monitor
 
-Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen. Lens correction and image stabilization disabled. The last column is the median with lens correction enabled.
+Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor, sensor in the center of the screen. Lens correction and image stabilization disabled. The last column is the median with lens correction enabled. The latency with Skyzone SKY03O goggles instead of the monitor is about 8 ms less.
 
 HDMI Output | Stream | Trials | min | **median** | mean | max | median with lens correction enabled
 ----------- | ------ | ------ | --- | ---------- | ---- | --- | ---
@@ -187,9 +187,52 @@ Camera settings changed for the test: highest analog gain 1x, slow shutter off, 
 | ![HDMI 1920x1080 60 Hz, 1280x720 60 fps](/doc/images/latency/radxa_skyzone_wfbng_1080p_1280x720_60.svg) | ![HDMI 1280x720 60 Hz, 1280x720 60 fps](/doc/images/latency/radxa_skyzone_wfbng_1280x720_60.svg) |
 | ![HDMI 1920x1080 60 Hz, 1280x720 120 fps](/doc/images/latency/radxa_skyzone_wfbng_1080p_1280x720_120.svg) | ![HDMI 1280x720 60 Hz, 1280x720 120 fps](/doc/images/latency/radxa_skyzone_wfbng_1280x720_120.svg) |
 
+### Radxa ZERO 3W GS, Analog, Monitor
+
+NTSC camera with an analog 5.8 GHz video transmitter, received by one RTL8812BU in [Analog mode](/doc/analog.md). Monitor, sensor in the center of the screen. The latency with Skyzone SKY03O goggles instead of the monitor is about 8 ms less.
+
+HDMI Output | Picture settings | Trials | min | **median** | mean | max
+----------- | ---------------- | ------ | --- | ---------- | ---- | ---
+1920x1080 60 Hz | Default | 212 | 47.7 ms | **61.3 ms** | 61.5 ms | 76.1 ms
+1280x720 60 Hz | Default | 120 | 46.6 ms | **61.3 ms** | 61.0 ms | 77.8 ms
+1920x1080 50 Hz | Default | 125 | 52.5 ms | **72.7 ms** | 73.3 ms | 101.3 ms
+1280x720 50 Hz | Default | 61 | 51.2 ms | **71.0 ms** | 70.3 ms | 87.4 ms
+1920x1080 60 Hz | Upscaling: Sharp | 57 | 46.1 ms | **61.2 ms** | 61.5 ms | 75.5 ms
+1280x720 60 Hz | Upscaling: Sharp | 55 | 44.5 ms | **60.7 ms** | 60.8 ms | 73.1 ms
+
+Use a 60 Hz output with an NTSC camera. 1920x1080 is as fast as 1280x720.
+
+At 60 Hz the GS keeps the display in step with the camera: every picture is finished about 3.6 ms before the display takes it. Before that was added, a picture waited 3 to 17 ms and the median was 69 to 70 ms. At 50 Hz this is not possible with an NTSC camera, and one of six pictures is not shown.
+
+Latency with a PAL camera was not measured.
+
+| | |
+|---|---|
+| ![HDMI 1920x1080 60 Hz](/doc/images/latency/radxa_analog_1080p_60.svg) | ![HDMI 1280x720 60 Hz](/doc/images/latency/radxa_analog_720p_60.svg) |
+| ![HDMI 1920x1080 50 Hz](/doc/images/latency/radxa_analog_1080p_50.svg) | ![HDMI 1280x720 50 Hz](/doc/images/latency/radxa_analog_720p_50.svg) |
+
+### Raspberry Pi 4 GS, ESP32 RAW Broadcast, Monitor, HDMI 1280x720
+
+Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8), one RTL8812BU. 60 Hz monitor (1280x720), sensor in the center of the screen. Processor clock 1000 MHz. Postprocessing on CPU (the Raspberry Pi 4 default), JPEG deblocking ON, adaptive dithering MED. Lens correction and image stabilization disabled. The last column is the median with lens correction enabled (69-76 trials), with the values of a wide-angle lens (k1 = -0.31). The latency with Skyzone SKY03O goggles instead of the monitor is about 8 ms less.
+
+Stream | Trials | min | **median** | mean | max | median with lens correction enabled
+------ | ------ | --- | ---------- | ---- | --- | --------------------------------------
+1280x720 30 fps | 76 | 37.2 ms | **69.9 ms** | 71.6 ms | 135.8 ms | 67.4 ms
+800x456 30 fps  | 68 | 37.4 ms | **64.1 ms** | 66.7 ms | 115.5 ms | 69.8 ms
+800x456 50 fps (Higher FPS Modes) | 76 | 32.7 ms | **60.4 ms** | 58.8 ms | 83.6 ms | 65.4 ms
+
+With postprocessing on CPU the video goes to the screen without the GPU. With postprocessing on GPU the median at 1280x720 30 fps was 123.2 ms (175 trials).
+
+Lens correction runs on the CPU as well and adds little: measured one right after the other, 1-3 ms at 800x456. The medians of separate runs differ by a few ms, so the 1280x720 stream even looks faster with it. On the GPU (postprocessing on GPU, image stabilization or VR mode) lens correction is much slower: the medians were 108.3 ms, 87.3 ms and 73.4 ms for the three streams.
+
+| | |
+|---|---|
+| ![1280x720 30 fps](/doc/images/latency/rpi4_1280x720_30.svg) | ![800x456 30 fps](/doc/images/latency/rpi4_800x456_30.svg) |
+| ![800x456 50 fps](/doc/images/latency/rpi4_800x456_50.svg) | |
+
 ### Raspberry Pi Zero 2W GS, ESP32 RAW Broadcast, Monitor, HDMI 1280x720
 
-Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor (1280x720), sensor in the center of the screen. Postprocessing on GPU (the Raspberry Pi default), JPEG deblocking ON, adaptive dithering MED.
+Air unit: ESP32-C5 + OV5640, ESP32 RAW Broadcast mode, WiFi rate MCS3L 26 Mbps, FEC Weak (6/8). 60 Hz monitor (1280x720), sensor in the center of the screen. Postprocessing on GPU (the Raspberry Pi default), JPEG deblocking ON, adaptive dithering MED. The latency with Skyzone SKY03O goggles instead of the monitor is about 8 ms less.
 
 Stream | Trials | min | **median** | mean | max
 ------ | ------ | --- | ---------- | ---- | ---

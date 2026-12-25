@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -69,6 +70,8 @@ struct Tracker
     // SDL 2.0.14 KMSDRM uses its fenced, non-blocking page flip only when the EGL display
     // has EGL_ANDROID_native_fence_sync and SDL_VIDEO_DOUBLE_BUFFER is not set; otherwise
     // its atomic commit blocks until the flip, so the swap returns after the frame is shown.
+    // SDL 2.0.16 and newer have no atomic commits: the swap waits for the previous flip, queues
+    // its own and returns before the frame is shown, unless SDL_VIDEO_DOUBLE_BUFFER is set.
     bool swap_returns_after_flip = false;
 
     bool drm_resolved = false;
@@ -108,7 +111,10 @@ void resolveEglLocked()
         extensions != nullptr && std::strstr(extensions, "EGL_ANDROID_native_fence_sync") != nullptr;
     const char* double_buffer = std::getenv("SDL_VIDEO_DOUBLE_BUFFER");
     const bool double_buffer_hint = double_buffer != nullptr && double_buffer[0] == '1';
-    g_tracker.swap_returns_after_flip = double_buffer_hint || !native_fence_sync;
+    SDL_version sdl = {};
+    SDL_GetVersion(&sdl);
+    const bool atomic_sdl = SDL_VERSIONNUM(sdl.major, sdl.minor, sdl.patch) < SDL_VERSIONNUM(2, 0, 16);
+    g_tracker.swap_returns_after_flip = double_buffer_hint || (atomic_sdl && !native_fence_sync);
     LOGI("Latency trace: EGL_ANDROID_native_fence_sync={} SDL_VIDEO_DOUBLE_BUFFER={} -> {} page flip",
          native_fence_sync ? 1 : 0,
          double_buffer_hint ? 1 : 0,
@@ -123,30 +129,21 @@ void resolveEglLocked()
 
 //===================================================================================
 //===================================================================================
-// Opens the DRM device and picks the CRTC that drives a mode (the one SDL scans out
-// from) for vblank waits. Runs on the tracker thread after the first swap, when SDL
-// has already set the mode.
-void resolveDrm()
+// Opens a DRM device and picks the CRTC that drives a mode (the one SDL scans out from) for
+// vblank waits. False when the device drives no display.
+bool openDisplayDevice(const char* path)
 {
-    if (g_tracker.drm_resolved)
-    {
-        return;
-    }
-    g_tracker.drm_resolved = true;
-
-    const int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+    const int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0)
     {
-        LOGW("Latency trace: cannot open /dev/dri/card0, display time = swap end");
-        return;
+        return false;
     }
 
     drm_mode_card_res resources = {};
     if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &resources) != 0 || resources.count_crtcs == 0)
     {
-        LOGW("Latency trace: DRM resources unavailable, display time = swap end");
         close(fd);
-        return;
+        return false;
     }
     std::vector<uint32_t> crtc_ids(resources.count_crtcs);
     drm_mode_card_res crtc_query = {};
@@ -154,9 +151,8 @@ void resolveDrm()
     crtc_query.count_crtcs = resources.count_crtcs;
     if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &crtc_query) != 0)
     {
-        LOGW("Latency trace: DRM CRTC list unavailable, display time = swap end");
         close(fd);
-        return;
+        return false;
     }
 
     for (uint32_t pipe = 0; pipe < crtc_ids.size(); pipe++)
@@ -182,17 +178,41 @@ void resolveDrm()
             g_tracker.vblank_pipe_bits = (pipe << _DRM_VBLANK_HIGH_CRTC_SHIFT) & _DRM_VBLANK_HIGH_CRTC_MASK;
         }
         g_tracker.drm_fd = fd;
-        LOGI("Latency trace: KMS display times from CRTC {} (pipe {}) {}x{} period {:.3f} ms",
+        LOGI("Latency trace: KMS display times from {} CRTC {} (pipe {}) {}x{} period {:.3f} ms",
+             path,
              crtc.crtc_id,
              pipe,
              crtc.mode.hdisplay,
              crtc.mode.vdisplay,
              std::chrono::duration<double, std::milli>(g_tracker.refresh_period).count());
-        return;
+        return true;
     }
 
-    LOGW("Latency trace: no active CRTC, display time = swap end");
     close(fd);
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
+// Finds the display's DRM device once. Runs on the tracker thread after the first swap, when
+// SDL has already set the mode. It is not always card0: on the Raspberry Pi 4 the GPU and the
+// display controller are separate devices, and either can come first.
+void resolveDrm()
+{
+    if (g_tracker.drm_resolved)
+    {
+        return;
+    }
+    g_tracker.drm_resolved = true;
+    for (int card = 0; card < 4; card++)
+    {
+        const std::string path = "/dev/dri/card" + std::to_string(card);
+        if (openDisplayDevice(path.c_str()))
+        {
+            return;
+        }
+    }
+    LOGW("Latency trace: no DRM device with an active display, display time = swap end");
 }
 
 //===================================================================================

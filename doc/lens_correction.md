@@ -4,7 +4,9 @@
 
 Every camera lens introduces some optical distortion. Wide-angle lenses — common in FPV cameras — typically show **barrel distortion**: straight lines near the edges of the frame appear to curve outward. This can make the video look like it was shot through a fisheye lens.
 
-Lens correction compensates for this distortion by remapping each pixel in the frame so that straight lines in real life appear straight on screen. The correction is applied in real time on the ground station (GS) using the GPU.
+Lens correction compensates for this distortion by remapping each pixel in the frame so that straight lines in real life appear straight on screen. The correction is applied in real time on the ground station (GS), using the GPU.
+
+On the Raspberry Pi 4, ESP32 camera video is corrected on the CPU instead, because the GPU is slow there. It adds only 2-3 ms of latency, see [Latency](latency.md). This needs *Ground Station Settings -> Display Settings -> Postprocessing -> Postprocessing on: CPU*, which is the default. Image stabilization and VR mode still use the GPU, and then it also corrects the lens.
 
 ---
 

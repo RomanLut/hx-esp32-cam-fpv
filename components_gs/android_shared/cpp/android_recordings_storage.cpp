@@ -168,23 +168,40 @@ bool AndroidRecordingsStorage::seekRecordingFile(long offset, int origin)
 //===================================================================================
 // Forces buffered kernel/FUSE writeback for the recording. Errors here surface
 // silent FUSE writeback failures that ::write() returned success for.
-void AndroidRecordingsStorage::flushRecordingFile()
+bool AndroidRecordingsStorage::flushRecordingFile()
 {
-    if (m_record_fd >= 0 && ::fsync(m_record_fd) != 0)
+    if (m_record_fd < 0)
     {
-        LOGW("recording fsync failed errno={} ({})", errno, std::strerror(errno));
+        return false;
     }
+    while (::fsync(m_record_fd) != 0)
+    {
+        if (errno == EINTR)
+        {
+            continue;
+        }
+        LOGW("recording fsync failed errno={} ({})", errno, std::strerror(errno));
+        // EINVAL: the file system has no fsync, which says nothing about the data.
+        return errno == EINVAL;
+    }
+    return true;
 }
 
 //===================================================================================
 //===================================================================================
 // Closes the active Android recording file.
-void AndroidRecordingsStorage::closeRecordingFile()
+bool AndroidRecordingsStorage::closeRecordingFile()
 {
-    if (m_record_fd >= 0)
+    if (m_record_fd < 0)
     {
-        ::close(m_record_fd);
-        m_record_fd = -1;
-        finalizeRecordingFdFromNative();
+        return true;
     }
+    const bool closed = ::close(m_record_fd) == 0;
+    if (!closed)
+    {
+        LOGW("recording close failed errno={} ({})", errno, std::strerror(errno));
+    }
+    m_record_fd = -1;
+    finalizeRecordingFdFromNative();
+    return closed;
 }

@@ -7,6 +7,10 @@ set(GS_COMPONENTS_COMMON_DIR ${ROOT}/components/common)
 set(USB ${GS}/android_shared)
 set(DEVOURER_LIBRARY_ONLY ON)
 set(BUILD_SHARED_LIBS OFF)
+# NEON on 32-bit ARM, and a pass of the compiler that makes wrong code there: see gs/Makefile.
+if(CMAKE_SYSTEM_PROCESSOR STREQUAL "armv7l")
+    add_compile_options(-march=armv7-a -mfpu=neon-vfpv4 -fno-auto-inc-dec)
+endif()
 add_subdirectory(${USB}/devourer devourer EXCLUDE_FROM_ALL)
 
 include(${GS}/openipc/cmake/openipc.cmake)
@@ -25,30 +29,33 @@ function(gs_write_usb_ids text file)
     file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${file} CONTENT "${ids}\n")
 endfunction()
 gs_write_usb_ids("${devices}" rtl_usb_ids.inc)
-# The adapters the Spectrum mode can use.
-set(spectrum_devices "")
+# The adapters the Spectrum and Analog modes can use.
+set(sampling_devices "")
 foreach(chip RTL8822B RTL8812E)
     string(FIND "${devices}" "val ${chip}_DEVICE_IDS" begin)
     string(SUBSTRING "${devices}" ${begin} -1 chip_devices)
     string(FIND "${chip_devices}" "    )" end)
     string(SUBSTRING "${chip_devices}" 0 ${end} chip_devices)
-    string(APPEND spectrum_devices "${chip_devices}")
+    string(APPEND sampling_devices "${chip_devices}")
 endforeach()
-gs_write_usb_ids("${spectrum_devices}" spectrum_usb_ids.inc)
+gs_write_usb_ids("${sampling_devices}" sampling_usb_ids.inc)
 configure_file(${GS_PIXELPILOT_DIR}/app/src/main/assets/gs.key ${CMAKE_CURRENT_BINARY_DIR}/gs.key COPYONLY)
 
 add_library(gs_radio STATIC
     ../src/gs_linux_transport_manager.cpp
+    ../src/gs_linux_radio_slots.cpp
     ../src/linux_openipc_video_decoder.cpp
     ${USB}/cpp/android_raw_broadcast_transport.cpp
     ${USB}/cpp/android_wifi_scan_transport.cpp
     ${USB}/cpp/android_spectrum_transport.cpp
+    ${USB}/cpp/android_analog_transport.cpp
     ${USB}/cpp/realtek_iq_capture.cpp
+    ${USB}/cpp/realtek_iq_stream.cpp
     ${GS_OPENIPC_GLUE_SOURCES})
 target_include_directories(gs_radio PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR} ../src ${GS} ${GS}/shared ${GS}/utils ${GS}/imgui ${GS_COMPONENTS_COMMON_DIR}
     ${USB} ${USB}/cpp ${GS_OPENIPC_INCLUDE_DIRS})
-target_compile_definitions(gs_radio PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM=1 IMGUI_IMPL_OPENGL_ES2)
+target_compile_definitions(gs_radio PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM=1 GS_ENABLE_ANALOG=1 IMGUI_IMPL_OPENGL_ES2)
 # Rockchip boards decode OpenIPC H.265/H.264 in the MPP hardware decoder; FFmpeg's
 # software decoder cannot keep up there. The Makefile decides (it also links the
 # libraries) so both halves of the build agree.

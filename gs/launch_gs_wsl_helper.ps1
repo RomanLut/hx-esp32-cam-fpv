@@ -66,13 +66,17 @@ function ConvertTo-InterfaceList {
 
 #===================================================================================
 #===================================================================================
-# Builds the pgrep match pattern for a GS process launched with the selected interfaces.
+# Matches the local test source or a GS process launched with the selected interfaces.
 function Get-WslGsMatchPattern {
     param(
         [Parameter(Mandatory = $true)]
         [string]$InterfacesText
     )
 
+    if ($InterfacesText -eq 'test')
+    {
+        return "^./gs -test -fullscreen 0 -sm 1`$"
+    }
     $interfaces = @(ConvertTo-InterfaceList -InterfacesText $InterfacesText)
     if ($interfaces.Count -eq 0) {
         return "^./gs .* -fullscreen 0 -sm 1`$"
@@ -86,7 +90,7 @@ function Get-WslGsMatchPattern {
 
 #===================================================================================
 #===================================================================================
-# Builds the bash command that launches GS with all selected RX interfaces.
+# Launches the local test source or passes the selected RX interfaces to GS.
 function New-WslGsCommand {
     param(
         [Parameter(Mandatory = $true)]
@@ -96,6 +100,10 @@ function New-WslGsCommand {
         [string]$InterfacesText
     )
 
+    if ($InterfacesText -eq 'test')
+    {
+        return "cd '$GsDir' && exec ./gs -test -fullscreen 0 -sm 1"
+    }
     $interfaces = @(ConvertTo-InterfaceList -InterfacesText $InterfacesText)
     if ($interfaces.Count -eq 0) {
         throw 'No WSL Wi-Fi interfaces were provided.'

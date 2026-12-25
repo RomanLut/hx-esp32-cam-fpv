@@ -23,7 +23,11 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_wifi_scan_transport.cpp \
 	../components_gs/shared/gs_wifi_scan_model.cpp \
 	../components_gs/shared/gs_wifi_scan_screen.cpp \
+	../components_gs/shared/gs_analog_decoder.cpp \
+	../components_gs/shared/gs_analog_enlarger.cpp \
+	../components_gs/shared/gs_analog_painter.cpp \
 	../components_gs/shared/gs_analog_radio.cpp \
+	../components_gs/shared/gs_analog_recorder.cpp \
 	../components_gs/shared/gs_analog_search.cpp \
 	../components_gs/shared/gs_analog_search_screen.cpp \
 	../components_gs/shared/gs_spectrum_dsp.cpp \
@@ -37,6 +41,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_camera_calibration_shared.cpp \
 	../components_gs/shared/gs_video_stabilization_shared.cpp \
 	../components_gs/shared/gs_lens_correction_shared.cpp \
+	../components_gs/shared/gs_lens_correction_cpu.cpp \
 	../components_gs/shared/gs_video_layout_shared.cpp \
 	../components_gs/shared/gs_video_shader_renderer.cpp \
 	../components_gs/shared/gs_jpeg_dct_postprocessing.cpp \
@@ -47,6 +52,7 @@ SRCS := src/main.cpp \
 	src/gs_linux_runtime_loop.cpp \
 	src/linux_apfpv_transport.cpp \
 	src/gs_linux_startup.cpp \
+	src/gs_linux_log_limit.cpp \
 	src/gs_linux_runtime_sink.cpp \
 	src/gs_linux_udp_broadcast.cpp \
 	../components_gs/shared/gs_runtime_config.cpp \
@@ -68,6 +74,7 @@ SRCS := src/main.cpp \
 	src/PI_HAL.cpp \
 	src/linux_kms_present_tracker.cpp \
 	src/linux_kms_video_layer.cpp \
+	src/linux_display_clock.cpp \
 	src/gs_linux_gpu_clock.cpp \
 	../components_gs/shared/gs_latency_trace.cpp \
 	../components_gs/shared/gs_jpeg_stream_decoder.cpp \
@@ -153,7 +160,7 @@ INCLUDE  := -Isrc \
 DEBUG_FLAGS := -g -O0 -UNDEBUG
 
 # C++ flags
-CXXFLAGS := -DGS_ENABLE_OPENIPC -DGS_ENABLE_SPECTRUM=1 -std=c++17 `sdl2-config --cflags` -ffast-math -funroll-loops -Wall $(INCLUDE)
+CXXFLAGS := -DGS_ENABLE_OPENIPC -DGS_ENABLE_SPECTRUM=1 -DGS_ENABLE_ANALOG=1 -std=c++17 `sdl2-config --cflags` -ffast-math -funroll-loops -Wall $(INCLUDE)
 ifdef DEBUG
 CXXFLAGS += $(DEBUG_FLAGS)
 else
@@ -162,6 +169,17 @@ endif
 CXXFLAGS += -DIMGUI_IMPL_OPENGL_ES2
 ifeq ($(DCT_CALIBRATION),1)
 CXXFLAGS += -DGS_ENABLE_DCT_CALIBRATION
+endif
+# 32-bit ARM: Debian and Raspbian compilers target CPUs without NEON by default, and then the
+# video postprocessing is too slow for 1280x720. Every board with an ARMv7 CPU (Raspberry Pi 2
+# and newer) has NEON; an armv6l one (Pi 1, Zero, Zero W) does not. With -O3 -ffast-math the
+# compiler uses it for the plain loops as well. gs/radio/CMakeLists.txt has the same for its part.
+ifeq ($(shell uname -m),armv7l)
+CXXFLAGS += -march=armv7-a -mfpu=neon-vfpv4
+# GCC 10.2 for 32-bit ARM let a pointer advance by itself: "vld1.16 {d16-d17}, [r8], r8" in
+# AnalogDecoder::finishColour(). The GS crashed at the first analog picture in colour. This turns
+# off the pass that combines a load with the step of its pointer.
+CXXFLAGS += -fno-auto-inc-dec
 endif
 CFLAGS = $(CXXFLAGS)
 
@@ -252,6 +270,12 @@ $(BIN): $(OBJS) $(LJT_LIB) $(RADIO_LIBS)
 ifeq ($(shell uname -m),aarch64)
 $(OBJDIR)/../components_gs/shared/gs_jpeg_cpu_deblock.o: CXXFLAGS += -mtune=cortex-a55
 endif
+
+# The analog decoder was tuned and tested without -ffast-math.
+$(OBJDIR)/../components_gs/shared/gs_analog_decoder.o: CXXFLAGS += -fno-fast-math
+
+# Other compiler flags need other objects: without this an old build keeps the ones it has.
+$(OBJS): Makefile
 
 # The generated jconfig.h must exist before any GS source including jpeglib.h compiles.
 $(OBJS): | $(LJT_LIB)

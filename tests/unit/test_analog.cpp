@@ -1,17 +1,28 @@
 #include "test_framework.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "analog_signal.h"
 #include "gs_analog_decoder.h"
+#include "gs_analog_enlarger.h"
+#include "gs_analog_painter.h"
 #include "gs_analog_radio.h"
 
 using gs::analog::AnalogDecoder;
+using gs::analog::PictureEnlarger;
+using gs::analog::PicturePainter;
 
 namespace
 {
@@ -219,6 +230,206 @@ private:
     AnalogDecoder m_decoder;
 };
 
+
+//===================================================================================
+//===================================================================================
+// A small picture with all that matters for enlarging: noise, lines of one pixel, letters, slanted edges, colours,
+// black and white. Its width is no multiple of eight.
+constexpr int kDetailedWidth = 107;
+constexpr int kDetailedHeight = 60;
+std::vector<uint8_t> detailedPicture()
+{
+    std::vector<uint8_t> result;
+    uint32_t random = 1;
+    for (int y = 0; y < kDetailedHeight; y++)
+    {
+        for (int x = 0; x < kDetailedWidth; x++)
+        {
+            random = random * 1664525u + 1013904223u;
+            const int noise = static_cast<int>(random >> 24);
+            std::array<int, 3> pixel = {40 + x, 60 + 2 * y, 200 - x};
+            if (x > 70)
+            {
+                pixel.fill(x + y < 110 ? 30 : 220);
+            }
+            else if (y > 40)
+            {
+                pixel = {noise, noise, 255 - noise};
+            }
+            else if (y > 20)
+            {
+                pixel.fill((x * 7 + y * 3) % 11 < 4 ? 255 : 0);
+            }
+            else if (x > 35)
+            {
+                pixel = {100 + noise / 16, 120 + noise / 16, 90 + noise / 16};
+            }
+            for (const int value : pixel)
+            {
+                result.push_back(static_cast<uint8_t>(std::clamp(value, 0, 255)));
+            }
+        }
+    }
+    return result;
+}
+
+//===================================================================================
+//===================================================================================
+// Enlarges the detailed picture at once.
+std::vector<uint8_t> enlarge(const std::vector<uint8_t>& small, const PictureEnlarger::Detail& detail)
+{
+    std::vector<uint8_t> large(4 * small.size());
+    PictureEnlarger enlarger;
+    enlarger.begin(kDetailedWidth, kDetailedHeight, detail, large.data());
+    CHECK_EQ(enlarger.add(small.data(), kDetailedHeight), 2 * kDetailedHeight);
+    return large;
+}
+
+//===================================================================================
+//===================================================================================
+// A pixel of a picture of twice the size, as adjustedPicture() in gs_video_shader_renderer.cpp computes it. Only the
+// least sum of the weights is not from there.
+std::array<float, 3> shaderPixel(const std::vector<uint8_t>& small, int column, int row, const PictureEnlarger::Detail& detail)
+{
+    const auto pixel = [&small](int x, int y, size_t c)
+    {
+        const int place = std::clamp(y, 0, kDetailedHeight - 1) * kDetailedWidth + std::clamp(x, 0, kDetailedWidth - 1);
+        return static_cast<float>(small[static_cast<size_t>(3 * place) + c]) / 255.0f;
+    };
+    const auto luma = [&pixel](int x, int y) { return 0.299f * pixel(x, y, 0) + 0.587f * pixel(x, y, 1) + 0.114f * pixel(x, y, 2); };
+    const float place_x = (static_cast<float>(column) + 0.5f) / 2.0f - 0.5f;
+    const float place_y = (static_cast<float>(row) + 0.5f) / 2.0f - 0.5f;
+    const int x = static_cast<int>(std::floor(place_x));
+    const int y = static_cast<int>(std::floor(place_y));
+    const float fx = place_x - static_cast<float>(x);
+    const float fy = place_y - static_cast<float>(y);
+    const auto mixed = [fx, fy](float a, float b, float c, float d) { return (1.0f - fy) * ((1.0f - fx) * a + fx * b) + fy * ((1.0f - fx) * c + fx * d); };
+    const std::array<float, 4> near = {luma(x, y), luma(x + 1, y), luma(x, y + 1), luma(x + 1, y + 1)};
+    const float brightness = mixed(near[0], near[1], near[2], near[3]);
+    const float lowest = std::min({near[0], near[1], near[2], near[3]});
+    const float highest = std::max({near[0], near[1], near[2], near[3]});
+    const float mean = 0.25f * (near[0] + near[1] + near[2] + near[3]);
+    // The picture has its contrast already, the shader changes it at the end.
+    const float edge = detail.follow_edges ? std::clamp((highest - lowest) / detail.contrast / (0.03f + 2.0f * detail.noise) - 0.5f, 0.0f, 1.0f) : 0.0f;
+    float spread = 0.0f;
+    for (const auto& [right, down] : PictureEnlarger::kPlaces)
+    {
+        spread += std::fabs(luma(x + right, y + down) - mean);
+    }
+    std::array<float, 4> sums = {};
+    for (const auto& [right, down] : PictureEnlarger::kPlaces)
+    {
+        const float value = luma(x + right, y + down) - mean;
+        const float square = (fx - static_cast<float>(right)) * (fx - static_cast<float>(right)) + (fy - static_cast<float>(down)) * (fy - static_cast<float>(down));
+        const float curve = 0.55f * square + std::clamp(std::fabs(value) * 2.181818f / std::max(spread, 0.024f * detail.contrast), 0.0f, 1.0f);
+        const float weight = (curve - 1.0f) * std::pow(curve - 4.0f, 3.0f);
+        const float window = std::pow(std::max(1.0f - 0.5f * square, 0.0f), 2.0f);
+        sums[0] += weight;
+        sums[1] += weight * value;
+        sums[2] += window;
+        sums[3] += window * value;
+    }
+    const float sharp = std::clamp(mean + 2.0f * sums[1] / std::max(sums[0], PictureEnlarger::kLeastWeight), lowest, highest);
+    const float most = 0.09f * detail.contrast;
+    float wanted = brightness + edge * std::clamp(sharp - brightness, -most, most);
+    float fine = wanted - (mean + sums[3] / sums[2]);
+    if (detail.sharpness > 0.0f)
+    {
+        const float noise = 1.5f * detail.noise;
+        fine *= fine * fine / (fine * fine + detail.contrast * detail.contrast * (noise * noise + 0.0001f));
+    }
+    wanted += detail.sharpness * fine;
+    std::array<float, 3> result;
+    for (size_t c = 0; c < 3; c++)
+    {
+        result[c] = std::clamp(mixed(pixel(x, y, c), pixel(x + 1, y, c), pixel(x, y + 1, c), pixel(x + 1, y + 1, c)) + wanted - brightness, 0.0f, 1.0f);
+    }
+    return result;
+}
+
+//===================================================================================
+//===================================================================================
+// An RGBA picture of a single grey.
+constexpr int kPlainWidth = 32;
+constexpr int kPlainHeight = 24;
+PicturePainter::Pixels plainPicture(uint8_t grey)
+{
+    return std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(4 * kPlainWidth * kPlainHeight), grey);
+}
+
+//===================================================================================
+//===================================================================================
+// Keeps the number and the grey of the pictures that a painter shows, -1 for one that is not grey all over.
+class PaintedPictures final : public PicturePainter::Target
+{
+public:
+    PicturePainter::Look look() override
+    {
+        PicturePainter::Look look;
+        look.enlarge = enlarge;
+        look.detail.follow_edges = true;
+        return look;
+    }
+    uint8_t* beginPicture(int width, int height) override
+    {
+        m_pixels.assign(static_cast<size_t>(3 * width * height), 0);
+        size = {width, height};
+        begun++;
+        painted_rows = 0;
+        waiting = true;
+        const std::lock_guard<std::mutex> lock(mutex);
+        return m_pixels.data();
+    }
+    void rowsPainted(int rows) override { painted_rows = rows; }
+    void finishPicture(uint32_t number) override
+    {
+        const bool same = std::all_of(m_pixels.begin(), m_pixels.end(), [this](uint8_t value) { return value == m_pixels[0]; });
+        shown.emplace_back(number, same ? m_pixels[0] : -1);
+        ended++;
+    }
+    void abandonPicture() override
+    {
+        painted_rows = 0;
+        ended++;
+    }
+
+    std::atomic<bool> enlarge = {false};
+    std::atomic<int> painted_rows = {0};
+    // Pictures whose memory was asked for, and those whose memory is free again.
+    std::atomic<int> begun = {0};
+    std::atomic<int> ended = {0};
+    // Of the last picture.
+    std::pair<int, int> size;
+    // Whoever holds this stops the painter at the start of a picture.
+    std::mutex mutex;
+    std::atomic<bool> waiting = {false};
+    std::vector<std::pair<uint32_t, int>> shown;
+
+private:
+    std::vector<uint8_t> m_pixels;
+};
+
+//===================================================================================
+//===================================================================================
+// Receives a camera with a weak colour carrier for 4 seconds and expects colour in every field.
+void checkWeakColourStays(bool pal, float noise)
+{
+    AnalogSignal signal(pal, testPicture);
+    signal.setColours(colourBars, 0.25f);
+    signal.setNoise(noise);
+    ColourReception reception;
+    reception.receive(signal, 60);
+    int without = 0;
+    for (int n = 0; n < 240; n++)
+    {
+        // A field takes 10 to 12 blocks.
+        reception.receive(signal, 10);
+        without += reception.decoder().stats().colour > 0.0f ? 0 : 1;
+    }
+    CHECK_EQ(without, 0);
+    CHECK(reception.worstError(colourBars) < 0.15f);
+}
+
 } // namespace
 
 TEST(Analog, DecodesBothStandards)
@@ -375,6 +586,55 @@ TEST(Analog, DeadAntennaIsLeftOut)
     }
 }
 
+// Also when it is dead from the start, so that the lines have to be found with the other one.
+TEST(Analog, DeadAntennaFromTheStart)
+{
+    for (const bool pal : {false, true})
+    {
+        for (const int dead : {0, 1})
+        {
+            AnalogSignal signal(pal, [](float x, float) { return 0.15f + 0.45f * x; });
+            signal.setNoise(0.05f);
+            signal.setDead(dead);
+            Reception reception;
+            // Without antenna B the first one or two fields of PAL are missed, by chance.
+            reception.receive(signal, 80);
+            CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+            CHECK_EQ(reception.decoder().stats().pal, pal);
+            CHECK(reception.fields.size() >= 2);
+        }
+    }
+}
+
+// After an empty channel the gain is the highest one, and a near camera overloads the receiver until it is
+// lower. The decoder must not learn a balance from that which keeps the picture away afterwards.
+TEST(Analog, OverloadLeavesNoTrace)
+{
+    for (const int first_gain : {0x20, 0x1c})
+    {
+        AnalogSignal signal(false, testPicture);
+        AnalogReceiver receiver(88.0f);
+        size_t fields = 0;
+        AnalogDecoder decoder([&fields](const AnalogDecoder::Field&) { fields++; });
+        std::vector<uint64_t> samples(kBlock);
+        const auto receive = [&](int blocks, int gain)
+        {
+            for (int n = 0; n < blocks; n++)
+            {
+                signal.read(samples.data(), samples.size());
+                receiver.receive(samples.data(), samples.size(), {}, {gain, gain});
+                decoder.push(samples.data(), samples.size());
+            }
+        };
+        receive(60, first_gain);
+        receive(60, first_gain + 12);
+        fields = 0;
+        receive(300, 0x38);
+        CHECK(fields >= 28);
+        CHECK(decoder.stats().snr_db > 25.0f);
+    }
+}
+
 // The samples may come in pieces of any size.
 TEST(Analog, PiecesOfAnySize)
 {
@@ -497,6 +757,31 @@ TEST(Analog, WhiteLettersStayWhite)
     }
 }
 
+// Black beside a bright picture looks like white to a single antenna when white is 5 MHz above black. The end of a
+// line is always black, though, and tells which of the two it is.
+TEST(Analog, BlackEdgeStaysBlack)
+{
+    const auto wall = [](float x, float) { return x < 0.95f ? 0.9f : 0.0f; };
+    AnalogSignal signal(false, wall);
+    signal.setDepth(2.1);
+    signal.setNoise(0.45f, 2.0f);
+    Reception reception;
+    reception.receive(signal, 150);
+    REQUIRE(reception.fields.size() >= 10);
+    int white = 0;
+    int rows = 0;
+    for (size_t field = 5; field < reception.fields.size(); field++)
+    {
+        const Picture& picture = reception.fields[field];
+        for (int row = 0; row < picture.height; row++)
+        {
+            white += picture.pixels[static_cast<size_t>((row + 1) * picture.width - 4)] > 110 ? 1 : 0;
+            rows++;
+        }
+    }
+    CHECK(white * 25 < rows);
+}
+
 // There must be no picture of noise.
 TEST(Analog, NoSignalGivesNoPicture)
 {
@@ -506,6 +791,38 @@ TEST(Analog, NoSignalGivesNoPicture)
     reception.receive(signal, 200);
     CHECK_EQ(reception.fields.size(), 0u);
     CHECK_EQ(reception.decoder().stats().acquisitions, 0u);
+}
+
+// This tells a picture from the snow that comes when the camera goes away in the middle of a field.
+TEST(Analog, SnowHasFewGoodLines)
+{
+    for (const bool pal : {false, true})
+    {
+        std::vector<float> good_lines;
+        AnalogDecoder decoder([&](const AnalogDecoder::Field& field) { good_lines.push_back(field.good_lines); });
+        AnalogSignal signal(pal, testPicture);
+        signal.setNoise(0.3f);
+        std::vector<uint64_t> samples(kBlock);
+        const auto receive = [&](int blocks)
+        {
+            for (int n = 0; n < blocks; n++)
+            {
+                signal.read(samples.data(), samples.size());
+                decoder.push(samples.data(), samples.size());
+            }
+        };
+        receive(150);
+        REQUIRE(good_lines.size() > 4);
+        for (size_t n = 1; n < good_lines.size(); n++)
+        {
+            CHECK(good_lines[n] > 0.97f);
+        }
+        const size_t before = good_lines.size();
+        signal.setNoise(100.0f);
+        receive(60);
+        REQUIRE(good_lines.size() > before);
+        CHECK(good_lines.back() < 0.9f);
+    }
 }
 
 // Samples that got lost on the way cost only the lines in the gap: the picture does not roll.
@@ -589,6 +906,62 @@ TEST(Analog, BothFieldsLieAtTheSameHeight)
     }
 }
 
+// A second thread draws the lines, but the pictures are the same, also after gaps, without a signal in between,
+// and when the colour is switched off and on.
+TEST(Analog, SecondThreadDrawsTheSame)
+{
+    // The number of a field, the sample at which it was complete, and its pixels in RGBA.
+    using Drawn = std::tuple<uint32_t, uint64_t, std::vector<uint8_t>>;
+    for (const bool pal : {false, true})
+    {
+        std::array<std::vector<Drawn>, 2> all;
+        for (const bool second_thread : {false, true})
+        {
+            std::vector<Drawn>& drawn = all[second_thread ? 1 : 0];
+            AnalogSignal signal(pal, testPicture);
+            signal.setColours(colourBars);
+            signal.setNoise(0.05f);
+            std::thread::id drawing_thread;
+            {
+                AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
+                {
+                    std::vector<uint8_t> rgba(static_cast<size_t>(4 * field.width * field.height));
+                    gs::analog::drawField(field, rgba.data());
+                    drawn.emplace_back(field.number, field.sample, std::move(rgba));
+                    drawing_thread = std::this_thread::get_id();
+                }, second_thread);
+                decoder.setColour(true);
+                for (int n = 0; n < 140; n++)
+                {
+                    if (n == 70 || n == 90)
+                    {
+                        // Lost blocks, the second time up to the same rows of the next field.
+                        signal.skip(kBlock);
+                        decoder.skip(kBlock);
+                        continue;
+                    }
+                    if (n == 100)
+                    {
+                        decoder.reset();
+                    }
+                    if (n == 60 || n == 64)
+                    {
+                        decoder.setColour(n == 64);
+                    }
+                    decoder.push(signal.read(kBlock).data(), kBlock);
+                }
+                decoder.finish();
+                CHECK(drawn.size() > 8);
+                // What is left in the ring is drawn when the decoder goes away.
+                decoder.push(signal.read(kBlock * 12).data(), kBlock * 12);
+            }
+            CHECK_EQ(drawing_thread != std::this_thread::get_id(), second_thread);
+        }
+        CHECK_EQ(all[0].size(), all[1].size());
+        CHECK(all[0] == all[1]);
+    }
+}
+
 // The OSD of a camera writes the same rows into both fields. Its letters must not nod.
 TEST(Analog, LettersOfTheOsdStandStill)
 {
@@ -651,6 +1024,283 @@ TEST(Analog, LetterBeforeTheSyncMovesNothing)
     CHECK(sum < 4.0f);
 }
 
+// The colours set in the menu come out as from the video shader, whose formula this is. Steps of 0 leave every pixel as
+// it is.
+TEST(Analog, ColoursAreChangedAsInTheShader)
+{
+    std::vector<uint8_t> rgba;
+    for (int n = 0; n < 9 * 9 * 9; n++)
+    {
+        for (const int step : {n % 9, n / 9 % 9, n / 81})
+        {
+            rgba.push_back(static_cast<uint8_t>(std::min(32 * step, 255)));
+        }
+        rgba.push_back(255);
+    }
+    const size_t pixels = rgba.size() / 4;
+    std::vector<uint8_t> rgb(3 * pixels);
+    for (int steps = 0; steps < 5 * 5 * 5; steps++)
+    {
+        gs::analog::PictureSettings settings;
+        settings.saturation = steps % 5 - 2;
+        settings.contrast = steps / 5 % 5 - 2;
+        settings.brightness = steps / 25 - 2;
+        const gs::analog::PictureColours colours = gs::analog::pictureColours(settings);
+        gs::analog::copyPicture(rgba.data(), rgb.data(), pixels, colours);
+        const bool unchanged = settings.saturation == 0 && settings.contrast == 0 && settings.brightness == 0;
+        float worst = 0.0f;
+        int most_colour = 0;
+        for (size_t n = 0; n < pixels; n++)
+        {
+            const uint8_t* in = &rgba[4 * n];
+            const uint8_t* out = &rgb[3 * n];
+            const float luma = 0.299f * in[0] + 0.587f * in[1] + 0.114f * in[2];
+            for (int c = 0; c < 3; c++)
+            {
+                const float color = luma + (in[c] - luma) * colours.saturation;
+                const float wanted = std::clamp((color - 127.5f) * colours.contrast + 127.5f + 255.0f * colours.brightness, 0.0f, 255.0f);
+                worst = std::max(worst, std::fabs(static_cast<float>(out[c]) - wanted));
+            }
+            const auto [low, high] = std::minmax({out[0], out[1], out[2]});
+            most_colour = std::max(most_colour, high - low);
+        }
+        CHECK(worst < (unchanged ? 0.001f : 1.0f));
+        CHECK_EQ(most_colour == 0, settings.saturation == -2);
+    }
+}
+
+// The pictures come twice as large out of the processor as out of the video shader, whose formula shaderPixel() is. The
+// numbers of the NEON version have 16 bits, and its weights are not exact: it may be off a little more in rare places.
+TEST(Analog, EnlargesLikeTheShader)
+{
+    const std::vector<uint8_t> small = detailedPicture();
+    for (const PictureEnlarger::Detail& detail : std::initializer_list<PictureEnlarger::Detail>{
+             {true, 0.0f, 0.005f, 1.0f}, {true, 1.2f, 0.005f, 1.0f}, {true, 0.6f, 0.05f, 1.3f}, {true, -0.8f, 0.02f, 0.7f}, {false, 1.2f, 0.0f, 1.0f},
+             {false, -0.4f, 0.0f, 1.0f}, {false, 0.0f, 0.0f, 1.0f}})
+    {
+        const std::vector<uint8_t> large = enlarge(small, detail);
+        int worst = 0;
+        int more = 0;
+        float sum = 0.0f;
+        for (int y = 0; y < 2 * kDetailedHeight; y++)
+        {
+            for (int x = 0; x < 2 * kDetailedWidth; x++)
+            {
+                const std::array<float, 3> wanted = shaderPixel(small, x, y, detail);
+                for (size_t c = 0; c < 3; c++)
+                {
+                    const int off = std::abs(large[static_cast<size_t>(3 * (2 * y * kDetailedWidth + x)) + c] - static_cast<int>(std::lround(255.0f * wanted[c])));
+                    worst = std::max(worst, off);
+                    more += off > 2 ? 1 : 0;
+                    sum += static_cast<float>(off * off);
+                }
+            }
+        }
+        const float count = static_cast<float>(large.size());
+        CHECK(std::sqrt(sum / count) < 0.7f);
+        CHECK(static_cast<float>(more) < 0.02f * count);
+        CHECK(worst <= (PictureEnlarger::kFast && detail.follow_edges ? 40 : 1));
+    }
+}
+
+// The rows may come in any pieces, and what is reported as finished does not change any more.
+TEST(Analog, EnlargesRowByRow)
+{
+    const std::vector<uint8_t> small = detailedPicture();
+    const PictureEnlarger::Detail detail = {true, 0.6f, 0.005f, 1.0f};
+    const std::vector<uint8_t> whole = enlarge(small, detail);
+    for (const int step : {1, 2, 3, 8, 50})
+    {
+        std::vector<uint8_t> large(whole.size());
+        PictureEnlarger enlarger;
+        enlarger.begin(kDetailedWidth, kDetailedHeight, detail, large.data());
+        int finished = 0;
+        bool right = true;
+        for (int row = 0; row < kDetailedHeight; row += step)
+        {
+            const int rows = std::min(step, kDetailedHeight - row);
+            const int now = enlarger.add(small.data() + 3 * row * kDetailedWidth, rows);
+            // Only the last two source rows may be waited for.
+            right = right && now >= finished && now >= 2 * (row + rows) - 3;
+            finished = now;
+            right = right && std::equal(large.begin(), large.begin() + 6 * finished * kDetailedWidth, whole.begin());
+        }
+        CHECK(right);
+        CHECK_EQ(finished, 2 * kDetailedHeight);
+        CHECK(large == whole);
+    }
+}
+
+// The painter shows complete pictures only, and paints rows as they come.
+TEST(Analog, PainterShowsCompletePictures)
+{
+    PaintedPictures screen;
+    PicturePainter painter(screen);
+    const PicturePainter::Pixels first = plainPicture(10);
+    const PicturePainter::Pixels second = plainPicture(20);
+    const PicturePainter::Pixels third = plainPicture(30);
+    for (const bool enlarge : {false, true})
+    {
+        screen.enlarge = enlarge;
+        screen.shown.clear();
+        painter.addRows(first, kPlainWidth, kPlainHeight, 8);
+        painter.finish();
+        CHECK(screen.painted_rows >= 8);
+        CHECK(screen.shown.empty());
+        // The signal broke off, and another picture begins.
+        painter.addRows(second, kPlainWidth, kPlainHeight, 16);
+        painter.addPicture(second, kPlainWidth, kPlainHeight, 2);
+        painter.finish();
+        painter.addPicture(third, kPlainWidth, kPlainHeight, 3);
+        painter.finish();
+        CHECK((screen.shown == std::vector<std::pair<uint32_t, int>>{{2, 20}, {3, 30}}));
+        CHECK((screen.size == std::pair<int, int>(enlarge ? 2 * kPlainWidth : kPlainWidth, enlarge ? 2 * kPlainHeight : kPlainHeight)));
+        CHECK_EQ(screen.painted_rows, screen.size.second);
+        // After this nothing more is shown.
+        painter.addRows(first, kPlainWidth, kPlainHeight, kPlainHeight);
+        painter.clear();
+        painter.finish();
+        CHECK_EQ(screen.shown.size(), 2u);
+        CHECK_EQ(screen.ended, screen.begun);
+    }
+    CHECK_EQ(painter.leftOut(), 0u);
+}
+
+// What is cleared is not shown, even when it is being painted. Nobody waits for that, and its memory becomes free
+// although no other picture follows.
+TEST(Analog, PainterGivesUpClearedPictures)
+{
+    PaintedPictures screen;
+    PicturePainter painter(screen);
+    for (const bool pause : {false, true})
+    {
+        screen.waiting = false;
+        {
+            std::unique_lock<std::mutex> stop(screen.mutex);
+            painter.addPicture(plainPicture(1), kPlainWidth, kPlainHeight, 1);
+            while (!screen.waiting)
+            {
+                std::this_thread::yield();
+            }
+            // With the painter stopped this would never return if it waited.
+            if (pause)
+            {
+                painter.pause(true);
+            }
+            else
+            {
+                painter.clear();
+            }
+        }
+        painter.finish();
+        CHECK(screen.shown.empty());
+        CHECK_EQ(screen.ended, screen.begun);
+    }
+    const int begun = screen.begun;
+    painter.addRows(plainPicture(2), kPlainWidth, kPlainHeight, 8);
+    painter.addPicture(plainPicture(3), kPlainWidth, kPlainHeight, 3);
+    painter.finish();
+    CHECK_EQ(screen.begun, begun);
+    painter.pause(false);
+    painter.addPicture(plainPicture(4), kPlainWidth, kPlainHeight, 4);
+    painter.finish();
+    CHECK((screen.shown == std::vector<std::pair<uint32_t, int>>{{4, 4}}));
+}
+
+// A setting changed in the middle of a picture counts from the next one.
+TEST(Analog, PainterKeepsTheLookOfAPicture)
+{
+    PaintedPictures screen;
+    PicturePainter painter(screen);
+    const PicturePainter::Pixels first = plainPicture(10);
+    painter.addRows(first, kPlainWidth, kPlainHeight, 8);
+    painter.finish();
+    screen.enlarge = true;
+    painter.addPicture(first, kPlainWidth, kPlainHeight, 1);
+    painter.finish();
+    CHECK((screen.size == std::pair<int, int>(kPlainWidth, kPlainHeight)));
+    painter.addPicture(plainPicture(20), kPlainWidth, kPlainHeight, 2);
+    painter.finish();
+    CHECK((screen.size == std::pair<int, int>(2 * kPlainWidth, 2 * kPlainHeight)));
+    CHECK((screen.shown == std::vector<std::pair<uint32_t, int>>{{1, 10}, {2, 20}}));
+}
+
+// A painter that is too slow leaves out pictures, but shows the newest one, and nobody waits for it.
+TEST(Analog, PainterLeavesOutPictures)
+{
+    PaintedPictures screen;
+    PicturePainter painter(screen);
+    {
+        std::unique_lock<std::mutex> stop(screen.mutex);
+        painter.addPicture(plainPicture(1), kPlainWidth, kPlainHeight, 1);
+        while (!screen.waiting)
+        {
+            std::this_thread::yield();
+        }
+        for (uint32_t number = 2; number <= 5; number++)
+        {
+            const PicturePainter::Pixels pixels = plainPicture(static_cast<uint8_t>(number));
+            painter.addRows(pixels, kPlainWidth, kPlainHeight, 8);
+            painter.addPicture(pixels, kPlainWidth, kPlainHeight, number);
+        }
+    }
+    painter.finish();
+    CHECK((screen.shown == std::vector<std::pair<uint32_t, int>>{{1, 1}, {5, 5}}));
+    CHECK_EQ(painter.leftOut(), 3u);
+}
+
+// The rows of a field that are ready early are those of the complete field, also after a gap and in colour.
+TEST(Analog, RowsComeBeforeTheField)
+{
+    for (const bool pal : {false, true})
+    {
+        for (const bool second_thread : {false, true})
+        {
+            std::vector<uint8_t> rows;
+            int next = 0;
+            int parts = 0;
+            int fields = 0;
+            int wrong = 0;
+            AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
+            {
+                std::vector<uint8_t> whole(static_cast<size_t>(4 * field.width * field.height));
+                gs::analog::drawField(field, whole.data());
+                wrong += next != field.height || parts < 20 || rows != whole ? 1 : 0;
+                fields++;
+            }, second_thread, [&](const AnalogDecoder::Field& field, int from, int to)
+            {
+                if (from == 0)
+                {
+                    rows.assign(static_cast<size_t>(4 * field.width * field.height), 0);
+                    parts = 0;
+                }
+                else if (from != next)
+                {
+                    wrong++;
+                }
+                gs::analog::drawField(field, rows.data(), from, to);
+                next = to;
+                parts++;
+            });
+            decoder.setColour(true);
+            AnalogSignal signal(pal, testPicture);
+            signal.setColours(colourBars);
+            for (int n = 0; n < 160; n++)
+            {
+                if (n == 100)
+                {
+                    signal.read(kBlock);
+                    decoder.skip(kBlock);
+                }
+                decoder.push(signal.read(kBlock).data(), kBlock);
+            }
+            decoder.finish();
+            CHECK(fields > 8);
+            CHECK_EQ(wrong, 0);
+        }
+    }
+}
+
 // The colour bars come out as they were sent, also from a camera with a weak carrier.
 TEST(Analog, DecodesColour)
 {
@@ -694,13 +1344,43 @@ TEST(Analog, WeakSignalKeepsItsColour)
                 CHECK_EQ(receptions[n].decoder().stats().colour, 1.0f);
             }
             CHECK(receptions[0].worstError(colourBars) < 0.15f);
-            CHECK(receptions[1].largestColour() < 0.25f);
+            // The worst of all pixels: with other noise it comes to 0.14..0.26.
+            CHECK(receptions[1].largestColour() < 0.3f);
         }
     }
 }
 
+// Where the burst is about as strong as its noise, the colour came and went every second: one field in which it looked
+// weaker than it is ended the mean over the fields. It takes many fields to see that, so each case is a test, and they
+// can run at the same time.
+TEST(Analog, WeakColourStaysNtscNoisy)
+{
+    checkWeakColourStays(false, 0.18f);
+}
+
+TEST(Analog, WeakColourStaysNtscNoisier)
+{
+    checkWeakColourStays(false, 0.22f);
+}
+
+// The burst is far below its noise here, like in recordings at 8 dB.
+TEST(Analog, WeakColourStaysNtscFaint)
+{
+    checkWeakColourStays(false, 0.35f);
+}
+
+TEST(Analog, WeakColourStaysPalNoisy)
+{
+    checkWeakColourStays(true, 0.18f);
+}
+
+TEST(Analog, WeakColourStaysPalNoisier)
+{
+    checkWeakColourStays(true, 0.22f);
+}
+
 // An offset in the receiver turns the phase with the signal. Without its correction a grey slope has
-// coloured rings.
+// coloured rings. The offsets are those of an RTL8812BU and, half as large as the signal, an RTL8812EU.
 TEST(Analog, ReceiverErrorsGiveNoColour)
 {
     const auto slope = [](float x, float)
@@ -708,13 +1388,16 @@ TEST(Analog, ReceiverErrorsGiveNoColour)
         const float grey = 0.1f + 0.8f * x;
         return std::array<float, 3>{grey, grey, grey};
     };
-    AnalogSignal signal(false, testPicture);
-    signal.setColours(slope, 0.25f);
-    signal.setReceiverError(24.0f, -5.0f, 1.03f);
-    ColourReception reception;
-    reception.receive(signal, 150);
-    CHECK_EQ(reception.decoder().stats().colour, 1.0f);
-    CHECK(reception.largestColour() < 0.06f);
+    for (const auto& [offset_i, offset_q] : {std::pair{24.0f, -5.0f}, std::pair{-125.0f, 15.0f}})
+    {
+        AnalogSignal signal(false, testPicture);
+        signal.setColours(slope, 0.25f);
+        signal.setReceiverError(offset_i, offset_q, 1.03f);
+        ColourReception reception;
+        reception.receive(signal, 150);
+        CHECK_EQ(reception.decoder().stats().colour, 1.0f);
+        CHECK(reception.largestColour() < 0.06f);
+    }
 }
 
 // Lost samples turn the carrier by an unknown number of turns unless it is followed exactly.
@@ -757,7 +1440,7 @@ TEST(Analog, StaysBlackAndWhiteWithoutColour)
     AnalogSignal grey_with_noise(false, testPicture);
     grey_with_noise.setNoise(0.1f);
     AnalogSignal weak(false, testPicture);
-    weak.setColours(colourBars, 0.15f);
+    weak.setColours(colourBars, 0.08f);
     weak.setNoise(0.2f);
     AnalogSignal pal(true, testPicture);
     for (AnalogSignal* signal : {&grey, &grey_with_noise, &weak, &pal})
@@ -776,6 +1459,40 @@ TEST(Analog, StaysBlackAndWhiteWithoutColour)
     reception.receive(colour, 92);
     CHECK(reception.fields > 5);
     CHECK(!reception.coloured);
+}
+
+TEST(Analog, WidensThePicture)
+{
+    CHECK_EQ(gs::analog::wideWidth(240), 426);
+    CHECK_EQ(gs::analog::wideWidth(288), 512);
+    for (const auto& [width, height] : {std::pair{320, 240}, std::pair{384, 288}})
+    {
+        // Brighter from left to right, green from top to bottom, blue full.
+        std::vector<uint8_t> narrow;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                narrow.insert(narrow.end(), {static_cast<uint8_t>(x * 255 / (width - 1)), static_cast<uint8_t>(y * 255 / (height - 1)), 255, 255});
+            }
+        }
+        const int wide_width = gs::analog::wideWidth(height);
+        std::vector<uint8_t> wide(static_cast<size_t>(4 * wide_width * height));
+        gs::analog::widenPicture(narrow.data(), width, height, wide.data());
+        int worst = 0;
+        bool others_kept = true;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < wide_width; x++)
+            {
+                const uint8_t* pixel = wide.data() + 4 * (y * wide_width + x);
+                worst = std::max(worst, std::abs(pixel[0] - x * 255 / (wide_width - 1)));
+                others_kept = others_kept && pixel[1] == y * 255 / (height - 1) && pixel[2] == 255 && pixel[3] == 255;
+            }
+        }
+        CHECK(worst <= 2);
+        CHECK(others_kept);
+    }
 }
 
 TEST(Analog, Channels)
@@ -806,24 +1523,75 @@ TEST(Analog, Channels)
 // The bar on the screen must not jump when the gain follows the signal.
 TEST(Analog, StrengthDoesNotDependOnTheGain)
 {
+    constexpr float kNoiseLevel = 48.0f;
     // The level of the samples for a signal of so many dB above the noise.
     const auto level = [](float db, int index)
     {
         const float power = std::pow(10.0f, db / 10.0f) + 1.0f;
-        return 48.0f * std::sqrt(power * std::pow(10.0f, static_cast<float>(gs::analog::kMinGainIndex - index) / 10.0f));
+        return kNoiseLevel * std::sqrt(power * std::pow(10.0f, static_cast<float>(gs::analog::kMinGainIndex - index) / 10.0f));
     };
     float last = 0.0f;
     for (const float db : {10.0f, 20.0f, 30.0f, 40.0f})
     {
-        const float strength = gs::analog::signalStrength(gs::analog::signalPower(0x28, level(db, 0x28)));
+        const float strength = gs::analog::signalStrength(gs::analog::signalPower(0x28, level(db, 0x28), kNoiseLevel));
         CHECK(strength > last + 0.03f);
         CHECK(strength < 0.95f);
-        CHECK(std::fabs(gs::analog::signalStrength(gs::analog::signalPower(0x40, level(db, 0x40))) - strength) < 0.01f);
+        CHECK(std::fabs(gs::analog::signalStrength(gs::analog::signalPower(0x40, level(db, 0x40), kNoiseLevel)) - strength) < 0.01f);
         last = strength;
     }
-    CHECK_EQ(gs::analog::signalStrength(gs::analog::signalPower(gs::analog::kMinGainIndex, 48.0f)), 0.0f);
-    CHECK_EQ(gs::analog::signalStrength(gs::analog::signalPower(0x44, 170.0f)), 1.0f);
-    CHECK_EQ(gs::analog::signalStrength(gs::analog::signalPower(0x1c, 0.0f)), 0.0f);
+    CHECK_EQ(gs::analog::signalStrength(gs::analog::signalPower(gs::analog::kMinGainIndex, kNoiseLevel, kNoiseLevel)), 0.0f);
+    CHECK_EQ(gs::analog::signalStrength(gs::analog::signalPower(0x44, 170.0f, kNoiseLevel)), 1.0f);
+    CHECK_EQ(gs::analog::signalStrength(gs::analog::signalPower(0x1c, 0.0f, kNoiseLevel)), 0.0f);
+}
+
+// Both antennas at once when the first one gets weak or has no video, and back only when it stays strong and
+// receives the video.
+TEST(Analog, SecondAntennaIsForAWeakFirstOne)
+{
+    gs::analog::AntennaChoice choice;
+    const auto update = [&choice](float db, bool video = true, float snr_db = 30.0f) { return choice.update(std::pow(10.0f, db / 10.0f), video, snr_db); };
+    const auto stays = [&update](int updates, bool both, float db, bool video = true, float snr_db = 30.0f)
+    {
+        for (int n = 0; n < updates; n++)
+        {
+            CHECK_EQ(update(db, video, snr_db), both);
+        }
+    };
+    CHECK(!choice.both());
+    stays(100, false, 40.0f);
+    CHECK(!update(21.0f));
+    CHECK(update(19.0f));
+    // Between the limits nothing changes, however long.
+    stays(100, true, 23.0f);
+    stays(19, true, 30.0f);
+    CHECK(update(23.0f));
+    stays(19, true, 30.0f);
+    CHECK(!update(30.0f));
+    CHECK(!update(23.0f));
+
+    // A short time without video is normal after tuning.
+    stays(9, false, 40.0f, false);
+    CHECK(!update(40.0f));
+    stays(9, false, 40.0f, false);
+    CHECK(update(40.0f, false));
+    // The second antenna has the video, the first one something else.
+    stays(100, true, 40.0f, false);
+    stays(100, true, 40.0f, true, 3.0f);
+    stays(19, true, 40.0f);
+    CHECK(!update(40.0f));
+}
+
+// Tells which antenna receives the camera.
+TEST(Analog, EachAntennaHasItsSignalToNoiseRatio)
+{
+    AnalogSignal signal(false, testPicture);
+    signal.setNoise(50.0f, 0.05f);
+    Reception reception;
+    reception.receive(signal, 92);
+    const AnalogDecoder::Stats stats = reception.decoder().stats();
+    CHECK(stats.locked);
+    CHECK(stats.antenna_snr_db[0] < 5.0f);
+    CHECK(std::fabs(stats.antenna_snr_db[1] - 26.0f) < 3.0f);
 }
 
 // From either end the gain gets to a level near the wanted one, and stays there.

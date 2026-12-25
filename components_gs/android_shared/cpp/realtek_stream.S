@@ -1,12 +1,22 @@
-# Streams the logic analyzer ring of an RTL8822B over USB without gaps.
+# Streams the logic analyzer ring of an RTL8822B or, with RTL8822E defined, an RTL8822E over USB
+# without gaps.
 #
 # Runs on the chip's embedded processor in place of the vendor firmware, from RAM only, right after
-# the vendor's 0x230 byte start-up code. The analyzer fills two banks of 64 KB in turn; each bank is
-# sent while the analyzer fills the other one, straight from where it lies:
+# the vendor's start-up code: 0x230 bytes, or 0x3c on the RTL8822E. The analyzer fills two banks of
+# 64 KB in turn; each bank is sent while the analyzer fills the other one, straight from where it lies:
 #
 #   packets 0..3: 24 byte USB header at 16352*k, then 16352 bytes of samples
 #   packet 4:     from a buffer in the receive memory: USB header, 16 bytes of report, the 4 * 24
 #                 bytes that the headers overwrote, and the last 104 bytes of the bank
+#
+# The USB side of the RTL8822E sees the first 0x6000 bytes of a bank behind the rest. So 16352*k counts
+# from byte 0x6000 there, one packet goes from the end of the bank on to its start, and the last 104 bytes
+# are those before 0x6000. That packet is sent first, as the analyzer refills the bank from byte 0 on:
+# its header is at byte 57280, those of the others are at 8096, 24576 and 40928.
+#
+# The packets are that long because of USB: each ends with a short USB packet, and the Oculus Go begins
+# the next one only in the next 125 us microframe. Five packets of 12 to 14 KB took 3 microframes each,
+# just as these four do, and that was 1874 us for a bank.
 #
 # All headers are written as soon as a bank is complete. After that nothing is stored into it, so
 # sending may take longer than a bank time when USB pauses: reading only has to stay ahead of the
@@ -30,7 +40,7 @@
     .equ    P_BANKS, 8          # banks to send; read after each, so that writing 0 ends the stream
     .equ    P_ARM, 12           # value that starts the analyzer
     .equ    P_ALIVE, 16         # written here: 0x600d after the start, 0xd04e at the end
-    .equ    P_REQUESTS, 32      # send requests, five for each bank
+    .equ    P_REQUESTS, 32      # send requests, one for each packet of the two banks
 
     .equ    S_PARAMS, 0
     .equ    S_SEQUENCE, 4
@@ -70,6 +80,17 @@
     bnez    $2, 1b
     .endm
 
+    # Saves the 24 bytes at $17 to the buffer and writes the header of a large packet there. Changes $2
+    # and $3.
+    .macro PREPARE
+    .irp    n, 0, 4, 8, 12, 16, 20
+    lw      $2, \n($17)
+    nop
+    sw      $2, 40+\n($6)
+    .endr
+    HEADER  16352
+    .endm
+
     .globl  start
 start:
     addiu   $sp, $sp, -64
@@ -92,7 +113,7 @@ start:
     HEADER  8
     lw      $5, S_PARAMS($sp)
     nop
-    addiu   $5, P_REQUESTS+16   # the request for this buffer
+    addiu   $5, P_REQUESTS+16  # the request for this buffer
     sw      $5, S_REQUEST($sp)
     SEND
 
@@ -145,19 +166,33 @@ wait:
     addu    $6, $6, $3
     sw      $6, S_BUFFER($sp)
 
+.ifdef RTL8822E
+    addiu   $17, 28640
+    addiu   $17, 28640
+    PREPARE
+    addiu   $6, 24
+    addiu   $17, 8096-32768
+    addiu   $17, 32768-57280
+    PREPARE
+    addiu   $6, 24
+    addiu   $17, 24576-8096
+    PREPARE
+    addiu   $6, 24
+    addiu   $17, 40928-24576
+    PREPARE
+    addiu   $6, 24
+    .equ    TAIL, 0x6000-104-40928
+.else
     li      $7, 0
 header:
-    .irp    n, 0, 4, 8, 12, 16, 20
-    lw      $2, \n($17)
-    nop
-    sw      $2, 40+\n($6)
-    .endr
-    HEADER  16352
+    PREPARE
     addiu   $17, 16352
     addiu   $6, 24
     addiu   $7, 1
     cmpi    $7, 4
     btnez   header
+    .equ    TAIL, 24
+.endif
 
     li      $7, 0
 packet:
@@ -167,7 +202,7 @@ packet:
     btnez   packet
 
     .irp    n, 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96, 100
-    lw      $2, 24+\n($17)
+    lw      $2, TAIL+\n($17)
     nop
     sw      $2, 40+\n($6)
     .endr

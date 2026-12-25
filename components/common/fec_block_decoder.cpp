@@ -80,7 +80,7 @@ void FecBlockDecoder::reset(TimePoint now)
     m_block_queue.clear();
     m_received_packet_ids.clear();
     std::fill(m_last_packet_id_by_interface.begin(), m_last_packet_id_by_interface.end(), 0u);
-    std::fill(m_last_block_index_by_interface.begin(), m_last_block_index_by_interface.end(), 0u);
+    setLastBlockIndexLocked(0u);
     m_next_block_index = 0;
     m_last_block_tp = now;
     m_last_packet_tp = now;
@@ -99,6 +99,33 @@ void FecBlockDecoder::setCallbacks(Callbacks callbacks)
 {
     std::lock_guard<std::mutex> lg(m_state_mutex);
     m_callbacks = std::move(callbacks);
+}
+
+//===================================================================================
+//===================================================================================
+// Takes an interface out of the search for the slowest one, which decides when a block is given up.
+void FecBlockDecoder::forgetInterface(size_t interface_index)
+{
+    std::lock_guard<std::mutex> lg(m_state_mutex);
+    if (interface_index < m_last_block_index_by_interface.size())
+    {
+        m_last_block_index_by_interface[interface_index] = kForgotten;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Starts the count of all interfaces anew, except the forgotten ones: those still receive nothing.
+// The caller holds m_state_mutex.
+void FecBlockDecoder::setLastBlockIndexLocked(uint32_t block_index)
+{
+    for (uint32_t& last : m_last_block_index_by_interface)
+    {
+        if (last != kForgotten)
+        {
+            last = block_index;
+        }
+    }
 }
 
 //===================================================================================
@@ -175,7 +202,7 @@ bool FecBlockDecoder::pushPacket(const uint8_t* data,
                 restart_delta = backjump;
 
                 m_block_queue.clear();
-                std::fill(m_last_block_index_by_interface.begin(), m_last_block_index_by_interface.end(), block_index);
+                setLastBlockIndexLocked(block_index);
                 m_next_block_index = block_index;
                 m_last_block_tp = now;
                 m_last_packet_tp = now;
@@ -394,20 +421,15 @@ void FecBlockDecoder::process(TimePoint now)
             earliest_block_index = std::min(earliest_block_index, index);
         }
 
-        bool skipped_blocks = false;
-        while ((!m_block_queue.empty() && m_block_queue.front()->index < earliest_block_index) ||
-               m_block_queue.size() > m_descriptor.max_block_queue_size)
-        {
-            BlockPtr skipped_block = m_block_queue.front();
-            m_next_block_index = skipped_block->index + 1;
-            m_block_queue.pop_front();
-            skipped_blocks = true;
-        }
-
-        if (!skipped_blocks)
+        if (block->index >= earliest_block_index &&
+            m_block_queue.size() <= m_descriptor.max_block_queue_size)
         {
             break;
         }
+        // Only this block is given up. The next one may be complete, also when the radios are
+        // already past it.
+        m_next_block_index = block->index + 1;
+        m_block_queue.pop_front();
     }
 }
 

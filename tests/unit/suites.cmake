@@ -1,6 +1,6 @@
 # OpenIPC suites: transport kinds, wfb-ng framing, access unit assembly, settings,
 # telemetry (MSP DisplayPort and MAVLink virtual OSD), MP4 recording/reading, playback
-# pacing, playback speed bounds, the camera settings (tunnel TCP, majestic API) and the
+# pacing, playback speed bounds, the camera settings (tunnel TCP, majestic API), the FEC and the
 # menu's on-screen keyboard.
 set(GS_ROOT ${REPO_ROOT}/components_gs)
 set(PIXELPILOT_NATIVE ${REPO_ROOT}/external/PixelPilot/app/videonative/src/main/cpp)
@@ -17,21 +17,33 @@ target_sources(gs_unit_tests PRIVATE
     test_menu_keyboard.cpp
     test_playback_speed.cpp
     test_compositor_pacer.cpp
+    test_display_mode.cpp
+    test_display_sync.cpp
     test_screen_texture_map.cpp
+    test_turned_rows.cpp
+    test_lens_correction_cpu.cpp
     test_wifi_scan_model.cpp
+    test_fec.cpp
+    test_linux_radio_slots.cpp
+    test_linux_log_limit.cpp
     test_spectrum.cpp
     test_analog.cpp
     test_analog_search.cpp
     analog_signal.cpp
     ${CC}/avi.cpp
+    ${CC}/fec.cpp
     ${CC}/hx_mavlink_parser.cpp
     ${GS_SHARED}/core/transport_kind.cpp
     ${GS_SHARED}/gs_openipc_config.cpp
     ${GS_SHARED}/gs_playback_manager.cpp
     ${GS_SHARED}/gs_compositor_pacer.cpp
     ${GS_SHARED}/gs_video_layout_shared.cpp
+    ${GS_SHARED}/gs_lens_correction_cpu.cpp
+    ${GS_SHARED}/gs_lens_correction_shared.cpp
     ${GS_SHARED}/gs_wifi_scan_model.cpp
     ${GS_SHARED}/gs_analog_decoder.cpp
+    ${GS_SHARED}/gs_analog_enlarger.cpp
+    ${GS_SHARED}/gs_analog_painter.cpp
     ${GS_SHARED}/gs_analog_radio.cpp
     ${GS_SHARED}/gs_analog_search.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
@@ -41,19 +53,23 @@ target_sources(gs_unit_tests PRIVATE
     ${CC}/wifi_channels.cpp
     ${GS_OPENIPC}/cpp/openipc_wfb_frame.cpp
     ${GS_OPENIPC}/cpp/openipc_access_unit.cpp
+    ${GS_OPENIPC}/cpp/openipc_sps.cpp
     ${GS_OPENIPC}/cpp/openipc_telemetry.cpp
     ${GS_OPENIPC}/cpp/openipc_mp4_recorder.cpp
     ${GS_OPENIPC}/cpp/openipc_fmp4_reader.cpp
     ${GS_OPENIPC}/cpp/openipc_tunnel_tcp.cpp
     ${GS_OPENIPC}/cpp/openipc_camera_control.cpp
     ${GS_SHARED}/core/menu_keyboard.cpp
+    ${REPO_ROOT}/gs/src/gs_linux_radio_slots.cpp
+    ${REPO_ROOT}/gs/src/gs_linux_log_limit.cpp
     ${GS_ROOT}/fmt/format.cc
 )
 
 # Third-party headers: fmt (Log.h includes "fmt/format.h" relative to components_gs) and
-# minimp4 from the PixelPilot submodule, as in the app build. SYSTEM keeps their warnings
+# minimp4 from the PixelPilot submodule, as in the app build. imgui.h is only for its types. SYSTEM keeps their warnings
 # out of the test output.
-target_include_directories(gs_unit_tests SYSTEM PRIVATE ${GS_ROOT} ${PIXELPILOT_NATIVE})
+target_include_directories(gs_unit_tests SYSTEM PRIVATE ${GS_ROOT} ${GS_ROOT}/imgui ${PIXELPILOT_NATIVE})
+target_include_directories(gs_unit_tests PRIVATE ${REPO_ROOT}/gs/src)
 set_source_files_properties(${GS_ROOT}/fmt/format.cc PROPERTIES COMPILE_OPTIONS "-w")
 # The signal generator and the decoder work on millions of samples a second.
 set_source_files_properties(analog_signal.cpp ${GS_SHARED}/gs_analog_decoder.cpp PROPERTIES COMPILE_OPTIONS "-O2")

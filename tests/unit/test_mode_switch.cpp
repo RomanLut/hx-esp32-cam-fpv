@@ -5,6 +5,7 @@
 
 #include "test_framework.h"
 
+#include <fcntl.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -29,8 +30,10 @@
 
 #include "analog_signal.h"
 #include "android_transport_manager.h"
-#include "avi.h"
+#include "avi_buffers.h"
 #include "fake_usb_radio.h"
+#include "fec.h"
+#include "fec_block_decoder.h"
 #include "gs_analog_radio.h"
 #include "gs_analog_search.h"
 #include "gs_openipc_config.h"
@@ -323,11 +326,12 @@ protected:
     }
     bool writeRecordingData(const void* data, size_t size) override { return std::fwrite(data, 1, size, m_file) == size; }
     bool seekRecordingFile(long offset, int origin) override { return std::fseek(m_file, offset, origin) == 0; }
-    void flushRecordingFile() override { std::fflush(m_file); }
-    void closeRecordingFile() override
+    bool flushRecordingFile() override { return std::fflush(m_file) == 0; }
+    bool closeRecordingFile() override
     {
-        std::fclose(m_file);
+        const bool closed = std::fclose(m_file) == 0;
         m_file = nullptr;
+        return closed;
     }
 
 private:
@@ -397,13 +401,21 @@ private:
 
 //===================================================================================
 //===================================================================================
-// Sends the samples of a camera in the packets of the chip's program (realtek_stream_8822b.S).
+// Sends the samples of a camera in the packets of the chip's program (realtek_stream.S), as the receiver gives
+// them with the gain and the input that are set.
 class FakeSampleStream
 {
 public:
     FakeSampleStream(int channel, AnalogSignal signal) : m_channel(channel), m_signal(std::move(signal)) {}
 
-    // To be called for every packet. On other channels there is noise.
+    // At first both antennas receive the camera well.
+    void setAntennas(const AnalogReceiver::Antenna& a, const AnalogReceiver::Antenna& b)
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_antennas = {a, b};
+    }
+
+    // To be called for every packet. On other channels there is only the noise of the receiver.
     int nextPacket(int channel, uint8_t* buffer)
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
@@ -423,12 +435,19 @@ public:
         }
         if (m_packet == 0)
         {
-            AnalogSignal& source = channel == m_channel ? m_signal : m_noise;
-            source.read(reinterpret_cast<uint64_t*>(m_data.data()), kBank / 8);
+            readBank(channel == m_channel, reinterpret_cast<uint64_t*>(m_data.data()), kBank / 8);
         }
+        // Where the headers lie in the bank, in the order of the packets, and the bytes behind them all.
+        const bool is_8822e = fakeusb::chip() == fakeusb::Chip::Rtl8822E;
+        const std::array<size_t, 4> headers = is_8822e ? std::array<size_t, 4>{57280, 8096, 24576, 40928} : std::array<size_t, 4>{0, 16352, 32704, 49056};
+        const size_t tail = is_8822e ? 24472 : 65432;
         if (m_packet < 4)
         {
-            std::memcpy(buffer + kHeader, &m_data[m_packet * kPacket + kHeader], kPacket);
+            // It may go on at the start of the bank.
+            const size_t start = headers[static_cast<size_t>(m_packet)] + kHeader;
+            const size_t before_end = std::min(kPacket, kBank - start);
+            std::memcpy(buffer + kHeader, &m_data[start], before_end);
+            std::memcpy(buffer + kHeader + before_end, m_data.data(), kPacket - before_end);
             m_packet++;
             return finish(buffer, kPacket);
         }
@@ -436,9 +455,9 @@ public:
         std::memcpy(buffer + kHeader, report, sizeof(report));
         for (size_t n = 0; n < 4; n++)
         {
-            std::memcpy(buffer + kHeader + 16 + n * kHeader, &m_data[n * kPacket], kHeader);
+            std::memcpy(buffer + kHeader + 16 + n * kHeader, &m_data[headers[n]], kHeader);
         }
-        std::memcpy(buffer + kHeader + 16 + 4 * kHeader, &m_data[4 * kPacket + kHeader], 104);
+        std::memcpy(buffer + kHeader + 16 + 4 * kHeader, &m_data[tail], 104);
         m_bank++;
         m_packet = 0;
         // About as fast as the chip.
@@ -447,6 +466,43 @@ public:
     }
 
 private:
+    // Samples in the format of the RTL8822B, as the receiver gives them.
+    void readReceiver(bool tuned, uint64_t* samples, size_t count)
+    {
+        std::array<AnalogReceiver::Antenna, 2> antennas = m_antennas;
+        std::array<int, 2> gains = {fakeusb::gainIndex(0), fakeusb::gainIndex(1)};
+        const bool is_8822e = fakeusb::chip() == fakeusb::Chip::Rtl8822E;
+        if (is_8822e && fakeusb::debugPort() != fakeusb::kPortAntennaB)
+        {
+            antennas[1] = antennas[0];
+            gains[1] = gains[0];
+        }
+        if (!tuned)
+        {
+            antennas = {AnalogReceiver::Antenna{0.0f}, AnalogReceiver::Antenna{0.0f}};
+        }
+        m_signal.read(samples, count);
+        (is_8822e ? m_receiver_8822e : m_receiver_8822b).receive(samples, count, antennas, gains);
+    }
+
+    // On the RTL8822E antenna B is a sample ahead.
+    void readBank(bool tuned, uint64_t* samples, size_t count)
+    {
+        if (fakeusb::chip() != fakeusb::Chip::Rtl8822E)
+        {
+            readReceiver(tuned, samples, count);
+            return;
+        }
+        std::vector<uint64_t> read(count + 1);
+        read[0] = m_last_sample;
+        readReceiver(tuned, &read[1], count);
+        m_last_sample = read[count];
+        for (size_t n = 0; n < count; n++)
+        {
+            samples[n] = fakeusb::rtl8822eSample(read[n], read[n + 1]);
+        }
+    }
+
     static int finish(uint8_t* buffer, size_t size)
     {
         std::memset(buffer, 0, 24);
@@ -459,13 +515,11 @@ private:
     std::mutex m_mutex;
     int m_channel;
     AnalogSignal m_signal;
-    AnalogSignal m_noise = []
-    {
-        AnalogSignal noise(false, [](float, float) { return 0.0f; });
-        noise.setNoise(100.0f);
-        return noise;
-    }();
+    std::array<AnalogReceiver::Antenna, 2> m_antennas = {};
+    AnalogReceiver m_receiver_8822b{48.0f};
+    AnalogReceiver m_receiver_8822e{88.0f};
     std::vector<uint8_t> m_data = std::vector<uint8_t>(65536);
+    uint64_t m_last_sample = 0;
     int m_starts = 0;
     uint32_t m_bank = 0;
     int m_packet = -1;
@@ -489,8 +543,8 @@ public:
         const double black = 5825.0 - 1.4 - (5000 + 5 * channel);
         std::normal_distribution<float> noise(0.0f, 20.0f);
         const auto word = [](double value) { return static_cast<uint64_t>(static_cast<int>(std::lround(std::clamp(value, -2048.0, 2047.0))) & 0xfff); };
-        constexpr int kSearchGain = 0x20;
-        const auto gain = [](int antenna) { return std::pow(10.0, 0.05 * (kSearchGain - fakeusb::gainIndex(antenna))); };
+        const int search_gain = fakeusb::chip() == fakeusb::Chip::Rtl8822E ? 0x30 : 0x20;
+        const auto gain = [search_gain](int antenna) { return std::pow(10.0, 0.05 * (search_gain - fakeusb::gainIndex(antenna))); };
         const double other = m_other[0] - (5000 + 5 * channel);
         for (size_t n = 0; n < count; n++)
         {
@@ -743,8 +797,10 @@ TEST(ModeSwitch, SpectrumWorksWithAnRtl8812eu)
     CHECK_EQ(fakeusb::liveContexts(), 0);
 }
 
+//===================================================================================
+//===================================================================================
 // The whole way of the picture, from the chip's packets to the renderer.
-TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannel)
+static void checkAnalogPicture(fakeusb::Chip chip)
 {
     {
         RunningGs gs(TransportKind::APFPV);
@@ -775,7 +831,7 @@ TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannel)
         CHECK(waitUntil([]() { return s_transport->getTransportMessage().find("RTL8812BU") != std::string::npos; }));
         CHECK_EQ(fakeusb::counters().control_transfers, 0);
 
-        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        fakeusb::setChip(chip);
         REQUIRE(gs.openAdapter() >= 0);
         CHECK(waitUntil([]() { return fakeusb::programStarts() == 1; }));
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -788,22 +844,33 @@ TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannel)
         CHECK(std::abs(middle - 128) < 12);
         CHECK_EQ(fakeusb::programStarts(), 2);
         CHECK_EQ(fakeusb::programEnds(), 1);
-        CHECK(waitUntil([&]() { return analog.videoQuality() > 0.9f; }));
+        // 34 dB above the noise with an RTL8812EU, 39 dB with an RTL8812BU.
+        CHECK(waitUntil([&]() { return analog.videoQuality() > 0.8f; }));
         CHECK(analog.overlayChips().front().text == "A3 5825 MHz");
         CHECK(analog.overlayChips().back().text.rfind("PAL ", 0) == 0);
         CHECK(!analog.overlayChips().back().alert);
+        if (chip == fakeusb::Chip::Rtl8822E)
+        {
+            // This camera is near: antenna A twice, and the gain of antenna B goes with it.
+            CHECK(waitUntil([]() { return fakeusb::debugPort() == fakeusb::kPortAntennaA && fakeusb::gainIndex(0) == fakeusb::gainIndex(1); },
+                            std::chrono::seconds(8)));
+        }
 
-        // The old picture must not stay on another channel.
-        CHECK_EQ(clears.load(), 0);
+        // The last picture stays on another channel without a camera.
         gs::analog::selectChannel(gs::analog::channelIndex("A4"));
-        CHECK(waitUntil([&]() { return clears == 1 && fakeusb::programStarts() == 3; }));
+        CHECK(waitUntil([&]() { return fakeusb::programStarts() == 3 && analog.overlayChips().back().alert; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        CHECK(analog.isPictureShown());
+        CHECK(std::abs(middle - 128) < 12);
         gs::analog::selectChannel(gs::analog::channelIndex("A3"));
         const int before = pictures;
         CHECK(waitUntil([&]() { return pictures > before; }));
 
-        // Leaving the mode while pictures come.
+        // Leaving the mode while pictures come. Only this takes the picture from the screen.
+        CHECK_EQ(clears.load(), 0);
         CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
-        CHECK_EQ(clears.load(), 2);
+        CHECK_EQ(clears.load(), 1);
+        CHECK(!analog.showLastPicture());
         CHECK_EQ(fakeusb::programEnds(), fakeusb::programStarts());
         CHECK_EQ(fakeusb::liveRadios(), 0);
 
@@ -814,9 +881,14 @@ TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannel)
         const int shown = pictures;
         CHECK(waitUntil([&]() { return pictures > shown; }));
         fakeusb::unplug(fd);
-        CHECK(waitUntil([&]() { return clears == 3; }));
         CHECK(waitUntil([&]() { return !analog.isUsbAdapterRunning(); }));
+        CHECK_EQ(clears.load(), 1);
+        // For the end of a playback.
+        const int last = pictures;
+        CHECK(analog.showLastPicture());
+        CHECK_EQ(pictures.load(), last + 1);
         CHECK(gs.chooseMode(TransportKind::Spectrum));
+        CHECK_EQ(clears.load(), 2);
         fakeusb::setBulkSource(nullptr);
     }
     checkNoViolations("analog");
@@ -824,15 +896,207 @@ TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannel)
     CHECK_EQ(fakeusb::liveContexts(), 0);
 }
 
+TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannel)
+{
+    checkAnalogPicture(fakeusb::Chip::Rtl8822B);
+}
+
+TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannelRtl8812eu)
+{
+    checkAnalogPicture(fakeusb::Chip::Rtl8822E);
+}
+
+// A camera that goes away in the middle of a field: half a field of snow must not be what stays on the screen.
+TEST(ModeSwitch, AnalogKeepsTheLastGoodPicture)
+{
+    {
+        RunningGs gs(TransportKind::APFPV);
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        AndroidAnalogTransport& analog = gs.manager().analogTransport();
+        std::mutex mutex;
+        AndroidAnalogTransport::Pixels shown;
+        std::atomic<int> pictures = {0};
+        std::atomic<int> clears = {0};
+        analog.setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int, int, uint32_t)
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            shown = pixels;
+            pictures += pixels ? 1 : 0;
+            clears += pixels ? 0 : 1;
+        });
+        // Share of the pixels that are far from the grey of the camera.
+        const auto snow = [&]
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            size_t far = 0;
+            for (size_t n = 0; shown && n < shown->size(); n += 4)
+            {
+                far += std::abs((*shown)[n] - 128) > 40 ? 1 : 0;
+            }
+            return shown ? 4.0 * static_cast<double>(far) / static_cast<double>(shown->size()) : 1.0;
+        };
+        FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(true, [](float, float) { return 0.5f; }));
+        fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        REQUIRE(gs.openAdapter() >= 0);
+        const AnalogReceiver::Antenna near = {170.0f};
+        const AnalogReceiver::Antenna gone = {0.0f};
+        // The field is cut at another place every time.
+        for (int round = 0; round < 6; round++)
+        {
+            const int before = pictures;
+            camera.setAntennas(near, near);
+            REQUIRE(waitUntil([&]() { return pictures > before + 10; }));
+            std::this_thread::sleep_for(std::chrono::milliseconds(3 * round));
+            camera.setAntennas(gone, gone);
+            CHECK(waitUntil([&]() { return analog.overlayChips().back().alert; }));
+            std::this_thread::sleep_for(std::chrono::milliseconds(700));
+            CHECK(snow() < 0.05);
+        }
+        CHECK_EQ(clears.load(), 0);
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        CHECK_EQ(clears.load(), 1);
+        fakeusb::setBulkSource(nullptr);
+    }
+    checkNoViolations("analog last picture");
+}
+
+// The RTL8812EU gives antenna A twice while that one receives the camera well, and both antennas otherwise.
+TEST(ModeSwitch, AnalogTakesTheSecondAntennaWhenTheFirstOneFails)
+{
+    {
+        // A change back takes 2 s.
+        constexpr std::chrono::seconds kLong(10);
+        using Antenna = AnalogReceiver::Antenna;
+        const Antenna near = {170.0f};
+        const Antenna nearer = {500.0f};
+        const Antenna faded = {1.5f};
+        const Antenna disturbed = {0.0f, 400.0f};
+        const Antenna dead = {0.0f, 0.0f, true};
+        const auto antennaA = [] { return fakeusb::debugPort() == fakeusb::kPortAntennaA; };
+        const auto bothAntennas = [] { return fakeusb::debugPort() == fakeusb::kPortAntennaB; };
+
+        RunningGs gs(TransportKind::APFPV);
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        std::atomic<int> pictures = {0};
+        gs.manager().analogTransport().setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int, int, uint32_t) { pictures += pixels ? 1 : 0; });
+        const auto picturesCome = [&]
+        {
+            const int before = pictures;
+            return waitUntil([&]() { return pictures >= before + 20; }, kLong);
+        };
+        FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(false, [](float x, float) { return 0.2f + 0.6f * x; }));
+        fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822E);
+        camera.setAntennas(near, nearer);
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(picturesCome());
+        CHECK(waitUntil(antennaA, kLong));
+
+        const size_t states_before = fakeusb::receiverStates().size();
+        camera.setAntennas(faded, nearer);
+        CHECK(waitUntil(bothAntennas, kLong));
+        CHECK(picturesCome());
+        CHECK(bothAntennas());
+        // Antenna B is strong, so it must never get more gain after the change, as the weak antenna A needs.
+        const std::vector<fakeusb::ReceiverState> states = fakeusb::receiverStates();
+        for (size_t n = states_before + 1; n < states.size(); n++)
+        {
+            CHECK(states[n - 1].port != fakeusb::kPortAntennaB || states[n].gain_index[1] >= states[n - 1].gain_index[1]);
+        }
+        CHECK(std::abs(fakeusb::gainIndex(1) - 0x41) <= 4);
+
+        camera.setAntennas(near, nearer);
+        CHECK(waitUntil(antennaA, kLong));
+        CHECK(picturesCome());
+        CHECK(antennaA());
+
+        // Antenna A is loud, but not from the camera. It must not come back for that.
+        camera.setAntennas(disturbed, near);
+        CHECK(waitUntil(bothAntennas, kLong));
+        CHECK(picturesCome());
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        CHECK(bothAntennas());
+        CHECK(picturesCome());
+
+        // From the start of the reception.
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        camera.setAntennas(dead, near);
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(picturesCome());
+        CHECK(bothAntennas());
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        fakeusb::setBulkSource(nullptr);
+    }
+    checkNoViolations("analog antennas");
+}
+
+// One failed register write ends the reception, but the adapter is still there: its program must not go on
+// sending.
+TEST(ModeSwitch, AnalogEndsTheProgramAfterAnError)
+{
+    for (const fakeusb::Chip chip : {fakeusb::Chip::Rtl8822B, fakeusb::Chip::Rtl8822E})
+    {
+        RunningGs gs(TransportKind::APFPV);
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        gs.manager().analogTransport().setFrameSink([](const AndroidAnalogTransport::Pixels&, int, int, uint32_t) {});
+        FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(false, [](float, float) { return 0.5f; }));
+        fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
+        fakeusb::setChip(chip);
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(waitUntil([&]() { return gs.manager().analogTransport().isPictureShown(); }));
+        const int starts = fakeusb::programStarts();
+        CHECK_EQ(fakeusb::programEnds(), starts - 1);
+        // The level changes, so the gain has to.
+        fakeusb::failNextGainWrite();
+        camera.setAntennas({1000.0f}, {1000.0f});
+        CHECK(waitUntil([&]() { return !gs.manager().analogTransport().isUsbAdapterRunning(); }));
+        CHECK_EQ(fakeusb::programEnds(), starts);
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        fakeusb::setBulkSource(nullptr);
+    }
+    checkNoViolations("analog error");
+}
+
+// Leaving the mode while a transfer of the sample stream is being submitted again: a cancel that comes
+// before that must not leave it waiting for samples that never come.
+TEST(ModeSwitch, AnalogEndsWhileATransferIsSubmitted)
+{
+    {
+        RunningGs gs(TransportKind::APFPV);
+        fakeusb::setBulkSource([](int, uint8_t*, int) { return 0; });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        for (int n = 0; n < 5; n++)
+        {
+            REQUIRE(gs.chooseMode(TransportKind::Analog));
+            const int starts = fakeusb::programStarts();
+            REQUIRE(gs.openAdapter() >= 0);
+            REQUIRE(waitUntil([starts]() { return fakeusb::programStarts() == starts + 1; }));
+            fakeusb::setBulkSubmitTime(20);
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+            fakeusb::setBulkSubmitTime(0);
+        }
+        fakeusb::setBulkSource(nullptr);
+    }
+    checkNoViolations("analog transfers");
+}
+
+//===================================================================================
+//===================================================================================
 // What the receiver of the search has to cope with: a camera right beside it, whose signal is ten times
 // too large for the converter, and at one antenna something louder than the camera.
-TEST(ModeSwitch, AnalogSearchHearsNearCamerasAndBothAntennas)
+static void checkAnalogSearchReceiver(fakeusb::Chip chip)
 {
     {
         RunningGs gs(TransportKind::APFPV);
         FakeRecordings recordings;
         fakeusb::setRecordingSource([&recordings](int channel, uint64_t* samples, size_t count) { recordings.record(channel, samples, count); });
-        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        fakeusb::setChip(chip);
         REQUIRE(gs.chooseMode(TransportKind::Analog));
         REQUIRE(gs.openAdapter() >= 0);
         const auto finds = [](const std::string& what)
@@ -857,8 +1121,20 @@ TEST(ModeSwitch, AnalogSearchHearsNearCamerasAndBothAntennas)
     checkNoViolations("near camera");
 }
 
+TEST(ModeSwitch, AnalogSearchHearsNearCamerasAndBothAntennas)
+{
+    checkAnalogSearchReceiver(fakeusb::Chip::Rtl8822B);
+}
+
+TEST(ModeSwitch, AnalogSearchHearsNearCamerasAndBothAntennasRtl8812eu)
+{
+    checkAnalogSearchReceiver(fakeusb::Chip::Rtl8822E);
+}
+
+//===================================================================================
+//===================================================================================
 // From the menu's request to the picture of the camera found.
-TEST(ModeSwitch, AnalogSearchFindsTheCameraAndShowsIt)
+static void checkAnalogSearch(fakeusb::Chip chip)
 {
     {
         RunningGs gs(TransportKind::APFPV);
@@ -871,7 +1147,7 @@ TEST(ModeSwitch, AnalogSearchFindsTheCameraAndShowsIt)
         fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
         FakeRecordings recordings;
         fakeusb::setRecordingSource([&recordings](int channel, uint64_t* samples, size_t count) { recordings.record(channel, samples, count); });
-        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        fakeusb::setChip(chip);
         REQUIRE(gs.chooseMode(TransportKind::Analog));
         // Without an adapter it waits for one.
         gs::analog::startSearch();
@@ -937,11 +1213,57 @@ TEST(ModeSwitch, AnalogSearchFindsTheCameraAndShowsIt)
     CHECK_EQ(fakeusb::liveContexts(), 0);
 }
 
+TEST(ModeSwitch, AnalogSearchFindsTheCameraAndShowsIt)
+{
+    checkAnalogSearch(fakeusb::Chip::Rtl8822B);
+}
+
+TEST(ModeSwitch, AnalogSearchFindsTheCameraAndShowsItRtl8812eu)
+{
+    checkAnalogSearch(fakeusb::Chip::Rtl8822E);
+}
+
+// The MP4 recorder reads the header back when it ends a file, to write the duration into it:
+// the descriptor the transport gives it must be readable too.
+TEST(ModeSwitch, OpenIpcRecordsIntoAReadableFile)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / ("gs_openipc_recording_" + std::to_string(getpid()));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    FileRecordingsStorage storage(directory.string());
+    s_recordingsStorage = &storage;
+    {
+        RunningGs gs(TransportKind::RawBroadcast);
+        REQUIRE(gs.chooseMode(TransportKind::OpenIpcWfb));
+        storage.toggleRecording(0, 0, "test");
+        CHECK(storage.isRecording());
+        int found = 0;
+        for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd"))
+        {
+            std::error_code error;
+            const std::filesystem::path target = std::filesystem::read_symlink(entry.path(), error);
+            if (!error && target.parent_path() == directory && target.extension() == ".mp4")
+            {
+                found++;
+                CHECK_EQ(fcntl(std::stoi(entry.path().filename().string()), F_GETFL) & O_ACCMODE, O_RDWR);
+            }
+        }
+        CHECK_EQ(found, 1);
+        storage.toggleRecording(0, 0, "test");
+        CHECK(!storage.isRecording());
+        CHECK(storage.recordingAlert().empty());
+    }
+    s_recordingsStorage = nullptr;
+    CHECK_EQ(storage.listRecordings().size(), size_t{1});
+    std::filesystem::remove_all(directory);
+}
+
 // From the record key over the file to the pictures of the playback.
 TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
 {
-    prepAviBuffers();
-    for (const bool pal : {true, false})
+    prepareAviBuffersOnce();
+    for (const auto& [pal, wide] : {std::pair{true, false}, std::pair{false, false}, std::pair{true, true}, std::pair{false, true}})
     {
         const std::filesystem::path directory =
             std::filesystem::temp_directory_path() / ("gs_analog_recording_" + std::to_string(getpid()));
@@ -952,6 +1274,7 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
         {
             RunningGs gs(TransportKind::APFPV);
             gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+            gs::analog::setWidePicture(wide);
             std::atomic<int> pictures = {0};
             gs.manager().analogTransport().setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int, int, uint32_t)
             {
@@ -997,7 +1320,7 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
         CHECK(played.count > 18);
         CHECK_EQ(static_cast<uint32_t>(played.count), played.status().total_frames);
         CHECK_EQ(played.status().total_ms / played.status().total_frames, pal ? 20u : 16u);
-        CHECK_EQ(played.width, pal ? 384 : 320);
+        CHECK_EQ(played.width, wide ? (pal ? 512 : 426) : (pal ? 384 : 320));
         CHECK_EQ(played.height, pal ? 288 : 240);
         CHECK(std::abs(played.left - 77) < 12);
         CHECK(std::abs(played.right - 179) < 12);
@@ -1006,25 +1329,44 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
         CHECK(std::abs(played.right_blue - 77) < 12);
         std::filesystem::remove_all(directory);
     }
+    gs::analog::setWidePicture(false);
     checkNoViolations("analog recording");
 }
 
-// The channel and the colour are settings.
+// The channel, the aspect and how the picture is drawn are settings.
 TEST(ModeSwitch, AnalogSettingsAreSaved)
 {
     RunningGs gs(TransportKind::APFPV);
-    CHECK(gs::analog::colourWanted());
+    CHECK(!gs::analog::widePicture());
+    const gs::analog::PictureSettings defaults;
+    CHECK_EQ(gs::analog::pictureSettings().sharp_scaling, defaults.sharp_scaling);
+    CHECK_EQ(gs::analog::pictureSettings().sharpness, 0);
     gs::analog::selectChannel(gs::analog::channelIndex("R7"));
-    gs::analog::setColourWanted(false);
+    gs::analog::setWidePicture(true);
+    gs::analog::PictureSettings picture;
+    picture.sharp_scaling = !defaults.sharp_scaling;
+    picture.sharpness = 2;
+    picture.brightness = -1;
+    picture.contrast = 1;
+    // Beyond the lowest step, as from a damaged file.
+    picture.saturation = -7;
+    gs::analog::setPictureSettings(picture);
     s_settingsStorage.saveGroundStationConfig();
     gs::analog::selectChannel(0);
-    gs::analog::setColourWanted(true);
+    gs::analog::setWidePicture(false);
+    gs::analog::setPictureSettings(defaults);
     s_settingsStorage.read();
     s_settingsStorage.loadGroundStationConfig();
     CHECK_EQ(gs::analog::selectedChannel(), gs::analog::channelIndex("R7"));
-    CHECK(!gs::analog::colourWanted());
+    CHECK(gs::analog::widePicture());
+    CHECK_EQ(gs::analog::pictureSettings().sharp_scaling, !defaults.sharp_scaling);
+    CHECK_EQ(gs::analog::pictureSettings().sharpness, 2);
+    CHECK_EQ(gs::analog::pictureSettings().brightness, -1);
+    CHECK_EQ(gs::analog::pictureSettings().contrast, 1);
+    CHECK_EQ(gs::analog::pictureSettings().saturation, -gs::analog::PictureSettings::kSteps);
     gs::analog::selectChannel(0);
-    gs::analog::setColourWanted(true);
+    gs::analog::setWidePicture(false);
+    gs::analog::setPictureSettings(defaults);
     s_settingsStorage.saveGroundStationConfig();
 }
 
@@ -1094,6 +1436,143 @@ TEST(ModeSwitch, AdapterUnpluggedBeforeTheSwitch)
         checkNoViolations("unplugged in " + modeName(from));
         CHECK_EQ(fakeusb::liveRadios(), 0);
         CHECK_EQ(fakeusb::liveContexts(), 0);
+    }
+}
+
+// A radio that stays on the bus but receives nothing any more is no running radio.
+TEST(ModeSwitch, ReceiveLoopEndsByItself)
+{
+    using State = AndroidRawBroadcastTransport::UsbAdapterState;
+    for (TransportKind kind : {TransportKind::RawBroadcast, TransportKind::OpenIpcWfb, TransportKind::OpenIpcApfpv,
+                               TransportKind::WifiChannelScan})
+    {
+        {
+            RunningGs gs(kind);
+            const int fd = gs.openAdapter();
+            REQUIRE(fd >= 0);
+            REQUIRE(waitUntil([]() { return fakeusb::counters().frames_delivered > 0; }));
+            auto* const measuring = gs.manager().activeMeasurementTransport();
+            const auto running = [&]()
+            {
+                return measuring != nullptr ? measuring->isUsbAdapterRunning() :
+                       gs.manager().rawBroadcastTransport().usbAdapterState(fd) == State::Running;
+            };
+            CHECK(running());
+            fakeusb::endReceiveLoops();
+            CHECK(waitUntil([&]() { return !running(); }));
+        }
+        checkNoViolations("the receive loop ended in " + modeName(kind));
+    }
+}
+
+// The Linux GS follows cards that are plugged in and out: one goes, the other one works on and gives
+// its place to nobody, and a new card takes the place of the first.
+TEST(ModeSwitch, OneOfTwoAdaptersIsReplaced)
+{
+    using State = AndroidRawBroadcastTransport::UsbAdapterState;
+    for (TransportKind kind : {TransportKind::RawBroadcast, TransportKind::OpenIpcWfb})
+    {
+        {
+            RunningGs gs(kind);
+            const int first = gs.openAdapter();
+            REQUIRE(first >= 0);
+            REQUIRE(gs.openSecondAdapter());
+            const int second = first + 1;
+            auto& raw = gs.manager().rawBroadcastTransport();
+            CHECK(raw.usbAdapterState(first) == State::Running);
+            fakeusb::unplug(first);
+            CHECK(waitUntil([&]() { return raw.usbAdapterState(first) == State::Failed; }));
+            withoutHang("stopping the unplugged adapter", [&]() { CHECK(raw.stopUsbAdapter(first)); });
+            CHECK_EQ(fakeusb::liveRadios(), 1);
+            CHECK(raw.usbAdapterState(second) == State::Running);
+            const int frames = fakeusb::counters().frames_delivered;
+            CHECK(waitUntil([&]() { return fakeusb::counters().frames_delivered > frames; }));
+            // Again, or an adapter that never was: nothing happens.
+            CHECK(raw.stopUsbAdapter(first));
+
+            CHECK(raw.startUsbAdapter(second + 1, false, 1) == AndroidRawBroadcastTransport::UsbAdapterStartResult::Started);
+            CHECK(raw.copyInterfaceModels() == (std::vector<std::string>{"RTL8812AU 0bda:8866", "RTL8812AU 0bda:8865"}));
+            raw.requestUsbAdapterStop();
+            CHECK(raw.usbAdapterState(second) == State::StopRequested);
+        }
+        checkNoViolations("replacing one adapter in " + modeName(kind));
+        CHECK_EQ(fakeusb::liveRadios(), 0);
+        CHECK_EQ(fakeusb::liveContexts(), 0);
+    }
+}
+
+// The decoder gives up an incomplete block when every radio is past it. A radio that was unplugged never
+// gets there: the picture after a lost packet came later until the GS was started again.
+TEST(FecBlockDecoder, DoesNotWaitForAnUnpluggedRadio)
+{
+    for (const bool forget : {false, true})
+    {
+        FecBlockDecoder decoder;
+        FecBlockDecoder::Descriptor descriptor;
+        descriptor.coding_k = 2;
+        descriptor.coding_n = 3;
+        descriptor.mtu = 16;
+        descriptor.interface_count = 2;
+        REQUIRE(decoder.init(descriptor));
+        const auto send = [&decoder](size_t radio, uint32_t block, uint32_t packet)
+        {
+            std::vector<uint8_t> data(sizeof(Packet_Header) + 16, static_cast<uint8_t>(block));
+            Packet_Header header = {};
+            header.size = 16;
+            header.block_index = block;
+            header.packet_index = packet;
+            std::memcpy(data.data(), &header, sizeof(header));
+            decoder.pushPacket(data.data(), data.size(), radio, Clock::now());
+            decoder.process(Clock::now());
+        };
+        const auto received = [&decoder]()
+        {
+            int count = 0;
+            uint8_t data[64];
+            size_t size = sizeof(data);
+            bool restored = false;
+            for (; decoder.receive(data, size, restored); size = sizeof(data))
+            {
+                count++;
+            }
+            return count;
+        };
+        for (size_t radio : {0, 1})
+        {
+            send(radio, 1, 0);
+            send(radio, 1, 1);
+        }
+        CHECK_EQ(received(), 2);
+        if (forget)
+        {
+            decoder.forgetInterface(0);
+            // A new start of the stream does not bring the radio back.
+            decoder.reset(Clock::now());
+        }
+        // Radio 0 is gone, block 2 comes without its first packet.
+        send(1, 2, 1);
+        send(1, 3, 0);
+        send(1, 3, 1);
+        CHECK_EQ(received(), forget ? 2 : 0);
+        // It is back and counts again.
+        send(0, 4, 0);
+        send(1, 4, 1);
+        send(1, 5, 0);
+        CHECK(received() >= 2);
+
+        // Radio 1 waits in block 10, radio 0 has all of block 11 and is in block 12. Giving up
+        // block 10 leaves block 11 whole.
+        send(0, 9, 0);
+        send(0, 9, 1);
+        send(1, 10, 1);
+        received();
+        send(0, 11, 0);
+        send(0, 11, 1);
+        send(0, 12, 0);
+        CHECK_EQ(received(), 0);
+        decoder.forgetInterface(1);
+        decoder.process(Clock::now());
+        CHECK_EQ(received(), 3);
     }
 }
 

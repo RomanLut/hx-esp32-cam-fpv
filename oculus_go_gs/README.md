@@ -42,7 +42,7 @@ Two GL contexts in the same EGL share group, each on its own thread:
      the bridge's key queue.
    - Publishes the per-eye display density (`s_headsetDisplayInfo`) for the
      VR Settings "Resolution" estimate, and the supported refresh rates (60/72 Hz, from
-     `VRAPI_SYS_PROP_SUPPORTED_DISPLAY_REFRESH_RATES`) for the "Refresh rate" item,
+     `VRAPI_SYS_PROP_SUPPORTED_DISPLAY_REFRESH_RATES`) for the Screen menu "Refresh rate" item,
      which it applies with `vrapi_SetDisplayRefreshRate`.
 
 2. **Renderer thread** (shared `GsVideoRenderer` from `components_gs/shared/`)

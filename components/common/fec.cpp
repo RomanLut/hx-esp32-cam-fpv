@@ -9,6 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#define FEC_NEON 1
+#endif
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
 #endif
@@ -216,9 +220,55 @@ generate_gf (void) {
 #define addmul(dst, src, c, sz)                 \
     if (c != 0) _addmul1(dst, src, c, sz)
 
+#ifdef FEC_NEON
+//===================================================================================
+//===================================================================================
+// Looks up 16 places from 0 to 15 in a table.
+static inline uint8x16_t
+_look_up(uint8x16_t table, uint8x16_t places) {
+#if defined(__aarch64__)
+    return vqtbl1q_u8(table, places);
+#else
+    const uint8x8x2_t parts = {{vget_low_u8(table), vget_high_u8(table)}};
+    return vcombine_u8(vtbl2_u8(parts, vget_low_u8(places)), vtbl2_u8(parts, vget_high_u8(places)));
+#endif
+}
+
+//===================================================================================
+//===================================================================================
+// Does the start of _addmul1() 16 bytes at a time and returns how many bytes are done. A product
+// is the sum of those of the upper and the lower four bits, and each has only 16 values: they fit
+// into a register, where the whole table takes a memory access for each byte.
+static size_t
+_addmul_neon(gf*restrict dst, const gf*restrict src, gf c, size_t sz) {
+    if (sz < 16)                /* a row of a matrix */
+        return 0;
+    const gf* products = (*gf_mul_table)[c];
+    gf of_upper[16];
+    for (int i = 0; i < 16; i++)
+        of_upper[i] = products[i << 4];
+    const uint8x16_t upper = vld1q_u8(of_upper);
+    const uint8x16_t lower = vld1q_u8(products);
+    const uint8x16_t four_bits = vdupq_n_u8(15);
+    size_t n = 0;
+    for (; n + 16 <= sz; n += 16) {
+        const uint8x16_t x = vld1q_u8(src + n);
+        const uint8x16_t product = veorq_u8(_look_up(upper, vshrq_n_u8(x, 4)), _look_up(lower, vandq_u8(x, four_bits)));
+        vst1q_u8(dst + n, veorq_u8(vld1q_u8(dst + n), product));
+    }
+    return n;
+}
+#endif
+
 #define UNROLL 16               /* 1, 4, 8, 16 */
 static void
 _addmul1(gf*restrict dst, const gf*restrict src, gf c, size_t sz) {
+#ifdef FEC_NEON
+    const size_t done = _addmul_neon(dst, src, c, sz);
+    dst += done;
+    src += done;
+    sz -= done;
+#endif
     USE_GF_MULC;
     const gf* lim = &dst[sz - UNROLL + 1];
 

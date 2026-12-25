@@ -4,7 +4,7 @@ See everything that is on the air, find out who is sending, and pick a free chan
 
 ![Spectrum on the Oculus Go](/doc/images/spectrum_screen.gif "Spectrum on the Oculus Go: an analog camera on A3 and a Walksnail Avatar")
 
-Select it in *Search & Connect -> Mode -> Spectrum*.
+Select it in *Search & Connect -> Mode -> Spectrum*. The menu closes by itself.
 
 You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. RTL8812EU cards show 5.8 and 5.2 GHz only. The mode is in all ground stations: Linux, Android, Oculus Go and Oculus Quest.
 
@@ -15,13 +15,21 @@ You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. RTL8812EU cards show 
 | Analog | PAL or NTSC video. |
 | ESP32-CAM, OpenIPC | Video from these cameras. |
 | Avatar | Walksnail Avatar. Only seen when the goggles are on and linked. |
-| Digital | Probably another digital video system, such as HDZero or DJI. It cannot tell which. |
+| DJI | DJI O2, O3 and O4 video. Not tested with a real drone yet, see below. |
+| HDZero | HDZero, on its own channels only. Not tested with a real transmitter yet, see below. |
+| Digital | Probably digital video, but it cannot tell which system. A weak DJI or HDZero can show up like this. |
 | Wi-Fi | Any other Wi-Fi device. |
 | Signal | Something else, or not looked at yet. |
 
+Only the names are shown: the video of DJI, HDZero and Avatar cannot be watched.
+
+**DJI and HDZero are new and need testers.** DJI was checked with recordings of an Air 2S, an Air 3S and a Mini 5 Pro on 2.4 GHz, HDZero only with a simulated signal. If you have one of them, please tell us whether the name is right. Some other drones with an LTE-like radio link may be shown as DJI. The first Mavic Mini and the Mini SE use Wi-Fi and are not shown as DJI.
+
 ## Analog picture
 
-It can also show the picture of an analog camera. Select the signal and wait 5–10 seconds. The picture is black and white and refreshes slowly: enough to see whose camera it is, not to fly. The [Analog](/doc/analog.md) mode shows it live. It does not work in WSL, where the adapter answers too slowly.
+It can also show the picture of an analog camera. Select the signal and wait 5–10 seconds. The picture refreshes slowly: enough to see whose camera it is, not to fly. The [Analog](/doc/analog.md) mode shows it live. It does not work in WSL, where the adapter answers too slowly.
+
+The picture is in color, for NTSC and PAL. It is black and white when the camera sends no color or the signal is too weak for it. Small colored dots in the first seconds are normal and fade as more of the picture arrives. PAL color was checked only with a simulated camera so far.
 
 ![Picture of an analog camera on channel A3](/doc/images/spectrum_analog.gif "Picture of an analog camera on channel A3")
 

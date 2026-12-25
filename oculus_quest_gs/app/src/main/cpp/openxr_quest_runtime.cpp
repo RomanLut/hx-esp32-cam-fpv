@@ -1476,7 +1476,7 @@ private:
     //===================================================================================
     //===================================================================================
     // Publishes the display refresh rates the headset offers (XR_FB_display_refresh_rate)
-    // for the VR Settings "Refresh rate" item, ascending. Without the extension nothing is
+    // for the Screen menu "Refresh rate" item, ascending. Without the extension nothing is
     // published, the item stays hidden and the runtime keeps its default rate.
     void publishRefreshRates()
     {
@@ -1526,7 +1526,7 @@ private:
 
     //===================================================================================
     //===================================================================================
-    // Applies the VR Settings "Refresh rate" (s_groundstation_config.screenVrRefreshHz) when it
+    // Applies the Screen menu "Refresh rate" (s_groundstation_config.screenVrRefreshHz) when it
     // differs from the rate last requested in this session. Read every frame like the other
     // VR settings; a rate the headset does not offer is replaced by the nearest one. The
     // setting always wins over the runtime's own default (72 Hz on Quest 2); this app's

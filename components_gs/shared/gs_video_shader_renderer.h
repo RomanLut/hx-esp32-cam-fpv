@@ -14,6 +14,31 @@ constexpr uint8_t kJpegQualityUnknownFallback = 40;
 
 //===================================================================================
 //===================================================================================
+// What the user wants changed in the picture of an analog camera. The defaults change nothing.
+struct PictureAdjustment
+{
+    // Enlarge along the edges instead of evenly.
+    bool follow_edges = false;
+    // How much of the fine detail is added, or taken away when negative.
+    float sharpness = 0.0f;
+    // Added to a picture that goes from 0 to 1.
+    float brightness = 0.0f;
+    // Multiples of the difference to a middle grey, and of the colour.
+    float contrast = 1.0f;
+    float saturation = 1.0f;
+    // Noise of the brightness, root mean square of a picture that goes from 0 to 1. It is not
+    // sharpened, as far as it can be told from detail.
+    float noise = 0.0f;
+
+    bool changesDetail() const;
+    bool changesPicture() const;
+};
+
+// The settings of the Analog mode and the noise of its present picture.
+PictureAdjustment buildAnalogPictureAdjustment();
+
+//===================================================================================
+//===================================================================================
 // Packs shader postprocessing strengths derived from GS toggles and JPEG quality.
 struct VideoPostprocessingParams
 {
@@ -23,6 +48,7 @@ struct VideoPostprocessingParams
     float deblocking_tc = 0.0f; // maximum boundary smoothing weight
     float dithering_strength = 0.0f;
     float dithering_flat_threshold = 0.0f;
+    PictureAdjustment picture = {};
 };
 
 float postprocessingLevelScale(uint8_t level);
@@ -32,7 +58,8 @@ VideoPostprocessingParams buildVideoPostprocessingParams(uint8_t current_quality
 //===================================================================================
 // Draws video textures with source-resolution artifact and display shader stages. JPEG
 // video gets deblocking / dithering (artifact stage); decoder video (OpenIPC H.264/H.265,
-// deblocked in-loop) gets only the display stage: lens correction and stabilization.
+// deblocked in-loop) gets only the display stage: lens correction and stabilization. The
+// display stage also enlarges and adjusts the picture of analog cameras (PictureAdjustment).
 class VideoShaderRenderer
 {
 public:
@@ -94,9 +121,13 @@ private:
 
     unsigned int m_artifact_programs[kArtifactShaderProgramCount] = {};
     unsigned int m_display_programs[kDisplayShaderProgramCount] = {};
+    // Display programs with PictureAdjustment, compiled when it is first needed.
+    unsigned int m_picture_programs[kDisplayShaderProgramCount] = {};
     // Display programs sampling samplerExternalOES, compiled on the first external draw.
     unsigned int m_external_display_programs[kDisplayShaderProgramCount] = {};
     bool m_programs_ready = false;
+    bool m_picture_programs_checked = false;
+    bool m_picture_programs_ready = false;
     bool m_external_programs_checked = false;
     bool m_external_programs_ready = false;
     unsigned int m_artifact_framebuffer = 0;

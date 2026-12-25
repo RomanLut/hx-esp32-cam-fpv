@@ -221,35 +221,19 @@ void RealtekIqCapture::writeBetweenClocks(uint16_t reg, uint32_t value, uint32_t
 
 //===================================================================================
 //===================================================================================
-// Two generations of chips have the same analyzer, but not the same registers for its input.
-std::optional<RealtekIqCapture::Chip> RealtekIqCapture::chipNamed(std::string_view name)
-{
-    if (name == "RTL8822B")
-    {
-        return Chip::Rtl8822B;
-    }
-    if (name == "RTL8822E")
-    {
-        return Chip::Rtl8822E;
-    }
-    return std::nullopt;
-}
-
-//===================================================================================
-//===================================================================================
-// Selects the receiver's samples as the analyzer's input and their rate. The RTL8822E also
-// records its second antenna, in the upper half of the sample word, which is not used.
+// Selects the receiver's samples as the analyzer's input and their rate. The RTL8822E always
+// records both antennas.
 void RealtekIqCapture::arm(Rate rate)
 {
     const uint32_t unit = rate == Rate::Mhz20 ? 3 : 2;
     m_control = kRecordUnits << 8;
-    if (m_chip == Chip::Rtl8822E)
+    if (m_chip == RealtekIqChip::Rtl8822E)
     {
         update32(0x1eb4, 1u << 23, 1u << 23);
         update32(0x1ce4, 0xfc03e7ff, static_cast<uint32_t>(rate) << 8);
         update32(0x1ce8, 0x060f83e0, 0);
         write32(0x1cf0, 0);
-        update32(0x1c3c, 0x000fff00, 0x880u << 8);
+        update32(0x1c3c, 0x000fff00, 0xa80u << 8);  // antenna B; 0x880 would be A once more
         update32(0x1cf4, 1u << 23, 1u << 23);
         // Bit 30 would double the memory used and take it from the received packets.
         update32(0x07cc, (1u << 30) | (7u << 16), unit << 16);
@@ -265,11 +249,15 @@ void RealtekIqCapture::arm(Rate rate)
 
 //===================================================================================
 //===================================================================================
-// Input 4 of the analyzer has the samples of antenna B in the upper half of the word.
+// Input 4 of the RTL8822B's analyzer has the samples of antenna B behind those of antenna A. The RTL8822E
+// always records both.
 void RealtekIqCapture::armBoth(Rate rate)
 {
     arm(rate);
-    update32(0x095c, 0xf00, 4u << 8);
+    if (m_chip == RealtekIqChip::Rtl8822B)
+    {
+        update32(0x095c, 0xf00, 4u << 8);
+    }
 }
 
 //===================================================================================
@@ -283,15 +271,34 @@ void RealtekIqCapture::armBoth(Rate rate)
 // signals are not lost.
 void RealtekIqCapture::setGain(Gain gain)
 {
-    if (m_chip == Chip::Rtl8822E)
+    setGainIndex(gainIndex(gain));
+}
+
+//===================================================================================
+//===================================================================================
+// Place of the two gains in the chip's table.
+int RealtekIqCapture::gainIndex(Gain gain) const
+{
+    if (m_chip == RealtekIqChip::Rtl8822E)
     {
-        const uint32_t index = gain == Gain::Normal ? 0x30 : 0x48;
-        update32(0x1d70, 0x7f7f, index << 8 | index);
+        return gain == Gain::Normal ? 0x30 : 0x48;
+    }
+    return gain == Gain::Normal ? 0x20 : 0x40;
+}
+
+//===================================================================================
+//===================================================================================
+// Sets the same gain for both antennas.
+void RealtekIqCapture::setGainIndex(int index)
+{
+    const uint32_t value = static_cast<uint32_t>(index) & 0x7f;
+    if (m_chip == RealtekIqChip::Rtl8822E)
+    {
+        update32(0x1d70, 0x7f7f, value << 8 | value);
         return;
     }
-    const uint32_t index = gain == Gain::Normal ? 0x20 : 0x40;
-    update32(0x0c50, 0x7f, index);
-    update32(0x0e50, 0x7f, index);
+    update32(0x0c50, 0x7f, value);
+    update32(0x0e50, 0x7f, value);
 }
 
 //===================================================================================
@@ -342,6 +349,10 @@ bool RealtekIqCapture::record()
 // Appends samples from the ring. Offset and size are multiples of a sample.
 void RealtekIqCapture::readRing(uint32_t offset, uint32_t bytes, std::vector<gs::spectrum::IqSample>& samples, std::vector<gs::spectrum::IqSample>* samples_b)
 {
+    // On the RTL8822E antenna B starts at bit 32 with Q first: read like antenna A, its spectrum is
+    // mirrored.
+    const int shift_i = m_chip == RealtekIqChip::Rtl8822E ? 44 : 24;
+    const int shift_q = m_chip == RealtekIqChip::Rtl8822E ? 32 : 36;
     uint32_t page = ~0u;
     while (bytes > 0)
     {
@@ -371,7 +382,7 @@ void RealtekIqCapture::readRing(uint32_t offset, uint32_t bytes, std::vector<gs:
             samples.push_back({signed12(word, 0), signed12(word, 12)});
             if (samples_b != nullptr)
             {
-                samples_b->push_back({signed12(word, 24), signed12(word, 36)});
+                samples_b->push_back({signed12(word, shift_i), signed12(word, shift_q)});
             }
         }
         offset += size;

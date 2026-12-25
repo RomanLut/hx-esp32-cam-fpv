@@ -7,6 +7,7 @@
 #include <ctime>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "Log.h"
 #include "avi.h"
@@ -21,6 +22,10 @@ namespace
 {
 
 constexpr uint32_t kMaxRepeatedMissingFrames = 40;
+// A file with this many frames is full and the next one starts.
+constexpr uint32_t kSplitFrameCount = DVR_MAX_FRAMES - 1;
+// How long the status line shows that the recording has ended.
+constexpr auto kRecordingAlertTime = std::chrono::seconds(15);
 
 //===================================================================================
 //===================================================================================
@@ -118,6 +123,51 @@ void RecordingsStorage::setExternalRecorder(IExternalRecorder* recorder)
 
 //===================================================================================
 //===================================================================================
+// Logs why there is no recording and keeps the alert for the status line. The free space
+// is measured now: a write error on a full storage is reported as such.
+void RecordingsStorage::reportRecordingFailure(const char* reason)
+{
+    GroundStorageStatus status = {};
+    const bool measured = queryGroundStorageStatus(status);
+    const bool full = measured && status.free_space_bytes < kGSMinFreeSpaceBytes;
+    LOGW("Recording is off: {} ({} MB free, {} MB needed)",
+         reason,
+         measured ? std::to_string(status.free_space_bytes / (1024 * 1024)) : "?",
+         kGSMinFreeSpaceBytes / (1024 * 1024));
+    std::lock_guard<std::mutex> lock(m_alert_mutex);
+    m_alert = full ? "GS STORAGE FULL, NOT RECORDING!" : "GS NOT RECORDING!";
+    m_alert_tp = std::chrono::steady_clock::now();
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the alert while it is new.
+std::string RecordingsStorage::recordingAlert() const
+{
+    std::lock_guard<std::mutex> lock(m_alert_mutex);
+    return !m_alert.empty() && std::chrono::steady_clock::now() - m_alert_tp < kRecordingAlertTime ? m_alert : std::string();
+}
+
+//===================================================================================
+//===================================================================================
+// A recording runs: an older alert is no longer true.
+void RecordingsStorage::clearRecordingAlert()
+{
+    std::lock_guard<std::mutex> lock(m_alert_mutex);
+    m_alert.clear();
+}
+
+//===================================================================================
+//===================================================================================
+// Ends the recording after a failed write and reports it.
+void RecordingsStorage::failRecordingLocked(const char* reason)
+{
+    closeSegmentLocked(reason);
+    reportRecordingFailure(reason);
+}
+
+//===================================================================================
+//===================================================================================
 // Toggles ground recording using the shared AVI container workflow.
 void RecordingsStorage::toggleRecording(int width, int height, const char* reason)
 {
@@ -137,6 +187,14 @@ void RecordingsStorage::toggleRecording(int width, int height, const char* reaso
                  started ? "started" : "failed to start",
                  path,
                  reason != nullptr ? reason : "");
+            if (started)
+            {
+                clearRecordingAlert();
+            }
+            else
+            {
+                reportRecordingFailure("cannot create the file");
+            }
         }
         return;
     }
@@ -175,14 +233,14 @@ void RecordingsStorage::writeVideoFrame(const uint8_t* frame_data, size_t frame_
     {
         if (!writeRecordingData(m_previous_video_frame.data(), m_previous_video_frame.size()))
         {
-            stopRecordingLocked("raw_repeat_write_failed");
+            failRecordingLocked("raw_repeat_write_failed");
             return;
         }
     }
 
     if (!writeRecordingData(frame_data, frame_size))
     {
-        stopRecordingLocked("raw_write_failed");
+        failRecordingLocked("raw_write_failed");
         return;
     }
 
@@ -206,14 +264,17 @@ void RecordingsStorage::writeVideoFrame(const uint8_t* frame_data, size_t frame_
         : 0;
     // Repeating happens before applying the newly arrived frame's mode. If the
     // new frame changes resolution/FPS, the gap is filled in the old AVI segment.
-    for (uint32_t repeat_index = 0; repeat_index < missing_frames; ++repeat_index)
+    // The AVI index has room for DVR_MAX_FRAMES: at the end of a segment only as many
+    // repeats are written as leave the last place for the new frame, which splits the file.
+    const uint32_t repeats = std::min(missing_frames, kSplitFrameCount - 1U - std::min(m_avi_frame_count, kSplitFrameCount - 1U));
+    for (uint32_t repeat_index = 0; repeat_index < repeats; ++repeat_index)
     {
         if (!writeAviFrameLocked(m_previous_video_frame.data(),
                                  m_previous_video_frame.size(),
                                  m_previous_video_frame_width,
                                  m_previous_video_frame_height))
         {
-            stopRecordingLocked("avi_repeat_write_failed");
+            failRecordingLocked("avi_repeat_write_failed");
             return;
         }
     }
@@ -226,16 +287,17 @@ void RecordingsStorage::writeVideoFrame(const uint8_t* frame_data, size_t frame_
 
     if (!writeAviFrameLocked(frame_data, frame_size, width, height))
     {
-        stopRecordingLocked("avi_write_failed");
+        failRecordingLocked("avi_write_failed");
         return;
     }
 
     // Periodic fsync to bound the FUSE writeback queue on Android MediaStore-backed
     // FDs. Without this, ::write() returns success but the kernel can silently drop
     // pages once writeback pressure builds, leaving truncated files at stop.
-    if ((m_avi_frame_count % 30U) == 0U)
+    if ((m_avi_frame_count % 30U) == 0U && !flushRecordingFile())
     {
-        flushRecordingFile();
+        failRecordingLocked("avi_flush_failed");
+        return;
     }
 
     m_previous_video_frame.assign(frame_data, frame_data + frame_size);
@@ -244,10 +306,12 @@ void RecordingsStorage::writeVideoFrame(const uint8_t* frame_data, size_t frame_
     m_previous_video_frame_height = height;
     m_has_previous_video_frame = true;
 
-    if ((m_avi_frame_count == (DVR_MAX_FRAMES - 1)) || (moviSize > 50 * 1024 * 1024))
+    if ((m_avi_frame_count >= kSplitFrameCount) || (moviSize > 50 * 1024 * 1024))
     {
-        stopRecordingLocked("auto_split_stop");
-        startRecordingLocked(width, height, "auto_split_start");
+        if (stopRecordingLocked("auto_split_stop"))
+        {
+            startRecordingLocked(width, height, "auto_split_start");
+        }
     }
 #endif
 }
@@ -266,6 +330,7 @@ bool RecordingsStorage::startRecordingLocked(int width, int height, const char* 
     if (m_ground_storage_status.free_space_bytes < kGSMinFreeSpaceBytes)
     {
         m_is_recording = false;
+        reportRecordingFailure("not enough free space");
         return false;
     }
 
@@ -279,7 +344,6 @@ bool RecordingsStorage::startRecordingLocked(int width, int height, const char* 
 
 #ifndef WRITE_RAW_MJPEG_STREAM
     const Ground2Air_Config_Packet config_snapshot = s_runtimeCore.session.copyConfigPacket();
-    prepAviIndex();
     m_avi_frame_count = 0;
 
     const TVMode* mode_table = getVModeTable(s_isEsp32);
@@ -308,6 +372,7 @@ bool RecordingsStorage::startRecordingLocked(int width, int height, const char* 
     if (!openRecordingFile(path))
     {
         m_is_recording = false;
+        reportRecordingFailure("cannot create the file");
         return false;
     }
 
@@ -320,14 +385,17 @@ bool RecordingsStorage::startRecordingLocked(int width, int height, const char* 
 
 #ifndef WRITE_RAW_MJPEG_STREAM
     LOGI("{}x{} {}fps", m_avi_frame_width, m_avi_frame_height, m_avi_fps);
+    buildUnfinishedAviHdr(m_avi_fps, m_avi_frame_width, m_avi_frame_height);
     if (!writeRecordingData(aviHeader, AVI_HEADER_LEN))
     {
         closeRecordingFile();
         m_is_recording = false;
+        reportRecordingFailure("cannot write the header");
         return false;
     }
 #endif
 
+    clearRecordingAlert();
     LOGI("start record:{} reason:{}", path, reason ? reason : "unknown");
     if (queryGroundStorageStatus(status))
     {
@@ -338,14 +406,29 @@ bool RecordingsStorage::startRecordingLocked(int width, int height, const char* 
 
 //===================================================================================
 //===================================================================================
-// Finalizes and closes the current recording file.
-void RecordingsStorage::stopRecordingLocked(const char* reason)
+// Ends the recording file. A file that could not be finished is reported to the user, and
+// false is returned: the recording must not go on in another file as if nothing happened.
+bool RecordingsStorage::stopRecordingLocked(const char* reason)
+{
+    if (closeSegmentLocked(reason))
+    {
+        return true;
+    }
+    reportRecordingFailure("cannot finish the file");
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
+// Finalizes and closes the current recording file; false when a part of it was not written.
+bool RecordingsStorage::closeSegmentLocked(const char* reason)
 {
     if (!m_is_recording)
     {
-        return;
+        return true;
     }
 
+    bool complete = true;
 #ifndef WRITE_RAW_MJPEG_STREAM
     finalizeAviIndex(static_cast<uint16_t>(m_avi_frame_count));
 
@@ -360,6 +443,7 @@ void RecordingsStorage::stopRecordingLocked(const char* reason)
         }
         if (!writeRecordingData(write_block.data(), size))
         {
+            complete = false;
             break;
         }
     }
@@ -368,25 +452,27 @@ void RecordingsStorage::stopRecordingLocked(const char* reason)
     // Force frames+idx out to storage before rewinding to overwrite the header.
     // On Android the recording FD is FUSE-backed; writeback errors only surface
     // here, and we want them visible before we trust the file is finalized.
-    flushRecordingFile();
-    seekRecordingFile(0, SEEK_SET);
-    writeRecordingData(aviHeader, AVI_HEADER_LEN);
+    // Without the frames or the index the file keeps the header of an unfinished one,
+    // which makes players search for the frames.
+    complete = flushRecordingFile() && complete;
+    complete = complete && seekRecordingFile(0, SEEK_SET) && writeRecordingData(aviHeader, AVI_HEADER_LEN);
 #endif
 
-    flushRecordingFile();
-    closeRecordingFile();
+    complete = flushRecordingFile() && complete;
+    complete = closeRecordingFile() && complete;
     m_is_recording = false;
     m_has_previous_video_frame = false;
     m_previous_video_frame_index = 0;
     m_previous_video_frame_width = 0;
     m_previous_video_frame_height = 0;
     m_previous_video_frame.clear();
-    LOGI("stop record: reason:{}", reason ? reason : "unknown");
+    LOGI("stop record: reason:{}{}", reason ? reason : "unknown", complete ? "" : ", the file is not complete");
     GroundStorageStatus status = {};
     if (queryGroundStorageStatus(status))
     {
         m_ground_storage_status = status;
     }
+    return complete;
 }
 
 //===================================================================================
@@ -420,18 +506,26 @@ bool RecordingsStorage::updateRecordingModeLocked(int width, int height, const G
         m_avi_fps = m_source_fps != 0 ? m_source_fps : getRecordingFps(config_snapshot, *mode);
 
         // Manual recording can start before the first JPEG has revealed dimensions.
-        // Keep the header-only file open and finalize its real dimensions later
-        // instead of creating an immediate "(1)" duplicate.
+        // Keep the header-only file open and write its real dimensions now, instead of
+        // creating an immediate "(1)" duplicate.
         m_avi_frame_width = static_cast<uint16_t>(width);
         m_avi_frame_height = static_cast<uint16_t>(height);
         m_avi_ov2640_high_fps = config_snapshot.camera.ov2640HighFPS;
         m_avi_ov3660_high_fps = config_snapshot.camera.ov3660HighFPS;
         m_avi_ov5640_high_fps = config_snapshot.camera.ov5640HighFPS;
+        // The header is all the file has so far: writing it again leaves the position
+        // where the first frame goes.
+        buildUnfinishedAviHdr(m_avi_fps, m_avi_frame_width, m_avi_frame_height);
+        if (!seekRecordingFile(0, SEEK_SET) || !writeRecordingData(aviHeader, AVI_HEADER_LEN))
+        {
+            failRecordingLocked("cannot write the header");
+            return false;
+        }
         return true;
     }
 
-    stopRecordingLocked("auto_restart_resolution_change_stop");
-    return startRecordingLocked(width, height, "auto_restart_resolution_change_start");
+    return stopRecordingLocked("auto_restart_resolution_change_stop") &&
+           startRecordingLocked(width, height, "auto_restart_resolution_change_start");
 }
 
 //===================================================================================
@@ -470,21 +564,34 @@ bool RecordingsStorage::writeAviFrameLocked(const uint8_t* frame_data, size_t fr
 //===================================================================================
 //===================================================================================
 // Builds a timestamped recording path inside the platform-selected recordings directory.
+// "_2", "_3" and so on follow a time that is taken: by a file split within the same second,
+// or on a board without a clock battery by a recording of an earlier start.
 std::string RecordingsStorage::buildRecordingPath(const char* extension) const
 {
     std::time_t timestamp = std::time(nullptr);
     char filename[] = "yyyy-mm-dd-hh-mm-ss.avi";
     std::strftime(filename, sizeof(filename), "%Y-%m-%d-%H-%M-%S", std::localtime(&timestamp));
 
-    std::string path = recordingDirectory();
-    if (!path.empty() && path.back() != '/' && path.back() != '\\')
+    const auto pathIn = [&](std::string directory, int number)
     {
-        path += '/';
+        if (!directory.empty() && directory.back() != '/' && directory.back() != '\\')
+        {
+            directory += '/';
+        }
+        directory += filename;
+        if (number > 1)
+        {
+            directory += "_" + std::to_string(number);
+        }
+        return directory + "." + extension;
+    };
+    // On Android the files are listed in another directory than the one they are named with.
+    int number = 1;
+    while (::access(pathIn(recordingsListDirectory(), number).c_str(), F_OK) == 0)
+    {
+        number++;
     }
-    path += filename;
-    path += '.';
-    path += extension;
-    return path;
+    return pathIn(recordingDirectory(), number);
 }
 
 //===================================================================================

@@ -95,8 +95,12 @@ private:
     std::vector<gs::spectrum::IqSample> m_samples;
 
     gs::spectrum::AnalogStill m_still;
+    // The capture demodulated, with the color carrier.
+    std::vector<float> m_unsmoothed;
     // Signal and standard of the picture, 0 = none.
     float m_still_mhz = 0.0f;
+    // Gain that suits the strength of that signal.
+    int m_still_gain = 0;
     bool m_still_pal = false;
     std::vector<uint8_t> m_picture;
     float m_picture_share = 0.0f;

@@ -11,6 +11,7 @@
 
 #include "imgui.h"
 #include "cpu_temp.h"
+#include "utils/utils.h"
 #include "gpio_buttons.h"
 #include "gs_recordings_storage.h"
 #include "gs_linux_runtime.h"
@@ -114,7 +115,9 @@ std::string LinuxRuntimePlatformServices::getSystemIPv4() const
 RuntimeVideoPipelineInfo LinuxRuntimePlatformServices::getVideoPipelineInfo() const
 {
     RuntimeVideoPipelineInfo info;
-    info.gpu_path = s_decoder.isVideoTextureExternal() ? "dma-buf import" : "RGB upload";
+    info.gpu_path = gs::kms::videoLayer().active() ? "fast path"
+                  : s_decoder.isVideoTextureExternal() ? "dma-buf import"
+                  : "RGB upload";
     info.shown_fps = static_cast<int>(video_fps);
     info.max_frame_interval_ms = linuxMaxFrameIntervalMs();
     return info;
@@ -122,7 +125,8 @@ RuntimeVideoPipelineInfo LinuxRuntimePlatformServices::getVideoPipelineInfo() co
 
 //===================================================================================
 //===================================================================================
-// Returns the current output resolution and refresh rate, e.g. "1920x1080 60Hz".
+// Returns the current output resolution and refresh rate, e.g. "1920x1080 60Hz", and whether
+// the video takes the fast path (the KMS video layer), in every GS mode.
 std::string LinuxRuntimePlatformServices::getDisplayModeSummary() const
 {
     if (s_hal == nullptr)
@@ -145,7 +149,40 @@ std::string LinuxRuntimePlatformServices::getDisplayModeSummary() const
                       static_cast<int>(size.x), static_cast<int>(size.y));
     }
     // Which path shows the video now: some settings need the GPU even with the layer on.
-    return gs::kms::videoLayer().active() ? std::string(buf) + ", video layer" : std::string(buf);
+    return gs::kms::videoLayer().active() ? std::string(buf) + ", fast path" : std::string(buf);
+}
+
+//===================================================================================
+//===================================================================================
+// Modes the display can switch to while the GS runs; empty without the KMS video layer.
+std::vector<DisplayVideoMode> LinuxRuntimePlatformServices::getVideoModes() const
+{
+    return s_hal->get_video_modes();
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the output mode in use.
+DisplayVideoMode LinuxRuntimePlatformServices::getActiveVideoMode() const
+{
+    const ImVec2 size = s_hal->get_display_size();
+    return {static_cast<int>(size.x), static_cast<int>(size.y), s_hal->get_refresh_rate()};
+}
+
+//===================================================================================
+//===================================================================================
+// The menu asks from inside an ImGui frame, so the HAL switches before it starts the next one.
+void LinuxRuntimePlatformServices::requestVideoMode(const DisplayVideoMode& mode)
+{
+    s_hal->request_video_mode(mode);
+}
+
+//===================================================================================
+//===================================================================================
+// True until the HAL has carried out the last requestVideoMode().
+bool LinuxRuntimePlatformServices::isVideoModeChangePending() const
+{
+    return s_hal->is_video_mode_change_pending();
 }
 
 //===================================================================================
@@ -161,6 +198,8 @@ bool LinuxRuntimePlatformServices::supportsCustomScreenAspectModes() const
 // Raspberry Pi boards (VideoCore GPU) default to GPU postprocessing. On the Pi Zero 2W the
 // Cortex-A53 CPU deblock/dither threads could not keep up with 800x456@50 (only ~25 of 50
 // fps displayed, glass-to-glass median 126 ms vs 81 ms with the GPU pass).
+// Not the Raspberry Pi 4: its CPU keeps up with 1280x720 at 30 fps, while there copying a frame
+// to a GPU texture (29 ms) and the GPU pass (28 ms) together take longer than a frame period.
 bool LinuxRuntimePlatformServices::prefersGpuPostprocessingByDefault() const
 {
     FILE* model_file = std::fopen("/proc/device-tree/model", "r");
@@ -171,7 +210,16 @@ bool LinuxRuntimePlatformServices::prefersGpuPostprocessingByDefault() const
     char model[128] = {};
     std::fread(model, 1, sizeof(model) - 1, model_file);
     std::fclose(model_file);
-    return std::strstr(model, "Raspberry Pi") != nullptr;
+    return std::strstr(model, "Raspberry Pi") != nullptr && !isRaspberryPi4();
+}
+
+//===================================================================================
+//===================================================================================
+// The Radxa ZERO 3 enlarges all pictures on its processor without more latency, for a quarter of a core. Other boards
+// were not tried.
+bool LinuxRuntimePlatformServices::prefersSharpAnalogByDefault() const
+{
+    return isRadxaZero3();
 }
 
 //===================================================================================
@@ -219,6 +267,7 @@ void LinuxRuntimePlatformServices::restartGPIOButtons()
 void LinuxRuntimePlatformServices::invalidateDisplayedVideoFrame()
 {
     s_decoder.invalidate_displayed_frame();
+    s_decoder.forgetKeptPicture();
 }
 
 //===================================================================================

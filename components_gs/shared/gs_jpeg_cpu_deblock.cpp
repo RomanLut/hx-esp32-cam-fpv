@@ -4,9 +4,11 @@
 #include <cmath>
 #include <cstring>
 
-// The NEON path uses AArch64-only intrinsics (vqtbl4, vmaxvq); other CPUs use the scalar
-// path, which computes the same integer results.
-#if defined(__aarch64__)
+// AArch64 and 32-bit ARM with NEON (Raspberry Pi OS, 32-bit) share the filter code; only the
+// table lookups and the edge gather / scatter differ. Other CPUs use the scalar path, which
+// computes the same integer results but is several times slower: on a Raspberry Pi 4 it
+// could not keep up with 1280x720 at 30 fps.
+#if defined(__aarch64__) || (defined(__arm__) && defined(__ARM_NEON))
 #include <arm_neon.h>
 #define GS_CPU_DEBLOCK_NEON 1
 #else
@@ -141,6 +143,18 @@ inline uint16x4_t weight4(const NeonWeights& nw, uint16x4_t edge, uint16x4_t fla
 
 //===================================================================================
 //===================================================================================
+// Whether any lane of a comparison result (0 or 0xffff per lane) is set.
+inline bool anyLane(uint16x8_t mask)
+{
+#if defined(__aarch64__)
+    return vmaxvq_u16(mask) != 0;
+#else
+    return vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(mask)), 0) != 0;
+#endif
+}
+
+//===================================================================================
+//===================================================================================
 // Evaluates 8 edges across p1 p0 | q0 q1; returns false when none of them is filtered.
 inline bool evaluate8(const NeonWeights& nw,
                       const uint8x8x3_t& p1,
@@ -156,7 +170,7 @@ inline bool evaluate8(const NeonWeights& nw,
     const uint16x8_t edge = vabdq_u16(lq0, lp0);
     const uint16x8_t flat = vmaxq_u16(vabdq_u16(lp0, lp1), vabdq_u16(lq1, lq0));
     const uint16x8_t active = vandq_u16(vcltq_u16(edge, nw.alpha_limit), vcltq_u16(flat, nw.beta_limit));
-    if (vmaxvq_u16(active) == 0)
+    if (!anyLane(active))
     {
         return false;
     }
@@ -201,6 +215,7 @@ inline uint8x8x3_t blendPixels8(const uint8x8x3_t& self, const uint16x8_t* targe
     return out;
 }
 
+#if defined(__aarch64__)
 //===================================================================================
 //===================================================================================
 // 64 RGB pixels of one row, deinterleaved into three 64-byte planes.
@@ -280,6 +295,150 @@ inline void scatterP0Q0(Chunk64& chunk, const uint8x8x3_t& new_p0, const uint8x8
             chunk.plane[c].val[part] = vqtbx1q_u8(chunk.plane[c].val[part], table, vld1q_u8(kScatterIndex[part]));
         }
     }
+}
+#else
+//===================================================================================
+//===================================================================================
+// 32-bit ARM has no 64-byte table lookup. Instead of whole pixel rows, only the four pixels
+// p1 p0 q0 q1 of each of the 8 edges are loaded and transposed: tap[t].val[c] holds channel c
+// of pixel t, lane j = edge j. The functions below match the AArch64 ones.
+struct Chunk64
+{
+    uint8x8x3_t tap[4];
+};
+
+// Distance between two edges in RGB888 bytes.
+constexpr int kEdgeStride = 8 * 3;
+
+//===================================================================================
+//===================================================================================
+// Loads the pixels of 8 edges; src is the p1 pixel of the first one. Reads 16 bytes per edge,
+// which stays inside the 64 pixels the caller has checked.
+inline void loadChunk(const uint8_t* src, Chunk64& chunk)
+{
+    uint8x16x2_t a[4];
+    for (int i = 0; i < 4; i++)
+    {
+        a[i] = vtrnq_u8(vld1q_u8(src + 2 * i * kEdgeStride), vld1q_u8(src + (2 * i + 1) * kEdgeStride));
+    }
+    // b[half][parity]: edges 0..3 / 4..7, even / odd bytes.
+    uint16x8x2_t b[2][2];
+    for (int half = 0; half < 2; half++)
+    {
+        for (int parity = 0; parity < 2; parity++)
+        {
+            b[half][parity] = vtrnq_u16(vreinterpretq_u16_u8(a[2 * half].val[parity]),
+                                        vreinterpretq_u16_u8(a[2 * half + 1].val[parity]));
+        }
+    }
+    // column[i] holds byte i of every edge in its low half and byte i + 8 in its high half.
+    uint8x16_t column[8];
+    for (int i = 0; i < 4; i++)
+    {
+        const uint32x4x2_t c = vtrnq_u32(vreinterpretq_u32_u16(b[0][i & 1].val[i >> 1]),
+                                         vreinterpretq_u32_u16(b[1][i & 1].val[i >> 1]));
+        column[i] = vreinterpretq_u8_u32(c.val[0]);
+        column[i + 4] = vreinterpretq_u8_u32(c.val[1]);
+    }
+    for (int i = 0; i < 12; i++)
+    {
+        chunk.tap[i / 3].val[i % 3] = i < 8 ? vget_low_u8(column[i]) : vget_high_u8(column[i - 8]);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Stores p0 and q0 of the 8 edges. A store is 8 bytes, so the first two bytes of q1 are
+// written back unchanged.
+inline void storeChunk(uint8_t* dst, const Chunk64& chunk)
+{
+    uint8x8x2_t a[4];
+    for (int i = 0; i < 4; i++)
+    {
+        const int even = 3 + 2 * i;
+        const int odd = even + 1;
+        a[i] = vtrn_u8(chunk.tap[even / 3].val[even % 3], chunk.tap[odd / 3].val[odd % 3]);
+    }
+    uint16x4x2_t b[2][2];
+    for (int half = 0; half < 2; half++)
+    {
+        for (int parity = 0; parity < 2; parity++)
+        {
+            b[half][parity] = vtrn_u16(vreinterpret_u16_u8(a[2 * half].val[parity]),
+                                       vreinterpret_u16_u8(a[2 * half + 1].val[parity]));
+        }
+    }
+    for (int i = 0; i < 4; i++)
+    {
+        const uint32x2x2_t c = vtrn_u32(vreinterpret_u32_u16(b[0][i & 1].val[i >> 1]),
+                                        vreinterpret_u32_u16(b[1][i & 1].val[i >> 1]));
+        vst1_u8(dst + i * kEdgeStride + 3, vreinterpret_u8_u32(c.val[0]));
+        vst1_u8(dst + (i + 4) * kEdgeStride + 3, vreinterpret_u8_u32(c.val[1]));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Pixel `tap` (0..3) of each of the 8 edges.
+inline const uint8x8x3_t& gatherTap(const Chunk64& chunk, int tap)
+{
+    return chunk.tap[tap];
+}
+
+//===================================================================================
+//===================================================================================
+// Replaces p0 and q0 of the 8 edges.
+inline void scatterP0Q0(Chunk64& chunk, const uint8x8x3_t& new_p0, const uint8x8x3_t& new_q0)
+{
+    chunk.tap[1] = new_p0;
+    chunk.tap[2] = new_q0;
+}
+#endif
+
+//===================================================================================
+//===================================================================================
+// One row of the 64-column dither noise table in registers.
+struct NoiseRow
+{
+#if defined(__aarch64__)
+    uint8x16x4_t values;
+#else
+    uint8x8x4_t low;
+    uint8x8x4_t high;
+#endif
+};
+
+//===================================================================================
+//===================================================================================
+// Loads a row of the noise table.
+inline NoiseRow loadNoiseRow(const int8_t* values)
+{
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(values);
+    NoiseRow row;
+#if defined(__aarch64__)
+    row.values = vld1q_u8_x4(bytes);
+#else
+    for (int i = 0; i < 4; i++)
+    {
+        row.low.val[i] = vld1_u8(bytes + 8 * i);
+        row.high.val[i] = vld1_u8(bytes + 32 + 8 * i);
+    }
+#endif
+    return row;
+}
+
+//===================================================================================
+//===================================================================================
+// Noise of 8 columns (0..63).
+inline int8x8_t lookupNoise(const NoiseRow& row, uint8x8_t column)
+{
+#if defined(__aarch64__)
+    return vreinterpret_s8_u8(vqtbl4_u8(row.values, column));
+#else
+    // An index past the 32-byte table gives 0 in vtbl and keeps the lane in vtbx.
+    const uint8x8_t low = vtbl4_u8(row.low, column);
+    return vreinterpret_s8_u8(vtbx4_u8(low, row.high, vsub_u8(column, vdup_n_u8(32))));
+#endif
 }
 #endif
 
@@ -787,7 +946,7 @@ void CpuDitherer::ditherRow(int row, const uint16_t* luma, const uint16_t* luma_
 #if GS_CPU_DEBLOCK_NEON
     if (m_bpp == 3)
     {
-        const uint8x16x4_t noise_table = vld1q_u8_x4(reinterpret_cast<const uint8_t*>(noise_row));
+        const NoiseRow noise_table = loadNoiseRow(noise_row);
         const uint16x8_t e0 = vdupq_n_u16(static_cast<uint16_t>(m_e0));
         const uint16x8_t range = vdupq_n_u16(static_cast<uint16_t>(m_range));
         const uint16x8_t slope = vdupq_n_u16(static_cast<uint16_t>(m_slope));
@@ -811,7 +970,7 @@ void CpuDitherer::ditherRow(int row, const uint16_t* luma, const uint16_t* luma_
             const uint8x8_t luma_part = vmul_u8(vmovn_u16(vshrq_n_u16(l, 9)), vdup_n_u8(13));
             const uint8x8_t column = vand_u8(vadd_u8(vadd_u8(vdup_n_u8(static_cast<uint8_t>(x)), lane_offsets), luma_part),
                                              vdup_n_u8(63));
-            const int16x8_t noise = vmovl_s8(vreinterpret_s8_u8(vqtbl4_u8(noise_table, column)));
+            const int16x8_t noise = vmovl_s8(lookupNoise(noise_table, column));
             const int16x8_t weighted = vrshrq_n_s16(vmulq_s16(noise, flat), 4);
             const int16x8_t offset = vqrdmulhq_s16(weighted, amplitude);
             uint8x8x3_t rgb = vld3_u8(line + x * 3);

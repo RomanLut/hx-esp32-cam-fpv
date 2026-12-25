@@ -60,6 +60,7 @@ struct GSStats
     int discardedFramesDecodedOutput = 0;
     int restoredTransportPackets = 0;
     int restoredVideoParts = 0;
+    uint32_t loopbackJpegBytes = 0;
     int receivedCompletedFrames = 0;
     int restoredCompletedFrames = 0;
 };

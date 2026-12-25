@@ -2,22 +2,31 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
+#include "../../components/common/Clock.h"
+#include "gs_display_mode.h"
+#include "gs_lens_correction_shared.h"
 #include "gs_linux_dmabuf_frame.h"
 #include "gs_shared_state.h"
 
 struct SDL_Window;
 
 // Shows video on its own display controller layer (DRM plane) under the OSD, without the
-// GPU. The CPU JPEG decoder's rows are copied into a scanout buffer; a hardware decoder's
+// GPU. The CPU JPEG decoder's rows and those of analog video are copied into a scanout buffer; a hardware decoder's
 // NV12 buffer (OpenIPC) is scanned out in place. The display controller scales the video,
 // converts YUV and composes it with the OSD, which the GPU renders into another buffer.
+// It cannot turn a picture by 180 degrees, so for Image Flip the rows are turned while they are copied. Nor can it
+// correct the lens: for the JPEG decoder's rows two threads can do that instead of the copy.
 // Radxa ZERO 3 (RK3566): video on Esmart0, OSD on the primary plane SDL used.
 //
 // While active, this module owns the display: a presenter thread wakes shortly before each
 // vblank and commits the newest video buffer and the newest finished OSD together (a CRTC
 // takes only one atomic commit per vblank, so separate video and OSD flips would halve
 // each other's rate). SDL_GL_SwapWindow must not be called until setEnabled(false) returned.
+//
+// setMode() switches the display's mode while the GS runs. After the first call SDL cannot
+// present any more, and the layer also shows the pictures of the GPU path (endPicture).
 namespace gs::kms
 {
 
@@ -51,22 +60,52 @@ public:
     // Render thread. Returns true when the layer is presenting (enabled and working).
     bool setEnabled(bool enabled);
     bool active() const;
+    // Render thread: turns the pictures that begin from now on by 180 degrees. Decoder buffers are not
+    // copied, so with this they need the GPU, see supportsDmabuf().
+    void setImageFlip(bool flip);
+    // Render thread: the lens correction of the JPEG decoder's pictures that begin from now on.
+    void setLensCorrection(const gs::render::LensCorrectionParams& params);
+
+    // Modes of 1280x720 and 1920x1080 the display offers; empty when the mode cannot be changed.
+    const std::vector<DisplayVideoMode>& modes() const;
+    // Render thread, GL context current, outside beginOsd(): switches to one of modes() and
+    // blocks meanwhile. False when the display refuses it; then nothing changes.
+    bool setMode(const DisplayVideoMode& mode);
+    // Render thread, like setMode(): once an analog NTSC camera is shown, switches from 60 to 59.94 Hz and
+    // keeps the display in step with the camera from then on, which saves up to a refresh of waiting.
+    // Returns at once when there is nothing to do or the hardware cannot do it.
+    void followAnalog();
+    // The mode was changed: SDL_GL_SwapWindow must not be called for the rest of the run.
+    bool presentsAll() const;
+
     // Render thread: binds the next OSD render target (transparent black is the caller's
     // clear). Row 0 of the target is the TOP screen line, i.e. GL output must be mirrored.
     bool beginOsd();
     void endOsd(const VideoLayerLayout& layout);
+    // Only when presentsAll(): instead of endOsd(), for a complete picture of the GPU path,
+    // drawn in GL's own orientation. Waits until it is on screen and returns when that was;
+    // false when it did not appear in time.
+    bool endPicture(TimePoint& shown);
     // Any thread: blanks the video until the next frame (transport switch, playback).
     void hideVideo();
 
     // Decoder worker. beginFrame returns false when the frame does not go to the layer.
     bool beginFrame(uint32_t frame_id, int width, int height, int stride);
     // Decoder worker or its postprocessing thread: the first `rows` rows are final.
+    // The pixels have to stay until finishFrame() or abortFrame().
     void rowsReady(const uint8_t* pixels, int rows);
     void finishFrame();
     void abortFrame();
 
+    // The same for analog video, on another thread than the decoder worker: RGB888 without gaps between
+    // the rows. The picture is shown at the next vblank after showAnalog(), never a part of it.
+    bool beginAnalog(int width, int height);
+    void analogRowsReady(const uint8_t* pixels, int rows);
+    void showAnalog(uint32_t frame_id);
+    void abortAnalog();
+
     // Any thread: whether the layer can show this decoder buffer (the plane reads NV12, has
-    // the stream's YUV conversion, and the display driver refused no buffer so far).
+    // the stream's YUV conversion, Image Flip is off, and the display driver refused no buffer so far).
     bool supportsDmabuf(const LinuxDmabufFrame& frame) const;
     // Decoder output thread: shows a complete decoder buffer at the next vblank and keeps it
     // until another frame has replaced it on screen. False when the layer does not take it.

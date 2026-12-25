@@ -8,7 +8,7 @@
 #include "core/transport_kind.h"
 #include "packets.h"
 
-// Default VR Settings "Refresh rate" (TGroundstationConfig::screenVrRefreshHz); headset
+// Default Screen menu "Refresh rate" (TGroundstationConfig::screenVrRefreshHz); headset
 // apps override it in their CMake definitions.
 #ifndef GS_HEADSET_DEFAULT_REFRESH_HZ
 #define GS_HEADSET_DEFAULT_REFRESH_HZ 60
@@ -107,6 +107,9 @@ struct TGroundstationConfig
     // Display mode requested at the next start (Linux GS only; -w / -h override it).
     int videoModeWidth = 1280;
     int videoModeHeight = 720;
+    // Refresh rate chosen in the Screen menu; the nearest one is used where the display does
+    // not offer it. 0 = the highest the display offers.
+    int videoModeRefreshHz = 0;
     // 180 degree rotation of the video, and of everything drawn over it (OSD, menu).
     bool imageFlip = false;
     bool osdFlip = false;
@@ -156,7 +159,7 @@ constexpr float kHeadsetScreenHeightM = 0.84375f;
 // axes alike, while panels have rows outside the lens field (the Go reports a 1280x1440
 // eye area for a 90x90 deg field), so it is derived from the horizontal span only.
 // The runtime also publishes the display refresh rates it can switch between for the
-// VR Settings "Refresh rate" item; with fewer than two rates the item is hidden.
+// Screen menu "Refresh rate" item; with fewer than two rates the item is hidden.
 struct HeadsetDisplayInfo
 {
     static constexpr int kMaxRefreshRates = 8;

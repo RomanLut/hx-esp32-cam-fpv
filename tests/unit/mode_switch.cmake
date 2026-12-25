@@ -32,6 +32,8 @@ include(${REPO_ROOT}/components_gs/libjpeg_turbo/gs_libjpeg_turbo.cmake)
 add_executable(gs_mode_switch_tests
     test_main.cpp
     test_mode_switch.cpp
+    test_mjpeg_loopback.cpp
+    test_recordings.cpp
     fake_usb_radio.cpp
     analog_signal.cpp
     mode_switch_platform.cpp
@@ -109,8 +111,10 @@ set_source_files_properties(
     ${GS_SHARED}/gs_analog_decoder.cpp
     ${GS_SHARED}/gs_analog_search.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
-    analog_signal.cpp
     PROPERTIES COMPILE_OPTIONS -O1)
+# The camera of the tests only calculates, but 80 million steps for a second of video. With the sanitizers it
+# is slower than the tests wait for pictures.
+set_source_files_properties(analog_signal.cpp PROPERTIES COMPILE_OPTIONS "-O2;-fno-sanitize=address,undefined")
 target_link_options(gs_mode_switch_tests PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
 # The chip's start-up code for the sample stream is part of its firmware file.
 target_include_directories(gs_mode_switch_tests SYSTEM PRIVATE ${ANDROID_SHARED}/devourer/hal)

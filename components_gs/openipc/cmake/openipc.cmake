@@ -83,7 +83,7 @@ target_compile_definitions(openipc_pixelpilot PRIVATE
     ZFEX_INLINE_ADDMUL_SIMD
 )
 set_property(TARGET openipc_pixelpilot PROPERTY CXX_STANDARD 20)
-if(ANDROID OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)")
+if(ANDROID OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|armv7)")
     target_compile_definitions(openipc_pixelpilot PRIVATE ZFEX_USE_ARM_NEON)
 endif()
 if(ANDROID)
@@ -115,6 +115,7 @@ set(GS_OPENIPC_GLUE_SOURCES
     ${GS_OPENIPC_DIR}/cpp/openipc_wfb_frame.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_wfb_link.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_access_unit.cpp
+    ${GS_OPENIPC_DIR}/cpp/openipc_sps.cpp
     $<$<BOOL:${ANDROID}>:${GS_OPENIPC_DIR}/cpp/openipc_video_decoder.cpp>
     ${GS_OPENIPC_DIR}/cpp/openipc_telemetry.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_mp4_recorder.cpp

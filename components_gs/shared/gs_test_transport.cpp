@@ -2,9 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 
-#include "gs_asset_loader.h"
+#include "gs_jpeg_writer.h"
 #include "Log.h"
 #include "crc.h"
 #include "packets.h"
@@ -45,76 +46,170 @@ void sealFixedHeaderPacket(T& packet)
     packet.crc = crc8(0, &packet, sizeof(T));
 }
 
+//===================================================================================
+//===================================================================================
+// Writes an OSD screen of spaces in the run-length code of FlightOSD::update() and returns
+// its size. A run has at most 127 characters; count 0 ends the stream.
+uint16_t encodeBlankOsd(uint8_t* out)
+{
+    uint16_t size = 0;
+    for (int left = OSD_ROWS * OSD_COLS; left > 0;)
+    {
+        const int run = std::min(left, 127);
+        out[size++] = 0x00;
+        out[size++] = static_cast<uint8_t>(run);
+        out[size++] = ' ';
+        left -= run;
+    }
+    out[size++] = 0x00;
+    out[size++] = 0x00;
+    return size;
+}
+
+constexpr int kFps = 30;
+constexpr size_t kFrameBytes = 9'000'000 / 8 / kFps;
+constexpr int kFrameCount = 2 * kFps;
+constexpr int kWidth = 1280;
+constexpr int kHeight = 720;
+using Pixel = std::array<uint8_t, 4>;
+
+//===================================================================================
+//===================================================================================
+// Draws the same seven bars, lower color strip and grayscale steps as the HTML preview.
+void drawBars(std::vector<Pixel>& pixels)
+{
+    constexpr Pixel colors[] =
+    {
+        {255,255,255,255}, {236,232,62,255}, {87,196,220,255}, {99,185,68,255},
+        {157,84,158,255}, {237,48,52,255}, {34,83,164,255}, {0,0,0,255}
+    };
+    constexpr int lower[] = {6, 4, 1, 5, 2, 7, 0};
+    for (int y = 0; y < kHeight; ++y)
+    {
+        for (int x = 0; x < kWidth; ++x)
+        {
+            const int bar = (2 * x + 1) * 7 / (2 * kWidth);
+            Pixel& pixel = pixels[y * kWidth + x];
+            if (y < 655)
+            {
+                pixel = colors[y < 539 ? bar : lower[bar]];
+            }
+            else
+            {
+                const uint8_t gray = x >= 844 ? 0 : (std::min(x / 60, 11) * 255 + 5) / 11;
+                pixel = {gray, gray, gray, 255};
+            }
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Encodes the sweep once. Each successive picture paints just the next six-degree sector.
+bool makeTestFrames(std::vector<std::vector<uint8_t>>& frames)
+{
+    std::vector<Pixel> pixels(kWidth * kHeight);
+    drawBars(pixels);
+    std::array<std::vector<int>, kFrameCount> sectors;
+    constexpr double radius = 238.5;
+    constexpr double turn = 6.283185307179586;
+    for (int y = 0; y < kHeight; ++y)
+    {
+        const double dy = y + 0.5 - kHeight / 2;
+        for (int x = 0; x < kWidth; ++x)
+        {
+            const double dx = x + 0.5 - kWidth / 2;
+            if (dx * dx + dy * dy > radius * radius)
+            {
+                continue;
+            }
+            const double angle = std::atan2(dx, -dy);
+            const int sector = static_cast<int>((angle < 0 ? angle + turn : angle) * kFrameCount / turn);
+            const int offset = y * kWidth + x;
+            pixels[offset] = {128, 128, 128, 255};
+            sectors[sector].push_back(offset);
+        }
+    }
+
+    gs::JpegWriter writer;
+    std::vector<std::vector<uint8_t>> sequence;
+    sequence.reserve(kFrameCount);
+    for (const auto& sector : sectors)
+    {
+        for (int offset : sector)
+        {
+            pixels[offset] = {255, 255, 255, 255};
+        }
+
+        // Most of the budget is image data. A legal JPEG comment before EOI absorbs
+        // small size differences without hiding the SOF from the recorder's 2 KiB probe.
+        int quality = 85;
+        do
+        {
+            if (!writer.compress(pixels.front().data(), kWidth, kHeight, quality--))
+            {
+                return false;
+            }
+        } while (writer.size() + 4 > kFrameBytes && quality > 0);
+        if (writer.size() + 4 > kFrameBytes)
+        {
+            return false;
+        }
+        auto& jpeg = sequence.emplace_back(kFrameBytes, 0);
+        const size_t end = writer.size() - 2;
+        std::memcpy(jpeg.data(), writer.data(), end);
+        const size_t length = kFrameBytes - writer.size() - 2;
+        jpeg[end] = 0xff;
+        jpeg[end + 1] = JPEG_COM;
+        jpeg[end + 2] = static_cast<uint8_t>(length >> 8);
+        jpeg[end + 3] = static_cast<uint8_t>(length);
+        jpeg[kFrameBytes - 2] = 0xff;
+        jpeg[kFrameBytes - 1] = JPEG_EOI;
+    }
+    frames = std::move(sequence);
+    return true;
+}
 
 } // namespace
 
 //===================================================================================
 //===================================================================================
-// Resets the paced static-JPEG stream state so the transport can reconnect cleanly.
-void GSTestTransport::resetStreamState()
+// Prepares the 9 Mbps MJPEG test source independently of the user's radio profile.
+bool GSTestTransport::init(const gs::core::RXDescriptor& rx_descriptor,
+                           const gs::core::TXDescriptor& tx_descriptor)
 {
-    m_pending_packets.clear();
-    m_next_frame_tp = Clock::time_point::min();
-    m_next_packet_tp = Clock::time_point::min();
-    m_next_stats_tp = Clock::time_point::min();
-    m_frame_period = m_target_frame_period;
-    m_packet_period = m_target_frame_period;
-    m_next_frame_index = 1;
-    m_pre_sent_for_fill = 0;
-    m_data_rate = 0;
-    m_config_pending = true;
-    m_next_transport_block_index = 1;
-    m_rx_decoder.reset(Clock::now());
+    if (m_frames.empty() && !makeTestFrames(m_frames))
+    {
+        LOGE("Cannot encode the GS test pattern");
+        return false;
+    }
+    auto rx = rx_descriptor;
+    rx.coding_k = 6;
+    rx.coding_n = 8;
+    rx.mtu = AIR2GROUND_MAX_MTU;
+    return initStream(rx, tx_descriptor, std::chrono::nanoseconds(1'000'000'000 / kFps));
 }
 
 //===================================================================================
 //===================================================================================
-// Releases the internal FEC codec used by the test transport loopback.
-GSTestTransport::~GSTestTransport()
+// Configures the loopback for a fixed-size JPEG sequence or the single Wi-Fi scan image.
+bool GSTestTransport::initStream(const gs::core::RXDescriptor& rx_descriptor,
+                                 const gs::core::TXDescriptor& tx_descriptor,
+                                 Clock::duration frame_period)
 {
-    if (m_tx_fec != nullptr)
+    storeDescriptors(rx_descriptor, tx_descriptor);
+    if (m_frames.empty() || m_frames.front().empty() || rx_descriptor.mtu <= sizeof(Air2Ground_Video_Packet) ||
+        rx_descriptor.mtu > AIR2GROUND_MAX_MTU || rx_descriptor.coding_n > 32 ||
+        !m_encoder.init(rx_descriptor.coding_k, rx_descriptor.coding_n))
     {
-        fec_free(m_tx_fec);
-        m_tx_fec = nullptr;
-    }
-}
-
-//===================================================================================
-//===================================================================================
-// Initializes the internal FEC loopback codec and decoder used by the test transport.
-bool GSTestTransport::initLoopbackCodec()
-{
-    if (m_tx_fec != nullptr)
-    {
-        fec_free(m_tx_fec);
-        m_tx_fec = nullptr;
-    }
-
-    const uint8_t requested_k = static_cast<uint8_t>(
-        std::clamp<uint32_t>(m_rx_descriptor.coding_k > 0 ? m_rx_descriptor.coding_k : FEC_K, 1u, 32u));
-    const uint8_t requested_n = static_cast<uint8_t>(
-        std::clamp<uint32_t>(m_rx_descriptor.coding_n >= requested_k ? m_rx_descriptor.coding_n : FEC_N,
-                             requested_k,
-                             32u));
-    const uint16_t requested_mtu =
-        m_rx_descriptor.mtu > 0 ? static_cast<uint16_t>(std::min<size_t>(m_rx_descriptor.mtu, AIR2GROUND_MAX_MTU))
-                                : static_cast<uint16_t>(AIR2GROUND_MAX_MTU);
-
-    m_effective_coding_k = requested_k;
-    m_effective_coding_n = requested_n;
-    m_transport_payload_size = requested_mtu;
-
-    m_tx_fec = fec_new(m_effective_coding_k, m_effective_coding_n);
-    if (m_tx_fec == nullptr)
-    {
-        LOGE("Test transport failed to allocate FEC {} / {}", m_effective_coding_k, m_effective_coding_n);
+        LOGE("Invalid loopback stream or FEC settings");
         return false;
     }
 
     FecBlockDecoder::Descriptor decoder_descriptor = {};
-    decoder_descriptor.coding_k = m_effective_coding_k;
-    decoder_descriptor.coding_n = m_effective_coding_n;
-    decoder_descriptor.mtu = m_transport_payload_size;
+    decoder_descriptor.coding_k = m_encoder.codingK();
+    decoder_descriptor.coding_n = m_encoder.codingN();
+    decoder_descriptor.mtu = rx_descriptor.mtu;
     decoder_descriptor.reset_duration = std::chrono::milliseconds(0);
     decoder_descriptor.restart_backjump_blocks = 64;
     decoder_descriptor.max_block_queue_size = 3;
@@ -122,182 +217,212 @@ bool GSTestTransport::initLoopbackCodec()
     decoder_descriptor.interface_count = 1;
     if (!m_rx_decoder.init(decoder_descriptor))
     {
-        LOGE("Test transport failed to initialize decoder {} / {} mtu={}",
-             m_effective_coding_k,
-             m_effective_coding_n,
-             static_cast<unsigned int>(m_transport_payload_size));
+        LOGE("Cannot initialize the loopback FEC decoder");
         return false;
     }
-
     m_rx_decoder.setCallbacks(makeTestDecoderCallbacks());
+    m_block.resize(m_encoder.codingN());
+    m_frame_period = frame_period;
+    const size_t payload = rx_descriptor.mtu - sizeof(Air2Ground_Video_Packet);
+    m_parts_per_frame = (m_frames.front().size() + payload - 1) / payload;
+    m_data_rate = static_cast<size_t>(m_frames.front().size() / std::chrono::duration<double>(frame_period).count());
+    reset_rx_state();
+    LOGI("Loopback ready with {} JPEGs, {} bytes/s, FEC {}/{}",
+         m_frames.size(), m_data_rate, m_encoder.codingK(), m_encoder.codingN());
     return true;
 }
 
 //===================================================================================
 //===================================================================================
-// Loads the shared nosignal JPEG and prepares the paced test-stream state.
-bool GSTestTransport::init(const gs::core::RXDescriptor& rx_descriptor,
-                           const gs::core::TXDescriptor& tx_descriptor)
-{
-    storeDescriptors(rx_descriptor, tx_descriptor);
-
-    if (!initLoopbackCodec())
-    {
-        return false;
-    }
-
-    resetStreamState();
-
-    if (!loadStaticJpeg())
-    {
-        LOGE("Test transport failed to load assets_gs/nosignal.jpg");
-        return false;
-    }
-
-    LOGI("Test transport initialized with paced 30 FPS static JPEG stream and FEC {} / {}",
-         m_effective_coding_k,
-         m_effective_coding_n);
-    return true;
-}
-
-//===================================================================================
-//===================================================================================
-// Resets the test stream so switching back to Test transport restarts config and frame output.
+// Starts the next session at sector one without recompressing the pictures.
 void GSTestTransport::reset_rx_state()
 {
-    resetStreamState();
+    m_start = Clock::time_point::min();
+    m_next_stats_tp = Clock::time_point::min();
+    m_next_part = 0;
+    m_block_index = 1;
+    m_primary_count = 0;
+    m_packets_sent = 0;
+    m_rx_decoder.reset(Clock::now());
 }
 
 //===================================================================================
 //===================================================================================
-// Encodes queued session packets into one or more transport FEC blocks and loops them into the decoder.
-void GSTestTransport::encodePendingPackets(Clock::time_point now)
+// Passes a complete wire packet to the decoder and packet debug callbacks.
+void GSTestTransport::pushPacket(uint32_t index, Clock::time_point now)
 {
-    if (m_tx_fec == nullptr)
+    auto& packet = m_block[index];
+    auto& header = *reinterpret_cast<Packet_Header*>(packet.data());
+    header.packet_version = PACKET_VERSION;
+    header.packet_signature = PACKET_SIGNATURE;
+    header.fromDeviceId = kTestAirDeviceId;
+    header.toDeviceId = currentGsDeviceId();
+    header.size = m_rx_descriptor.mtu;
+    header.block_index = m_block_index;
+    header.packet_index = index;
+    m_rx_decoder.pushPacket(packet.data(), sizeof(header) + header.size, 0, now);
+    ++m_packets_sent;
+}
+
+//===================================================================================
+//===================================================================================
+// Sends in-order primaries immediately. The decoder can deliver a partial block, so
+// the last part of a frame never needs to borrow packets from the next picture.
+void GSTestTransport::sendPrimary(const void* data, size_t size, Clock::time_point now)
+{
+    const size_t mtu = m_rx_descriptor.mtu;
+    if (size > mtu)
+    {
+        LOGE("Loopback packet exceeds MTU ({} > {})", size, mtu);
+        return;
+    }
+    auto* payload = m_block[m_primary_count].data() + sizeof(Packet_Header);
+    std::memcpy(payload, data, size);
+    std::memset(payload + size, 0, mtu - size);
+    pushPacket(m_primary_count++, now);
+    if (m_primary_count != m_encoder.codingK())
     {
         return;
     }
 
-    const size_t fec_count = static_cast<size_t>(m_effective_coding_n - m_effective_coding_k);
-    while (m_pending_packets.size() >= m_effective_coding_k)
+    // Frame numbers, device IDs and header CRCs change even when a JPEG repeats.
+    // Generate parity over those actual headers using the same buffers each block.
+    std::array<const uint8_t*, 32> sources;
+    std::array<uint8_t*, 32> parity;
+    for (uint32_t i = 0; i < m_primary_count; ++i)
     {
-        std::vector<std::array<uint8_t, sizeof(Packet_Header) + AIR2GROUND_MAX_MTU>> primary_packets(
-            m_effective_coding_k);
-        std::vector<std::array<uint8_t, sizeof(Packet_Header) + AIR2GROUND_MAX_MTU>> fec_packets(fec_count);
-        std::vector<const gf*> src_ptrs(m_effective_coding_k, nullptr);
-        std::vector<gf*> dst_ptrs(fec_count, nullptr);
+        sources[i] = m_block[i].data() + sizeof(Packet_Header);
+    }
+    for (uint32_t i = 0; i < m_encoder.parityCount(); ++i)
+    {
+        parity[i] = m_block[m_primary_count + i].data() + sizeof(Packet_Header);
+    }
+    m_encoder.encodeBlock(sources.data(), parity.data(), mtu);
+    for (uint32_t i = m_primary_count; i < m_encoder.codingN(); ++i)
+    {
+        pushPacket(i, now);
+    }
+    m_primary_count = 0;
+    ++m_block_index;
+}
 
-        for (uint8_t packet_index = 0; packet_index < m_effective_coding_k; ++packet_index)
-        {
-            const std::vector<uint8_t>& session_packet = m_pending_packets[packet_index];
-            auto& transport_packet = primary_packets[packet_index];
-            transport_packet.fill(0);
+//===================================================================================
+//===================================================================================
+// Builds only the video part whose transmission slot has arrived.
+void GSTestTransport::sendVideoPart(uint64_t slot, Clock::time_point now)
+{
+    const uint64_t frame = slot / m_parts_per_frame;
+    const size_t part = slot % m_parts_per_frame;
+    const auto& jpeg = m_frames[frame % m_frames.size()];
+    const size_t payload = m_rx_descriptor.mtu - sizeof(Air2Ground_Video_Packet);
+    const size_t offset = part * payload;
+    const size_t size = std::min(payload, jpeg.size() - offset);
+    std::array<uint8_t, AIR2GROUND_MAX_MTU> packet;
+    auto& video = *reinterpret_cast<Air2Ground_Video_Packet*>(packet.data());
+    video = {};
+    video.type = Air2Ground_Header::Type::Video;
+    video.size = sizeof(video) + size;
+    video.version = PACKET_VERSION;
+    video.airDeviceId = kTestAirDeviceId;
+    video.gsDeviceId = currentGsDeviceId();
+    video.resolution = Resolution::HD;
+    video.part_index = part;
+    video.last_part = part + 1 == m_parts_per_frame;
+    video.frame_index = frame + 1;
+    sealFixedHeaderPacket(video);
+    std::memcpy(packet.data() + sizeof(video), jpeg.data() + offset, size);
+    sendPrimary(packet.data(), video.size, now);
+}
 
-            auto* header = reinterpret_cast<Packet_Header*>(transport_packet.data());
-            header->packet_version = PACKET_VERSION;
-            header->packet_signature = PACKET_SIGNATURE;
-            header->fromDeviceId = kTestAirDeviceId;
-            header->toDeviceId = currentGsDeviceId();
-            header->size = m_transport_payload_size;
-            header->block_index = m_next_transport_block_index;
-            header->packet_index = packet_index;
+//===================================================================================
+//===================================================================================
+// Advances the source on the same monotonic clock as the live receiver.
+void GSTestTransport::process()
+{
+    processAt(Clock::now());
+}
 
-            const size_t copy_size = std::min(session_packet.size(), static_cast<size_t>(m_transport_payload_size));
-            std::memcpy(transport_packet.data() + sizeof(Packet_Header), session_packet.data(), copy_size);
-            src_ptrs[packet_index] = transport_packet.data() + sizeof(Packet_Header);
-        }
+//===================================================================================
+//===================================================================================
+// Derives the frame and part from elapsed time so a slow GS cannot slow down the source.
+void GSTestTransport::processAt(Clock::time_point now)
+{
+    if (!m_encoder.isReady())
+    {
+        return;
+    }
+    const uint32_t before = m_packets_sent;
+    if (m_start == Clock::time_point::min())
+    {
+        m_start = now;
+        sendConnectConfigPacket(now);
+    }
+    if (now >= m_next_stats_tp)
+    {
+        sendStatsOsdPacket(now);
+    }
 
-        for (size_t fec_index = 0; fec_index < fec_count; ++fec_index)
-        {
-            fec_packets[fec_index].fill(0);
-
-            auto* header = reinterpret_cast<Packet_Header*>(fec_packets[fec_index].data());
-            header->packet_version = PACKET_VERSION;
-            header->packet_signature = PACKET_SIGNATURE;
-            header->fromDeviceId = kTestAirDeviceId;
-            header->toDeviceId = currentGsDeviceId();
-            header->size = m_transport_payload_size;
-            header->block_index = m_next_transport_block_index;
-            header->packet_index = static_cast<uint8_t>(m_effective_coding_k + fec_index);
-            dst_ptrs[fec_index] = fec_packets[fec_index].data() + sizeof(Packet_Header);
-        }
-
-        fec_encode(m_tx_fec,
-                   src_ptrs.data(),
-                   dst_ptrs.data(),
-                   fec_block_nums() + m_effective_coding_k,
-                   fec_count,
-                   m_transport_payload_size);
-
-        for (uint8_t packet_index = 0; packet_index < m_effective_coding_k; ++packet_index)
-        {
-            m_rx_decoder.pushPacket(primary_packets[packet_index].data(),
-                                    sizeof(Packet_Header) + m_transport_payload_size,
-                                    0,
-                                    now);
-        }
-
-        for (size_t fec_index = 0; fec_index < fec_count; ++fec_index)
-        {
-            m_rx_decoder.pushPacket(fec_packets[fec_index].data(),
-                                    sizeof(Packet_Header) + m_transport_payload_size,
-                                    0,
-                                    now);
-        }
-
-        const uint16_t block_packet_count =
-            static_cast<uint16_t>(m_effective_coding_k) + static_cast<uint16_t>(fec_count);
-        {
-            std::lock_guard<std::mutex> lg(s_gs_stats_mutex);
-            s_gs_stats.inPacketCounterAll[0] += block_packet_count;
-            s_gs_stats.inPacketCounter[0] += block_packet_count;
-            s_gs_stats.rssiDbm[0] = -50;
-        }
-
-        for (uint8_t packet_index = 0; packet_index < m_effective_coding_k; ++packet_index)
-        {
-            m_pending_packets.pop_front();
-        }
-
-        m_next_transport_block_index++;
+    const auto elapsed = now - m_start;
+    const uint64_t frame = elapsed / m_frame_period;
+    const uint64_t first = frame * m_parts_per_frame;
+    const uint64_t due = first + (elapsed % m_frame_period) * m_parts_per_frame / m_frame_period;
+    // Keep the tail of the previous picture across a normal poll boundary. After a
+    // stall, jump over missed pictures with their original frame numbers left missing.
+    if (first > m_next_part + m_parts_per_frame)
+    {
+        m_next_part = first;
+    }
+    while (m_next_part <= due)
+    {
+        sendVideoPart(m_next_part++, now);
+    }
+    if (m_packets_sent != before)
+    {
+        m_rx_decoder.process(now);
+        const auto stats = m_rx_decoder.getStats();
+        std::lock_guard<std::mutex> lock(s_gs_stats_mutex);
+        s_gs_stats.inPacketCounterAll[0] += m_packets_sent - before;
+        s_gs_stats.inPacketCounter[0] += m_packets_sent - before;
+        s_gs_stats.lastPacketIndex = stats.last_packet_index;
+        s_gs_stats.inUniquePacketCounter = static_cast<uint16_t>(stats.unique_packet_count);
+        s_gs_stats.inDublicatedPacketCounter = static_cast<uint16_t>(stats.duplicate_packet_count);
+        s_gs_stats.FECBlocksCounter = stats.fec_blocks_count;
+        s_gs_stats.FECSuccPacketIndexCounter = stats.fec_success_packet_index_sum;
+        s_gs_stats.rssiDbm[0] = -50;
     }
 }
 
 //===================================================================================
 //===================================================================================
-// Advances internal pacing state for the shared 30 FPS static-JPEG stream.
-void GSTestTransport::process()
-{
-    const Clock::time_point now = Clock::now();
-    scheduleDuePackets(now);
-    encodePendingPackets(now);
-    m_rx_decoder.process(now);
-}
-
-//===================================================================================
-//===================================================================================
-// Drops outgoing payloads because the shared test transport is receive-driven.
-void GSTestTransport::send(const void* /* data */, size_t /* size */, bool /* flush */)
+// The local source does not send anything over the radio.
+void GSTestTransport::send(const void*, size_t, bool)
 {
 }
 
 //===================================================================================
 //===================================================================================
-// Returns the next decoded config or video packet from the paced static-JPEG transport loopback.
+// Drains only packets that process() has delivered, even when decoding falls behind.
 bool GSTestTransport::receive(void* data, size_t& size, bool& restoredByFEC)
 {
-    if (data == nullptr)
+    if (data == nullptr || !m_rx_decoder.receive(data, size, restoredByFEC))
     {
         return false;
     }
-
-    process();
-    return m_rx_decoder.receive(data, size, restoredByFEC);
+    // The session byte counter also includes OSD, headers and fixed-size FEC padding.
+    // Count only received JPEG payload here for the decimal Mbps benchmark readout.
+    const auto& packet = *static_cast<const Air2Ground_Header*>(data);
+    if (packet.type == Air2Ground_Header::Type::Video && packet.size >= sizeof(Air2Ground_Video_Packet) &&
+        packet.size <= size)
+    {
+        std::lock_guard<std::mutex> lock(s_gs_stats_mutex);
+        s_gs_stats.loopbackJpegBytes += packet.size - sizeof(Air2Ground_Video_Packet);
+    }
+    return true;
 }
 
 //===================================================================================
 //===================================================================================
-// Returns the approximate transport data rate generated by the paced static-JPEG stream.
+// Returns the configured JPEG payload rate in bytes per second.
 size_t GSTestTransport::get_data_rate() const
 {
     return m_data_rate;
@@ -305,26 +430,9 @@ size_t GSTestTransport::get_data_rate() const
 
 //===================================================================================
 //===================================================================================
-// Loads the shared nosignal JPEG bytes from APK assets on Android or assets_gs on Linux.
-bool GSTestTransport::loadStaticJpeg()
+// Sends the first connect-config packet for immediate session establishment.
+void GSTestTransport::sendConnectConfigPacket(Clock::time_point now)
 {
-    if (!m_static_jpeg.empty())
-    {
-        return true;
-    }
-    return loadAssetJpeg("nosignal.jpg", m_static_jpeg);
-}
-
-//===================================================================================
-//===================================================================================
-// Builds and queues the first connect-config packet for immediate session establishment.
-void GSTestTransport::queueConnectConfigPacket()
-{
-    if (!m_config_pending)
-    {
-        return;
-    }
-
     Air2Ground_Config_Packet config_packet = {};
     config_packet.type = Air2Ground_Header::Type::Config;
     config_packet.size = sizeof(config_packet);
@@ -333,39 +441,32 @@ void GSTestTransport::queueConnectConfigPacket()
     config_packet.airDeviceId = kTestAirDeviceId;
     config_packet.gsDeviceId = currentGsDeviceId();
     config_packet.camera.resolution = Resolution::HD;
+    config_packet.dataChannel.fec_codec_k = m_encoder.codingK();
+    config_packet.dataChannel.fec_codec_n = m_encoder.codingN();
+    config_packet.camera.fps_limit = static_cast<uint8_t>(std::chrono::seconds(1) / m_frame_period);
     config_packet.misc.apfpv = 0;
     sealFixedHeaderPacket(config_packet);
 
-    std::vector<uint8_t> raw_packet(sizeof(config_packet));
-    std::memcpy(raw_packet.data(), &config_packet, sizeof(config_packet));
-    m_pending_packets.push_back(std::move(raw_packet));
-    m_config_pending = false;
-    LOGI("Test transport queued config air={} gs={}",
-         static_cast<unsigned int>(kTestAirDeviceId),
-         static_cast<unsigned int>(config_packet.gsDeviceId));
+    sendPrimary(&config_packet, sizeof(config_packet), now);
 }
 
 //===================================================================================
 //===================================================================================
-// Queues a simulated OSD/stats packet once per second to exercise the stats overlay.
-void GSTestTransport::queueStatsOsdPacket(Clock::time_point now)
+// Sends a simulated OSD/stats packet once per second to exercise the stats overlay.
+void GSTestTransport::sendStatsOsdPacket(Clock::time_point now)
 {
     m_next_stats_tp = now + std::chrono::milliseconds(1000);
 
-    Air2Ground_OSD_Packet osd_packet = {};
-    osd_packet.type = Air2Ground_Header::Type::OSD;
-    osd_packet.size = sizeof(Air2Ground_OSD_Packet);
-    osd_packet.pong = 0;
-    osd_packet.version = PACKET_VERSION;
-    osd_packet.airDeviceId = kTestAirDeviceId;
-    osd_packet.gsDeviceId = currentGsDeviceId();
-
-    AirStats& stats = osd_packet.stats;
+    AirStats stats = {};
     stats.rssiDbm = 50;             // -50 dBm
     stats.noiseFloorDbm = 85;       // -85 dBm
     stats.temperature = 45;         // degrees C
-    stats.captureFPS = 30;
-    const uint16_t jpeg_size = static_cast<uint16_t>(std::min<size_t>(m_static_jpeg.size(), 65535u));
+    // The resolution label uses the sensor table. The default OV2640 profile
+    // would advertise 13 FPS even while the GS receives the 30 FPS test stream.
+    stats.isOV5640 = 1;
+    stats.captureFPS = kFps;
+    stats.fec_codec_k = m_encoder.codingK();
+    const uint16_t jpeg_size = kFrameBytes;
     stats.cam_frame_size_min = jpeg_size;
     stats.cam_frame_size_max = jpeg_size;
     stats.curr_quality = 40;
@@ -379,133 +480,27 @@ void GSTestTransport::queueStatsOsdPacket(Clock::time_point now)
     }
     stats.inPacketRate = 3;
     stats.in_session = 1;
-    osd_packet.osd_enc_start = 0;
     s_runtimeCore.session.addSentPackets(1);
-    sealFixedHeaderPacket(osd_packet);
-
-    std::vector<uint8_t> raw_packet(sizeof(osd_packet));
-    std::memcpy(raw_packet.data(), &osd_packet, sizeof(osd_packet));
-    m_pending_packets.push_back(std::move(raw_packet));
+    sendBlankOsd(stats, now);
 }
 
 //===================================================================================
 //===================================================================================
-// Schedules transport packets for the next frame when the next 30 FPS slot is due.
-void GSTestTransport::scheduleDuePackets(Clock::time_point now)
+// Both loopback modes need a complete RLE screen. A lone zero is too short for the
+// session parser, so the air statistics would otherwise be rejected every second.
+void GSTestTransport::sendBlankOsd(const AirStats& stats, Clock::time_point now)
 {
-    if (m_config_pending)
-    {
-        queueConnectConfigPacket();
-    }
-
-    if (m_next_stats_tp == Clock::time_point::min() || now >= m_next_stats_tp)
-    {
-        queueStatsOsdPacket(now);
-    }
-
-    if (m_next_frame_tp == Clock::time_point::min())
-    {
-        m_next_frame_tp = now;
-    }
-
-    // Skip past any missed frame slots so lateness does not accumulate into the next deadline.
-    while (m_next_frame_tp + m_target_frame_period < now)
-    {
-        m_next_frame_tp += m_target_frame_period;
-    }
-
-    if (now >= m_next_frame_tp && m_pending_packets.size() < m_effective_coding_k)
-    {
-        std::vector<std::vector<uint8_t>> frame_packets = buildFramePackets(m_next_frame_index++);
-        if (!frame_packets.empty())
-        {
-            // Skip packets already pre-sent at the end of the previous frame period
-            // to fill the last FEC block so that the previous frame's last_part encoded immediately.
-            const size_t skip = std::min(m_pre_sent_for_fill, frame_packets.size() - 1);
-            m_pre_sent_for_fill = 0;
-
-            size_t total_bytes = 0;
-            for (size_t i = skip; i < frame_packets.size(); i++)
-            {
-                total_bytes += frame_packets[i].size();
-                m_pending_packets.push_back(std::move(frame_packets[i]));
-            }
-            m_data_rate = total_bytes * 30;
-
-            // Pre-send the beginning of the next frame to fill the last partial FEC block.
-            // This ensures the current frame's last_part is in a complete block and encodes
-            // immediately, so both frames complete one period apart rather than in a burst.
-            const size_t remainder = m_pending_packets.size() % m_effective_coding_k;
-            if (remainder != 0)
-            {
-                const size_t needed = m_effective_coding_k - remainder;
-                std::vector<std::vector<uint8_t>> next_packets = buildFramePackets(m_next_frame_index);
-                // Never pre-send the last_part so the next frame always completes at its own deadline.
-                const size_t can_prefill = next_packets.size() > 1 ? next_packets.size() - 1 : 0;
-                m_pre_sent_for_fill = std::min(needed, can_prefill);
-                for (size_t i = 0; i < m_pre_sent_for_fill; i++)
-                {
-                    m_pending_packets.push_back(std::move(next_packets[i]));
-                }
-            }
-
-            const size_t packet_count = std::max<size_t>(1, m_pending_packets.size());
-            m_packet_period = m_target_frame_period / packet_count;
-            if (m_packet_period <= Clock::duration::zero())
-            {
-                m_packet_period = std::chrono::microseconds(1);
-            }
-        }
-
-        m_next_frame_tp += m_target_frame_period;
-        m_next_packet_tp = now;
-    }
-}
-
-//===================================================================================
-//===================================================================================
-// Builds the raw transport packets that represent a single static JPEG frame.
-std::vector<std::vector<uint8_t>> GSTestTransport::buildFramePackets(uint32_t frame_index) const
-{
-    std::vector<std::vector<uint8_t>> packets;
-    if (m_static_jpeg.empty())
-    {
-        return packets;
-    }
-
-    const size_t payload_size = maxVideoPayloadSize();
-    if (payload_size == 0)
-    {
-        return packets;
-    }
-
-    const size_t packet_count = (m_static_jpeg.size() + payload_size - 1) / payload_size;
-    packets.reserve(packet_count);
-
-    size_t offset = 0;
-    for (size_t packet_index = 0; packet_index < packet_count; ++packet_index)
-    {
-        const size_t chunk_size = std::min(payload_size, m_static_jpeg.size() - offset);
-        Air2Ground_Video_Packet video_packet = {};
-        video_packet.type = Air2Ground_Header::Type::Video;
-        video_packet.size = static_cast<uint32_t>(sizeof(video_packet) + chunk_size);
-        video_packet.pong = 0;
-        video_packet.version = PACKET_VERSION;
-        video_packet.airDeviceId = kTestAirDeviceId;
-        video_packet.gsDeviceId = currentGsDeviceId();
-        video_packet.resolution = Resolution::HD;
-        video_packet.part_index = static_cast<uint8_t>(packet_index);
-        video_packet.last_part = (packet_index + 1 == packet_count) ? 1 : 0;
-        video_packet.frame_index = frame_index;
-        sealFixedHeaderPacket(video_packet);
-
-        std::vector<uint8_t> raw_packet(sizeof(video_packet) + chunk_size);
-        std::memcpy(raw_packet.data(), &video_packet, sizeof(video_packet));
-        std::memcpy(raw_packet.data() + sizeof(video_packet), m_static_jpeg.data() + offset, chunk_size);
-        packets.push_back(std::move(raw_packet));
-        offset += chunk_size;
-    }
-    return packets;
+    std::array<uint8_t, AIR2GROUND_MIN_MTU> buffer = {};
+    auto& packet = *reinterpret_cast<Air2Ground_OSD_Packet*>(buffer.data());
+    packet.type = Air2Ground_Header::Type::OSD;
+    packet.version = PACKET_VERSION;
+    packet.airDeviceId = kTestAirDeviceId;
+    packet.gsDeviceId = currentGsDeviceId();
+    packet.stats = stats;
+    const size_t offset = sizeof(packet) - 1;
+    packet.size = offset + encodeBlankOsd(buffer.data() + offset);
+    sealFixedHeaderPacket(packet);
+    sendPrimary(buffer.data(), packet.size, now);
 }
 
 //===================================================================================
@@ -526,18 +521,4 @@ uint16_t GSTestTransport::currentGsDeviceId() const
     }
 
     return s_groundstation_config.deviceId;
-}
-
-//===================================================================================
-//===================================================================================
-// Computes the payload size available for one video packet at the current MTU.
-size_t GSTestTransport::maxVideoPayloadSize() const
-{
-    const size_t mtu = m_rx_descriptor.mtu > 0 ? m_rx_descriptor.mtu : AIR2GROUND_MAX_MTU;
-    if (mtu <= sizeof(Air2Ground_Video_Packet))
-    {
-        return 0;
-    }
-
-    return mtu - sizeof(Air2Ground_Video_Packet);
 }

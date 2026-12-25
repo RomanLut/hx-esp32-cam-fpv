@@ -61,16 +61,21 @@ enum class SignalKind
 {
     // Not looked at closely yet, or too narrow for a video system.
     Unknown,
-    // Neither analog video nor packets the adapter can decode: HDZero, DJI and others.
+    // Neither analog video nor packets the adapter can decode, and no known digital system.
     Digital,
     Analog,
     Avatar,
+    Dji,
+    HdZero,
     Esp32,
     OpenIpc,
     Wifi,
 };
 
 const char* signalKindName(SignalKind kind);
+
+// Whether a signal with its middle here can be HDZero, which uses R1-R8, E1, F1, F2, F4 and L1-L8.
+bool isHdZeroChannel(float mhz);
 
 //===================================================================================
 //===================================================================================
@@ -187,7 +192,8 @@ struct SpectrumSnapshot
     // The radio works; otherwise message may say why not.
     bool listening = false;
     std::string message;
-    // Picture of the analog signal under the target, empty before the first lines.
+    // Picture of the analog signal under the target, red, green and blue of every pixel. Empty
+    // before the first lines.
     std::vector<uint8_t> still;
     // Share of the picture's lines received, 0..1.
     float still_progress = 0.0f;

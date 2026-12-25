@@ -7,6 +7,7 @@
 #endif
 
 #include "Log.h"
+#include "gs_analog_radio.h"
 #include "gs_shared_state.h"
 
 #include <algorithm>
@@ -34,6 +35,7 @@ enum ShaderFeature : uint8_t
     kShaderFeatureStabilization = 1u << 1,
     kShaderFeatureDeblocking = 1u << 2,
     kShaderFeatureDithering = 1u << 4,
+    kShaderFeaturePicture = 1u << 5,
 };
 
 constexpr uint8_t kArtifactShaderFeatureMasks[] = {
@@ -47,6 +49,12 @@ constexpr uint8_t kDisplayShaderFeatureMasks[] = {
     kShaderFeatureLens,
     kShaderFeatureStabilization,
     kShaderFeatureLens | kShaderFeatureStabilization,
+};
+constexpr uint8_t kPictureShaderFeatureMasks[] = {
+    kShaderFeaturePicture,
+    kShaderFeaturePicture | kShaderFeatureLens,
+    kShaderFeaturePicture | kShaderFeatureStabilization,
+    kShaderFeaturePicture | kShaderFeatureLens | kShaderFeatureStabilization,
 };
 
 constexpr char kComposedFragmentShader[] = R"glsl(
@@ -88,6 +96,12 @@ uniform vec4 uDeblockParams;
 #endif
 #if GS_FEATURE_DITHERING
 uniform vec2 uDitherParams;
+#endif
+#if GS_FEATURE_PICTURE
+// Whether to follow edges (1 or 0), sharpness, noise.
+uniform vec3 uPictureDetail;
+// Saturation, contrast, brightness.
+uniform vec3 uPictureColour;
 #endif
 varying GS_HP vec2 vTexCoord;
 
@@ -133,7 +147,7 @@ GS_HP vec2 applyStabilization(GS_HP vec2 sample_coord)
 }
 #endif
 
-#if GS_FEATURE_DEBLOCKING || GS_FEATURE_DITHERING
+#if GS_FEATURE_DEBLOCKING || GS_FEATURE_DITHERING || GS_FEATURE_PICTURE
 float luma(vec3 c)
 {
     return dot(c, vec3(0.299, 0.587, 0.114));
@@ -144,6 +158,105 @@ float luma(vec3 c)
 GS_HP float hashNoise(GS_HP vec2 p)
 {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+#endif
+
+#if GS_FEATURE_PICTURE
+float pixelBrightness(GS_HP vec2 texel)
+{
+    return luma(texture2D(uTexture, texel / uFrameSize).rgb);
+}
+
+// Adds one of the twelve pixels around a place to three sums: "edges" with the weights of Snapdragon GSR,
+// and "even" with a round window that ends at 1.4 pixels, where no pixel enters or leaves with a jump.
+// The value is the difference to the mean.
+void addPixel(float value, vec2 distance, float inv_spread, inout vec2 edges, inout vec2 even)
+{
+    float square = dot(distance, distance);
+    // A Lanczos curve, narrower for pixels that differ more from the mean.
+    float x = square * 0.55 + clamp(abs(value) * inv_spread, 0.0, 1.0);
+    float a = x - 4.0;
+    float weight = (x - 1.0) * a * a * a;
+    edges += vec2(weight, weight * value);
+    float window = max(1.0 - 0.5 * square, 0.0);
+    window *= window;
+    even += vec2(window, window * value);
+}
+
+// The picture at a place, enlarged along its edges, sharpened and with the wanted colours.
+//
+// Follows Snapdragon Game Super Resolution 1 (https://github.com/SnapdragonGameStudios/snapdragon-gsr),
+// Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
+// SPDX-License-Identifier: BSD-3-Clause, see THIRD_PARTY_LICENSES.md.
+// Changed here: single fetches, because GLES 2 has no textureGather; brightness instead of green; the
+// limit for edges follows the noise and fades in, or noise would switch it for single pixels in every
+// picture; sharpening of its own, which leaves out what is not larger than the noise.
+vec3 adjustedPicture(GS_HP vec2 uv)
+{
+    vec3 color = texture2D(uTexture, uv).rgb;
+    float brightness = luma(color);
+    float wanted = brightness;
+    if (uPictureDetail.x + abs(uPictureDetail.y) > 0.0)
+    {
+        GS_HP vec2 place = uv * uFrameSize - 0.5;
+        GS_HP vec2 first = floor(place);
+        vec2 f = vec2(place - first);
+        // Centre of the nearest pixel to the upper left.
+        GS_HP vec2 t = first + 0.5;
+        float p00 = pixelBrightness(t);
+        float p10 = pixelBrightness(t + vec2(1.0, 0.0));
+        float p01 = pixelBrightness(t + vec2(0.0, 1.0));
+        float p11 = pixelBrightness(t + vec2(1.0, 1.0));
+        float lowest = min(min(p00, p10), min(p01, p11));
+        float highest = max(max(p00, p10), max(p01, p11));
+        float limit = 0.03 + 2.0 * uPictureDetail.z;
+        float edge = uPictureDetail.x * clamp((highest - lowest) / limit - 0.5, 0.0, 1.0);
+        if (edge + abs(uPictureDetail.y) > 0.0)
+        {
+            float mean = 0.25 * (p00 + p10 + p01 + p11);
+            p00 -= mean;
+            p10 -= mean;
+            p01 -= mean;
+            p11 -= mean;
+            // Two pixels beyond each side of the square of the four nearest ones.
+            vec2 above = vec2(pixelBrightness(t + vec2(0.0, -1.0)), pixelBrightness(t + vec2(1.0, -1.0))) - mean;
+            vec2 left = vec2(pixelBrightness(t + vec2(-1.0, 0.0)), pixelBrightness(t + vec2(-1.0, 1.0))) - mean;
+            vec2 right = vec2(pixelBrightness(t + vec2(2.0, 0.0)), pixelBrightness(t + vec2(2.0, 1.0))) - mean;
+            vec2 below = vec2(pixelBrightness(t + vec2(0.0, 2.0)), pixelBrightness(t + vec2(1.0, 2.0))) - mean;
+            float spread = abs(p00) + abs(p10) + abs(p01) + abs(p11) +
+                           dot(abs(above) + abs(left) + abs(right) + abs(below), vec2(1.0));
+            // Not less than half a step of the picture for each, for 16 bit numbers.
+            float inv_spread = 2.181818 / max(spread, 0.024);
+            vec2 edges = vec2(0.0);
+            vec2 even = vec2(0.0);
+            addPixel(p00, f, inv_spread, edges, even);
+            addPixel(p10, f - vec2(1.0, 0.0), inv_spread, edges, even);
+            addPixel(p01, f - vec2(0.0, 1.0), inv_spread, edges, even);
+            addPixel(p11, f - vec2(1.0, 1.0), inv_spread, edges, even);
+            addPixel(above.x, f - vec2(0.0, -1.0), inv_spread, edges, even);
+            addPixel(above.y, f - vec2(1.0, -1.0), inv_spread, edges, even);
+            addPixel(left.x, f - vec2(-1.0, 0.0), inv_spread, edges, even);
+            addPixel(left.y, f - vec2(-1.0, 1.0), inv_spread, edges, even);
+            addPixel(right.x, f - vec2(2.0, 0.0), inv_spread, edges, even);
+            addPixel(right.y, f - vec2(2.0, 1.0), inv_spread, edges, even);
+            addPixel(below.x, f - vec2(0.0, 2.0), inv_spread, edges, even);
+            addPixel(below.y, f - vec2(1.0, 2.0), inv_spread, edges, even);
+
+            float sharp = clamp(mean + 2.0 * edges.y / edges.x, lowest, highest);
+            wanted += edge * clamp(sharp - brightness, -0.09, 0.09);
+
+            float detail = wanted - (mean + even.y / even.x);
+            if (uPictureDetail.y > 0.0)
+            {
+                float square = detail * detail;
+                float noise = 1.5 * uPictureDetail.z;
+                detail *= square / (square + noise * noise + 0.0001);
+            }
+            wanted += uPictureDetail.y * detail;
+        }
+    }
+    color = vec3(wanted) + (color - vec3(brightness)) * uPictureColour.x;
+    return clamp((color - 0.5) * uPictureColour.y + 0.5 + uPictureColour.z, 0.0, 1.0);
 }
 #endif
 
@@ -240,12 +353,20 @@ void main()
         gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
+#if GS_FEATURE_PICTURE
+    vec3 color = adjustedPicture(mix(uUv0, uUv1, sample_coord));
+#else
     vec3 color = texture2D(uTexture, mix(uUv0, uUv1, sample_coord)).rgb;
+#endif
     gl_FragColor = vec4(color * uImageBrightness, 1.0);
 #else
     // Without coordinate remapping the quad spans exactly the source frame (uUv0..uUv1),
     // so every fragment samples inside it and vTexCoord is its texture coordinate.
+#if GS_FEATURE_PICTURE
+    vec3 color = adjustedPicture(vTexCoord);
+#else
     vec3 color = texture2D(uTexture, vTexCoord).rgb;
+#endif
 #if GS_FEATURE_DEBLOCKING || GS_FEATURE_DITHERING
     GS_HP vec2 range = uUv1 - uUv0;
     range.x = abs(range.x) < 0.0001 ? 0.0001 : range.x;
@@ -301,7 +422,8 @@ std::string buildFragmentShader(uint8_t features, bool has_standard_derivatives,
 {
     const bool needs_frame_size = (features & (kShaderFeatureStabilization |
                                                kShaderFeatureDeblocking |
-                                               kShaderFeatureDithering)) != 0;
+                                               kShaderFeatureDithering |
+                                               kShaderFeaturePicture)) != 0;
     std::string source;
     source.reserve(12000);
     if (has_standard_derivatives)
@@ -324,6 +446,8 @@ std::string buildFragmentShader(uint8_t features, bool has_standard_derivatives,
     source += (features & kShaderFeatureDeblocking) != 0 ? "1\n" : "0\n";
     source += "#define GS_FEATURE_DITHERING ";
     source += (features & kShaderFeatureDithering) != 0 ? "1\n" : "0\n";
+    source += "#define GS_FEATURE_PICTURE ";
+    source += (features & kShaderFeaturePicture) != 0 ? "1\n" : "0\n";
     source += "#define GS_NEEDS_FRAME_SIZE ";
     source += needs_frame_size ? "1\n" : "0\n";
     source += kComposedFragmentShader;
@@ -462,6 +586,39 @@ float postprocessingLevelScale(uint8_t level)
 
 //===================================================================================
 //===================================================================================
+// Whether the pixels around a place are needed. Only the shader does that.
+bool PictureAdjustment::changesDetail() const
+{
+    return follow_edges || sharpness != 0.0f;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the picture has to go through the shader for it.
+bool PictureAdjustment::changesPicture() const
+{
+    return changesDetail() || brightness != 0.0f || contrast != 1.0f || saturation != 1.0f;
+}
+
+//===================================================================================
+//===================================================================================
+// Turns the steps of the menu into what the shader needs.
+PictureAdjustment buildAnalogPictureAdjustment()
+{
+    const gs::analog::PictureSettings settings = gs::analog::pictureSettings();
+    PictureAdjustment result;
+    result.follow_edges = settings.sharp_scaling;
+    result.sharpness = static_cast<float>(settings.sharpness) * (settings.sharpness > 0 ? 0.6f : 0.4f);
+    const gs::analog::PictureColours colours = gs::analog::pictureColours(settings);
+    result.brightness = colours.brightness;
+    result.contrast = colours.contrast;
+    result.saturation = colours.saturation;
+    result.noise = gs::analog::pictureNoise();
+    return result;
+}
+
+//===================================================================================
+//===================================================================================
 // Builds bounded postprocessing strengths from GS controls and current OV JPEG quality.
 VideoPostprocessingParams buildVideoPostprocessingParams(uint8_t current_quality)
 {
@@ -526,6 +683,14 @@ void VideoShaderRenderer::release()
             program = 0;
         }
     }
+    for (unsigned int& program : m_picture_programs)
+    {
+        if (program != 0)
+        {
+            glDeleteProgram(program);
+            program = 0;
+        }
+    }
     for (unsigned int& program : m_external_display_programs)
     {
         if (program != 0)
@@ -535,6 +700,8 @@ void VideoShaderRenderer::release()
         }
     }
     m_programs_ready = false;
+    m_picture_programs_checked = false;
+    m_picture_programs_ready = false;
     m_external_programs_checked = false;
     m_external_programs_ready = false;
     releaseArtifactTarget();
@@ -706,6 +873,20 @@ bool VideoShaderRenderer::drawTexture(unsigned int texture,
         }
         m_programs_ready = true;
     }
+    const PictureAdjustment& picture = postprocessing_params.picture;
+    const bool picture_wanted = !external_texture && picture.changesPicture();
+    if (picture_wanted && !m_picture_programs_checked)
+    {
+        m_picture_programs_checked = true;
+        m_picture_programs_ready = compileShaderPrograms(m_picture_programs,
+                                                         kPictureShaderFeatureMasks,
+                                                         kDisplayShaderProgramCount,
+                                                         "picture",
+                                                         false,
+                                                         false);
+    }
+    // The unchanged picture is better than none.
+    const bool picture_enabled = picture_wanted && m_picture_programs_ready;
     if (external_texture && !m_external_programs_checked)
     {
         // Compiled only when a platform draws decoder buffers, so drivers without
@@ -777,13 +958,15 @@ bool VideoShaderRenderer::drawTexture(unsigned int texture,
                                       source_matches_target &&
                                       !lens_enabled &&
                                       !stabilization_enabled &&
+                                      !picture_enabled &&
                                       full_frame_uv;
     const uint8_t artifact_program_index = (deblocking_enabled ? 1u : 0u) |
                                            (dither_in_artifact_pass ? 2u : 0u);
     const uint8_t display_program_index = (lens_enabled ? 1u : 0u) |
                                           (stabilization_enabled ? 2u : 0u);
     const GLuint artifact_program = m_artifact_programs[artifact_program_index];
-    const GLuint display_program = external_texture ? m_external_display_programs[display_program_index]
+    const GLuint display_program = picture_enabled ? m_picture_programs[display_program_index]
+                                                    : external_texture ? m_external_display_programs[display_program_index]
                                                     : m_display_programs[display_program_index];
     const GLenum display_target = external_texture ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;
     if ((artifact_pass_enabled && artifact_program == 0) ||
@@ -934,11 +1117,21 @@ bool VideoShaderRenderer::drawTexture(unsigned int texture,
         glUniform1f(glGetUniformLocation(display_program, "uImageBrightness"), final_image_brightness);
         glUniform2f(glGetUniformLocation(display_program, "uUv0"), quad.u0, quad.v0);
         glUniform2f(glGetUniformLocation(display_program, "uUv1"), quad.u1, quad.v1);
-        if (stabilization_enabled)
+        if (stabilization_enabled || picture_enabled)
         {
             glUniform2f(glGetUniformLocation(display_program, "uFrameSize"),
                         static_cast<float>(std::max(frame_width, 1)),
                         static_cast<float>(std::max(frame_height, 1)));
+        }
+        if (picture_enabled)
+        {
+            glUniform3f(glGetUniformLocation(display_program, "uPictureDetail"),
+                        picture.follow_edges ? 1.0f : 0.0f, picture.sharpness, picture.noise);
+            glUniform3f(glGetUniformLocation(display_program, "uPictureColour"),
+                        picture.saturation, picture.contrast, picture.brightness);
+        }
+        if (stabilization_enabled)
+        {
             glUniform3f(glGetUniformLocation(display_program, "uStabilizationInv0"), inv00, inv01, inv02);
             glUniform3f(glGetUniformLocation(display_program, "uStabilizationInv1"), inv10, inv11, inv12);
         }

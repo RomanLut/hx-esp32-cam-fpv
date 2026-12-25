@@ -28,6 +28,7 @@ own license; where the component ships a license file, it is the authoritative t
 | mINI | [components_gs/utils/ini.h](/components_gs/utils/ini.h) | MIT, Copyright (c) 2018 Danijel Durakovic |
 | Radiotap parser | [components_gs/utils/radiotap/radiotap.cpp](/components_gs/utils/radiotap/radiotap.cpp) | Copyright 2007 Andy Green; upstream is dual GPL-2.0 / BSD (the file carries no license text) |
 | ieee80211_radiotap.h | [components_gs/utils/radiotap/ieee80211_radiotap.h](/components_gs/utils/radiotap/ieee80211_radiotap.h) | BSD-3-Clause, Copyright (c) 2003, 2004 David Young |
+| Snapdragon Game Super Resolution 1 (adapted shader, and the same for the processor) | [components_gs/shared/gs_video_shader_renderer.cpp](/components_gs/shared/gs_video_shader_renderer.cpp), [gs_analog_enlarger.cpp](/components_gs/shared/gs_analog_enlarger.cpp), [gs_analog_neon.h](/components_gs/shared/gs_analog_neon.h) | BSD-3-Clause, Copyright (c) 2023, 2025 Qualcomm Innovation Center, Inc. ([text below](#snapdragon-game-super-resolution)) |
 
 ## Android, Oculus Go and Quest ground stations
 
@@ -76,3 +77,35 @@ licenses are not recorded in the repository yet.
   falls under the GPL-3.0 System Library exception.
 - Apache-2.0 components (ESP-IDF, esp32-camera, esp_tinyusb, OpenCV) are compatible with
   GPL-3.0-or-later.
+
+## Snapdragon Game Super Resolution
+
+```
+Copyright (c) 2023, Qualcomm Innovation Center, Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```

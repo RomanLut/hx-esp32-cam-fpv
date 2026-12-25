@@ -1,6 +1,8 @@
 #include "test_framework.h"
 
 #include <fcntl.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -13,6 +15,7 @@
 #include "openipc_access_unit.h"
 #include "openipc_fmp4_reader.h"
 #include "openipc_mp4_recorder.h"
+#include "openipc_sps.h"
 
 using namespace gs::openipc;
 
@@ -111,7 +114,11 @@ std::vector<uint8_t> slice(int type, uint8_t fill, size_t body)
 //===================================================================================
 // Feeds the assembler one H.265 picture (with parameter sets before a keyframe) and
 // returns the access unit it produced; rtp_timestamp >= 0 sets the packet timestamp.
-AccessUnit picture(AccessUnitAssembler& assembler, bool keyframe, uint8_t fill, int64_t rtp_timestamp = -1)
+AccessUnit picture(AccessUnitAssembler& assembler,
+                   bool keyframe,
+                   uint8_t fill,
+                   int64_t rtp_timestamp = -1,
+                   const std::vector<uint8_t>& sps = kSps)
 {
     if (rtp_timestamp >= 0)
     {
@@ -130,7 +137,7 @@ AccessUnit picture(AccessUnitAssembler& assembler, bool keyframe, uint8_t fill, 
     if (keyframe)
     {
         push(kVps);
-        push(kSps);
+        push(sps);
         push(kPps);
     }
     push(slice(keyframe ? 19 : 1, fill, 200 + fill));
@@ -599,4 +606,402 @@ TEST(OpenIpcMp4, RecordingEndsWhenWritingFails)
     // The recorder closed the file instead of reporting a recording that writes nothing.
     CHECK(!recorder.isRecording());
     recorder.stop();
+}
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// Writes the bits of a parameter set.
+class BitWriter
+{
+public:
+    void bits(uint32_t value, int count)
+    {
+        for (int i = count - 1; i >= 0; i--)
+        {
+            if (m_used % 8 == 0)
+            {
+                m_data.push_back(0);
+            }
+            m_data.back() |= static_cast<uint8_t>(((value >> i) & 1) << (7 - m_used % 8));
+            m_used++;
+        }
+    }
+
+    void ue(uint32_t value)
+    {
+        int length = 0;
+        while (((value + 1) >> (length + 1)) != 0)
+        {
+            length++;
+        }
+        bits(0, length);
+        bits(value + 1, length + 1);
+    }
+
+    const std::vector<uint8_t>& data() const
+    {
+        return m_data;
+    }
+
+private:
+    std::vector<uint8_t> m_data;
+    int m_used = 0;
+};
+
+//===================================================================================
+//===================================================================================
+// An H.265 SPS of the given size (4:2:0, one layer), cut after the conformance window:
+// enough for the recorder, which stores it as it is.
+std::vector<uint8_t> h265Sps(uint32_t width, uint32_t height)
+{
+    BitWriter w;
+    w.bits(0x4201, 16);  // NAL header, type 33
+    w.bits(0x01, 8);     // VPS id 0, one sub-layer, nesting
+    for (int i = 0; i < 12; i++)
+    {
+        w.bits(0x55, 8);  // profile and level, without zero runs that need escaping
+    }
+    w.ue(0);  // SPS id
+    w.ue(1);  // 4:2:0
+    w.ue(width);
+    w.ue(height);
+    w.bits(0, 1);  // no conformance window
+    w.bits(1, 1);
+    return w.data();
+}
+
+//===================================================================================
+//===================================================================================
+// Width and height of the video sample entry (hvc1) in the file header.
+SpsPictureSize trackSize(const TempFile& file)
+{
+    const std::vector<uint8_t> header = file.head(4096);
+    for (size_t i = 0; i + 32 <= header.size(); i++)
+    {
+        if (std::memcmp(header.data() + i, "hvc1", 4) == 0 || std::memcmp(header.data() + i, "hev1", 4) == 0)
+        {
+            // Type, then 24 bytes of reserved fields and the data reference index.
+            const uint8_t* p = header.data() + i + 28;
+            return {(p[0] << 8) | p[1], (p[2] << 8) | p[3]};
+        }
+    }
+    return {};
+}
+
+//===================================================================================
+//===================================================================================
+// Every sample of a file; the first one must be a keyframe at time 0.
+std::vector<std::vector<uint8_t>> samplesOf(const TempFile& file)
+{
+    std::vector<std::vector<uint8_t>> samples;
+    FragmentedMp4Reader reader = readerFor(file);
+    if (!reader.open())
+    {
+        return samples;
+    }
+    FragmentedMp4Reader::Sample sample;
+    while (reader.next(sample))
+    {
+        if (samples.empty())
+        {
+            CHECK(sample.keyframe);
+            CHECK_EQ(sample.pts_us, 0);
+        }
+        samples.push_back(sample.data);
+    }
+    return samples;
+}
+
+}
+
+TEST(OpenIpcMp4, ReadsThePictureSizeFromTheSps)
+{
+    SpsPictureSize size;
+    // A real camera SPS, also behind a start code.
+    REQUIRE(readSpsPictureSize(kSps.data(), kSps.size(), true, size));
+    CHECK_EQ(size.width, 1920);
+    CHECK_EQ(size.height, 1080);
+    const std::vector<uint8_t> prefixed = annexB(kSps);
+    size = {};
+    REQUIRE(readSpsPictureSize(prefixed.data(), prefixed.size(), true, size));
+    CHECK_EQ(size.width, 1920);
+    CHECK_EQ(size.height, 1080);
+
+    // x264, High profile: 1280x720, and 1920x1080 cropped from 1088 lines.
+    const std::vector<uint8_t> h264_720 = {0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50, 0x05, 0xbb, 0x01, 0x10,
+                                           0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0xc0, 0xf1, 0x83,
+                                           0x19, 0x60};
+    REQUIRE(readSpsPictureSize(h264_720.data(), h264_720.size(), false, size));
+    CHECK_EQ(size.width, 1280);
+    CHECK_EQ(size.height, 720);
+    const std::vector<uint8_t> h264_1080 = {0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0,
+                                            0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xf0, 0x3c,
+                                            0x60, 0xc6, 0x58};
+    REQUIRE(readSpsPictureSize(h264_1080.data(), h264_1080.size(), false, size));
+    CHECK_EQ(size.width, 1920);
+    CHECK_EQ(size.height, 1080);
+
+    // Cut before the size, or empty: refused, and no read past the end.
+    for (size_t length = 0; length < 18; length++)
+    {
+        CHECK(!readSpsPictureSize(kSps.data(), length, true, size));
+    }
+    for (size_t length = 0; length < 8; length++)
+    {
+        CHECK(!readSpsPictureSize(h264_720.data(), length, false, size));
+    }
+}
+
+TEST(OpenIpcMp4, AResolutionChangeContinuesInANewFile)
+{
+    TempFile first;
+    TempFile second;
+    REQUIRE(first.fd >= 0 && second.fd >= 0);
+    const std::vector<uint8_t> sps_720 = h265Sps(1280, 720);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(first.dupForRecorder(), first.path));
+    // Repeated parameter sets at every keyframe are not a change.
+    for (int i = 0; i < 6; i++)
+    {
+        recorder.writeAccessUnit(picture(assembler, i % 3 == 0, static_cast<uint8_t>(0x10 + i), i * 1500), assembler, 1920, 1080);
+    }
+    CHECK(!recorder.needsNextFile());
+
+    // The camera restarts at 1280x720; the decoder still reports the old size.
+    recorder.writeAccessUnit(picture(assembler, true, 0x20, 900000, sps_720), assembler, 1920, 1080);
+    CHECK(recorder.needsNextFile());
+    CHECK(recorder.isRecording());
+    CHECK_EQ(recorder.samplesWritten(), 6u);
+    // The first file is already complete.
+    CHECK_EQ(samplesOf(first).size(), 6u);
+    recorder.writeAccessUnit(picture(assembler, false, 0x21, 901500), assembler, 1920, 1080);
+
+    REQUIRE(recorder.continueInto(second.dupForRecorder(), second.path));
+    CHECK(!recorder.needsNextFile());
+    recorder.writeAccessUnit(picture(assembler, false, 0x22, 903000), assembler, 1280, 720);
+    recorder.writeAccessUnit(picture(assembler, true, 0x23, 904500, sps_720), assembler, 1280, 720);
+    CHECK(!recorder.needsNextFile());
+    recorder.stop();
+    CHECK(!recorder.isRecording());
+
+    // Nothing is missing, and each header has the size of its own pictures.
+    const std::vector<std::vector<uint8_t>> old_samples = samplesOf(first);
+    REQUIRE(old_samples.size() == 6);
+    CHECK(old_samples.back() == annexB(slice(1, 0x15, 200 + 0x15)));
+    const std::vector<std::vector<uint8_t>> new_samples = samplesOf(second);
+    REQUIRE(new_samples.size() == 4);
+    for (int i = 0; i < 4; i++)
+    {
+        const uint8_t fill = static_cast<uint8_t>(0x20 + i);
+        CHECK(new_samples[static_cast<size_t>(i)] == annexB(slice(i == 0 || i == 3 ? 19 : 1, fill, 200 + fill)));
+    }
+    CHECK_EQ(trackSize(first).width, 1920);
+    CHECK_EQ(trackSize(first).height, 1080);
+    CHECK_EQ(trackSize(second).width, 1280);
+    CHECK_EQ(trackSize(second).height, 720);
+    // The pause of the camera's restart is in neither file.
+    const std::vector<uint8_t> header = second.head(4096);
+    CHECK_EQ(OpenIpcMp4Recorder::headerDurationUs(header.data(), header.size()), 6000 * 1000 / 90000 * 1000);
+}
+
+TEST(OpenIpcMp4, HeldPicturesStartOverWhenTheResolutionChangesAgain)
+{
+    TempFile first;
+    TempFile second;
+    REQUIRE(first.fd >= 0 && second.fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(first.dupForRecorder(), first.path));
+    recorder.writeAccessUnit(picture(assembler, true, 0x10), assembler, 1920, 1080);
+    recorder.writeAccessUnit(picture(assembler, true, 0x20, -1, h265Sps(1280, 720)), assembler, 1920, 1080);
+    recorder.writeAccessUnit(picture(assembler, true, 0x30, -1, h265Sps(960, 540)), assembler, 1920, 1080);
+    recorder.writeAccessUnit(picture(assembler, false, 0x31), assembler, 1920, 1080);
+    REQUIRE(recorder.continueInto(second.dupForRecorder(), second.path));
+    recorder.stop();
+    CHECK_EQ(samplesOf(first).size(), 1u);
+    CHECK_EQ(samplesOf(second).size(), 2u);
+    CHECK_EQ(trackSize(second).width, 960);
+    CHECK_EQ(trackSize(second).height, 540);
+}
+
+TEST(OpenIpcMp4, HeldPicturesAreLimited)
+{
+    TempFile first;
+    TempFile second;
+    REQUIRE(first.fd >= 0 && second.fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(first.dupForRecorder(), first.path));
+    recorder.writeAccessUnit(picture(assembler, true, 0x10), assembler, 1920, 1080);
+    const AccessUnit changed = picture(assembler, true, 0x20, -1, h265Sps(1280, 720));
+    AccessUnit large = changed;
+    large.keyframe = false;
+    large.data.resize(1024 * 1024, 0x55);
+    recorder.writeAccessUnit(changed, assembler, 1920, 1080);
+    // The file does not come: past the limit everything held is dropped, and pictures
+    // that cannot be decoded without it are not kept.
+    for (int i = 0; i < 12; i++)
+    {
+        recorder.writeAccessUnit(large, assembler, 1920, 1080);
+    }
+    recorder.writeAccessUnit(changed, assembler, 1920, 1080);
+    REQUIRE(recorder.continueInto(second.dupForRecorder(), second.path));
+    recorder.stop();
+    CHECK_EQ(samplesOf(second).size(), 1u);
+}
+
+TEST(OpenIpcMp4, StoppingWhileWaitingForTheNextFileEndsTheRecording)
+{
+    TempFile first;
+    TempFile second;
+    REQUIRE(first.fd >= 0 && second.fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(first.dupForRecorder(), first.path));
+    recorder.writeAccessUnit(picture(assembler, true, 0x10), assembler, 1920, 1080);
+    recorder.writeAccessUnit(picture(assembler, true, 0x20, -1, h265Sps(1280, 720)), assembler, 1920, 1080);
+    REQUIRE(recorder.needsNextFile());
+    recorder.stop();
+    CHECK(!recorder.isRecording());
+    CHECK(!recorder.needsNextFile());
+    CHECK(!recorder.continueInto(second.dupForRecorder(), second.path));
+    CHECK(!recorder.isRecording());
+    CHECK_EQ(second.size(), 0u);
+    CHECK_EQ(samplesOf(first).size(), 1u);
+}
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// A keyframe of an H.264 camera.
+AccessUnit h264Keyframe(AccessUnitAssembler& assembler)
+{
+    AccessUnit result;
+    assembler.on_access_unit = [&result](AccessUnit&& unit)
+    {
+        result = std::move(unit);
+    };
+    for (const std::vector<uint8_t>& nal : {std::vector<uint8_t>{0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50, 0x05, 0xbb, 0x01, 0x10},
+                                            std::vector<uint8_t>{0x68, 0xee, 0x3c, 0x80},
+                                            std::vector<uint8_t>{0x65, 0x88, 0x84, 0x55}})
+    {
+        const std::vector<uint8_t> data = annexB(nal);
+        assembler.pushNalu(data.data(), data.size(), false);
+    }
+    assembler.endAccessUnit();
+    return result;
+}
+
+//===================================================================================
+//===================================================================================
+// While it exists, files cannot grow past the given size: like a storage that is full.
+class FileSizeLimit
+{
+public:
+    explicit FileSizeLimit(uint64_t bytes)
+    {
+        m_old_handler = signal(SIGXFSZ, SIG_IGN);
+        getrlimit(RLIMIT_FSIZE, &m_old_limit);
+        rlimit limit = m_old_limit;
+        limit.rlim_cur = bytes;
+        setrlimit(RLIMIT_FSIZE, &limit);
+    }
+
+    ~FileSizeLimit()
+    {
+        setrlimit(RLIMIT_FSIZE, &m_old_limit);
+        signal(SIGXFSZ, m_old_handler);
+    }
+
+private:
+    rlimit m_old_limit = {};
+    sighandler_t m_old_handler = SIG_DFL;
+};
+
+}
+
+TEST(OpenIpcMp4, AFailedLastPictureEndsTheRecordingInsteadOfANewFile)
+{
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(file.dupForRecorder(), file.path));
+    recorder.writeAccessUnit(picture(assembler, true, 0x10), assembler, 1920, 1080);
+    recorder.writeAccessUnit(picture(assembler, false, 0x11), assembler, 1920, 1080);
+    {
+        const FileSizeLimit full(file.size());
+        recorder.writeAccessUnit(picture(assembler, true, 0x20, -1, h265Sps(1280, 720)), assembler, 1920, 1080);
+    }
+    CHECK(!recorder.needsNextFile());
+    CHECK(!recorder.isRecording());
+    CHECK_EQ(samplesOf(file).size(), 1u);
+}
+
+TEST(OpenIpcMp4, StoppingTellsWhetherTheFileIsComplete)
+{
+    TempFile good;
+    TempFile bad;
+    REQUIRE(good.fd >= 0 && bad.fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(good.dupForRecorder(), good.path));
+    recorder.writeAccessUnit(picture(assembler, true, 0x10), assembler, 1920, 1080);
+    CHECK(recorder.stop());
+    // Nothing open: nothing is missing.
+    CHECK(recorder.stop());
+
+    REQUIRE(recorder.start(bad.dupForRecorder(), bad.path));
+    recorder.writeAccessUnit(picture(assembler, true, 0x10), assembler, 1920, 1080);
+    recorder.writeAccessUnit(picture(assembler, false, 0x11), assembler, 1920, 1080);
+    const FileSizeLimit full(bad.size());
+    CHECK(!recorder.stop());
+    CHECK(!recorder.isRecording());
+}
+
+TEST(OpenIpcMp4, ACodecChangeEndsTheRecordingBetweenTwoFilesToo)
+{
+    // While the next file is awaited.
+    {
+        TempFile first;
+        REQUIRE(first.fd >= 0);
+        AccessUnitAssembler assembler;
+        OpenIpcMp4Recorder recorder;
+        REQUIRE(recorder.start(first.dupForRecorder(), first.path));
+        recorder.writeAccessUnit(picture(assembler, true, 0x10), assembler, 1920, 1080);
+        recorder.writeAccessUnit(picture(assembler, true, 0x20, -1, h265Sps(1280, 720)), assembler, 1920, 1080);
+        REQUIRE(recorder.needsNextFile());
+        recorder.writeAccessUnit(h264Keyframe(assembler), assembler, 1920, 1080);
+        CHECK(!recorder.needsNextFile());
+        CHECK(!recorder.isRecording());
+        CHECK_EQ(samplesOf(first).size(), 1u);
+    }
+    // In a next file that has no picture yet.
+    TempFile first;
+    TempFile second;
+    TempFile third;
+    REQUIRE(first.fd >= 0 && second.fd >= 0 && third.fd >= 0);
+    AccessUnitAssembler assembler;
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(first.dupForRecorder(), first.path));
+    recorder.writeAccessUnit(picture(assembler, true, 0x10), assembler, 1920, 1080);
+    // The new keyframe is lost: its parameters arrive, and a picture that needs it.
+    picture(assembler, true, 0x20, -1, h265Sps(1280, 720));
+    recorder.writeAccessUnit(picture(assembler, false, 0x21), assembler, 1920, 1080);
+    REQUIRE(recorder.needsNextFile());
+    REQUIRE(recorder.continueInto(second.dupForRecorder(), second.path));
+    CHECK(recorder.isRecording());
+    recorder.writeAccessUnit(h264Keyframe(assembler), assembler, 1920, 1080);
+    CHECK(!recorder.isRecording());
+    // A new recording takes the codec it gets.
+    REQUIRE(recorder.start(third.dupForRecorder(), third.path));
+    recorder.writeAccessUnit(h264Keyframe(assembler), assembler, 1280, 720);
+    CHECK(recorder.stop());
+    CHECK_EQ(recorder.samplesWritten(), 1u);
 }

@@ -1,5 +1,6 @@
 #include "gs_linux_bootstrap.h"
 #include "gs_linux_gpu_clock.h"
+#include "gs_linux_log_limit.h"
 
 #include <cstdlib>
 #include <random>
@@ -44,6 +45,7 @@ int printLinuxHelp()
     printf("-serial <serial_port>, serial port for telemetry, default:");
     printf(isRadxaZero3() ? "/dev/ttyUSB0(if exists), /dev/ttyS3" : "/dev/ttyUSB0(if exists), /dev/serial0");
     printf("\n");
+    LOGI("-test starts the local MJPEG test stream without a radio");
     printf("-help\n");
     return 0;
 }
@@ -91,7 +93,11 @@ void parseLinuxArgs(int argc,
             }
         };
 
-        if (temp == "-tx")
+        if (temp == "-test")
+        {
+            s_groundstation_config.transportKind = gs::core::TransportKind::TestTransport;
+        }
+        else if (temp == "-tx")
         {
             check_argval("tx");
             tx_descriptor.interface = next;
@@ -171,11 +177,9 @@ int initializeLinuxConfig(gs::core::RXDescriptor& rx_descriptor,
 {
     if ((rx_descriptor.interfaces.size() == 1) && (rx_descriptor.interfaces[0] == "auto"))
     {
-        if (!findLinuxRXInterfaces(rx_descriptor))
-        {
-            LOGE("No supported Devourer USB adapter found");
-            return -1;
-        }
+        // Without a radio the GS starts too, and uses the one that is plugged in later.
+        findLinuxRXInterfaces(rx_descriptor);
+        getLinuxTransportManager().takeNewRadios();
     }
 
     s_groundstation_config.txInterface = s_settingsStorage["gs"]["tx_interface"];
@@ -184,7 +188,7 @@ int initializeLinuxConfig(gs::core::RXDescriptor& rx_descriptor,
         s_groundstation_config.txInterface = "auto";
     }
 
-    if ((tx_descriptor.interface == "auto") && !rx_descriptor.interfaces.empty())
+    if (tx_descriptor.interface == "auto")
     {
         bool found = false;
         for (const std::string& rx_interface : rx_descriptor.interfaces)
@@ -201,7 +205,7 @@ int initializeLinuxConfig(gs::core::RXDescriptor& rx_descriptor,
             tx_descriptor.interface = s_groundstation_config.txInterface;
             found = true;
         }
-        if (!found)
+        if (!found && !rx_descriptor.interfaces.empty())
         {
             tx_descriptor.interface = rx_descriptor.interfaces[0];
         }
@@ -244,7 +248,6 @@ int initializeLinuxConfig(gs::core::RXDescriptor& rx_descriptor,
         return -1;
     }
 
-    s_isDual = rx_descriptor.interfaces.size() > 1;
     if (!gs::core::isOpenIpcTransportKind(s_groundstation_config.transportKind))
     {
         performAirUnpair(s_groundstation_config.deviceId, *s_transport);
@@ -269,6 +272,8 @@ int runLinuxBootstrap(int argc, const char* argv[])
     }
 
     std::atexit(cleanupLinuxSingleInstancePidFile);
+    // Here too: a GS that ends early is started again and again, with the same log.
+    limitLinuxLogSize();
     // Only the owning instance changes the GPU clock; exitApp() restores it.
     gs::linux_gpu_clock::lockToMaximum();
     gs::mcp::GsMcpServer::instance().start();
@@ -301,6 +306,7 @@ int runLinuxBootstrap(int argc, const char* argv[])
     // Video Mode from the Screen menu; -w / -h override it for this run.
     s_hal->set_width(s_groundstation_config.videoModeWidth);
     s_hal->set_height(s_groundstation_config.videoModeHeight);
+    s_hal->set_refresh_rate(s_groundstation_config.videoModeRefreshHz);
 
     try
     {

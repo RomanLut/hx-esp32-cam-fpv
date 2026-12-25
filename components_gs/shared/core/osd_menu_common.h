@@ -29,6 +29,8 @@ enum class OSDMenuId
     GSWifiSettings,
     GSScreen,
     GSDisplayScreen,
+    GSRefreshRate,
+    GSVideoModeConfirm,
     GSPostprocessing,
     GSVRMode,
     GSVRSettings,
@@ -65,7 +67,8 @@ enum class OSDMenuId
     OpenIpcCameraChoice,
     OpenIpcCameraPassword,
     TextKeyboard,
-    AnalogChannel
+    AnalogChannel,
+    AnalogPicture
 };
 
 namespace gs::menu

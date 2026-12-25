@@ -295,6 +295,7 @@ void AndroidRawBroadcastTransport::requestUsbAdapterStop()
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const std::shared_ptr<UsbAdapter>& adapter : m_usb_adapters)
     {
+        adapter->stop_requested = true;
         adapter->should_stop = true;
         if (adapter->device)
         {
@@ -474,19 +475,14 @@ bool AndroidRawBroadcastTransport::receive(void* /* data */,
 // thread lets the other adapter find the camera and keeps cancel/mode UI responsive.
 void AndroidRawBroadcastTransport::setChannel(int ch)
 {
-    std::vector<std::shared_ptr<UsbAdapter>> adapters;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        adapters = m_usb_adapters;
-    }
-
-    if (adapters.empty())
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_usb_adapters.empty())
     {
         LOGI("Ignoring channel change to {} because no adapter is running", ch);
         return;
     }
 
-    for (const std::shared_ptr<UsbAdapter>& adapter : adapters)
+    for (const std::shared_ptr<UsbAdapter>& adapter : m_usb_adapters)
     {
         if (adapter->device && !adapter->should_stop.load())
         {
@@ -577,7 +573,8 @@ void AndroidRawBroadcastTransport::contributeGroundStats(GSStats& stats)
 // Returns a status message for the top overlay when the adapter is missing while active.
 std::string AndroidRawBroadcastTransport::getTransportMessage() const
 {
-    if (m_active && !isUsbAdapterRunning())
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_active && txAdapterLocked() == nullptr)
     {
         using namespace std::chrono_literals;
         const Clock::time_point now = Clock::now();
@@ -801,9 +798,9 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
         {
             try
             {
-                std::lock_guard<std::mutex> channel_change_lock(
-                    adapter->channel_change_coordinator->mutex);
-                std::lock_guard<std::mutex> io_lock(adapter->device_io_mutex);
+                // Before the bring-up the driver only stores the value, so this needs no turn on the
+                // hub. Waiting for one here, with m_mutex held, would hang the GS when the other
+                // adapter is stuck in a control sequence.
                 adapter->device->SetTxPower(m_tx_power);
             }
             catch (const std::exception& e)
@@ -874,9 +871,10 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
                     std::lock_guard<std::mutex> lock(m_mutex);
                     runner = m_station_runner;
                 }
-                if (runner)
+                if (runner &&
+                    !runner(static_cast<int>(adapter->index + 1), *adapter->device, adapter->generation, adapter->should_stop))
                 {
-                    runner(static_cast<int>(adapter->index + 1), *adapter->device, adapter->generation, adapter->should_stop);
+                    receiveLoopEnded(*adapter);
                 }
                 return;
             }
@@ -926,6 +924,7 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             {
                 adapter->device->Init(receive_packet, initial_channel);
             }
+            receiveLoopEnded(*adapter);
         }
         catch (const std::exception& ex)
         {
@@ -975,8 +974,11 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
                 // per-adapter locks do not protect the shared Android usbfs/xHCI control
                 // plane, and running two such sequences concurrently resets the whole hub.
                 // Serialize the operations without adding timing or channel-specific policy.
-                std::lock_guard<std::mutex> channel_change_lock(
-                    adapter->channel_change_coordinator->mutex);
+                const ControlTurn turn = waitForControlTurn(*adapter);
+                if (!turn.lock.owns_lock())
+                {
+                    break;
+                }
                 std::lock_guard<std::mutex> io_lock(adapter->device_io_mutex);
                 if (!adapter->device || adapter->should_stop.load())
                 {
@@ -1022,6 +1024,20 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
 
 //===================================================================================
 //===================================================================================
+// Marks an adapter as failed when its receive loop ended without a request. Devourer returns from
+// the loop without an exception when no USB transfer can be submitted any more.
+void AndroidRawBroadcastTransport::receiveLoopEnded(UsbAdapter& adapter)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!adapter.should_stop.exchange(true))
+    {
+        LOGE("Adapter {} stopped receiving", adapter.index);
+        m_last_adapter_transition_time = Clock::now();
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Stops active Android RTL adapters and releases their USB/libusb resources.
 void AndroidRawBroadcastTransport::stopUsbAdapter()
 {
@@ -1044,14 +1060,7 @@ void AndroidRawBroadcastTransport::stopUsbAdapter()
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        resetTxAssemblerLocked();
-        if (!m_tx_block_packets.empty())
-        {
-            // A partial block already sent its first data packet. Never reuse that
-            // packet index for a different control command after a station handoff.
-            ++m_next_block_index;
-            m_tx_block_packets.clear();
-        }
+        dropPartialTxBlockLocked();
     }
 
     LOGI("Stopped {} RTL adapter(s)", adapters.size());
@@ -1059,8 +1068,54 @@ void AndroidRawBroadcastTransport::stopUsbAdapter()
 
 //===================================================================================
 //===================================================================================
+// Stops one adapter that was unplugged and releases its USB/libusb resources.
+bool AndroidRawBroadcastTransport::stopUsbAdapter(int fd)
+{
+    std::lock_guard<std::mutex> stop_lock(m_stop_mutex);
+    std::shared_ptr<UsbAdapter> adapter;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = std::find_if(m_usb_adapters.begin(), m_usb_adapters.end(),
+                                     [fd](const std::shared_ptr<UsbAdapter>& candidate)
+        {
+            return candidate->fd == fd;
+        });
+        if (it == m_usb_adapters.end())
+        {
+            return true;
+        }
+        adapter = *it;
+        m_usb_adapters.erase(it);
+        m_last_adapter_transition_time = Clock::now();
+        if (m_usb_adapters.empty())
+        {
+            dropPartialTxBlockLocked();
+        }
+    }
+    const bool released = stopUsbAdapterLocked(adapter);
+    LOGI("Stopped RTL adapter {} fd={}", adapter->index, fd);
+    return released;
+}
+
+//===================================================================================
+//===================================================================================
+// Ends the current TX block when the last adapter is gone; the caller holds m_mutex.
+void AndroidRawBroadcastTransport::dropPartialTxBlockLocked()
+{
+    resetTxAssemblerLocked();
+    if (!m_tx_block_packets.empty())
+    {
+        // A partial block already sent its first data packet. Never reuse that
+        // packet index for a different control command after a station handoff.
+        ++m_next_block_index;
+        m_tx_block_packets.clear();
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Stops one Android RTL adapter after it has been removed from the active adapter list.
-void AndroidRawBroadcastTransport::stopUsbAdapterLocked(const std::shared_ptr<UsbAdapter>& adapter)
+bool AndroidRawBroadcastTransport::stopUsbAdapterLocked(const std::shared_ptr<UsbAdapter>& adapter)
 {
     adapter->should_stop = true;
     adapter->channel_worker_stop.store(true);
@@ -1085,7 +1140,16 @@ void AndroidRawBroadcastTransport::stopUsbAdapterLocked(const std::shared_ptr<Us
         // The detached worker owns this adapter object, so leave its stale native resources
         // quarantined instead of freezing mode changes or app shutdown while joining it.
         LOGW("Quarantining adapter {} after channel worker failed to stop", adapter->index);
-        return;
+        // The trapped worker holds the hub's control lock for good. The other adapter and the
+        // ones started later get a new one, otherwise they would wait for it forever.
+        const auto coordinator = std::make_shared<ChannelChangeCoordinator>();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_channel_change_coordinator = coordinator;
+        for (const std::shared_ptr<UsbAdapter>& other : m_usb_adapters)
+        {
+            std::atomic_store(&other->channel_change_coordinator, coordinator);
+        }
+        return false;
     }
 
     std::lock_guard<std::mutex> io_lock(adapter->device_io_mutex);
@@ -1105,6 +1169,44 @@ void AndroidRawBroadcastTransport::stopUsbAdapterLocked(const std::shared_ptr<Us
         libusb_exit(adapter->libusb_context);
         adapter->libusb_context = nullptr;
     }
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Waits until no other adapter runs a control sequence. The lock is not owned when the worker
+// shall stop.
+AndroidRawBroadcastTransport::ControlTurn AndroidRawBroadcastTransport::waitForControlTurn(
+    const UsbAdapter& adapter)
+{
+    while (!adapter.channel_worker_stop.load())
+    {
+        ControlTurn turn;
+        turn.coordinator = std::atomic_load(&adapter.channel_change_coordinator);
+        turn.lock = std::unique_lock<std::timed_mutex>(turn.coordinator->mutex, std::chrono::milliseconds(100));
+        if (turn.lock.owns_lock() && turn.coordinator == std::atomic_load(&adapter.channel_change_coordinator))
+        {
+            return turn;
+        }
+    }
+    return {};
+}
+
+//===================================================================================
+//===================================================================================
+// Tells the owner of the descriptor whether the adapter still works.
+AndroidRawBroadcastTransport::UsbAdapterState AndroidRawBroadcastTransport::usbAdapterState(int fd) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const std::shared_ptr<UsbAdapter>& adapter : m_usb_adapters)
+    {
+        if (adapter->fd == fd)
+        {
+            return !adapter->should_stop.load() ? UsbAdapterState::Running :
+                   adapter->stop_requested.load() ? UsbAdapterState::StopRequested : UsbAdapterState::Failed;
+        }
+    }
+    return UsbAdapterState::Failed;
 }
 
 //===================================================================================
@@ -1276,7 +1378,7 @@ void AndroidRawBroadcastTransport::buildRadiotapHeaderLocked()
 bool AndroidRawBroadcastTransport::sendRawPacket(const std::shared_ptr<UsbAdapter>& adapter,
                                                  const std::vector<uint8_t>& packet)
 {
-    if (!adapter || !adapter->device || packet.empty())
+    if (!adapter || packet.empty())
     {
         return false;
     }
@@ -1290,7 +1392,8 @@ bool AndroidRawBroadcastTransport::sendRawPacket(const std::shared_ptr<UsbAdapte
     {
         return false;
     }
-    if (adapter->should_stop.load())
+    // Read only with the lock: an adapter that was unplugged loses its device on another thread.
+    if (!adapter->device || adapter->should_stop.load())
     {
         return false;
     }

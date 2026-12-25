@@ -420,10 +420,26 @@ bool OpenIpcSession::startRecording(int fd, const std::string& path)
 
 //===================================================================================
 //===================================================================================
-// Finishes the recording.
-void OpenIpcSession::stopRecording()
+// Reports whether the recording waits for its next file.
+bool OpenIpcSession::recordingNeedsNextFile() const
 {
-    m_recorder->stop();
+    return m_recorder->needsNextFile();
+}
+
+//===================================================================================
+//===================================================================================
+// Goes on recording in a new file; owns fd from here on, also when it fails.
+bool OpenIpcSession::continueRecording(int fd, const std::string& path)
+{
+    return m_recorder->continueInto(fd, path);
+}
+
+//===================================================================================
+//===================================================================================
+// Finishes the recording.
+bool OpenIpcSession::stopRecording()
+{
+    return m_recorder->stop();
 }
 
 //===================================================================================

@@ -111,6 +111,13 @@ public:
     size_t get_data_rate() const override;
     int get_input_dBm() const override;
     std::string getTransportMessage() const override;
+    // The interface that is connected or connecting to a camera; empty in every other state.
+    std::string interfaceInUse() const;
+    // Works on with other interfaces after a radio was plugged in or out. A search and the wish
+    // to connect to a camera stay. connection_lost: the interface in use is gone.
+    void changeInterfaces(const gs::core::RXDescriptor& rx_descriptor,
+                          const gs::core::TXDescriptor& tx_descriptor,
+                          bool connection_lost);
 
 private:
     void setMessage(std::string message);

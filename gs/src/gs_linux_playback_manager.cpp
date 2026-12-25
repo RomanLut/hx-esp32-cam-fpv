@@ -4,7 +4,9 @@
 #include <thread>
 
 #include "Log.h"
+#include "gs_linux_transport_manager.h"
 #include "gs_linux_video_decoder.h"
+#include "gs_runtime_core.h"
 #include "main.h"
 
 //===================================================================================
@@ -25,7 +27,15 @@ LinuxPlaybackManager::~LinuxPlaybackManager()
 // Starts playback of the selected recording file on a background pacing thread.
 bool LinuxPlaybackManager::startPlayback(const RecordingEntry& entry)
 {
-    stopPlayback();
+    if (status().active)
+    {
+        // The next file follows at once; the picture kept for the end of the playback stays kept.
+        endPlayback();
+    }
+    else
+    {
+        s_decoder.keepExternalPicture();
+    }
 
     m_speed_index.store(kPlaybackNormalSpeedIndex);
     m_source_path = entry.path;
@@ -38,6 +48,9 @@ bool LinuxPlaybackManager::startPlayback(const RecordingEntry& entry)
     m_stop_requested.store(false);
     // Playback shares the live decoder, so queued camera frames must be dropped before
     // the file frames are submitted. Receive and recording continue on the comms thread.
+    // An analog picture that is still being painted would come after that and take the place of
+    // the first one of the file.
+    s_decoder.pauseAnalog(true);
     s_decoder.invalidate_displayed_frame();
     m_thread = std::thread([this, path = entry.path]()
     {
@@ -48,8 +61,37 @@ bool LinuxPlaybackManager::startPlayback(const RecordingEntry& entry)
 
 //===================================================================================
 //===================================================================================
-// Requests playback stop and waits until the worker has left the decoder path.
+// Stops the playback and shows what was received last, until new video comes.
 void LinuxPlaybackManager::stopPlayback()
+{
+    const bool was_active = status().active;
+    endPlayback();
+    if (was_active)
+    {
+        showLastReceivedPicture();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Without a reception nothing else would take the place of the playback's last picture.
+void LinuxPlaybackManager::showLastReceivedPicture()
+{
+    if (s_decoder.showKeptPicture() || getLinuxTransportManager().showLastAnalogPicture())
+    {
+        return;
+    }
+    uint32_t frame_id = 0;
+    if (const auto jpeg = s_runtimeCore.last_picture.get(frame_id))
+    {
+        s_decoder.decode_data(jpeg, frame_id);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Requests playback stop and waits until the worker has left the decoder path.
+void LinuxPlaybackManager::endPlayback()
 {
     m_stop_requested.store(true);
     if (m_thread.joinable())
@@ -61,6 +103,7 @@ void LinuxPlaybackManager::stopPlayback()
     setStatus(status);
     m_source_path.clear();
     s_decoder.invalidate_displayed_frame();
+    s_decoder.pauseAnalog(false);
 }
 
 //===================================================================================

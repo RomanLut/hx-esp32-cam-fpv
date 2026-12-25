@@ -12,10 +12,15 @@ public:
     std::string getSystemIPv4() const override;
     std::string getDisplayModeSummary() const override;
     bool supportsVideoModeSelection() const override { return true; }
+    std::vector<DisplayVideoMode> getVideoModes() const override;
+    DisplayVideoMode getActiveVideoMode() const override;
+    void requestVideoMode(const DisplayVideoMode& mode) override;
+    bool isVideoModeChangePending() const override;
     RuntimeVideoPipelineInfo getVideoPipelineInfo() const override;
     bool supportsCustomScreenAspectModes() const override;
     bool supportsCpuPostprocessing() const override { return true; }
     bool prefersGpuPostprocessingByDefault() const override;
+    bool prefersSharpAnalogByDefault() const override;
     void setVsync(bool enabled) override;
     void exitApp() override;
     void restartGPIOButtons() override;

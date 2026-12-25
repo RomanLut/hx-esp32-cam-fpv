@@ -59,6 +59,13 @@ void handleRenderHotkeys(Ground2Air_Config_Packet& config, bool ignore_keys)
         return;
     }
 
+    if (!ignore_keys && currentTransportKind() == gs::core::TransportKind::Analog &&
+        (s_playbackManager == nullptr || !s_playbackManager->status().active) &&
+        gs::runtime::handleAnalogChannelKeysFromImGui())
+    {
+        return;
+    }
+
     if (!ignore_keys && gs::runtime::handleResolutionCycleKeysFromImGui(config))
     {
         return;

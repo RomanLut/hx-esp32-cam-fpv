@@ -68,8 +68,8 @@ public:
     // FrameMode::OpenIpcStation: runs the station on one adapter, on the adapter's RX
     // thread instead of the monitor-mode bring-up. It brings the radio up, tunes it
     // itself and blocks in the RX loop until StopRxLoop() (should_stop is set first).
-    // The channel worker leaves such an adapter alone.
-    using StationRunner = std::function<void(int slot,
+    // The channel worker leaves such an adapter alone. Returns false when the radio failed.
+    using StationRunner = std::function<bool(int slot,
                                              IRadio& device,
                                              devourer::ChipGeneration generation,
                                              const std::atomic<bool>& should_stop)>;
@@ -120,7 +120,20 @@ public:
     static int rssiDbm(devourer::ChipGeneration generation, uint8_t raw);
     void requestUsbAdapterStop();
     void stopUsbAdapter();
+    // Stops only the adapter started with this descriptor; the other one keeps receiving.
+    // False when a dead adapter still holds its descriptor, which must then stay open.
+    bool stopUsbAdapter(int fd);
     bool isUsbAdapterRunning() const;
+    // What became of the adapter started with this descriptor.
+    enum class UsbAdapterState
+    {
+        Running,
+        // requestUsbAdapterStop(): its owner shall stop it and start it again.
+        StopRequested,
+        // The radio stopped answering, or its bring-up failed.
+        Failed,
+    };
+    UsbAdapterState usbAdapterState(int fd) const;
     size_t activeUsbAdapterCount() const;
     // True when a running adapter is past its bring-up and has finished retuning to
     // channel with the requested width.
@@ -148,9 +161,10 @@ private:
     //===================================================================================
     //===================================================================================
     // Owns the shared control-plane lock used by every adapter on one Android USB hub.
+    // Timed, so that a waiting worker notices when the adapter that holds it was given up.
     struct ChannelChangeCoordinator
     {
-        std::mutex mutex;
+        std::timed_mutex mutex;
     };
 
     //===================================================================================
@@ -166,6 +180,7 @@ private:
         // the adapter tracks its own stop flag alongside calling StopRxLoop(). Once set,
         // this lifecycle flag must never be cleared; recovery creates a new UsbAdapter.
         std::atomic<bool> should_stop = {false};
+        std::atomic<bool> stop_requested = {false};
         std::unique_ptr<std::thread> rx_thread;
         std::mutex device_io_mutex;
         std::atomic<bool> channel_worker_stop = {false};
@@ -198,6 +213,8 @@ private:
         {
             return split_init ? phy_ready.load() : now >= channel_change_ready_time;
         }
+        // Replaced in a running adapter when another one is given up while it holds the lock:
+        // use std::atomic_load() and std::atomic_store().
         std::shared_ptr<ChannelChangeCoordinator> channel_change_coordinator;
         std::atomic<uint32_t> all_frame_count = {0};
         std::atomic<uint32_t> filtered_frame_count = {0};
@@ -205,8 +222,20 @@ private:
         std::atomic<int> best_input_dbm = {std::numeric_limits<int>::lowest()};
     };
 
+    //===================================================================================
+    //===================================================================================
+    // The right to run a control sequence on the hub, held as long as this object lives.
+    struct ControlTurn
+    {
+        std::shared_ptr<ChannelChangeCoordinator> coordinator;
+        std::unique_lock<std::timed_mutex> lock;
+    };
+    static ControlTurn waitForControlTurn(const UsbAdapter& adapter);
+
     void buildRadiotapHeaderLocked();
     void resetTxAssemblerLocked();
+    void dropPartialTxBlockLocked();
+    void receiveLoopEnded(UsbAdapter& adapter);
     bool sendRawPacket(const std::shared_ptr<UsbAdapter>& adapter, const std::vector<uint8_t>& packet);
     bool sendRawPacketWithFailover(const std::vector<uint8_t>& packet);
     void queueWfbFrame(const std::shared_ptr<UsbAdapter>& adapter, const WfbFrame& frame);
@@ -215,7 +244,8 @@ private:
                              size_t size,
                              bool fcs_present,
                              int input_dbm);
-    void stopUsbAdapterLocked(const std::shared_ptr<UsbAdapter>& adapter);
+    // False when a trapped worker keeps the adapter's native resources.
+    bool stopUsbAdapterLocked(const std::shared_ptr<UsbAdapter>& adapter);
     std::shared_ptr<UsbAdapter> txAdapterLocked(const UsbAdapter* excluded_adapter = nullptr) const;
 
     mutable std::mutex m_mutex;

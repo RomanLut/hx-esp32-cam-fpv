@@ -32,6 +32,12 @@ constexpr float kMinUnknownWidthMhz = 8.0f;
 // FM video swings over this width around its carrier, though most of its power is close to it.
 constexpr float kAnalogWidthMhz = 12.0f;
 constexpr float kPacketWidthMhz = 18.0f;
+// HDZero is 27 MHz wide, or 17 in its narrow mode.
+constexpr float kHdZeroWidthMhz = 17.0f;
+// DJI has modes of 10, 20, 40 and 60 MHz; the smallest one fills this.
+constexpr float kDjiWidthMhz = 9.0f;
+// The measured middle of a wide signal may be this far from its channel.
+constexpr float kHdZeroOffsetMhz = 6.0f;
 // Parts of a signal of a known system that look like signals of their own lie within this.
 constexpr float kPartsReachMhz = 9.0f;
 // A camera nearby is strong enough to be seen beside its channel, up to the next channel. The
@@ -98,6 +104,15 @@ std::vector<ChannelRow> makeRows(Band band)
 
 //===================================================================================
 //===================================================================================
+// Whether HDZero can use an analog channel.
+bool hdZeroUses(const std::string& channel)
+{
+    return channel[0] == 'R' || channel[0] == 'L' || channel == "E1" || channel == "F1" || channel == "F2" ||
+           channel == "F4";
+}
+
+//===================================================================================
+//===================================================================================
 // Name of the channel a signal uses.
 std::string channelName(Band band, const Signal& signal)
 {
@@ -108,7 +123,7 @@ std::string channelName(Band band, const Signal& signal)
         {
             for (const ChannelRow::Channel& channel : row.channels)
             {
-                if (row.wifi == wifi &&
+                if (row.wifi == wifi && (signal.kind != SignalKind::HdZero || hdZeroUses(channel.name)) &&
                     (best == nullptr || std::abs(channel.mhz - signal.mhz) < std::abs(best->mhz - signal.mhz)))
                 {
                     best = &channel;
@@ -119,7 +134,7 @@ std::string channelName(Band band, const Signal& signal)
     };
 
     const ChannelRow::Channel* analog = nearest(false);
-    if (signal.kind == SignalKind::Analog)
+    if (signal.kind == SignalKind::Analog || signal.kind == SignalKind::HdZero)
     {
         if (analog == nullptr)
         {
@@ -157,6 +172,32 @@ std::string channelName(Band band, const Signal& signal)
 bool recognized(SignalKind kind)
 {
     return kind != SignalKind::Unknown && kind != SignalKind::Digital;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether it is digital video that is up to 30 MHz wide and more.
+bool isWideVideo(SignalKind kind)
+{
+    return kind == SignalKind::Avatar || kind == SignalKind::Dji || kind == SignalKind::HdZero;
+}
+
+//===================================================================================
+//===================================================================================
+// The width shown at least for a known system: a signal is not always seen in full width.
+float leastWidth(SignalKind kind)
+{
+    switch (kind)
+    {
+    case SignalKind::Analog:
+        return kAnalogWidthMhz;
+    case SignalKind::Dji:
+        return kDjiWidthMhz;
+    case SignalKind::HdZero:
+        return kHdZeroWidthMhz;
+    default:
+        return kPacketWidthMhz;
+    }
 }
 
 //===================================================================================
@@ -227,6 +268,10 @@ const char* signalKindName(SignalKind kind)
         return "Analog";
     case SignalKind::Avatar:
         return "Avatar";
+    case SignalKind::Dji:
+        return "DJI";
+    case SignalKind::HdZero:
+        return "HDZero";
     case SignalKind::Esp32:
         return "ESP32-CAM";
     case SignalKind::OpenIpc:
@@ -239,6 +284,21 @@ const char* signalKindName(SignalKind kind)
         break;
     }
     return "Signal";
+}
+
+//===================================================================================
+//===================================================================================
+// HDZero has names for its channels only; none of them is in the 2.4 GHz band.
+bool isHdZeroChannel(float mhz)
+{
+    for (const gs::analog::Channel& channel : gs::analog::channels())
+    {
+        if (hdZeroUses(channel.name) && std::abs(static_cast<float>(channel.mhz) - mhz) <= kHdZeroOffsetMhz)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 //===================================================================================
@@ -408,19 +468,20 @@ std::vector<Signal> SpectrumModel::findSignals() const
 // A video system keeps its neighbors for itself, an unknown signal does not.
 float SpectrumModel::Track::reach() const
 {
-    return isCamera(signal.kind) || signal.kind == SignalKind::Avatar ? kCameraReachMhz
-           : recognized(signal.kind)                                  ? kPartsReachMhz
-                                                                      : 0.0f;
+    return isCamera(signal.kind) || isWideVideo(signal.kind) ? kCameraReachMhz
+           : recognized(signal.kind)                         ? kPartsReachMhz
+                                                             : 0.0f;
 }
 
 //===================================================================================
 //===================================================================================
 // Whether a signal is only power that a stronger video transmitter spreads beside its channel.
 // A closer look at it may even recognize that transmitter. Another system stays a signal of its
-// own, and so does digital video of an unknown system.
+// own, and so does digital video of an unknown system. DJI has channels 20 MHz apart, so a second
+// one in full width is another pilot.
 bool SpectrumModel::isSpread(const Track& track, SignalKind kind) const
 {
-    if (kind == SignalKind::Digital && track.signal.width_mhz >= kPacketWidthMhz)
+    if ((kind == SignalKind::Digital || kind == SignalKind::Dji) && track.signal.width_mhz >= kPacketWidthMhz)
     {
         return false;
     }
@@ -430,7 +491,7 @@ bool SpectrumModel::isSpread(const Track& track, SignalKind kind) const
                        {
                            const SignalKind source = strong.signal.kind;
                            const bool analog = source == SignalKind::Analog;
-                           return &strong != &track && (analog || isCamera(source) || source == SignalKind::Avatar) &&
+                           return &strong != &track && (analog || isCamera(source) || isWideVideo(source)) &&
                                   (!recognized(kind) || kind == source) &&
                                   std::abs(strong.middle() - track.middle()) <
                                       (analog ? kAnalogSpreadReachMhz : kSpreadReachMhz) &&
@@ -607,8 +668,7 @@ std::vector<Signal> SpectrumModel::signals() const
         }
         if (recognized(signal.kind))
         {
-            signal.width_mhz = std::max(signal.width_mhz,
-                                        signal.kind == SignalKind::Analog ? kAnalogWidthMhz : kPacketWidthMhz);
+            signal.width_mhz = std::max(signal.width_mhz, leastWidth(signal.kind));
         }
         signal.mhz = track.middle();
         signal.channel = channelName(m_band, signal);

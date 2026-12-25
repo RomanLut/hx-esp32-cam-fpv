@@ -2,11 +2,10 @@
 
 #include <array>
 #include <cstdint>
-#include <optional>
-#include <string_view>
 #include <vector>
 
 #include "gs_spectrum_dsp.h"
+#include "realtek_iq_chip.h"
 
 struct libusb_context;
 struct libusb_device_handle;
@@ -24,15 +23,6 @@ struct libusb_device_handle;
 class RealtekIqCapture
 {
 public:
-    enum class Chip
-    {
-        Rtl8822B,
-        Rtl8822E,
-    };
-
-    // The chip with a name as Devourer reports it, if its samples can be recorded.
-    static std::optional<Chip> chipNamed(std::string_view name);
-
     // Samples per second of a capture.
     enum class Rate
     {
@@ -45,12 +35,12 @@ public:
     RealtekIqCapture(libusb_context* context, libusb_device_handle* handle) : m_context(context), m_handle(handle) {}
 
     // Needed before everything else.
-    void setChip(Chip chip) { m_chip = chip; }
+    void setChip(RealtekIqChip chip) { m_chip = chip; }
 
     // Sets the logic analyzer up. Needed again after every full channel or bandwidth change,
     // which resets it.
     void arm(Rate rate);
-    // The same for the samples of both antennas. RTL8822B only.
+    // The same for the samples of both antennas.
     void armBoth(Rate rate);
 
     enum class Gain
@@ -62,6 +52,9 @@ public:
 
     // Fixes the gain of the receiver until a packet comes.
     void setGain(Gain gain);
+    // The same with an index of the chip's gain table: a higher one is less gain, about 1 dB a step.
+    void setGainIndex(int index);
+    int gainIndex(Gain gain) const;
 
     // Fills the packet memory with samples, which takes under a millisecond. Returns false
     // when the chip did not finish.
@@ -99,7 +92,7 @@ private:
 
     libusb_context* m_context;
     libusb_device_handle* m_handle;
-    Chip m_chip = Chip::Rtl8822B;
+    RealtekIqChip m_chip = RealtekIqChip::Rtl8822B;
     uint32_t m_control = 0;
     uint32_t m_time_us = 0;
     uint32_t m_time_span_us = 0;

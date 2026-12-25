@@ -108,7 +108,7 @@ private:
     };
 
     // StationRunner: runs on an adapter's RX thread until the adapter stops.
-    void runStation(int slot, IRadio& device, devourer::ChipGeneration generation, const std::atomic<bool>& should_stop);
+    bool runStation(int slot, IRadio& device, devourer::ChipGeneration generation, const std::atomic<bool>& should_stop);
     std::string missingAdapterMessage() const;
     // Every frame the station's adapter receives (RX thread).
     void onStationRx(const Packet& packet);

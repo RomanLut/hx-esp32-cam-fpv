@@ -530,6 +530,38 @@ void LinuxApfpvTransport::process()
 
 //===================================================================================
 //===================================================================================
+// A target stays set after a failed attempt, so only the state tells whether it is in use.
+std::string LinuxApfpvTransport::interfaceInUse() const
+{
+    switch (m_wifi_state)
+    {
+    case WifiState::Connecting:
+    case WifiState::WaitingForLink: return m_target_interface;
+    case WifiState::Connected: return m_connected_interface;
+    default: return {};
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Takes the new interfaces. The caller makes sure that no interface in use is still there: setting
+// managed mode ends a connection.
+void LinuxApfpvTransport::changeInterfaces(const gs::core::RXDescriptor& rx_descriptor,
+                                           const gs::core::TXDescriptor& tx_descriptor,
+                                           bool connection_lost)
+{
+    storeDescriptors(rx_descriptor, tx_descriptor);
+    m_apfpv_interfaces = buildApfpvInterfaces(rx_descriptor, tx_descriptor);
+    setManagedMode(selectApfpvConnectInterfaces(m_apfpv_interfaces));
+    if (connection_lost)
+    {
+        // Looks for the camera again, now or as soon as there is an interface.
+        handleCameraWifiDisconnect();
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Resets APFPV session state after the Wi-Fi link to the camera is lost.
 void LinuxApfpvTransport::handleCameraWifiDisconnect()
 {

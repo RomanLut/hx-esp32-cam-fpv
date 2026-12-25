@@ -136,6 +136,8 @@ void SettingsStorage::loadGroundStationConfig()
             s_groundstation_config.videoModeWidth = full_hd ? 1920 : 1280;
             s_groundstation_config.videoModeHeight = full_hd ? 1080 : 720;
         }
+        s_groundstation_config.videoModeRefreshHz =
+            std::clamp(std::atoi((*this)["gs"]["video_refresh_hz"].c_str()), 0, 1000);
     }
 
     {
@@ -308,7 +310,20 @@ void SettingsStorage::loadGroundStationConfig()
     }
 
     gs::analog::selectChannel(std::max(gs::analog::channelIndex((*this)["gs"]["analog_channel"]), 0));
-    gs::analog::setColourWanted((*this)["gs"]["analog_color"] != "0");
+    gs::analog::setWidePicture((*this)["gs"]["analog_wide"] == "1");
+    {
+        // An empty value was never saved: the default stays.
+        gs::analog::PictureSettings picture;
+        const std::string& scaling = (*this)["gs"]["analog_sharp_scaling"];
+        const bool sharp_default = s_RuntimePlatformServices != nullptr ? s_RuntimePlatformServices->prefersSharpAnalogByDefault()
+                                                                        : picture.sharp_scaling;
+        picture.sharp_scaling = scaling.empty() ? sharp_default : scaling == "1";
+        picture.sharpness = std::atoi((*this)["gs"]["analog_sharpness"].c_str());
+        picture.brightness = std::atoi((*this)["gs"]["analog_brightness"].c_str());
+        picture.contrast = std::atoi((*this)["gs"]["analog_contrast"].c_str());
+        picture.saturation = std::atoi((*this)["gs"]["analog_saturation"].c_str());
+        gs::analog::setPictureSettings(picture);
+    }
 
     {
         std::string& temp = (*this)["gs"]["apfpv_camera_id"];
@@ -470,6 +485,7 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["vsync"] = std::to_string(s_groundstation_config.vsync ? 1 : 0);
     (*this)["gs"]["video_mode"] = std::to_string(s_groundstation_config.videoModeWidth) + "x" +
         std::to_string(s_groundstation_config.videoModeHeight);
+    (*this)["gs"]["video_refresh_hz"] = std::to_string(s_groundstation_config.videoModeRefreshHz);
     (*this)["gs"].remove("screen_flip_v");
     (*this)["gs"]["image_flip"] = std::to_string(s_groundstation_config.imageFlip ? 1 : 0);
     (*this)["gs"]["osd_flip"] = std::to_string(s_groundstation_config.osdFlip ? 1 : 0);
@@ -497,7 +513,15 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["ble_telemetry_share"] = std::to_string(static_cast<int>(s_groundstation_config.bleTelemetryShare));
     (*this)["gs"]["transport_kind"] = std::to_string(gs::core::transportKindToInt(s_groundstation_config.transportKind));
     (*this)["gs"]["analog_channel"] = gs::analog::channels()[static_cast<size_t>(gs::analog::selectedChannel())].name;
-    (*this)["gs"]["analog_color"] = gs::analog::colourWanted() ? "1" : "0";
+    (*this)["gs"]["analog_wide"] = gs::analog::widePicture() ? "1" : "0";
+    {
+        const gs::analog::PictureSettings picture = gs::analog::pictureSettings();
+        (*this)["gs"]["analog_sharp_scaling"] = picture.sharp_scaling ? "1" : "0";
+        (*this)["gs"]["analog_sharpness"] = std::to_string(picture.sharpness);
+        (*this)["gs"]["analog_brightness"] = std::to_string(picture.brightness);
+        (*this)["gs"]["analog_contrast"] = std::to_string(picture.contrast);
+        (*this)["gs"]["analog_saturation"] = std::to_string(picture.saturation);
+    }
     (*this)["gs"]["apfpv_camera_id"] = std::to_string(s_groundstation_config.apfpvPreferredCameraId);
     (*this)["gs"]["gpio_keys_layout"] = std::to_string((int)s_groundstation_config.GPIOKeysLayout);
     // Device identity is derived by the platform and must not follow copied settings.

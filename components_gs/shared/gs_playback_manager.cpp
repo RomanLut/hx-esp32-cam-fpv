@@ -12,7 +12,6 @@ namespace
 {
 
 constexpr size_t kAviHeaderFpsOffset = 0x84;
-constexpr size_t kAviHeaderFrameCountOffset = 0x30;
 
 }
 
@@ -80,7 +79,7 @@ PlaybackStatus PlaybackManager::status() const
 //===================================================================================
 //===================================================================================
 // Parses the fixed GS AVI header and positions the file at the first MJPEG chunk.
-bool PlaybackManager::readAviHeader(FILE* file, uint32_t& fps, uint32_t& total_frames)
+bool PlaybackManager::readAviHeader(FILE* file, uint32_t& fps)
 {
     std::array<uint8_t, AVI_HEADER_LEN> header = {};
     if (std::fread(header.data(), 1, header.size(), file) != header.size())
@@ -100,48 +99,48 @@ bool PlaybackManager::readAviHeader(FILE* file, uint32_t& fps, uint32_t& total_f
     {
         fps = header[kAviHeaderFpsOffset];
     }
-    total_frames = readAviLe32(header.data() + kAviHeaderFrameCountOffset);
-    if (total_frames == 0)
-    {
-        total_frames = readAviLe16(header.data() + kAviHeaderFrameCountOffset);
-    }
-
-    return total_frames > 0;
+    return true;
 }
 
 //===================================================================================
 //===================================================================================
-// Builds a random-access frame index for speed changes and reverse playback.
-bool PlaybackManager::buildAviFrameIndex(FILE* file, uint32_t total_frames, std::vector<AviFrameIndex>& frame_index)
+// Builds a random-access frame index for speed changes and reverse playback: every whole
+// frame up to the AVI index or the end of the file. The header's frame count is not used,
+// it is written when the recording ends: a file cut off by a crash has none (or, from
+// older versions, that of another recording).
+bool PlaybackManager::buildAviFrameIndex(FILE* file, std::vector<AviFrameIndex>& frame_index)
 {
     frame_index.clear();
-    frame_index.reserve(total_frames);
-
-    for (uint32_t index = 0; index < total_frames; ++index)
+    long chunk_offset = std::ftell(file);
+    if (chunk_offset < 0 || std::fseek(file, 0, SEEK_END) != 0)
     {
-        const long chunk_offset = std::ftell(file);
-        std::array<uint8_t, CHUNK_HDR> chunk_header = {};
-        if (std::fread(chunk_header.data(), 1, chunk_header.size(), file) != chunk_header.size())
-        {
-            return false;
-        }
+        return false;
+    }
+    const long file_size = std::ftell(file);
+    if (file_size < 0)
+    {
+        return false;
+    }
 
-        if (std::memcmp(chunk_header.data(), dcBuf, 4) != 0)
+    while (std::fseek(file, chunk_offset, SEEK_SET) == 0)
+    {
+        std::array<uint8_t, CHUNK_HDR> chunk_header = {};
+        if (std::fread(chunk_header.data(), 1, chunk_header.size(), file) != chunk_header.size() ||
+            std::memcmp(chunk_header.data(), dcBuf, 4) != 0)
         {
-            return false;
+            break;
         }
 
         const uint32_t chunk_size = readAviLe32(chunk_header.data() + 4);
-        if (chunk_size == 0 || chunk_size > 1024U * 1024U)
+        // The size is checked before it is added: a damaged one overflows a 32-bit long.
+        if (chunk_size == 0 || chunk_size > 1024U * 1024U ||
+            static_cast<long>(chunk_size) > file_size - chunk_offset - CHUNK_HDR)
         {
-            return false;
+            break;
         }
 
         frame_index.push_back({chunk_offset, chunk_size});
-        if (std::fseek(file, static_cast<long>(chunk_size), SEEK_CUR) != 0)
-        {
-            return false;
-        }
+        chunk_offset += CHUNK_HDR + static_cast<long>(chunk_size);
     }
 
     return !frame_index.empty();
@@ -203,8 +202,7 @@ void PlaybackManager::runPlaybackFile(std::string path)
     }
 
     uint32_t fps = 0;
-    uint32_t total_frames = 0;
-    if (!readAviHeader(file.get(), fps, total_frames))
+    if (!readAviHeader(file.get(), fps))
     {
         markBroken("bad_header");
         return;
@@ -213,15 +211,15 @@ void PlaybackManager::runPlaybackFile(std::string path)
     fps = std::clamp(fps == 0 ? kDefaultPlaybackFps : fps, kMinPlaybackFps, kMaxPlaybackFps);
     const uint32_t frame_ms = std::max<uint32_t>(1U, 1000U / fps);
     const auto frame_interval = std::chrono::microseconds(1000000U / fps);
-    const uint32_t total_ms = total_frames * frame_ms;
-    auto next_frame_tp = std::chrono::steady_clock::now();
-
     std::vector<AviFrameIndex> frame_index;
-    if (!buildAviFrameIndex(file.get(), total_frames, frame_index))
+    if (!buildAviFrameIndex(file.get(), frame_index))
     {
         markBroken("bad_index");
         return;
     }
+    const uint32_t total_frames = static_cast<uint32_t>(frame_index.size());
+    const uint32_t total_ms = total_frames * frame_ms;
+    auto next_frame_tp = std::chrono::steady_clock::now();
 
     std::vector<uint8_t> jpeg_frame;
     int64_t frame_position = 0;

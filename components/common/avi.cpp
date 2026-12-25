@@ -158,6 +158,21 @@ void buildAviHdr(uint8_t FPS, int frameWidth, int frameHeight, uint16_t frameCnt
   moviSize = idxOffset = idxPtr = 0;
 }
 
+//===================================================================================
+//===================================================================================
+// Header of a file still being written: the real size and frame rate, no frame count and
+// zero list sizes, which readers take as "up to the end of the file". Without it a file
+// cut off by a crash would keep the numbers of the previous recording. Only before the
+// first frame is added: it starts the index over, as prepAviIndex() does.
+void buildUnfinishedAviHdr(uint8_t FPS, int frameWidth, int frameHeight)
+{
+  buildAviHdr(FPS, frameWidth, frameHeight, 0);
+  memcpy(aviHeader+4, zeroBuf, 4);
+  memcpy(aviHeader+0xe8, zeroBuf, 4);
+  // buildAviHdr() has also reset the index position to 0.
+  prepAviIndex();
+}
+
 //=============================================================================================
 //=============================================================================================
 //dataSize is JPEG size with padding to 4

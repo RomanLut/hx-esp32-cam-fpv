@@ -14,8 +14,8 @@ protected:
     bool openRecordingFile(const std::string& path) override;
     bool writeRecordingData(const void* data, size_t size) override;
     bool seekRecordingFile(long offset, int origin) override;
-    void flushRecordingFile() override;
-    void closeRecordingFile() override;
+    bool flushRecordingFile() override;
+    bool closeRecordingFile() override;
 
 private:
     // MediaStore-backed FDs run through Android's FUSE shim; stdio buffering hid

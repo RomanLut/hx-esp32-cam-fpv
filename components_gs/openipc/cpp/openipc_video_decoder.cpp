@@ -110,6 +110,9 @@ void OpenIpcVideoDecoder::onExternalVideoWindow(ANativeWindow* window)
     stopCodecLocked();
     if (m_window != nullptr)
     {
+        // The last picture goes with its window. It stays when only the codec is replaced, as after a restart of the
+        // camera with other settings.
+        gs::video::setExternalVideoFrameSize(0, 0);
         ANativeWindow_release(m_window);
         m_window = nullptr;
     }
@@ -298,7 +301,6 @@ void OpenIpcVideoDecoder::stopCodecLocked()
     m_configured_parameter_sets.clear();
     m_width.store(0);
     m_height.store(0);
-    gs::video::setExternalVideoFrameSize(0, 0);
 }
 
 //===================================================================================

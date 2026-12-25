@@ -234,7 +234,7 @@ void OpenIpcApfpvTransport::activate()
                                   devourer::ChipGeneration generation,
                                   const std::atomic<bool>& should_stop)
     {
-        runStation(slot, device, generation, should_stop);
+        return runStation(slot, device, generation, should_stop);
     });
     m_raw.activate();
 
@@ -296,8 +296,9 @@ bool OpenIpcApfpvTransport::requestImmediateReconnect()
 //===================================================================================
 //===================================================================================
 // Runs the station on the adapter's RX thread: bring-up, then the RX loop until the
-// adapter stops. Only the selected USB slot may claim the station MAC.
-void OpenIpcApfpvTransport::runStation(int slot,
+// adapter stops. Only the selected USB slot may claim the station MAC. Returns false when
+// the radio failed, true when it was stopped or stays idle.
+bool OpenIpcApfpvTransport::runStation(int slot,
                                        IRadio& device,
                                        devourer::ChipGeneration generation,
                                        const std::atomic<bool>& should_stop)
@@ -307,18 +308,18 @@ void OpenIpcApfpvTransport::runStation(int slot,
         std::lock_guard<std::mutex> lock(m_rx_mutex);
         if (slot != m_requested_slot || should_stop.load())
         {
-            return;
+            return true;
         }
         if (m_station_device != nullptr)
         {
             // One association per access point; a second adapter would only fight the
             // first over the same MAC.
             LOGW("OpenIPC APFPV: the station already runs on another adapter; this one stays idle");
-            return;
+            return true;
         }
         if (!m_station_config)
         {
-            return;
+            return true;
         }
         config = std::make_unique<StaConfig>(*m_station_config);
         m_station_slot = slot;
@@ -382,6 +383,8 @@ void OpenIpcApfpvTransport::runStation(int slot,
         m_station_slot = 0;
     }
     m_station_exit_cv.notify_all();
+    // The loop also ends, without an exception, when no USB transfer can be submitted any more.
+    return should_stop.load();
 }
 
 //===================================================================================
@@ -1110,7 +1113,7 @@ std::vector<OpenIpcStatsRow> OpenIpcApfpvTransport::openIpcStatsRows() const
     rows.push_back({"Decoder", m_status.video_decoder.empty() ? std::string("-") : m_status.video_decoder});
     if (!m_pipeline.gpu_path.empty())
     {
-        rows.push_back({"GPU path", m_pipeline.gpu_path});
+        rows.push_back({"Video path", m_pipeline.gpu_path});
     }
     rows.push_back({"Stabilization", s_imageStabilizationState.enabled ? "On" : "Off"});
     appendCameraTemperatureRow(rows);

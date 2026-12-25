@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -62,6 +63,12 @@ public:
     bool deleteRecording(const std::string& path);
     // Installs (or with nullptr removes, stopping it first) the external recorder.
     void setExternalRecorder(IExternalRecorder* recorder);
+    // A recording ended by itself or could not start: logs why and shows it to the user.
+    // Takes no lock that a recorder calls with, so an external one can report at any time.
+    void reportRecordingFailure(const char* reason);
+    // The text of that report for the status line; empty after a while, and as soon as a
+    // recording runs again.
+    std::string recordingAlert() const;
 
 protected:
     virtual bool queryGroundStorageStatus(GroundStorageStatus& status) const = 0;
@@ -70,17 +77,26 @@ protected:
     virtual bool openRecordingFile(const std::string& path) = 0;
     virtual bool writeRecordingData(const void* data, size_t size) = 0;
     virtual bool seekRecordingFile(long offset, int origin) = 0;
-    virtual void flushRecordingFile() = 0;
-    virtual void closeRecordingFile() = 0;
+    // Both return false when data written before did not reach the storage: a buffered
+    // write can succeed and fail only here.
+    virtual bool flushRecordingFile() = 0;
+    virtual bool closeRecordingFile() = 0;
 
 private:
     bool startRecordingLocked(int width, int height, const char* reason);
-    void stopRecordingLocked(const char* reason);
+    bool closeSegmentLocked(const char* reason);
+    bool stopRecordingLocked(const char* reason);
     bool updateRecordingModeLocked(int width, int height, const Ground2Air_Config_Packet& config_snapshot, bool source_changed);
     bool writeAviFrameLocked(const uint8_t* frame_data, size_t frame_size, int width, int height);
     std::string buildRecordingPath(const char* extension) const;
+    void failRecordingLocked(const char* reason);
+    void clearRecordingAlert();
 
     mutable std::mutex m_mutex;
+    // The alert has its own lock: the renderer asks for it at every frame.
+    mutable std::mutex m_alert_mutex;
+    std::string m_alert;
+    std::chrono::steady_clock::time_point m_alert_tp = {};
     GroundStorageStatus m_ground_storage_status = {};
     bool m_is_recording = false;
     uint8_t m_avi_fps = 0;

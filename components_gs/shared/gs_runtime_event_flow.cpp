@@ -1,5 +1,7 @@
 #include "gs_runtime_event_flow.h"
 
+#include "gs_runtime_core.h"
+
 //===================================================================================
 //===================================================================================
 // Maps a low-level session event kind to the runtime event category used by the pipeline.
@@ -54,6 +56,12 @@ ProcessedRuntimeEvent processRuntimeSessionEvent(const gs::core::SessionEvent& e
                                                 restored_by_fec,
                                                 now);
         result.video_decision = buildVideoDispatchDecision(result.video, restored_by_fec);
+        if (result.video_decision.completed_frame.has_frame)
+        {
+            // Also during a playback, which shows this one at its end.
+            s_runtimeCore.last_picture.set(result.video_decision.completed_frame.frame_data->data,
+                                           result.video_decision.completed_frame.frame_index);
+        }
         break;
     default:
         break;

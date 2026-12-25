@@ -32,6 +32,10 @@ public:
 
     void set_width( int w );
     void set_height( int h );
+    void set_refresh_rate( int hz ) override;
+    std::vector<DisplayVideoMode> get_video_modes() const override;
+    void request_video_mode( const DisplayVideoMode& mode ) override;
+    bool is_video_mode_change_pending() const override;
     void set_fullscreen( bool b );
     void set_vsync( bool b, bool apply );
 
@@ -50,6 +54,7 @@ private:
     void shutdown_display();
     
     bool update_display(); 
+    void apply_requested_video_mode();
 
     bool init_ts();
     void shutdown_ts();

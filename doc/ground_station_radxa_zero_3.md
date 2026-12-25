@@ -42,3 +42,14 @@ Radxa Zero 3W pinout for reference: [https://docs.radxa.com/en/zero/zero3/hardwa
 | 17       | USB-LAN adapter*                 | 1        |
 
 *USB-LAN adapter is required for software installation.*
+
+# Video mode and refresh rate
+
+**Ground Station Settings... → Display Settings... → Screen...** has two settings for the HDMI output:
+
+- **Video Mode**: 1280x720 or 1920x1080.
+- **Refresh rate**: the rates that the goggles or monitor offer in this size. The item is hidden if there is only one.
+
+A new mode is used at once, without a restart. Goggles can stay dark for a few seconds, so do not change it in flight. Then choose **Keep**; without an answer, the old mode returns after 15 seconds.
+
+The **Display** line on the same page shows the mode in use. **fast path** after it means that the video goes to the screen without the GPU, which gives the lowest latency. Lens correction, image stabilization and VR mode need the GPU and switch the fast path off, and so does *Image Flip* with OpenIPC cameras.

@@ -16,7 +16,9 @@ set "WSL_HELPER_PS1=%GS_DIR%\launch_gs_wsl_helper.ps1"
 set "LAUNCH_MODE=normal"
 set "WSL_MCP_CLIENT="
 
+set "GS_ARGS=-rx auto -tx auto"
 if /i "%~1"=="-mcp" set "LAUNCH_MODE=mcp"
+if /i "%~2"=="-mcp" set "LAUNCH_MODE=mcp"
 if /i "%~1"=="-mcp-stop" set "LAUNCH_MODE=mcp-stop"
 
 if not exist "%GS_DIR%\Makefile" (
@@ -34,6 +36,16 @@ if /i "%LAUNCH_MODE%"=="mcp-stop" (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%WSL_HELPER_PS1%" stop_mcp "%WSL_DISTRO%"
   echo Stopped WSL gs MCP instance.
   exit /b 0
+)
+
+rem Test is an in-process source. Do not bind or attach a Windows radio for it.
+if /i "%~1"=="-test" goto :test_mode
+if /i "%~2"=="-test" goto :test_mode
+if exist "%GS_DIR%\gs.ini" (
+  rem Linux writes LF-only settings. FINDSTR's end-of-line match expects CRLF.
+  for /f "usebackq tokens=1,2 delims== " %%K in ("%GS_DIR%\gs.ini") do (
+    if /i "%%K"=="transport_kind" if "%%L"=="2" goto :test_mode
+  )
 )
 
 if not exist "%USBIPD_EXE%" (
@@ -88,6 +100,14 @@ for %%B in (%BUSIDS%) do (
 )
 
 echo Using Devourer USB auto-detection.
+goto :resolve_launch
+
+:test_mode
+set "IFACES=test"
+set "GS_ARGS=-test"
+echo Using local Test mode without USB.
+
+:resolve_launch
 echo Resolving WSL path...
 call :resolve_wsl_dir
 if not defined GS_WSL_DIR (
@@ -106,21 +126,21 @@ if errorlevel 1 (
 
 if /i "%LAUNCH_MODE%"=="mcp" goto :launch_mcp
 
-echo Launching gs with Devourer...
-wsl.exe -d %WSL_DISTRO% -u root -- bash -lc "cd '%GS_WSL_DIR%' && exec ./gs -rx auto -tx auto -fullscreen 0 -sm 1"
+echo Launching gs %GS_ARGS%...
+wsl.exe -d %WSL_DISTRO% -u root -- bash -lc "cd '%GS_WSL_DIR%' && exec ./gs %GS_ARGS% -fullscreen 0 -sm 1"
 set "EXIT_CODE=%ERRORLEVEL%"
 
 echo gs exited with code %EXIT_CODE%.
 exit /b %EXIT_CODE%
 
 :launch_mcp
-echo Launching gs in MCP mode with Devourer in a dedicated WSL window...
+echo Launching gs in MCP mode in a dedicated WSL window...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%WSL_HELPER_PS1%" launch_mcp_full "%WSL_DISTRO%" "%IFACES%" "%GS_WSL_DIR%" "%WSL_MCP_CLIENT%"
 if errorlevel 1 (
   echo gs MCP startup failed.
   exit /b 1
 )
-echo gs MCP ready with Devourer.
+echo gs MCP ready.
 exit /b 0
 
 

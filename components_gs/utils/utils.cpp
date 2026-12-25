@@ -220,6 +220,20 @@ bool isRadxaZero3()
 
 //======================================================
 //======================================================
+bool isRaspberryPi4()
+{
+    static const bool is_pi_4 = []
+    {
+        std::ifstream model_file("/proc/device-tree/model");
+        std::ostringstream model;
+        model << model_file.rdbuf();
+        return model.str().find("Raspberry Pi 4") != std::string::npos;
+    }();
+    return is_pi_4;
+}
+
+//======================================================
+//======================================================
 int formatGSRSSI(int8_t rssi)
 {
     if (rssi == 0)

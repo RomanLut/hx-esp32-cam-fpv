@@ -4,8 +4,10 @@
 #include "test_framework.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <numeric>
 #include <random>
 #include <string>
@@ -32,10 +34,11 @@ struct Standard
 {
     double line_us;
     double field_lines;
+    double carrier_mhz;
 };
 
-constexpr Standard kNtsc = {63.5556, 262.5};
-constexpr Standard kPal = {64.0, 312.5};
+constexpr Standard kNtsc = {63.5556, 262.5, 315.0 / 88.0};
+constexpr Standard kPal = {64.0, 312.5, 4.43361875};
 
 //===================================================================================
 //===================================================================================
@@ -84,8 +87,25 @@ float brightness(double line_part, double field_part)
 
 //===================================================================================
 //===================================================================================
-// Frequency modulated video, 0.8 ms from a time on, as the radio delivers it.
-std::vector<IqSample> analogCapture(double from_us, float carrier_mhz, float noise, const Standard& standard = kNtsc)
+// Red, green and blue of a color test picture: red and green above, blue and white below.
+std::array<float, 3> testColor(double line_part, double field_part)
+{
+    if (field_part < 0.5)
+    {
+        return line_part < 0.5 ? std::array<float, 3>{0.8f, 0.2f, 0.2f} : std::array<float, 3>{0.2f, 0.7f, 0.2f};
+    }
+    return line_part < 0.5 ? std::array<float, 3>{0.2f, 0.2f, 0.8f} : std::array<float, 3>{0.9f, 0.9f, 0.9f};
+}
+
+//===================================================================================
+//===================================================================================
+// Frequency modulated video, 0.8 ms from a time on, as the radio delivers it. "color" is the size of
+// the color carrier against the nominal one, 0 for a black and white camera.
+std::vector<IqSample> analogCapture(double from_us,
+                                    float carrier_mhz,
+                                    float noise,
+                                    const Standard& standard = kNtsc,
+                                    float color = 0.0f)
 {
     static std::mt19937 s_random(1);
     std::normal_distribution<float> spread(0.0f, noise);
@@ -108,9 +128,31 @@ std::vector<IqSample> analogCapture(double from_us, float carrier_mhz, float noi
         {
             video = -0.4f;
         }
-        else if (us > 10.9 && in_field > 20.0)
+        else
         {
-            video = brightness((us - 10.9) / (standard.line_us - 12.4), (in_field - 20.0) / (standard.field_lines - 20.0));
+            const bool pal = standard.field_lines == kPal.field_lines;
+            const double turns = standard.carrier_mhz * line * standard.line_us;
+            const double angle = 2.0 * kPi * (turns - std::floor(turns));
+            // PAL turns the red part round in every other line, and its burst by 90 degrees with it.
+            const double red = pal && std::fmod(std::floor(line), 2.0) != 0.0 ? -1.0 : 1.0;
+            if (us > 10.9 && in_field > 20.0)
+            {
+                const double x = (us - 10.9) / (standard.line_us - 12.4);
+                const double y = (in_field - 20.0) / (standard.field_lines - 20.0);
+                video = brightness(x, y);
+                if (color > 0.0f)
+                {
+                    const std::array<float, 3> rgb = testColor(x, y);
+                    const float gray = 0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2];
+                    video = gray + color * static_cast<float>(0.493 * (rgb[2] - gray) * std::sin(angle) +
+                                                              0.877 * (rgb[0] - gray) * red * std::cos(angle));
+                }
+            }
+            else if (us > (pal ? 5.6 : 5.3) && us < 7.8)
+            {
+                video = -0.2f * color *
+                        static_cast<float>(pal ? (std::sin(angle) - red * std::cos(angle)) * std::sqrt(0.5) : std::sin(angle));
+            }
         }
         phase += 2.0 * kPi * (carrier_mhz + 3.0 * (video - 0.2)) / kRate;
         samples[n].i = static_cast<int16_t>(300.0 * std::cos(phase) + spread(s_random));
@@ -123,13 +165,12 @@ std::vector<IqSample> analogCapture(double from_us, float carrier_mhz, float noi
 //===================================================================================
 // OFDM symbols of random data, each with a copy of its end in front, 0.8 ms from a time on.
 // Every carrier has its own frequency, so the symbol may be any length in samples.
-std::vector<IqSample> ofdmCapture(double from_us, double symbol_us, double prefix_us, float noise)
+std::vector<IqSample> ofdmCapture(double from_us, double symbol_us, double prefix_us, float noise, int spacing = 16)
 {
     static std::mt19937 s_random(2);
     std::normal_distribution<float> spread(0.0f, noise);
-    // About as wide as Avatar, with every eighth carrier: the similarity needs no more.
+    // About as wide as Avatar, with one of 16 carriers: the similarity needs no more.
     constexpr int kCarriers = 97;
-    constexpr int kSpacing = 16;
     std::vector<IqSample> samples(16384);
     std::vector<std::complex<double>> value(kCarriers);
     std::vector<std::complex<double>> turn(kCarriers);
@@ -145,7 +186,7 @@ std::vector<IqSample> ofdmCapture(double from_us, double symbol_us, double prefi
             for (int c = 0; c < kCarriers; c++)
             {
                 // An odd offset keeps the carriers from repeating within a symbol.
-                const double mhz = ((c - kCarriers / 2) * kSpacing + static_cast<int>(s_random() % kSpacing)) / symbol_us;
+                const double mhz = ((c - kCarriers / 2) * spacing + static_cast<int>(s_random() % spacing)) / symbol_us;
                 const double data = 0.5 * kPi * (s_random() % 4);
                 value[c] = std::polar(30.0, data + 2.0 * kPi * mhz * in_symbol);
                 turn[c] = std::polar(1.0, 2.0 * kPi * mhz / kRate);
@@ -770,6 +811,94 @@ TEST(Spectrum, AvatarIsFoundByItsSymbolLength)
     CHECK(!AvatarRhythm().found());
 }
 
+TEST(Spectrum, DjiAndHdZeroAreFoundByTheirSymbolLengths)
+{
+    const auto listen = [](const auto& capture, int count)
+    {
+        SymbolRhythm rhythm;
+        for (int n = 0; n < count; n++)
+        {
+            rhythm.add(capture(n * 1234.5), kRate);
+        }
+        return rhythm.system();
+    };
+    const auto ofdm = [](double symbol_us, double prefix_us)
+    {
+        // 18 MHz wide, as the receiver would cut it: the symbol length lies between two samples, and
+        // carriers far outside would not match at either.
+        const int spacing = std::max(1, static_cast<int>(18.0 * symbol_us / 97.0));
+        return [=](double from_us) { return ofdmCapture(from_us, symbol_us, prefix_us, 50.0f, spacing); };
+    };
+    CHECK(listen(ofdm(1000.0 / 15.0, 4.76), 4) == DigitalSystem::Dji);
+    CHECK(listen(ofdm(1000.0 / 30.0, 2.38), 4) == DigitalSystem::Dji);
+    CHECK(listen(ofdm(1024.0 / 27.0, 32.0 / 27.0), 4) == DigitalSystem::HdZero);
+    CHECK(listen(ofdm(1024.0 / 17.0, 32.0 / 17.0), 4) == DigitalSystem::HdZero);
+    // Fewer captures are not enough to be sure.
+    CHECK(listen(ofdm(1000.0 / 15.0, 4.76), 3) == DigitalSystem::None);
+    // Avatar, Wi-Fi 4 and 6, and symbols a little longer or shorter.
+    CHECK(listen(ofdm(91.43, 6.9), 4) == DigitalSystem::None);
+    CHECK(listen(ofdm(3.2, 0.8), 4) == DigitalSystem::None);
+    CHECK(listen(ofdm(12.8, 0.8), 4) == DigitalSystem::None);
+    CHECK(listen(ofdm(69.0, 4.76), 4) == DigitalSystem::None);
+    CHECK(listen(ofdm(37.0, 1.19), 4) == DigitalSystem::None);
+    // Analog video and a carrier without modulation resemble themselves at these shifts too.
+    for (const float carrier : {0.0f, 1.0f})
+    {
+        CHECK(listen([=](double from_us) { return analogCapture(from_us, carrier, 30.0f); }, 4) == DigitalSystem::None);
+        CHECK(listen([=](double from_us) { return analogCapture(from_us, carrier, 30.0f, kPal); }, 4) ==
+              DigitalSystem::None);
+    }
+    const auto carrier = [](double)
+    {
+        std::vector<IqSample> samples(16384);
+        for (size_t n = 0; n < samples.size(); n++)
+        {
+            samples[n].i = static_cast<int16_t>(300.0 * std::cos(0.7 * static_cast<double>(n)));
+            samples[n].q = static_cast<int16_t>(300.0 * std::sin(0.7 * static_cast<double>(n)));
+        }
+        return samples;
+    };
+    CHECK(listen(carrier, 4) == DigitalSystem::None);
+    // Noise, silence and captures that are too short.
+    CHECK(listen([](double) { return analogCapture(0.0, 0.0f, 3000.0f); }, 4) == DigitalSystem::None);
+    CHECK(listen([](double) { return std::vector<IqSample>(16384); }, 4) == DigitalSystem::None);
+    CHECK(listen([](double) { return std::vector<IqSample>(1000); }, 4) == DigitalSystem::None);
+}
+
+TEST(Spectrum, HdZeroHasItsOwnChannels)
+{
+    CHECK(isHdZeroChannel(5658.0f));
+    CHECK(isHdZeroChannel(5917.0f));
+    CHECK(isHdZeroChannel(5705.0f));
+    CHECK(isHdZeroChannel(5362.0f));
+    // The measured middle is not exact.
+    CHECK(isHdZeroChannel(5663.0f));
+    CHECK(!isHdZeroChannel(5677.0f));
+    CHECK(!isHdZeroChannel(5860.0f));
+    CHECK(!isHdZeroChannel(2437.0f));
+
+    CHECK_EQ(channelOf(Band::Ghz58, 5843.0f, 27.0f, SignalKind::HdZero), std::string("R6"));
+    CHECK_EQ(channelOf(Band::Ghz58, 5760.0f, 27.0f, SignalKind::HdZero), std::string("F2"));
+    // A7 is closer, but only analog video uses it.
+    CHECK_EQ(channelOf(Band::Ghz58, 5744.5f, 27.0f, SignalKind::HdZero), std::string("near F1"));
+    CHECK_EQ(channelOf(Band::Ghz52, 5399.0f, 27.0f, SignalKind::HdZero), std::string("L2"));
+}
+
+// DJI has channels 20 MHz apart. What is narrower beside a strong one is its spread power.
+TEST(Spectrum, TwoDjiSideBySideAreTwo)
+{
+    for (const float width : {19.0f, 10.0f})
+    {
+        SpectrumModel model(Band::Ghz58);
+        const std::vector<std::vector<float>> on_air = {{5768.5f, 18.0f, 40.0f}, {5794.5f, width, 25.0f}};
+        model.addSweep(pass(Band::Ghz58, on_air), 0.0);
+        model.identify(5768.5f, SignalKind::Dji, false, std::nullopt, 0.0);
+        model.identify(5794.5f, SignalKind::Dji, false, std::nullopt, 0.0);
+        model.addSweep(pass(Band::Ghz58, on_air), 0.4);
+        CHECK_EQ(model.signals().size(), width > 18.0f ? size_t(2) : size_t(1));
+    }
+}
+
 TEST(Spectrum, PictureIsPutTogetherFromPieces)
 {
     for (const Standard& standard : {kNtsc, kPal})
@@ -779,14 +908,23 @@ TEST(Spectrum, PictureIsPutTogetherFromPieces)
         double time_us = 0.0;
         for (int n = 0; n < 110; n++)
         {
-            CHECK(still.addCapture(demodulateFm(analogCapture(12345.0 + time_us, -0.5f, 20.0f, standard), kRate),
-                                   kRate,
-                                   time_us + n % 5 - 2));
+            std::vector<float> unsmoothed;
+            const std::vector<float> video =
+                demodulateFm(analogCapture(12345.0 + time_us, -0.5f, 20.0f, standard), kRate, &unsmoothed);
+            CHECK(still.addCapture(video, unsmoothed, kRate, time_us + n % 5 - 2));
             time_us += 71000.0 + (n * 7919) % 5000;
         }
+        std::vector<uint8_t> rgb;
+        CHECK(still.render(rgb) > 0.85f);
+        REQUIRE(rgb.size() == static_cast<size_t>(kStillWidth) * kStillHeight * 3);
+        // A black and white camera stays that.
+        CHECK_EQ(still.burstMhz(), 0.0f);
         std::vector<uint8_t> pixels;
-        CHECK(still.render(pixels) > 0.85f);
-        REQUIRE(pixels.size() == static_cast<size_t>(kStillWidth) * kStillHeight);
+        for (size_t n = 0; n < rgb.size(); n += 3)
+        {
+            CHECK(rgb[n] == rgb[n + 1] && rgb[n] == rgb[n + 2]);
+            pixels.push_back(rgb[n]);
+        }
         // Rows of the upper and the lower half with the light side where it belongs.
         for (const bool upper : {true, false})
         {
@@ -801,6 +939,70 @@ TEST(Spectrum, PictureIsPutTogetherFromPieces)
             }
             CHECK(filled > 68);
             CHECK(right > filled * 9 / 10);
+        }
+    }
+}
+
+// The hue must be right although the time of a capture says nothing about the phase of the carrier,
+// with a camera whose quartz is off and with one that sends the carrier too weak.
+TEST(Spectrum, PictureHasTheColorsOfTheCamera)
+{
+    struct Case
+    {
+        Standard standard;
+        double quartz;
+        float color;
+    };
+    for (const Case& test : {Case{kNtsc, 1.0, 1.0f},
+                             Case{kPal, 1.0, 1.0f},
+                             Case{kNtsc, 1.0 + 80e-6, 1.0f},
+                             Case{kPal, 1.0 - 80e-6, 1.0f},
+                             Case{kNtsc, 1.0 + 30e-6, 0.3f},
+                             Case{kPal, 1.0 + 30e-6, 0.3f}})
+    {
+        const bool pal = test.standard.field_lines == kPal.field_lines;
+        AnalogStill still;
+        still.reset(pal);
+        const Standard camera = {test.standard.line_us * test.quartz,
+                                 test.standard.field_lines,
+                                 test.standard.carrier_mhz / test.quartz};
+        double time_us = 0.0;
+        for (int n = 0; n < 110; n++)
+        {
+            std::vector<float> unsmoothed;
+            const std::vector<float> video =
+                demodulateFm(analogCapture(12345.0 + time_us, 0.7f, 20.0f, camera, test.color), kRate, &unsmoothed);
+            CHECK(still.addCapture(video, unsmoothed, kRate, time_us + n % 5 - 2));
+            time_us += 71000.0 + (n * 7919) % 5000;
+        }
+        std::vector<uint8_t> rgb;
+        CHECK(still.render(rgb) > 0.85f);
+        CHECK(still.colorShare() > 0.9f);
+        for (const int row : {60, 180})
+        {
+            for (const int x : {80, 240})
+            {
+                const std::array<float, 3> wanted = testColor(x / 320.0, row / 240.0);
+                for (size_t k = 0; k < 3; k++)
+                {
+                    // The mean of a small area.
+                    float sum = 0.0f;
+                    for (int dy = -10; dy < 10; dy++)
+                    {
+                        for (int dx = -10; dx < 10; dx++)
+                        {
+                            sum += rgb[static_cast<size_t>((row + dy) * kStillWidth + x + dx) * 3 + k];
+                        }
+                    }
+                    const float expected = std::min(255.0f, wanted[k] / 0.9f * 235.0f + 16.0f);
+                    if (std::abs(sum / 400.0f - expected) > 25.0f)
+                    {
+                        std::printf("pal %d quartz %.6f color %.1f, row %d x %d part %d: %.0f instead of %.0f\n",
+                                    pal, test.quartz, test.color, row, x, static_cast<int>(k), sum / 400.0f, expected);
+                    }
+                    CHECK(std::abs(sum / 400.0f - expected) <= 25.0f);
+                }
+            }
         }
     }
 }

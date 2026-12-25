@@ -380,6 +380,34 @@ void syncApfpvUdpClient(NativeHandle& handle);
 
 //===================================================================================
 //===================================================================================
+// Shows what was received last after a playback, until new video comes. False if there is nothing.
+bool showLastReceivedPictureLocked(NativeHandle& handle)
+{
+    switch (handle.transport_manager.activeKind())
+    {
+    case gs::core::TransportKind::Analog:
+        return handle.transport_manager.analogTransport().showLastPicture();
+    case gs::core::TransportKind::RawBroadcast:
+    case gs::core::TransportKind::APFPV:
+    {
+        uint32_t frame_id = 0;
+        const gs::core::VideoFrameAssembler::FrameBufferPtr jpeg = s_runtimeCore.last_picture.get(frame_id);
+        if (!jpeg)
+        {
+            return false;
+        }
+        handle.jpeg_decoder.submitJpeg(jpeg, frame_id);
+        return true;
+    }
+    default:
+        // The decoder of an OpenIPC camera lost its surface to the playback and has nothing to show before its next
+        // picture. The measuring modes draw their own screen.
+        return true;
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Applies any deferred Android renderer invalidation requested by shared runtime code.
 void applyPendingRendererInvalidation(NativeHandle& handle);
 
@@ -2191,15 +2219,18 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
 #endif
         if (native_handle->transport_manager.activeKind() == gs::core::TransportKind::Analog)
         {
-            const AndroidAnalogTransport& analog = native_handle->transport_manager.analogTransport();
+            AndroidAnalogTransport& analog = native_handle->transport_manager.analogTransport();
             overlay_input.external_link_chips = analog.overlayChips();
             overlay_input.external_video_quality = analog.videoQuality();
             if (gs::analog::takeChannelFound())
             {
                 s_settingsStorage.saveGroundStationConfig();
             }
-            // Without a camera on the air nothing else replaces the last picture of the playback.
-            clear_playback_picture = native_handle->playback_was_active && !playback_active && !analog.isPictureShown();
+        }
+        if (native_handle->playback_was_active && !playback_active)
+        {
+            // Without a reception nothing else would take the place of the playback's last picture.
+            clear_playback_picture = !showLastReceivedPictureLocked(*native_handle);
         }
         native_handle->playback_was_active = playback_active;
         processPendingSelectedTransportReconnect();

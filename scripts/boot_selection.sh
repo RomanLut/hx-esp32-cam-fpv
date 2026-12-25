@@ -132,10 +132,12 @@ else
     if [ "$(tty 2>/dev/null)" = "/dev/tty1" ] && command -v systemd-run >/dev/null 2>&1; then
         # KMS takes ownership of tty1. Run the selected GS outside getty's cgroup so
         # launch.sh can stop getty without killing itself or starting duplicate GS copies.
+        # /tmp is memory, only 10 MB on the Raspberry Pi 4 image. The GS shortens its log itself
+        # when it is larger than the limit; that needs ">>" below (append mode).
         : > /tmp/esp32camfpv-gs.log
         systemd-run --quiet --collect --unit=esp32camfpv-gs-session \
             --property=Restart=on-failure --property=RestartSec=2s \
-            /usr/bin/env ESP32CAMFPV_RESTART_ON_FAILURE=1 \
+            /usr/bin/env ESP32CAMFPV_RESTART_ON_FAILURE=1 ESP32CAMFPV_LOG_LIMIT_KB=4096 \
             /bin/bash -c "cd '$GS_DIRECTORY' && exec ./launch.sh >>/tmp/esp32camfpv-gs.log 2>&1"
     else
         cd "$GS_DIRECTORY"

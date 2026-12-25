@@ -948,7 +948,7 @@ void GoVrApiRuntime::publishDisplayInfo()
 
 //===================================================================================
 //===================================================================================
-// Publishes the display refresh rates the headset supports for the VR Settings
+// Publishes the display refresh rates the headset supports for the Screen menu
 // "Refresh rate" item, ascending.
 void GoVrApiRuntime::publishRefreshRates()
 {
@@ -1166,7 +1166,7 @@ void GoVrApiRuntime::enterVrModeIfWanted()
     }
     vrapi_SetClockLevels(m_ovr, k_cpu_level, k_gpu_level);
     // A new VR mode session starts at the default refresh rate with new compositor timing,
-    // so the VR Settings rate is requested again on the first frame.
+    // so the Screen menu rate is requested again on the first frame.
     m_latch.reset();
     m_refresh_hz_applied = 0.0f;
     vrapi_SetPerfThread(m_ovr, VRAPI_PERF_THREAD_TYPE_MAIN, static_cast<uint32_t>(gettid()));
@@ -1200,7 +1200,7 @@ void GoVrApiRuntime::leaveVrMode()
 
 //===================================================================================
 //===================================================================================
-// Applies the VR Settings "Refresh rate" (s_groundstation_config.screenVrRefreshHz) when it
+// Applies the Screen menu "Refresh rate" (s_groundstation_config.screenVrRefreshHz) when it
 // differs from the rate last requested in this VR mode session. Read every frame like the
 // other VR settings; a rate the headset does not offer is replaced by the nearest one.
 // The late latch follows the new rate by itself (AdaptiveLatchLead measures the period).

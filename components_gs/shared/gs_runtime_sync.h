@@ -83,6 +83,8 @@ struct RuntimeSyncState
     std::string osd_font_name;
 };
 
+void populateTestOverlayState(const GSStats& stats, gs::imgui::TopOverlayData& input);
+
 void populateSessionOverlayState(gs::core::GsSessionCore& session,
                                  Clock::time_point now,
                                  gs::imgui::TopOverlayData& overlay_input);

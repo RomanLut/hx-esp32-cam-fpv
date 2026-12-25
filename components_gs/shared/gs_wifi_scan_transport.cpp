@@ -1,12 +1,10 @@
 #include "gs_wifi_scan_transport.h"
 
-#include <algorithm>
 #include <chrono>
 #include <utility>
 
 #include "gs_asset_loader.h"
 #include "Log.h"
-#include "crc.h"
 #include "packets.h"
 #include "gs_shared_state.h"
 #include "gs_runtime_core.h"
@@ -15,43 +13,11 @@
 namespace
 {
 
-// Must match kTestAirDeviceId in gs_test_transport.cpp so session accepts our OSD packets.
-constexpr uint16_t kScanAirDeviceId = 0x7777;
-
 constexpr auto kDwell = std::chrono::milliseconds(300);
 // How often to look whether the adapter has reached the requested channel.
 constexpr auto kTuningPoll = std::chrono::milliseconds(10);
 
-//===================================================================================
-//===================================================================================
-// Writes an OSD screen of spaces in the run-length code of FlightOSD::update() and returns
-// its size. A run has at most 127 characters; count 0 ends the stream.
-uint16_t encodeBlankOsd(uint8_t* out)
-{
-    uint16_t size = 0;
-    for (int left = OSD_ROWS * OSD_COLS; left > 0;)
-    {
-        const int run = std::min(left, 127);
-        out[size++] = 0x00;
-        out[size++] = static_cast<uint8_t>(run);
-        out[size++] = ' ';
-        left -= run;
-    }
-    out[size++] = 0x00;
-    out[size++] = 0x00;
-    return size;
-}
-
 } // namespace
-
-//===================================================================================
-//===================================================================================
-// Loads the blue JPEG that the scan mode streams as its video (wifi_scan_bg.jpg). On screen
-// drawNoVideoBackground() covers it.
-bool GSWifiScanTransport::loadStaticJpeg()
-{
-    return loadAssetJpeg("wifi_scan_bg.jpg", m_static_jpeg);
-}
 
 //===================================================================================
 //===================================================================================
@@ -97,9 +63,10 @@ std::vector<int> GSWifiScanTransport::buildChannelList() const
 bool GSWifiScanTransport::init(const gs::core::RXDescriptor& rx_descriptor,
                                const gs::core::TXDescriptor& tx_descriptor)
 {
-    m_target_frame_period = kDwell;
-
-    if (!GSTestTransport::init(rx_descriptor, tx_descriptor))
+    // Scan uses its own single background and radio settings, independent of the test pattern.
+    m_frames.resize(1);
+    if (!loadAssetJpeg("wifi_scan_bg.jpg", m_frames.front()) ||
+        !initStream(rx_descriptor, tx_descriptor, kDwell))
     {
         return false;
     }
@@ -193,9 +160,9 @@ bool GSWifiScanTransport::measure(Clock::time_point now)
 
 //===================================================================================
 //===================================================================================
-// Called by the base scheduler at the end of every dwell. Takes the measurement and queues a
+// Called by the base scheduler at the end of every dwell. Takes the measurement and sends a
 // blank OSD.
-void GSWifiScanTransport::queueStatsOsdPacket(Clock::time_point now)
+void GSWifiScanTransport::sendStatsOsdPacket(Clock::time_point now)
 {
     m_next_stats_tp = now + kDwell;
     if (!measure(now))
@@ -203,51 +170,5 @@ void GSWifiScanTransport::queueStatsOsdPacket(Clock::time_point now)
         return;
     }
 
-    // The blank screen clears the flight OSD of the previous mode, and the packet keeps the
-    // session alive.
-    constexpr size_t kMaxOsdPayload = MAX_OSD_PAYLOAD_SIZE;
-
-    // We need a flat buffer large enough for the packet header + encoded OSD
-    const size_t packet_buf_size = sizeof(Air2Ground_OSD_Packet) + kMaxOsdPayload;
-    std::vector<uint8_t> raw_packet(packet_buf_size, 0);
-
-    auto* osd_packet = reinterpret_cast<Air2Ground_OSD_Packet*>(raw_packet.data());
-    osd_packet->type       = Air2Ground_Header::Type::OSD;
-    osd_packet->pong       = 0;
-    osd_packet->version    = PACKET_VERSION;
-    osd_packet->airDeviceId = kScanAirDeviceId;
-    osd_packet->gsDeviceId = s_groundstation_config.deviceId;
-
-    // Build encoded OSD into the bytes immediately following osd_enc_start
-    uint8_t* enc_ptr = &osd_packet->osd_enc_start;
-    const uint16_t enc_size = encodeBlankOsd(enc_ptr);
-
-    // Total packet size = fixed header up to (and including) osd_enc_start + encoded bytes
-    // sizeof(Air2Ground_OSD_Packet) - 1 == byte offset of osd_enc_start (it is the last 1-byte field).
-    // Avoids offsetof on a non-standard-layout type.
-    const uint32_t total_size = static_cast<uint32_t>(
-        sizeof(Air2Ground_OSD_Packet) - 1 + enc_size);
-    osd_packet->size = total_size;
-
-    // Seal CRC over the fixed header only (same as GSTestTransport)
-    osd_packet->crc = 0;
-    osd_packet->crc = crc8(0, osd_packet, sizeof(Air2Ground_OSD_Packet));
-
-    raw_packet.resize(total_size);
-    m_pending_packets.push_back(std::move(raw_packet));
-
-    // Pad with copies of the OSD packet to complete the current FEC block so it
-    // encodes immediately rather than waiting for k packets to accumulate.
-    if (m_effective_coding_k > 1)
-    {
-        const size_t remainder = m_pending_packets.size() % m_effective_coding_k;
-        if (remainder != 0)
-        {
-            const size_t needed = m_effective_coding_k - remainder;
-            for (size_t i = 0; i < needed; ++i)
-            {
-                m_pending_packets.push_back(m_pending_packets.back());
-            }
-        }
-    }
+    sendBlankOsd({}, now);
 }

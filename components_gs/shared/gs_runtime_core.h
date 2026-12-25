@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -20,6 +21,24 @@
 #include "gs_stats.h"
 #include "packets.h"
 #include "stats.h"
+
+//===================================================================================
+//===================================================================================
+// The last complete JPEG picture received, to show it again after a playback. It is a copy, because the frame
+// assembler has only a few buffers.
+class LastPicture
+{
+public:
+    void set(const std::vector<uint8_t>& jpeg, uint32_t frame_id);
+    void clear();
+    // Null if there is none.
+    gs::core::VideoFrameAssembler::FrameBufferPtr get(uint32_t& frame_id) const;
+
+private:
+    mutable std::mutex m_mutex;
+    std::vector<uint8_t> m_jpeg;
+    uint32_t m_frame_id = 0;
+};
 
 struct GsRuntimeCore
 {
@@ -45,6 +64,8 @@ struct GsRuntimeCore
     Ground2Air_Config_Packet& config_packet;
     gs::core::SessionEventKind last_event_kind = gs::core::SessionEventKind::Ignore;
     std::vector<uint8_t> last_completed_frame;
+    // Of the active mode. Survives a reconnect, unlike the rest.
+    LastPicture last_picture;
     uint32_t next_tx_block_index = 1;
     fec_t* tx_fec = nullptr;
     bool tx_block_has_first_packet = false;

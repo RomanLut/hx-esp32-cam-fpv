@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,9 +38,56 @@ int channelIndex(std::string_view name);
 int selectedChannel();
 void selectChannel(int index);
 
-// Whether the Analog mode shows the colours of the camera, set in the menu.
-bool colourWanted();
-void setColourWanted(bool wanted);
+// Whether the camera squeezes a 16:9 picture into the 4:3 of the video signal, set in the menu: nothing
+// in the signal tells it.
+bool widePicture();
+void setWidePicture(bool wide);
+
+//===================================================================================
+//===================================================================================
+// How the picture is drawn, set in the menu. It is done on the way to the screen, so recordings are without it:
+// by the video shader, or on Linux by PicturePainter without the GPU.
+struct PictureSettings
+{
+    // The steps of each value go from -kSteps to kSteps, 0 leaves the picture as it is.
+    static constexpr int kSteps = 2;
+
+    // Enlarges the picture along its edges instead of evenly. The default on Linux is for a processor that is not known
+    // to be fast enough, see IRuntimePlatformServices::prefersSharpAnalogByDefault().
+#if defined(__ANDROID__)
+    bool sharp_scaling = true;
+#else
+    bool sharp_scaling = false;
+#endif
+    int sharpness = 0;
+    int brightness = 0;
+    int contrast = 0;
+    int saturation = 0;
+};
+
+PictureSettings pictureSettings();
+void setPictureSettings(const PictureSettings& settings);
+
+//===================================================================================
+//===================================================================================
+// What the steps for the colours come to. The defaults change nothing.
+struct PictureColours
+{
+    // Multiples of the colour, and of the difference to a middle grey.
+    float saturation = 1.0f;
+    float contrast = 1.0f;
+    // Added to a picture that goes from 0 to 1.
+    float brightness = 0.0f;
+};
+
+PictureColours pictureColours(const PictureSettings& settings);
+// Copies the pixels of an RGBA picture to RGB and changes their colours as the video shader does.
+void copyPicture(const uint8_t* rgba, uint8_t* rgb, size_t pixels, const PictureColours& colours);
+
+// Noise of the brightness in the present picture as a share of white, root mean square. The decoding
+// thread sets it; the more there is, the less the shader sharpens.
+float pictureNoise();
+void setPictureNoise(float noise);
 
 // Wi-Fi channel number the receiver is tuned to for an analog channel. See the definition.
 int tuneChannel(int mhz);
@@ -50,10 +99,29 @@ constexpr int kMaxGainIndex = 0x5e;
 int nextGainIndex(int index, float level);
 
 // Power of the signal at the antenna, as a multiple of the receiver's own noise, for samples with this
-// root mean square at this gain.
-float signalPower(int index, float level);
+// root mean square at this gain. noise_level: see the definition.
+float signalPower(int index, float level, float noise_level);
 // The same as a share of the range from the weakest usable picture to a camera in the same room, 0 to 1,
 // even in dB.
 float signalStrength(float power);
+
+//===================================================================================
+//===================================================================================
+// Whether to receive with one antenna or with both, for a receiver that can deliver the first antenna
+// a second time instead of the other one. See the definition of update().
+class AntennaChoice
+{
+public:
+    // To be called every 100 ms with the power of the first antenna, as signalPower() gives it, whether there
+    // is video, and how well the first antenna receives it (AnalogDecoder::Stats::antenna_snr_db). Returns
+    // whether to use both antennas.
+    bool update(float power, bool video, float snr_db);
+    bool both() const { return m_both; }
+
+private:
+    bool m_both = false;
+    int m_good_updates = 0;
+    int m_updates_without_video = 0;
+};
 
 } // namespace gs::analog
