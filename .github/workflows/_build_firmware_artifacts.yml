@@ -42,14 +42,14 @@ jobs:
         run: |
           python -m pip install --upgrade pip setuptools
 
-      # PlatformIO Core is pinned: Core 6.2.0 runs SCons 4.11.1 from packages/tool-scons, while the
-      # pioarduino platform used by air_firmware_esp32c5 (55.03.311) requires tool-scons 4.40801.0 and
-      # reinstalls that package at build start. The running SCons then loses its own modules and the
-      # link fails with "No module named 'SCons.Tool.FortranCommon'". Upgrade Core and the platform together.
+      # PlatformIO Core is pinned: it and the pioarduino platform used by air_firmware_esp32c5 (55.03.312-1)
+      # both bring their own SCons, and both have to be the same (4.11.1). With different ones the platform
+      # reinstalls packages/tool-scons at build start, the running SCons loses its own modules and the link
+      # fails with "No module named 'SCons.Tool.FortranCommon'". Upgrade Core and the platform together.
       - name: Install PlatformIO
         run: |
           python -m pip install --upgrade pip
-          python -m pip install platformio==6.1.19 esptool
+          python -m pip install pioarduino==6.2.2 esptool
 
       - name: Verify toolchain versions
         run: |
