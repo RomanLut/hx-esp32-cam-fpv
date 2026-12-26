@@ -112,6 +112,19 @@ std::string AndroidRecordingsStorage::recordingsListDirectory() const
 
 //===================================================================================
 //===================================================================================
+// Samples go beside the videos, where an app may only write directly up to Android 9. The Oculus Go has Android 7 and a
+// storage that was measured to be fast enough; the other devices were not.
+std::string AndroidRecordingsStorage::sampleRecordingDirectory() const
+{
+#if defined(GS_RECORD_ANALOG_SAMPLES)
+    return recordingsListDirectory();
+#else
+    return {};
+#endif
+}
+
+//===================================================================================
+//===================================================================================
 // Opens an Android recording file via MediaStore and keeps the raw FD.
 bool AndroidRecordingsStorage::openRecordingFile(const std::string& path)
 {

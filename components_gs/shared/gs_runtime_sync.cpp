@@ -5,6 +5,7 @@
 
 #include "core/transport_kind.h"
 #include "frame_packets_debug.h"
+#include "gs_analog_sample_recorder.h"
 #include "gs_openipc_config.h"
 #include "gs_recordings_storage.h"
 #include "gs_runtime_platform_services.h"
@@ -194,6 +195,8 @@ RuntimeSyncState collectRuntimeSyncState(GsRuntimeCore& core,
     overlay_input.air_record = air_stats_valid && display_air_stats.air_record_state != 0;
     overlay_input.gs_record = s_recordingsStorage->isRecording();
     overlay_input.gs_record_alert = s_recordingsStorage->recordingAlert();
+    overlay_input.test_record = gs::analog::sampleRecorder().isRecording();
+    overlay_input.test_record_alert = gs::analog::sampleRecorder().alert();
     overlay_input.hq_dvr = air_stats_valid && display_air_stats.hq_dvr_mode != 0;
     overlay_input.gs_temp_celsius = s_RuntimePlatformServices != nullptr
         ? s_RuntimePlatformServices->getCpuTemperatureCelsius()

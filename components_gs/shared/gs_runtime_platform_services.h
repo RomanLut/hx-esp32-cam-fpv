@@ -41,7 +41,8 @@ public:
     // needs a restart.
     virtual std::vector<DisplayVideoMode> getVideoModes() const { return {}; }
     virtual DisplayVideoMode getActiveVideoMode() const { return {}; }
-    // Switches to one of getVideoModes() before the next frame. When it is no longer pending,
+    // Switches to one of getVideoModes() before the next frame, with a refresh rate of 0 (Auto) to the
+    // rate that suits the camera, also when the camera changes later. When it is no longer pending,
     // getActiveVideoMode() tells whether the display took it.
     virtual void requestVideoMode(const DisplayVideoMode& mode) { (void)mode; }
     virtual bool isVideoModeChangePending() const { return false; }

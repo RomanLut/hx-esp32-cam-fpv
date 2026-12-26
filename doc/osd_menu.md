@@ -30,8 +30,8 @@ The following elements appear only when needed:
 * ```NO PING!``` Air unit does not receive GS packets (configuration packets, uplink Mavlink) (Linux GS only)
 * ```CHANNEL CONGESTED!``` More than 30% of the received wifi packets belong to other devices. Look for a free wifi channel
 * ```SD SLOW!``` SD card on the air unit is too slow to record video, frames are skipped (Linux GS only)
-* ```AIR``` Air unit is recording video to SD card
-* ```GS``` GS is recording video
+* ```AIR REC``` Air unit is recording video to SD card
+* ```GS REC``` GS is recording video
 * ```HQ DVR``` HQ DVR mode enabled
 * ```GS:90C``` GS CPU temperature is 80°C or higher. Throttling and degraded performance may occur
 * ```GS HOT```, ```GS OVERHEAT!``` The GS device reports a high or critical temperature (Android and headsets only)
@@ -57,7 +57,7 @@ The following elements appear only when needed:
 * ```Lost 3``` APFPV mode: packets lost, counted from the start of the session
 * ```Air:87C``` Camera temperature is 85°C or higher
 * ```OVERHEAT!``` Camera temperature is 100°C or higher
-* ```BAT:75%```, ```GS```, ```GS HOT```, ```GS OVERHEAT!``` and the OSD font warning are the same as for the ESP32 air unit
+* ```BAT:75%```, ```GS REC```, ```GS HOT```, ```GS OVERHEAT!``` and the OSD font warning are the same as for the ESP32 air unit
 
 ### Analog camera
 
@@ -97,17 +97,17 @@ On **Oculus Go** the menu is operated with the headset volume buttons or with th
 
 ### Oculus Go volume buttons
 
-The whole menu can be used without the controller. The action depends on how long the button is held, and happens when the button is released:
+The whole menu can be used without the controller. The action depends on how long the button is held. It happens when the button is released, but after 5 seconds at once, while the button is still held:
 
 | Function                                          | Button   | Hold for |
 |---------------------------------------------------|----------|----------|
-| Open OSD menu                                     | Volume + or Volume − | 0.3–3 s |
+| Open OSD menu                                     | Volume + or Volume − | 0.3–5 s |
 | Select next menu item                             | Volume + | short press, under 0.3 s |
 | Select previous menu item                         | Volume − | short press, under 0.3 s |
-| Select menu item, increase the value (Right)      | Volume + | 0.3–3 s |
-| Exit to previous menu, decrease the value (Left)  | Volume − | 0.3–3 s |
-| Start / stop air unit recording                   | Volume + | 3 s or longer |
-| Start / stop GS recording                         | Volume − | 3 s or longer |
+| Select menu item, increase the value (Right)      | Volume + | 0.3–5 s |
+| Exit to previous menu, decrease the value (Left)  | Volume − | 0.3–5 s |
+| Start / stop air unit recording. Analog mode: [test recording](/doc/analog.md#test-recording) | Volume + | 5 s |
+| Start / stop GS recording                         | Volume − | 5 s |
 
 On rows with an adjustable value, Left and Right change the value. To leave such a page, move to another row first, then hold Volume −. In the main menu, holding Volume − closes the menu.
 

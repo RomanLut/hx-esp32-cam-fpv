@@ -29,13 +29,16 @@
 #include <jpeglib.h>
 
 #include "analog_signal.h"
+#include "../analog_stream/recording_reader.h"
 #include "android_transport_manager.h"
 #include "avi_buffers.h"
 #include "fake_usb_radio.h"
 #include "fec.h"
 #include "fec_block_decoder.h"
 #include "gs_analog_radio.h"
+#include "gs_analog_sample_recorder.h"
 #include "gs_analog_search.h"
+#include "gs_latency_trace.h"
 #include "gs_openipc_config.h"
 #include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
@@ -319,6 +322,7 @@ protected:
         return true;
     }
     std::string recordingDirectory() const override { return m_directory; }
+    std::string sampleRecordingDirectory() const override { return m_directory; }
     bool openRecordingFile(const std::string& path) override
     {
         m_file = std::fopen(path.c_str(), "wb");
@@ -439,8 +443,11 @@ public:
         }
         // Where the headers lie in the bank, in the order of the packets, and the bytes behind them all.
         const bool is_8822e = fakeusb::chip() == fakeusb::Chip::Rtl8822E;
-        const std::array<size_t, 4> headers = is_8822e ? std::array<size_t, 4>{57280, 8096, 24576, 40928} : std::array<size_t, 4>{0, 16352, 32704, 49056};
-        const size_t tail = is_8822e ? 24472 : 65432;
+        const std::array<size_t, 4> headers = is_8822e ? std::array<size_t, 4>{57280, 8096, 24576, 40928} : std::array<size_t, 4>{0, 16376, 32752, 49128};
+        const size_t tail = is_8822e ? 24472 : 65504;
+        const size_t tail_size = is_8822e ? 104 : 32;
+        // The RTL8822B has samples in the header too, except for its first word.
+        const size_t kept = is_8822e ? kHeader : 4;
         if (m_packet < 4)
         {
             // It may go on at the start of the bank.
@@ -448,21 +455,23 @@ public:
             const size_t before_end = std::min(kPacket, kBank - start);
             std::memcpy(buffer + kHeader, &m_data[start], before_end);
             std::memcpy(buffer + kHeader + before_end, m_data.data(), kPacket - before_end);
+            const int size = finish(buffer, kPacket);
+            std::memcpy(buffer + kept, &m_data[headers[static_cast<size_t>(m_packet)] + kept], kHeader - kept);
             m_packet++;
-            return finish(buffer, kPacket);
+            return size;
         }
         const uint32_t report[4] = {m_bank, 0, 0, 0};
         std::memcpy(buffer + kHeader, report, sizeof(report));
         for (size_t n = 0; n < 4; n++)
         {
-            std::memcpy(buffer + kHeader + 16 + n * kHeader, &m_data[headers[n]], kHeader);
+            std::memcpy(buffer + kHeader + 16 + n * kept, &m_data[headers[n]], kept);
         }
-        std::memcpy(buffer + kHeader + 16 + 4 * kHeader, &m_data[tail], 104);
+        std::memcpy(buffer + kHeader + 16 + 4 * kept, &m_data[tail], tail_size);
         m_bank++;
         m_packet = 0;
         // About as fast as the chip.
         std::this_thread::sleep_for(std::chrono::microseconds(300));
-        return finish(buffer, 216);
+        return finish(buffer, 16 + 4 * kept + tail_size);
     }
 
 private:
@@ -810,13 +819,16 @@ static void checkAnalogPicture(fakeusb::Chip chip)
         std::atomic<int> width = {0};
         std::atomic<int> middle = {0};
         AndroidAnalogTransport& analog = gs.manager().analogTransport();
-        analog.setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int w, int h, uint32_t)
+        analog.setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int w, int h, uint32_t number)
         {
             if (!pixels)
             {
                 clears++;
                 return;
             }
+            // A display that shows only every second picture, and each of them for two refreshes.
+            gs::latency::markShown(number / 2);
+            gs::latency::markShown(number / 2);
             width = w;
             middle = (*pixels)[static_cast<size_t>(4 * (h / 2 * w + w / 2))];
             pictures++;
@@ -836,7 +848,7 @@ static void checkAnalogPicture(fakeusb::Chip chip)
         CHECK(waitUntil([]() { return fakeusb::programStarts() == 1; }));
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         CHECK_EQ(pictures.load(), 0);
-        CHECK(analog.overlayChips().back().alert);
+        CHECK(analog.overlayChips().back().text == "No video");
 
         gs::analog::selectChannel(gs::analog::channelIndex("A3"));
         CHECK(waitUntil([&]() { return pictures > 3; }));
@@ -847,8 +859,16 @@ static void checkAnalogPicture(fakeusb::Chip chip)
         // 34 dB above the noise with an RTL8812EU, 39 dB with an RTL8812BU.
         CHECK(waitUntil([&]() { return analog.videoQuality() > 0.8f; }));
         CHECK(analog.overlayChips().front().text == "A3 5825 MHz");
-        CHECK(analog.overlayChips().back().text.rfind("PAL ", 0) == 0);
-        CHECK(!analog.overlayChips().back().alert);
+        // Received and shown pictures have a number each. Half of the pictures missing on the display is an alert.
+        const auto numbers_are_right = [&]()
+        {
+            const std::vector<gs::imgui::ExternalLinkChip> chips = analog.overlayChips();
+            int received = 0;
+            int shown = 0;
+            return chips.size() == 3 && !chips[1].alert && chips[2].alert && std::sscanf(chips[1].text.c_str(), "PAL %d FPS", &received) == 1 &&
+                   std::sscanf(chips[2].text.c_str(), "%d", &shown) == 1 && chips[2].text == std::to_string(shown) && shown > 0 && std::abs(2 * shown - received) <= 8;
+        };
+        CHECK(waitUntil(numbers_are_right, std::chrono::seconds(4)));
         if (chip == fakeusb::Chip::Rtl8822E)
         {
             // This camera is near: antenna A twice, and the gain of antenna B goes with it.
@@ -858,7 +878,7 @@ static void checkAnalogPicture(fakeusb::Chip chip)
 
         // The last picture stays on another channel without a camera.
         gs::analog::selectChannel(gs::analog::channelIndex("A4"));
-        CHECK(waitUntil([&]() { return fakeusb::programStarts() == 3 && analog.overlayChips().back().alert; }));
+        CHECK(waitUntil([&]() { return fakeusb::programStarts() == 3 && analog.overlayChips().back().text == "No video"; }));
         std::this_thread::sleep_for(std::chrono::milliseconds(700));
         CHECK(analog.isPictureShown());
         CHECK(std::abs(middle - 128) < 12);
@@ -947,10 +967,11 @@ TEST(ModeSwitch, AnalogKeepsTheLastGoodPicture)
         {
             const int before = pictures;
             camera.setAntennas(near, near);
-            REQUIRE(waitUntil([&]() { return pictures > before + 10; }));
+            // The status line follows after half a second.
+            REQUIRE(waitUntil([&]() { return pictures > before + 10 && analog.overlayChips().back().text != "No video"; }));
             std::this_thread::sleep_for(std::chrono::milliseconds(3 * round));
             camera.setAntennas(gone, gone);
-            CHECK(waitUntil([&]() { return analog.overlayChips().back().alert; }));
+            CHECK(waitUntil([&]() { return analog.overlayChips().back().text == "No video"; }));
             std::this_thread::sleep_for(std::chrono::milliseconds(700));
             CHECK(snow() < 0.05);
         }
@@ -1257,6 +1278,140 @@ TEST(ModeSwitch, OpenIpcRecordsIntoAReadableFile)
     s_recordingsStorage = nullptr;
     CHECK_EQ(storage.listRecordings().size(), size_t{1});
     std::filesystem::remove_all(directory);
+}
+
+// The raw samples of the Analog mode in a file, with a video beside it.
+TEST(ModeSwitch, AnalogSamplesAreRecorded)
+{
+    prepareAviBuffersOnce();
+    gs::analog::SampleRecorder& recorder = gs::analog::sampleRecorder();
+    const std::filesystem::path directory = std::filesystem::temp_directory_path() / ("gs_analog_samples_" + std::to_string(getpid()));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    const auto files = [&directory](const std::string& extension)
+    {
+        std::vector<std::filesystem::path> found;
+        for (const auto& entry : std::filesystem::directory_iterator(directory))
+        {
+            if (entry.path().extension() == extension)
+            {
+                found.push_back(entry.path());
+            }
+        }
+        return found;
+    };
+    FileRecordingsStorage storage(directory.string());
+    s_recordingsStorage = &storage;
+    {
+        RunningGs gs(TransportKind::APFPV);
+        // Not in another mode.
+        recorder.toggle();
+        CHECK(!recorder.isRecording());
+
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        std::atomic<int> pictures = {0};
+        gs.manager().analogTransport().setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int, int, uint32_t)
+        {
+            pictures += pixels ? 1 : 0;
+        });
+        FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(true, [](float x, float) { return x < 0.5f ? 0.3f : 0.7f; }));
+        fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        const auto waitForPictures = [&](int count)
+        {
+            const int before = pictures;
+            return waitUntil([&]() { return pictures >= before + count; });
+        };
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+
+        // Without an adapter there is nothing to record, and the user is told.
+        recorder.toggle();
+        CHECK(recorder.isRecording());
+        recorder.toggle();
+        CHECK(waitUntil([&]() { return !recorder.isRecording(); }));
+        CHECK(!recorder.alert().empty());
+        CHECK(files(".iq").empty());
+
+        REQUIRE(gs.openAdapter() >= 0);
+        REQUIRE(waitForPictures(3));
+        recorder.toggle();
+        CHECK(waitForPictures(10));
+        CHECK(storage.isRecording());
+        CHECK(recorder.alert().empty());
+        // It goes on after another channel.
+        gs::analog::selectChannel(gs::analog::channelIndex("A4"));
+        CHECK(waitUntil([]() { return fakeusb::programStarts() == 2; }));
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        CHECK(waitForPictures(10));
+        recorder.toggle();
+        CHECK(waitUntil([&]() { return !recorder.isRecording(); }));
+        // The video that it started ends with it.
+        CHECK(!storage.isRecording());
+        CHECK_EQ(files(".iq").size(), size_t{1});
+
+        // A video of the user goes on. Leaving the mode ends both.
+        storage.toggleRecording(0, 0, "test");
+        recorder.toggle();
+        CHECK(waitForPictures(5));
+        recorder.toggle();
+        CHECK(waitUntil([&]() { return !recorder.isRecording(); }));
+        CHECK(storage.isRecording());
+        recorder.toggle();
+        CHECK(waitForPictures(5));
+        CHECK(gs.chooseMode(TransportKind::APFPV));
+        CHECK(!recorder.isRecording());
+        CHECK(!storage.isRecording());
+        CHECK_EQ(files(".iq").size(), size_t{3});
+        fakeusb::setBulkSource(nullptr);
+    }
+    s_recordingsStorage = nullptr;
+
+    // The first file gives the same picture again.
+    std::vector<std::filesystem::path> samples = files(".iq");
+    REQUIRE(!samples.empty());
+    std::sort(samples.begin(), samples.end(), [](const auto& a, const auto& b) { return std::filesystem::last_write_time(a) < std::filesystem::last_write_time(b); });
+    RecordingReader reader(samples[0].string());
+    REQUIRE(reader.hasHeaders());
+    int fields = 0;
+    int left = 0;
+    int right = 0;
+    gs::analog::AnalogDecoder decoder([&](const gs::analog::AnalogDecoder::Field& field)
+    {
+        fields++;
+        const uint8_t* middle = field.pixels + field.width * (field.height / 2);
+        left = middle[field.width / 4];
+        right = middle[3 * field.width / 4];
+    });
+    uint32_t restarts = 0;
+    uint64_t last_time = 0;
+    while (reader.next())
+    {
+        const gs::analog::samplefile::BlockHeader& header = reader.header();
+        CHECK(header.time_us >= last_time);
+        last_time = header.time_us;
+        CHECK(header.channel_mhz == 5825 || header.channel_mhz == 5845 || header.channel_mhz == 5805);
+        CHECK(header.gain[0] >= gs::analog::kMinGainIndex && header.gain[0] <= gs::analog::kMaxGainIndex);
+        CHECK_EQ(int{header.both_antennas}, 1);
+        CHECK_EQ(int{header.rtl8822e}, 0);
+        if (reader.isNewRun())
+        {
+            restarts++;
+            decoder.reset();
+        }
+        if (reader.lost() > 0)
+        {
+            decoder.skip(uint64_t{reader.lost()} * RecordingReader::kBlock);
+        }
+        decoder.push(reader.samples(), RecordingReader::kBlock);
+    }
+    // The other channel may have ended before its first block came.
+    CHECK(restarts == 1 || restarts == 2);
+    CHECK_EQ(int{reader.header().channel_mhz}, 5825);
+    CHECK(fields > 15);
+    CHECK(std::abs(left - 77) < 12);
+    CHECK(std::abs(right - 179) < 12);
+    std::filesystem::remove_all(directory);
+    checkNoViolations("analog samples");
 }
 
 // From the record key over the file to the pictures of the playback.

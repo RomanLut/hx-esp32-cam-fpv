@@ -1,6 +1,8 @@
 package com.esp32camfpv.gogs
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.SurfaceView
 
@@ -15,20 +17,30 @@ import android.view.SurfaceView
 // the focused view before the window callback is called, so this view is made focusable
 // and consumes the real volume events there; VrApi's hook never sees them.
 //
-// The press duration is taken from the release event (eventTime - downTime) and
-// reported to onVolumePress once, on release, so a long hold does not also fire the
-// shorter actions first.
+// Each press is reported to onVolumePress once. After LONG_HOLD_MS this happens while the
+// button is still down, so that the user sees that it was long enough and can let go; the
+// release then does nothing. A shorter press is reported on release, with its duration
+// from the release event (eventTime - downTime), so a hold does not also fire the shorter
+// actions first.
 //
 // A release is only reported when this view also received the matching press: when the
 // GS is brought to front while a volume button is held (the Vol- 5 s launch shortcut,
 // GsLaunchShortcutService), the press went to the previous app and only the release
 // arrives here, still carrying the original downTime. Without the check that release
-// was taken as a 5.6 s hold and toggled air recording (R).
+// was taken as a 5.6 s hold and toggled a recording.
 class GoVolumeKeySurfaceView(
     context: Context,
     private val onVolumePress: (keyCode: Int, heldMs: Long) -> Unit
 ) : SurfaceView(context)
 {
+    companion object
+    {
+        // Same time as the launch shortcut (GsLaunchShortcutService).
+        const val LONG_HOLD_MS = 5000L
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val longHold = Runnable { onLongHold() }
     private var pressedKeyCode = 0
     private var pressedDownTime = 0L
 
@@ -53,6 +65,9 @@ class GoVolumeKeySurfaceView(
         {
             pressedKeyCode = keyCode
             pressedDownTime = event.downTime
+            // downTime is on the clock of the handler (uptimeMillis).
+            handler.removeCallbacks(longHold)
+            handler.postAtTime(longHold, event.downTime + LONG_HOLD_MS)
         }
         else if (event.action == KeyEvent.ACTION_UP)
         {
@@ -63,9 +78,52 @@ class GoVolumeKeySurfaceView(
             }
             if (keyCode == pressedKeyCode)
             {
-                pressedKeyCode = 0
+                forgetPress()
             }
         }
         return true
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // The button is still down after LONG_HOLD_MS. Its release is no press of its own any more.
+    private fun onLongHold()
+    {
+        val keyCode = pressedKeyCode
+        if (keyCode != 0)
+        {
+            forgetPress()
+            onVolumePress(keyCode, LONG_HOLD_MS)
+        }
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Ends the present press without an action.
+    private fun forgetPress()
+    {
+        handler.removeCallbacks(longHold)
+        pressedKeyCode = 0
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Without the focus the release goes elsewhere, and the button would seem to stay down.
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean)
+    {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus)
+        {
+            forgetPress()
+        }
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // The activity goes away: no action after that.
+    override fun onDetachedFromWindow()
+    {
+        forgetPress()
+        super.onDetachedFromWindow()
     }
 }

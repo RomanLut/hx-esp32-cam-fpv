@@ -46,8 +46,8 @@ The picture is in color, for NTSC and PAL. It is black and white when the camera
 | --- | --- | --- |
 | Open the menu | Up or Enter | Volume −, short press |
 | Next band | Down | Volume +, short press |
-| Next signal | Right | Volume +, hold 0.3–3 s |
-| Previous signal | Left | Volume −, hold 0.3–3 s |
+| Next signal | Right | Volume +, hold 0.3–5 s |
+| Previous signal | Left | Volume −, hold 0.3–5 s |
 
 The bands are 5.8, 5.2 and 2.4 GHz. *GS Settings -> Wifi and UART Settings -> Band* sets which of them you can choose.
 

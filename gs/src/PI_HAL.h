@@ -55,6 +55,7 @@ private:
     
     bool update_display(); 
     void apply_requested_video_mode();
+    void follow_video_rate();
 
     bool init_ts();
     void shutdown_ts();

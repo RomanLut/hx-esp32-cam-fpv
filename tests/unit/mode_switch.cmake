@@ -56,6 +56,7 @@ add_executable(gs_mode_switch_tests
     ${GS_SHARED}/flight_osd.cpp
     ${GS_SHARED}/frame_packets_debug.cpp
     ${GS_SHARED}/gs_asset_loader.cpp
+    ${GS_SHARED}/gs_latency_trace.cpp
     ${GS_SHARED}/gs_lens_correction_shared.cpp
     ${GS_SHARED}/gs_openipc_config.cpp
     ${GS_SHARED}/gs_playback_manager.cpp
@@ -71,6 +72,7 @@ add_executable(gs_mode_switch_tests
     ${GS_SHARED}/gs_analog_decoder.cpp
     ${GS_SHARED}/gs_analog_radio.cpp
     ${GS_SHARED}/gs_analog_recorder.cpp
+    ${GS_SHARED}/gs_analog_sample_recorder.cpp
     ${GS_SHARED}/gs_analog_search.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
     ${GS_SHARED}/gs_spectrum_model.cpp

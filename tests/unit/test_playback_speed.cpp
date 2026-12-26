@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "gs_mp4_playback.h"
 #include "gs_playback_manager.h"
 
 namespace
@@ -66,6 +67,111 @@ private:
     }
 };
 
+}
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// An MP4 player whose file has three pictures. Notes the speeds that it is asked to play at.
+class FakeMp4Backend final : public IMp4PlaybackBackend
+{
+public:
+    std::string error;
+    std::vector<int> speeds;
+    std::function<void()> press_keys;
+
+    std::string playMp4(const std::string& /* path */, const Mp4PlaybackControl& control) override
+    {
+        speeds.push_back(control.speed());
+        press_keys();
+        speeds.push_back(control.speed());
+        for (uint32_t frame = 1; frame <= 3; frame++)
+        {
+            control.progress(frame * 20, 60, frame, control.speed());
+        }
+        return error;
+    }
+};
+
+//===================================================================================
+//===================================================================================
+// The manager of a platform without its thread.
+class FakeMp4PlaybackManager final : public Mp4PlaybackManager
+{
+public:
+    bool startPlayback(const RecordingEntry& entry) override
+    {
+        beginFile(entry.extension == "mp4");
+        PlaybackStatus status = {};
+        status.active = true;
+        setStatus(status);
+        runMp4File(entry.path);
+        return true;
+    }
+
+    void stopPlayback() override
+    {
+        endFile();
+        setStatus(PlaybackStatus{});
+    }
+
+    int speed() const
+    {
+        return speedMultiplier();
+    }
+
+private:
+    void submitPlaybackFrame(const std::vector<uint8_t>& /* jpeg_frame */, uint32_t /* current_frame */) override
+    {
+    }
+
+    void logPlaybackFailure(const std::string& /* message */) override
+    {
+    }
+};
+
+}
+
+TEST(Mp4Playback, NeverBackwardsAndStillAtTheEnd)
+{
+    FakeMp4PlaybackManager playback;
+    FakeMp4Backend backend;
+    playback.setMp4Backend(&backend);
+    backend.press_keys = [&playback]()
+    {
+        for (int n = 0; n < 5; n++)
+        {
+            playback.decreaseSpeed();
+        }
+    };
+    RecordingEntry entry;
+    entry.extension = "mp4";
+    playback.startPlayback(entry);
+    CHECK((backend.speeds == std::vector<int>{1, 0}));
+    // The last picture stays, and no key starts anything.
+    CHECK(playback.status().active);
+    CHECK(!playback.status().broken);
+    CHECK_EQ(playback.status().current_frame, 3u);
+    playback.increaseSpeed();
+    CHECK_EQ(playback.speed(), 0);
+}
+
+TEST(Mp4Playback, TellsWhatIsWrong)
+{
+    FakeMp4PlaybackManager playback;
+    RecordingEntry entry;
+    entry.extension = "mp4";
+    playback.startPlayback(entry);
+    CHECK_EQ(playback.status().message, std::string("mp4_not_supported"));
+    FakeMp4Backend backend;
+    backend.press_keys = []() {};
+    backend.error = "bad_file";
+    playback.setMp4Backend(&backend);
+    playback.startPlayback(entry);
+    CHECK(playback.status().broken);
+    CHECK_EQ(playback.status().message, std::string("bad_file"));
 }
 
 TEST(PlaybackSpeed, ReverseAndForwardSpeedsWithinTheTable)

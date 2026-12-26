@@ -89,3 +89,34 @@ TEST(DisplaySync, StaysWithinTheRangeOfTheClock)
     simulation.sync.stopped();
     CHECK(std::fabs(simulation.sync.ppm() + 100.0) < 40.0);
 }
+
+TEST(DisplaySync, KeepsAPalCameraInStepAt50Hz)
+{
+    // The Raspberry Pi 4: 50 Hz, committed 4.5 ms before the refresh, a clock that goes both ways.
+    constexpr double kPeriod = 20.0;
+    constexpr double kLead = 4.5;
+    for (int start = 0; start < 20; start++)
+    {
+        gs::display::DisplaySync sync(-2000.0, 2000.0, kPeriod, kLead + 0.2);
+        std::mt19937 random(1);
+        std::uniform_real_distribution<double> jitter(0.0, 1.0);
+        double finished = 0.0;
+        double refresh = start;
+        double longest = 0.0;
+        for (int n = 0; n < 4000; n++)
+        {
+            finished += kPeriod * (1.0 + 80e-6);
+            const double period = kPeriod / (1.0 + sync.ppm() * 1e-6);
+            refresh += period;
+            const double done = finished + jitter(random);
+            double wait = refresh - done;
+            wait += period * std::ceil((kLead - wait) / period);
+            sync.shown(wait);
+            if (n > 1500)
+            {
+                longest = std::max(longest, wait);
+            }
+        }
+        CHECK(longest < 8.0);
+    }
+}

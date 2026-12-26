@@ -17,6 +17,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/flight_osd.cpp \
 	../components_gs/shared/gs_recordings_storage.cpp \
 	../components_gs/shared/gs_playback_manager.cpp \
+	../components_gs/shared/gs_mp4_playback.cpp \
 	../components_gs/shared/gs_asset_loader.cpp \
 	../components_gs/shared/gs_stub_transport.cpp \
 	../components_gs/shared/gs_test_transport.cpp \
@@ -28,6 +29,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_analog_painter.cpp \
 	../components_gs/shared/gs_analog_radio.cpp \
 	../components_gs/shared/gs_analog_recorder.cpp \
+	../components_gs/shared/gs_analog_sample_recorder.cpp \
 	../components_gs/shared/gs_analog_search.cpp \
 	../components_gs/shared/gs_analog_search_screen.cpp \
 	../components_gs/shared/gs_spectrum_dsp.cpp \

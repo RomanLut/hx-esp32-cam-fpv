@@ -137,6 +137,7 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_runtime_video_flow.cpp
         ${CG}/shared/gs_recordings_storage.cpp
         ${CG}/shared/gs_playback_manager.cpp
+        ${CG}/shared/gs_mp4_playback.cpp
         ${CG}/shared/gs_asset_loader.cpp
         ${CG}/shared/gs_stub_transport.cpp
         ${CG}/shared/gs_test_transport.cpp
@@ -146,6 +147,7 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_analog_decoder.cpp
         ${CG}/shared/gs_analog_radio.cpp
         ${CG}/shared/gs_analog_recorder.cpp
+        ${CG}/shared/gs_analog_sample_recorder.cpp
         ${CG}/shared/gs_analog_search.cpp
         ${CG}/shared/gs_analog_search_screen.cpp
         ${CG}/shared/gs_spectrum_dsp.cpp

@@ -75,7 +75,7 @@ minor version 34. Details: [third_party/vrapi/README.md](app/src/main/cpp/third_
 | Touchpad click, 4 sectors | arrow keys | pad split along its diagonals; key latched at press; auto-repeat while held |
 | Back (short press) | `Escape` | menu back |
 | Home | — | system button, never reaches the app |
-| Headset Vol+ / Vol− | Down / Up (< 0.5 s), Right / Left (0.5–3 s), `R` / `G` (≥ 3 s) | sent on release by hold time; taken in `GoVolumeKeySurfaceView` before VrApi's InputHooks; no system volume change |
+| Headset Vol+ / Vol− | Down / Up (< 0.3 s), Right / Left (0.3–5 s), `R` / `G` (5 s) | by hold time, sent on release, `R` / `G` after 5 s while the button is still down; taken in `GoVolumeKeySurfaceView` before VrApi's InputHooks; no system volume change |
 
 The mapping lives in `syncControllerInputs()` in
 [vrapi_go_runtime.cpp](app/src/main/cpp/vrapi_go_runtime.cpp). Swipe gestures were

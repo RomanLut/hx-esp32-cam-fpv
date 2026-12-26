@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "gs_analog_decoder.h"
+#include "recording_reader.h"
 
 using gs::analog::AnalogDecoder;
 
@@ -43,11 +44,9 @@ int main(int argc, char** argv)
         printf("decoder_bench <recording> [rounds] [picture prefix or -] [color or -] [threads, 1 or 2]\n");
         return 2;
     }
-    std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
-    std::vector<uint64_t> samples(file ? static_cast<size_t>(file.tellg()) / 8 : 0);
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(samples.data()), static_cast<std::streamsize>(samples.size() * 8));
-    if (samples.empty())
+    // Block by block, as a recording of the ground station has up to 3.6 GB.
+    RecordingReader recording(argv[1]);
+    if (!recording.next())
     {
         printf("cannot read %s\n", argv[1]);
         return 1;
@@ -56,7 +55,13 @@ int main(int argc, char** argv)
     const bool pictures = argc > 3 && std::string(argv[3]) != "-";
     const bool colour = argc > 4 && std::string(argv[4]) == "color";
     const bool second_thread = argc > 5 && atoi(argv[5]) == 2;
-    constexpr size_t kBank = 8192;
+    constexpr size_t kBank = RecordingReader::kBlock;
+    size_t blocks = 0;
+    uint32_t lost = 0;
+    uint32_t restarts = 0;
+    uint32_t both_antennas = 0;
+    int least_gain = 0;
+    int most_gain = 255;
     double total = 0;
     // The search for the lines runs once, so it is kept apart from the blocks after it.
     double worst_search = 0;
@@ -86,11 +91,30 @@ int main(int argc, char** argv)
             }
         }, second_thread);
         decoder.setColour(colour);
-        for (size_t n = 0; n + kBank <= samples.size(); n += kBank)
+        recording.rewind();
+        while (recording.next())
         {
+            blocks++;
+            if (recording.isNewRun())
+            {
+                decoder.reset();
+            }
+            if (recording.lost() > 0)
+            {
+                decoder.skip(uint64_t{recording.lost()} * kBank);
+            }
+            if (round == 0 && recording.hasHeaders())
+            {
+                lost += recording.lost();
+                restarts += recording.isNewRun() ? 1 : 0;
+                both_antennas += recording.header().both_antennas;
+                // A higher index is less gain.
+                least_gain = std::max<int>(least_gain, recording.header().gain[0]);
+                most_gain = std::min<int>(most_gain, recording.header().gain[0]);
+            }
             const uint32_t lines_before = decoder.stats().lines;
             const double start = processorSeconds(false);
-            decoder.push(&samples[n], kBank);
+            decoder.push(recording.samples(), kBank);
             const double spent = processorSeconds(false) - start;
             total += spent;
             double& longest = lines_before == 0 ? worst_search : worst;
@@ -101,7 +125,12 @@ int main(int argc, char** argv)
     }
     const double all = processorSeconds(true) - before;
     const double clock = std::chrono::duration<double>(std::chrono::steady_clock::now() - clock_before).count();
-    const double signal = static_cast<double>(samples.size() / kBank * kBank) / 5e6 * rounds;
+    const double signal = static_cast<double>(blocks * kBank) / 5e6;
+    if (recording.hasHeaders())
+    {
+        printf("recorded by a ground station with an RTL88%s on %d MHz: %u blocks lost, %u restarts, both antennas in %.0f %% of the blocks, gain index of antenna A %#x to %#x\n",
+               recording.header().rtl8822e != 0 ? "12EU" : "x2BU", recording.header().channel_mhz, lost, restarts, 100.0 * both_antennas * rounds / static_cast<double>(blocks), most_gain, least_gain);
+    }
     printf("%.2f s of signal, %u fields (%.1f per second), %u of %u lines good, acquired %u times\n", signal, fields, fields / signal,
            stats.good_lines, stats.lines, stats.acquisitions);
     printf("%s, line %.4f us, sync %.2f MHz, skew %.0f ns, SNR %.1f dB\n", stats.pal ? "PAL" : "NTSC", static_cast<double>(stats.period_us), static_cast<double>(stats.sync_depth_mhz), static_cast<double>(stats.skew_ns), static_cast<double>(stats.snr_db));

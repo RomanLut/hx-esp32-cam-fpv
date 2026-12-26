@@ -33,6 +33,7 @@
 #include "core/osd_menu_controller.h"
 #include "gs_stats.h"
 #include "gs_lens_correction_shared.h"
+#include "gs_video_rate.h"
 #include "gs_video_shader_renderer.h"
 #include "gs_video_stabilization_shared.h"
 #include "gs_latency_trace.h"
@@ -471,7 +472,10 @@ struct PI_HAL::Impl
     uint32_t width = 1280;
     uint32_t height = 720;
     int refresh_rate = 0; //Hz, 0 if unknown
-    int wanted_refresh_rate = 0; //Hz, 0 for the highest
+    int wanted_refresh_rate = 0; //Hz, 0 for Auto, which starts with the highest
+    // Auto, once the display runs. transport_kind is that of the last frame.
+    bool automatic_refresh = false;
+    gs::core::TransportKind transport_kind = {};
 
     // Mode the menu asked for; applied before the next frame.
     std::optional<DisplayVideoMode> requested_mode;
@@ -950,21 +954,63 @@ void PI_HAL::shutdown_display()
 
 //===================================================================================
 //===================================================================================
-// Switches the display to the mode requested by the menu, between two frames.
+// Switches the display to the mode requested by the menu, between two frames. A refresh rate of 0 is Auto: the one that
+// suits the camera, or the highest while there is none.
 void PI_HAL::apply_requested_video_mode()
 {
     if (!m_impl->requested_mode.has_value())
     {
         return;
     }
-    const DisplayVideoMode mode = *m_impl->requested_mode;
-    if (gs::kms::videoLayer().setMode(mode))
+    DisplayVideoMode mode = *m_impl->requested_mode;
+    m_impl->requested_mode.reset();
+    gs::kms::VideoLayer& layer = gs::kms::videoLayer();
+    const bool automatic = mode.refresh_hz == 0;
+    if (automatic)
+    {
+        int index = gs::display::pickModeForVideo(layer.modes(), mode.width, mode.height, gs::display::liveVideoRate().rate().fps);
+        if (index < 0)
+        {
+            index = gs::display::pickDisplayMode(layer.modes(), mode.width, mode.height, 0);
+        }
+        if (index < 0)
+        {
+            return;
+        }
+        mode = layer.modes()[static_cast<size_t>(index)];
+    }
+    if (layer.setMode(mode, automatic))
     {
         m_impl->width = static_cast<uint32_t>(mode.width);
         m_impl->height = static_cast<uint32_t>(mode.height);
-        m_impl->refresh_rate = mode.refresh_hz;
+        m_impl->automatic_refresh = automatic;
     }
-    m_impl->requested_mode.reset();
+}
+
+//===================================================================================
+//===================================================================================
+// With the refresh rate on Auto the display follows the live video of every mode. Playback does not change it.
+void PI_HAL::follow_video_rate()
+{
+    if (m_impl->transport_kind != s_groundstation_config.transportKind)
+    {
+        m_impl->transport_kind = s_groundstation_config.transportKind;
+        gs::display::liveVideoRate().forget();
+    }
+    gs::kms::VideoLayer& layer = gs::kms::videoLayer();
+    if (layer.modes().empty())
+    {
+        return;
+    }
+    if (m_impl->automatic_refresh)
+    {
+        layer.followVideo(gs::display::liveVideoRate().rate());
+    }
+    else
+    {
+        layer.keepRate();
+    }
+    m_impl->refresh_rate = layer.mode().refresh_hz;
 }
 
 //===================================================================================
@@ -973,7 +1019,7 @@ void PI_HAL::apply_requested_video_mode()
 bool PI_HAL::update_display()
 {
     apply_requested_video_mode();
-    gs::kms::videoLayer().followAnalog();
+    follow_video_rate();
     // After a change of the mode the window keeps its old size, and SDL cannot swap any more.
     const bool layer_presents_all = gs::kms::videoLayer().presentsAll();
     pushInjectedSdlKeyTransition();
@@ -1522,10 +1568,11 @@ void PI_HAL::set_height( int h )
 
 //===================================================================================
 //===================================================================================
-// Sets the refresh rate to open the display with; 0 takes the highest.
+// Sets the refresh rate to open the display with; 0 is Auto and starts with the highest.
 void PI_HAL::set_refresh_rate( int hz )
 {
     m_impl->wanted_refresh_rate = hz;
+    m_impl->automatic_refresh = hz == 0;
 }
 
 //===================================================================================
@@ -1538,7 +1585,7 @@ std::vector<DisplayVideoMode> PI_HAL::get_video_modes() const
 
 //===================================================================================
 //===================================================================================
-// Asks for a mode of get_video_modes(); update_display() switches before its next frame.
+// Asks for a mode of get_video_modes(), or for one of their sizes with a refresh rate of 0 (Auto); update_display() switches before its next frame.
 void PI_HAL::request_video_mode( const DisplayVideoMode& mode )
 {
     m_impl->requested_mode = mode;

@@ -110,14 +110,14 @@ The Go's built-in Bluetooth can replace the USB receiver for RC: set **Telemetry
 
 The touchpad is split along its diagonals into four click zones. Swipes are not used.
 
-The volume buttons on the headset also control the GS. They do not change the sound volume while the GS is running. The action depends on how long you hold the button and happens when you release it:
+The volume buttons on the headset also control the GS. They do not change the sound volume while the GS is running. The action depends on how long you hold the button. It happens when you release it, but after 5 seconds at once, while you still hold it:
 
-| Headset button | Short press (under 0.3 s) | Hold 0.3–3 s | Hold 3 s or longer |
+| Headset button | Short press (under 0.3 s) | Hold 0.3–5 s | Hold 5 s |
 |---|---|---|---|
-| Volume + | Down | Opens the menu when it is closed, otherwise Right | Air unit recording on/off (R) |
+| Volume + | Down | Opens the menu when it is closed, otherwise Right | Air unit recording on/off (R). Analog mode: [test recording](/doc/analog.md#test-recording) on/off |
 | Volume − | Up | Opens the menu when it is closed, otherwise Left | GS recording on/off (G) |
 
-During a playback or a lens calibration the 0.3–3 s hold stays Right / Left. In the [Spectrum](/doc/spectrum.md#keys) mode it is next / previous signal, a short Volume − opens the menu and a short Volume + shows the next band. In the [Analog](/doc/analog.md#keys) mode it is next / previous channel, and a short press opens the menu.
+During a playback or a lens calibration the 0.3–5 s hold stays Right / Left. In the [Spectrum](/doc/spectrum.md#keys) mode it is next / previous signal, a short Volume − opens the menu and a short Volume + shows the next band. In the [Analog](/doc/analog.md#keys) mode it is next / previous channel, and a short press opens the menu.
 
 Holding **Volume −** for 5 seconds in any app, including Oculus Home, opens the GS. This shortcut has to be switched on over adb, and again after every install or update of the GS, because an update switches it off:
 ```

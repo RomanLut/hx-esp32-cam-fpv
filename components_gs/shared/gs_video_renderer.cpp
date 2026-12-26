@@ -2186,6 +2186,7 @@ void GsVideoRenderer::drawDirectFrameLocked()
     gs::video::setExternalVideoBufferSize(m_frame_width, m_frame_height);
     gs::video::setExternalVideoFrameSize(m_frame_width, m_frame_height);
     gs::video::showRendererDirectVideo();
+    gs::latency::markRendered(m_locked_frame.frame_id);
 }
 
 //===================================================================================

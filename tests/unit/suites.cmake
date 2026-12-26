@@ -19,6 +19,7 @@ target_sources(gs_unit_tests PRIVATE
     test_compositor_pacer.cpp
     test_display_mode.cpp
     test_display_sync.cpp
+    test_video_rate.cpp
     test_screen_texture_map.cpp
     test_turned_rows.cpp
     test_lens_correction_cpu.cpp
@@ -31,6 +32,7 @@ target_sources(gs_unit_tests PRIVATE
     test_spectrum.cpp
     test_analog.cpp
     test_analog_search.cpp
+    test_iq_repair.cpp
     analog_signal.cpp
     ${CC}/avi.cpp
     ${CC}/fec.cpp
@@ -38,6 +40,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/core/transport_kind.cpp
     ${GS_SHARED}/gs_openipc_config.cpp
     ${GS_SHARED}/gs_playback_manager.cpp
+    ${GS_SHARED}/gs_mp4_playback.cpp
     ${GS_SHARED}/gs_compositor_pacer.cpp
     ${GS_SHARED}/gs_video_layout_shared.cpp
     ${GS_SHARED}/gs_lens_correction_cpu.cpp
@@ -76,5 +79,6 @@ target_include_directories(gs_unit_tests PRIVATE ${REPO_ROOT}/gs/src)
 set_source_files_properties(${GS_ROOT}/fmt/format.cc PROPERTIES COMPILE_OPTIONS "-w")
 # The signal generator and the decoder work on millions of samples a second.
 set_source_files_properties(analog_signal.cpp ${GS_SHARED}/gs_analog_decoder.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+set_source_files_properties(test_iq_repair.cpp PROPERTIES INCLUDE_DIRECTORIES "${GS_ROOT}/android_shared/cpp")
 # The OpenIPC, spectrum and analog transport kinds exist only in builds with them, as in the app.
 set_source_files_properties(${GS_SHARED}/core/transport_kind.cpp PROPERTIES COMPILE_DEFINITIONS "GS_ENABLE_OPENIPC;GS_ENABLE_SPECTRUM;GS_ENABLE_ANALOG")

@@ -41,6 +41,7 @@
 #include "gs_runtime_state.h"
 #include "gs_runtime_sync.h"
 #include "gs_top_overlay_shared.h"
+#include "gs_video_rate.h"
 #include "gs_video_layout_shared.h"
 #include "gs_video_stabilization_shared.h"
 #include "core/osd_menu_controller.h"
@@ -438,6 +439,9 @@ void comms_thread_proc()
                         gs::latency::markVideoPart(video_event.frame_index,
                                                    processed_packet.processed_tp,
                                                    processed_packet.processed_tp);
+                        gs::display::liveVideoRate().esp32Packet(
+                            video_event.frame_index,
+                            std::chrono::duration<double, std::milli>(processed_packet.processed_tp.time_since_epoch()).count());
                         const bool playback_active =
                             s_playbackManager != nullptr && s_playbackManager->status().active;
                         if (video_decision.completed_frame.has_frame && !playback_active)

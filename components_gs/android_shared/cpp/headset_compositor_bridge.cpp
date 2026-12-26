@@ -1,6 +1,7 @@
 #include "headset_compositor_bridge.h"
 
 #include <GLES3/gl3.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <deque>
@@ -20,6 +21,7 @@ std::mutex g_renderer_tex_mutex;
 unsigned int g_renderer_tex = 0;
 int g_renderer_tex_w = 0;
 int g_renderer_tex_h = 0;
+std::atomic<int> g_renderer_thread_id{0};
 
 // Guards g_renderer_fence for the whole duration of the glWaitSync/glDeleteSync calls, so a
 // fence can never be deleted out from under a consumer that is about to wait on it. Both
@@ -85,6 +87,7 @@ void* getSharedEglContext()
 // compositor thread samples this texture into its head-locked layer.
 void publishRendererTexture(unsigned int gl_texture, int width, int height)
 {
+    g_renderer_thread_id.store(gettid());
     std::lock_guard<std::mutex> lock(g_renderer_tex_mutex);
     g_renderer_tex = gl_texture;
     g_renderer_tex_w = width;
@@ -105,6 +108,14 @@ bool getRendererTexture(unsigned int& gl_texture, int& width, int& height)
     width = g_renderer_tex_w;
     height = g_renderer_tex_h;
     return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the renderer thread, 0 until it has published a texture.
+int getRendererThreadId()
+{
+    return g_renderer_thread_id.load();
 }
 
 //===================================================================================

@@ -57,6 +57,9 @@ struct TopOverlayData
     bool gs_record = false;
     // Why the ground recording is off (RecordingsStorage::recordingAlert()), else empty.
     std::string gs_record_alert;
+    // Raw samples of the analog mode are recorded, or why not (SampleRecorder).
+    bool test_record = false;
+    std::string test_record_alert;
     bool hq_dvr = false;
     int gs_thermal_status = 0;
     float gs_temp_celsius = 0.0f;

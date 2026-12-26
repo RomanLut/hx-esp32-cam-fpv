@@ -69,6 +69,7 @@ protected:
     devourer::DeviceConfig deviceConfig() const override;
     bool receivesPackets() const override { return false; }
     void prepareEventThread() override;
+    void afterEvents() override;
     void controlLoop() override;
 
 private:
@@ -77,7 +78,12 @@ private:
     {
         bool video = false;
         bool pal = false;
+        // Both per second of real time, so what USB loses or delays is missing in them. The second one are the
+        // pictures that reached the display.
         float fields_per_second = 0.0f;
+        float shown_per_second = 0.0f;
+        // Fewer pictures shown than the camera sends, for a second or longer.
+        bool shown_low = false;
         // Strength of the signal at the better antenna, 0 to 1. Zero without a video, because a Wi-Fi
         // network can be strong too.
         float strength = 0.0f;
@@ -85,7 +91,7 @@ private:
 
     void search(IRadio& radio, RealtekIqChip chip, RealtekIqStream& stream);
     void receiveChannel(RealtekIqStream& stream, int channel);
-    void decode(RealtekIqStream& stream, const std::atomic<bool>& ended);
+    void decode(RealtekIqStream& stream, int channel, const std::atomic<bool>& ended);
     void followLevels(RealtekIqStream& stream);
     void followAntennaChoice(RealtekIqStream& stream, float level);
     void setGain(RealtekIqStream& stream, size_t antenna, int index);
@@ -131,6 +137,8 @@ private:
     // Counts pictures as if none was ever missing, by their time.
     uint32_t m_recorded_number = 0;
     double m_last_field_time = -1.0;
+    // Counts the starts of the sample stream, for a recording of the samples.
+    uint32_t m_stream_run = 0;
 
     // Root mean square of the samples of an antenna, measured from a bank on.
     struct Level

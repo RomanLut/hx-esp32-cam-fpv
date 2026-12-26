@@ -48,8 +48,22 @@ Radxa Zero 3W pinout for reference: [https://docs.radxa.com/en/zero/zero3/hardwa
 **Ground Station Settings... → Display Settings... → Screen...** has two settings for the HDMI output:
 
 - **Video Mode**: 1280x720 or 1920x1080.
-- **Refresh rate**: the rates that the goggles or monitor offer in this size. The item is hidden if there is only one.
+- **Refresh rate**: **Auto** (default), or one of the rates that the goggles or monitor offer in this size, for example 50 or 60 Hz. The item is hidden if there is only one.
 
-A new mode is used at once, without a restart. Goggles can stay dark for a few seconds, so do not change it in flight. Then choose **Keep**; without an answer, the old mode returns after 15 seconds.
+A new mode is used at once, without a restart. Goggles can stay dark for a few seconds, so do not change it in flight. Then choose **Keep**; without an answer, the old mode returns after 15 seconds. *Auto* does not ask.
+
+With **Auto** the display follows the camera in every mode (ESP32, OpenIPC, Analog). It uses the highest rate that shows every picture for the same time, so that movement is smooth:
+
+Camera | Display with 50 and 60 Hz
+------ | -------------------------
+30 or 60 pictures per second | 60 Hz
+25 or 50 pictures per second, PAL | 50 Hz
+120 pictures per second | 60 Hz, every second picture is shown
+NTSC | 59.94 Hz
+Any other, for example 40 pictures per second | The rate does not change
+
+- The display changes a few seconds after the first pictures of a camera and is dark for a moment. Switch the camera on, and change its frame rate, before you fly.
+- Lost pictures or lost reception do not change the rate, and neither does playback.
+- With a fixed rate the display never changes by itself. Choose one if your goggles stay dark at another rate.
 
 The **Display** line on the same page shows the mode in use. **fast path** after it means that the video goes to the screen without the GPU, which gives the lowest latency. Lens correction, image stabilization and VR mode need the GPU and switch the fast path off, and so does *Image Flip* with OpenIPC cameras.

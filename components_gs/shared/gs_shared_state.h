@@ -107,8 +107,8 @@ struct TGroundstationConfig
     // Display mode requested at the next start (Linux GS only; -w / -h override it).
     int videoModeWidth = 1280;
     int videoModeHeight = 720;
-    // Refresh rate chosen in the Screen menu; the nearest one is used where the display does
-    // not offer it. 0 = the highest the display offers.
+    // Refresh rate chosen in the Screen menu (Linux GS only); the nearest one is used where the display does
+    // not offer it. 0 = Auto: suits the camera; the highest without video or where the display cannot switch.
     int videoModeRefreshHz = 0;
     // 180 degree rotation of the video, and of everything drawn over it (OSD, menu).
     bool imageFlip = false;

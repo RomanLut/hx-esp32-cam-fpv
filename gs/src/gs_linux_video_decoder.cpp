@@ -18,6 +18,7 @@
 #include "gs_stats.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_jpeg_stream_decoder.h"
+#include "gs_video_rate.h"
 #include "gs_video_stabilization_shared.h"
 #include "gs_shared_state.h"
 #include "gs_latency_trace.h"
@@ -646,6 +647,8 @@ void gs_linux_video_decoder::Impl::AnalogTarget::rowsPainted(int rows)
 void gs_linux_video_decoder::Impl::AnalogTarget::finishPicture(uint32_t number)
 {
     m_output->frame_id = number;
+    gs::display::liveVideoRate().analogPicture(
+        std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count(), static_cast<int>(m_output->height));
     gs::kms::videoLayer().showAnalog(number);
     {
         std::lock_guard<std::mutex> lock(m_impl.output_queue_mutex);

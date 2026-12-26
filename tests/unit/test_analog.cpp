@@ -19,6 +19,7 @@
 #include "gs_analog_enlarger.h"
 #include "gs_analog_painter.h"
 #include "gs_analog_radio.h"
+#include "gs_picture_rate.h"
 
 using gs::analog::AnalogDecoder;
 using gs::analog::PictureEnlarger;
@@ -1316,10 +1317,22 @@ TEST(Analog, DecodesColour)
             CHECK_EQ(reception.decoder().stats().colour, 1.0f);
             CHECK(std::fabs(reception.decoder().stats().burst_mhz - 1.05f * carrier) < 0.25f * carrier);
             CHECK_EQ(reception.decoder().stats().pal, pal);
-            CHECK(reception.worstError(colourBars) < 0.08f);
+            CHECK(reception.worstError(colourBars) < 0.03f);
             CHECK(reception.dots() < 0.03f);
         }
     }
+}
+
+// An echo at one antenna changes the carrier there. The colour used to become too strong by it, with an error of 0.13.
+TEST(Analog, EchoKeepsTheColour)
+{
+    AnalogSignal signal(true, testPicture);
+    signal.setColours(colourBars, 0.25f);
+    signal.setEcho(0.5f, 3, 0.25);
+    ColourReception reception;
+    reception.receive(signal, 184);
+    CHECK_EQ(reception.decoder().stats().colour, 1.0f);
+    CHECK(reception.worstError(colourBars) < 0.07f);
 }
 
 // With one antenna in a fade the colour is weaker than its noise in every line, but steady. Grey stays grey.
@@ -1614,5 +1627,54 @@ TEST(Analog, GainSettles)
             const bool at_the_end = index == gs::analog::kMinGainIndex || index == gs::analog::kMaxGainIndex;
             CHECK(at_the_end || (level() > 110.0f && level() < 250.0f));
         }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The number of pictures per second stands still while nothing changes, and shows a freeze at once.
+TEST(Analog, PictureRateIsSteadyAndShowsAFreeze)
+{
+    gs::analog::PictureRate rate;
+    CHECK_EQ(std::lround(rate.update(30, 0.5)), 60L);
+    // The 59.94 fields of NTSC per second: now and then one less is counted.
+    for (int n = 0; n < 100; n++)
+    {
+        CHECK_EQ(std::lround(rate.update(n % 17 == 16 ? 29 : 30, 0.5)), 60L);
+    }
+    // A quarter of a second without a picture.
+    CHECK_EQ(std::lround(rate.update(15, 0.5)), 30L);
+    CHECK_EQ(std::lround(rate.update(30, 0.5)), 60L);
+    // The next count comes late because nothing was received: the time counts, not the samples.
+    CHECK_EQ(std::lround(rate.update(30, 1.0)), 30L);
+    CHECK_EQ(std::lround(rate.update(0, 0.5)), 0L);
+}
+
+TEST(Analog, LowRateAlarmComesAfterASecond)
+{
+    gs::analog::PictureRate rate;
+    gs::analog::LowRateAlarm alarm;
+    const auto count = [&](uint32_t pictures, float full_rate) { return alarm.update(rate.update(pictures, 0.5), full_rate, 0.5); };
+    // The first count is not a whole one, and the next may be one short.
+    CHECK(!count(12, 60.0f));
+    CHECK(!count(29, 60.0f));
+    for (int n = 0; n < 100; n++)
+    {
+        CHECK(!count(n % 17 == 16 ? 29 : 30, 60.0f));
+    }
+    // A short freeze, also when it falls into two counts.
+    CHECK(!count(22, 60.0f));
+    CHECK(!count(22, 60.0f));
+    CHECK(!count(30, 60.0f));
+    // A long one: the number has been low for a second with the third count.
+    CHECK(!count(25, 60.0f));
+    CHECK(!count(25, 60.0f));
+    CHECK(count(25, 60.0f));
+    CHECK(count(25, 60.0f));
+    CHECK(!count(30, 60.0f));
+    // The full rate of PAL is 50.
+    for (int n = 0; n < 10; n++)
+    {
+        CHECK(!count(25, 50.0f));
     }
 }

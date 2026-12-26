@@ -54,6 +54,9 @@ public:
         uint32_t period_us = 1638;
         uint32_t period_fifths = 2;
         uint32_t banks = 0x7fffffff;
+        // RTL8822B: a bank whose sending would start later than this after its end is left out, as the
+        // analyzer would overtake it.
+        uint32_t latest_us = 1500;
         // Value that starts the logic analyzer.
         uint32_t arm = 0xcb;
         // The bytes as the chip sends them, for tests. The RTL8822E has another format.
@@ -86,6 +89,10 @@ public:
     // Lets the program end after the bank it is at, and takes in what it has sent. Also after an error of the
     // transfers: a program that is left alone goes on sending until the chip is started again.
     void stop();
+    // For the thread that handles the USB events, after each time: when the last packet of a bank has just come,
+    // sleeps through the first packets of the next one. Nobody waits for those, only for the last, and there
+    // are 3000 packets in a second. Does nothing for the RTL8822B.
+    static void restBetweenBanks();
     // Throws if the USB transfers broke off (adapter unplugged).
     void check() const;
 
@@ -99,6 +106,8 @@ public:
     std::chrono::steady_clock::time_point arrival(uint32_t number) const { return m_arrivals[number % m_slots]; }
     // Packets that did not fit into a bank.
     uint32_t strayPackets() const { return m_stray_packets; }
+    // RTL8822B: samples that the chip lost because USB was too slow, and that were replaced.
+    uint32_t repairedSamples() const { return m_repaired; }
 
     // Registers and packet memory of the chip.
     template <typename T>
@@ -128,7 +137,8 @@ private:
 
     static void onTransfer(libusb_transfer* transfer);
     void onPacket(const uint8_t* data, int size);
-    void convertSamples(const uint8_t* from, uint8_t* to);
+    void put(uint8_t* bank, uint32_t usb_offset, const uint8_t* bytes, uint32_t size);
+    void repairBank(uint32_t number);
 
     void read(uint16_t reg, void* data, int size);
     void write(uint16_t reg, const void* data, int size);
@@ -163,9 +173,15 @@ private:
     std::atomic<uint32_t> m_stray_packets = {0};
     // Large packets of the current bank so far; more than a bank has: wait for its end.
     int m_packet = 0;
-    // For the format of the RTL8822E: whether to change it, the bank being received, and the last sample
-    // of antenna B of the bank before.
+    // For the format of the RTL8822E: whether to change it, and the last sample of antenna B of the bank before
+    // and of the one being received.
     bool m_convert = false;
-    std::vector<uint8_t> m_received;
     uint64_t m_last_b = 0;
+    uint64_t m_next_b = 0;
+    bool m_repair = false;
+    int32_t m_period_us = 0;
+    // Time to record a bank, and when the last packet of the latest one was there if nothing delayed it.
+    std::chrono::nanoseconds m_period = {};
+    std::chrono::steady_clock::time_point m_due = {};
+    std::atomic<uint32_t> m_repaired = {0};
 };

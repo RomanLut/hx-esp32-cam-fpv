@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -17,7 +16,7 @@
 #include "openipc_access_unit.h"
 #include "openipc_fmp4_reader.h"
 #include "openipc_mp4_recorder.h"
-#include "openipc_playback_pacing.h"
+#include "openipc_playback_gate.h"
 #include "openipc_video_decoder.h"
 
 namespace gs::openipc
@@ -39,19 +38,6 @@ int64_t nowUs()
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
-
-//===================================================================================
-//===================================================================================
-// Pacing state shared by the playback thread and the decoder output thread.
-struct Pacing
-{
-    std::mutex mutex;
-    int64_t first_pts_us = -1;
-    int64_t base_pts_us = -1;
-    int64_t base_wall_us = 0;
-    int speed = 1;
-    uint32_t frames = 0;
-};
 
 //===================================================================================
 //===================================================================================
@@ -135,64 +121,12 @@ std::string OpenIpcMp4Playback::playMp4(const std::string& path, const Mp4Playba
     const uint32_t total_ms = static_cast<uint32_t>(std::max<int64_t>(0, duration_us / 1000));
 
     // Declared before the decoder so the decoder (and its output thread, which runs the
-    // gate) is gone before the pacing state it references.
-    Pacing pacing;
+    // gate) is gone before it.
+    PlaybackGate gate(control, total_ms);
     OpenIpcVideoDecoder decoder;
-    decoder.setRenderGate([&pacing, &control, total_ms](int64_t pts_us, const std::atomic<bool>& output_stop)
+    decoder.setRenderGate([&gate](int64_t pts_us, const std::atomic<bool>& output_stop)
     {
-        for (;;)
-        {
-            if (output_stop.load() || control.stop->load())
-            {
-                return false;
-            }
-            const int speed = control.speed();
-            std::unique_lock<std::mutex> lock(pacing.mutex);
-            if (pacing.first_pts_us < 0)
-            {
-                pacing.first_pts_us = pts_us;
-            }
-            if (speed == 0)
-            {
-                // Paused: each step request shows one more picture.
-                pacing.base_pts_us = -1;
-                if (control.take_steps() > 0)
-                {
-                    pacing.frames++;
-                    const uint32_t current_ms = static_cast<uint32_t>((pts_us - pacing.first_pts_us) / 1000);
-                    const uint32_t frames = pacing.frames;
-                    lock.unlock();
-                    control.progress(current_ms, total_ms, frames, 0);
-                    return true;
-                }
-                lock.unlock();
-                std::this_thread::sleep_for(kPollSlice);
-                continue;
-            }
-            const int64_t now = nowUs();
-            if (pacing.base_pts_us < 0 || speed != pacing.speed)
-            {
-                // Start, resume or speed change: this picture becomes the new time base.
-                pacing.base_pts_us = pts_us;
-                pacing.base_wall_us = now;
-                pacing.speed = speed;
-            }
-            const int64_t delay_us = playbackPacingDelayUs(pts_us, pacing.base_pts_us, pacing.base_wall_us, now, speed);
-            if (delay_us > 0)
-            {
-                lock.unlock();
-                // Sleep in slices so pause, speed changes and stop apply immediately.
-                std::this_thread::sleep_for(std::min<std::chrono::microseconds>(
-                    std::chrono::microseconds(delay_us), kPollSlice));
-                continue;
-            }
-            pacing.frames++;
-            const uint32_t current_ms = static_cast<uint32_t>((pts_us - pacing.first_pts_us) / 1000);
-            const uint32_t frames = pacing.frames;
-            lock.unlock();
-            control.progress(current_ms, total_ms, frames, speed);
-            return true;
-        }
+        return gate.wait(pts_us, &output_stop);
     });
     decoder.attach();
 

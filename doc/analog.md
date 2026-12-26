@@ -4,7 +4,7 @@ Watch the picture of an analog 5.8 GHz FPV camera, without an analog receiver.
 
 Select it in *Search & Connect -> Mode -> Analog*, then choose the channel or let the ground station [search](#search) for the camera.
 
-You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. USB 2 is enough. The mode is in all ground stations. So far it has been tested on the Oculus Go and the Radxa ZERO 3 only, the RTL8812EU only on the Oculus Go.
+You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. USB 2 is enough. The mode is in all ground stations. So far it has been tested on the Oculus Go, the Radxa ZERO 3 and the Raspberry Pi 4 (PAL only) only, the RTL8812EU only on the Oculus Go.
 
 ## What to expect
 
@@ -20,10 +20,13 @@ With the menu closed:
 
 | Action | Arrow keys or buttons, Go touchpad | Oculus Go volume buttons |
 | --- | --- | --- |
-| Next channel | Right | Volume +, hold 0.3–3 s |
-| Previous channel | Left | Volume −, hold 0.3–3 s |
+| Next channel | Right | Volume +, hold 0.3–5 s |
+| Previous channel | Left | Volume −, hold 0.3–5 s |
 | Open the menu | Up, Down or Enter | Short press |
-| Start / stop recording | GS REC or G | Volume −, hold 3 s or longer |
+| Start / stop recording | GS REC or G | Volume −, hold 5 s |
+| Start / stop a [test recording](#test-recording) (Oculus Go only) | – | Volume +, hold 5 s |
+
+The long holds act after 5 seconds, while the button is still held. The others act when it is released.
 
 ## Search
 
@@ -63,24 +66,38 @@ The ground station records what you see to an AVI file, 35 to 100 MB per minute:
 
 Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/doc/playback.md).
 
+## Test recording
+
+Only on the Oculus Go. It keeps what the adapter received before it becomes a picture, so that the reception can be improved later with a real flight or drive. It is not needed for normal use, and such a file cannot be played.
+
+- Hold **Volume +** for 5 seconds to start it, and again to stop it. The status line shows ```TEST REC```. The normal recording runs along, to see what you saw.
+- It takes 1.8 GB per minute. It stops by itself after 2 minutes, and when less than 500 MB are free.
+- The files are in ```Movies/esp32-cam-fpv``` next to the videos, with the same time in the name and the ending ```.iq```. The ground station does not list them. Copy and delete them from a PC, for example with ```adb pull``` and ```adb shell rm```. The headset may show the space as free only after a restart.
+
 ## Status line
 
 * ```A3 5825 MHz``` Channel
 * ```Searching``` The [search](#search) is running. The channel is the one it is at
-* ```NTSC 60 FPS``` Type of the video and pictures per second. A red ```No video``` means that there is no analog camera on this channel. The last good picture then stays on the screen, also on another channel and during a search, until a camera is received again or the mode is changed
-* ```GS``` The ground station is recording
+* ```NTSC 60 FPS``` Type of the video and pictures received per second. It falls when the signal is lost for a moment or the adapter loses samples. A red ```No video``` means that there is no analog camera on this channel. The last good picture then stays on the screen, also on another channel and during a search, until a camera is received again or the mode is changed
+* ```60``` Pictures per second that reached the display. When it is lower than the number before it, pictures were received but not shown: the ground station is too slow, or the display has a lower refresh rate than the camera. It turns red after a second below the rate of the camera, 60 for NTSC and 50 for PAL. 59 and 49 are not red, because the count can be one short
+* ```GS REC``` The ground station is recording
+* ```TEST REC``` A [test recording](#test-recording) is running. ```TEST NOT RECORDING!```: it could not be written, or there was no adapter
 
 The bar in the bottom left corner shows the strength of the signal at the better antenna (RTL8812EU: at the first antenna while only that one is used). It is full with the camera in the same room and gets shorter with the distance. When it is nearly empty, the picture is about to break up. It is empty without video.
 
 ## Latency
 
-On a Radxa ZERO 3 with an NTSC camera, half of the measured pictures were on the screen within 61 ms, see [Latency](/doc/latency.md#radxa-zero-3w-gs-analog-monitor). For this, set *Refresh rate* to 60 Hz in *Ground Station Settings -> Display Settings -> Screen*. With 50 Hz it takes about 10 ms longer, and one of six pictures is not shown.
+On a Radxa ZERO 3 with an NTSC camera, half of the measured pictures were on the screen within 61 ms, see [Latency](/doc/latency.md#radxa-zero-3w-gs-analog-monitor). With 50 Hz it takes about 10 ms longer, and one of six pictures is not shown.
 
-At 60 Hz the Radxa adapts the refresh of the display to the camera. The screen goes dark for a moment when the first NTSC camera is found, so switch the camera on before you fly.
+On a Raspberry Pi 4 with a PAL camera it was 72 ms, see [Latency](/doc/latency.md#raspberry-pi-4-gs-analog-monitor-hdmi-1280x720).
+
+For this, leave *Refresh rate* on *Auto* in *Ground Station Settings -> Display Settings -> Screen*. The display then runs at the rate of the camera, 59.94 Hz for NTSC and 50 Hz for PAL, if it offers this rate. The ground station also keeps it in step with the camera, on a Radxa only for NTSC. The screen goes dark for a moment when the first camera is found, so switch the camera on before you fly. With a fixed refresh rate none of this happens, and the latency is higher.
 
 ## Good to know
 
 - The mode needs almost all of what USB 2 can carry. On a Radxa, unplug other USB devices such as a network adapter or a card reader from the hub that the Wi-Fi adapter is on. With a USB network adapter in use, a Radxa ZERO 3 lost more than half of the samples: the picture was full of snow, or there was none.
+- On a Raspberry Pi 4 all USB ports share this. A wireless keyboard and a USB stick may stay plugged in, tested with an RTL8812BU. Other devices that send much data may not.
+- A digital video transmitter close to the channel of the camera disturbs the picture and can lead the search to a wrong channel. An OpenIPC camera on 5805 MHz made the picture of an analog one on A3 (5825 MHz) unusable in the same room.
 - Tested with one NTSC and one PAL camera close to the receiver. Weaker signals were tested too, down to the point where the picture has much noise but is still readable, always with a camera that stands still. The range compared to an analog receiver is not known, so check it on the ground before you fly with it.
 - The picture comes from both antennas of the adapter. When one of them loses the signal, the other one goes on, so point them in different directions. The RTL8812EU uses the second antenna only while the first one has a weak signal or no video.
 - The mode replaces the program inside the adapter while it runs. It is held in memory only: choosing another mode or unplugging the adapter restores the normal one.

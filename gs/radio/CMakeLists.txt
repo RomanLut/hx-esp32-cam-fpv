@@ -45,6 +45,7 @@ add_library(gs_radio STATIC
     ../src/gs_linux_transport_manager.cpp
     ../src/gs_linux_radio_slots.cpp
     ../src/linux_openipc_video_decoder.cpp
+    ../src/linux_openipc_mp4_playback.cpp
     ../src/linux_rpi_frame_buffers.cpp
     ${USB}/cpp/android_raw_broadcast_transport.cpp
     ${USB}/cpp/android_wifi_scan_transport.cpp

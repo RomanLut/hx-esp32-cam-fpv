@@ -210,6 +210,18 @@ void RecordingsStorage::toggleRecording(int width, int height, const char* reaso
 
 //===================================================================================
 //===================================================================================
+// For a recording that was started together with something else and ends with it. The user may have ended it before.
+void RecordingsStorage::stopRecording(const char* reason)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_is_recording)
+    {
+        stopRecordingLocked(reason);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Appends a completed video frame to the current recording and repeats the previous
 // frame for short frame-index gaps before writing the newly arrived frame.
 void RecordingsStorage::writeVideoFrame(const uint8_t* frame_data, size_t frame_size, uint32_t frame_index, uint8_t fps)
@@ -564,34 +576,51 @@ bool RecordingsStorage::writeAviFrameLocked(const uint8_t* frame_data, size_t fr
 //===================================================================================
 //===================================================================================
 // Builds a timestamped recording path inside the platform-selected recordings directory.
+std::string RecordingsStorage::buildRecordingPath(const char* extension) const
+{
+    // On Android the files are listed in another directory than the one they are named with.
+    return buildTimePath(recordingDirectory(), recordingsListDirectory(), extension);
+}
+
+//===================================================================================
+//===================================================================================
+// Builds a timestamped path for raw samples.
+std::string RecordingsStorage::buildSamplePath(const char* extension) const
+{
+    const std::string directory = sampleRecordingDirectory();
+    return buildTimePath(directory, directory, extension);
+}
+
+//===================================================================================
+//===================================================================================
+// Names a new file by the time. list_directory is where files with such names already are.
 // "_2", "_3" and so on follow a time that is taken: by a file split within the same second,
 // or on a board without a clock battery by a recording of an earlier start.
-std::string RecordingsStorage::buildRecordingPath(const char* extension) const
+std::string RecordingsStorage::buildTimePath(const std::string& directory, const std::string& list_directory, const char* extension)
 {
     std::time_t timestamp = std::time(nullptr);
     char filename[] = "yyyy-mm-dd-hh-mm-ss.avi";
     std::strftime(filename, sizeof(filename), "%Y-%m-%d-%H-%M-%S", std::localtime(&timestamp));
 
-    const auto pathIn = [&](std::string directory, int number)
+    const auto pathIn = [&](std::string path, int number)
     {
-        if (!directory.empty() && directory.back() != '/' && directory.back() != '\\')
+        if (!path.empty() && path.back() != '/' && path.back() != '\\')
         {
-            directory += '/';
+            path += '/';
         }
-        directory += filename;
+        path += filename;
         if (number > 1)
         {
-            directory += "_" + std::to_string(number);
+            path += "_" + std::to_string(number);
         }
-        return directory + "." + extension;
+        return path + "." + extension;
     };
-    // On Android the files are listed in another directory than the one they are named with.
     int number = 1;
-    while (::access(pathIn(recordingsListDirectory(), number).c_str(), F_OK) == 0)
+    while (::access(pathIn(list_directory, number).c_str(), F_OK) == 0)
     {
         number++;
     }
-    return pathIn(recordingDirectory(), number);
+    return pathIn(directory, number);
 }
 
 //===================================================================================

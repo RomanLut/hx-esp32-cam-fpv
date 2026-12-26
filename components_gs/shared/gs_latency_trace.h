@@ -22,6 +22,9 @@
 // A summary (median / p95 / max of every stage, frame counts and the number of renderer
 // draws) is logged with the "LATENCY" prefix every kSummaryPeriod. Frames replaced by newer ones before they
 // were displayed (decoder or renderer keeps only the latest frame) count as dropped.
+//
+// shownFrames() counts the frames that reached the display, also in the modes without a trace.
+// The status line of the Analog mode shows their rate.
 
 #include <cstdint>
 
@@ -36,7 +39,10 @@ void markDecodeStart(uint32_t frame_id, TimePoint tp);
 void markDecodeEnd(uint32_t frame_id, TimePoint tp);
 void markRenderStart(uint32_t frame_id, TimePoint tp);
 void markRenderEnd(uint32_t frame_id, TimePoint tp);
+void markRendered(uint32_t frame_id);
 bool renderedFrameId(uint32_t& frame_id);
 void markDisplayed(uint32_t frame_id, TimePoint blit_tp, TimePoint display_tp);
+void markShown(uint32_t frame_id);
+uint32_t shownFrames();
 
 }

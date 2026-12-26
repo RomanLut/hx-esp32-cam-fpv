@@ -184,8 +184,10 @@ void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width)
             std::snprintf(buf, sizeof(buf), "BAT:%d%%", input.battery_percent);
             chips.push_back({buf, input.battery_percent < 30, 0.0f});
         }
-        if (input.gs_record) chips.push_back({"GS", true, 0.0f});
+        if (input.gs_record) chips.push_back({"GS REC", true, 0.0f});
         if (!input.gs_record_alert.empty()) chips.push_back({input.gs_record_alert, true, 0.0f});
+        if (input.test_record) chips.push_back({"TEST REC", true, 0.0f});
+        if (!input.test_record_alert.empty()) chips.push_back({input.test_record_alert, true, 0.0f});
         if (input.gs_thermal_status == 3) chips.push_back({"GS HOT", true, 0.0f});
         if (input.gs_thermal_status >= 4) chips.push_back({"GS OVERHEAT!", true, 0.0f});
         if (input.osd_font_error) chips.push_back({"Displayport OSD Font Unexpected Format!", true, 0.0f});
@@ -296,8 +298,8 @@ void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width)
     if (input.no_ping && !input.spectator) chips.push_back({"NO PING!", true, 0.0f});
     if (input.interference) chips.push_back({"CHANNEL CONGESTED!", true, 0.0f});
     if (input.sd_slow) chips.push_back({"SD SLOW!", true, 0.0f});
-    if (input.air_record) chips.push_back({"AIR", true, 0.0f});
-    if (input.gs_record) chips.push_back({"GS", true, 0.0f});
+    if (input.air_record) chips.push_back({"AIR REC", true, 0.0f});
+    if (input.gs_record) chips.push_back({"GS REC", true, 0.0f});
     if (!input.gs_record_alert.empty()) chips.push_back({input.gs_record_alert, true, 0.0f});
     if (input.hq_dvr) chips.push_back({"HQ DVR", true, 0.0f});
     if (show_gs_temp && !gs_temp_text.empty()) chips.push_back({gs_temp_text, true, 110.0f});

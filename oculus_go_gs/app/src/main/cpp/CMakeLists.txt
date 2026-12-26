@@ -23,7 +23,8 @@ set_target_properties(vrapi_loader PROPERTIES
 # is not defined: the Go has no cameras. GS_MENU_KEYBOARD enables the menu's on-screen
 # keyboard (the Go has no system keyboard for VrApi apps; it asks for the OpenIPC
 # camera's password). GS_VOLUME_BUTTONS makes key hints name the volume buttons
-# (MainActivity.onVolumePress) instead of the arrow keys.
+# (MainActivity.onVolumePress) instead of the arrow keys. GS_RECORD_ANALOG_SAMPLES lets R record
+# the raw samples of the analog mode (SampleRecorder).
 gs_add_android_native_library(
     BACKEND_SOURCE ${GS_ANDROID_SHARED_CPP_DIR}/android_surface_backend_offscreen.cpp
     SOURCES
@@ -36,6 +37,7 @@ gs_add_android_native_library(
         GS_HEADSET_CURVED_SCREEN=1
         GS_MENU_KEYBOARD=1
         GS_VOLUME_BUTTONS=1
+        GS_RECORD_ANALOG_SAMPLES=1
     LIBS
         ${gles3-lib}
         vrapi_loader

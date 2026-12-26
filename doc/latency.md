@@ -13,7 +13,9 @@ OS compositor buffering | 0 to 2 refresh periods (Android, desktop compositors)
 Display scanout | 0 to 1 refresh period, top to bottom of the screen
 Pixel response | <1 ms OLED, a few ms LCD
 
-Camera frames and display refreshes are not synchronized, so the latency varies by about one camera frame plus one refresh period. The exception is an NTSC camera in Analog mode on a Radxa with a 60 Hz display.
+Camera frames and display refreshes are not synchronized, so the latency varies by about one camera frame plus one refresh period. The exception is the Analog mode with *Refresh rate* on *Auto*: with an NTSC camera on a Radxa, with NTSC and PAL cameras on a Raspberry Pi 4.
+
+With *Auto* the Radxa and the Raspberry Pi 4 show a camera with 50 fps at 50 Hz, if the display offers it. The results below for 50 fps with a 60 Hz display were measured at a fixed 60 Hz.
 
 ## Measurements
 
@@ -202,9 +204,9 @@ HDMI Output | Picture settings | Trials | min | **median** | mean | max
 
 Use a 60 Hz output with an NTSC camera. 1920x1080 is as fast as 1280x720.
 
-At 60 Hz the GS keeps the display in step with the camera: every picture is finished about 3.6 ms before the display takes it. Before that was added, a picture waited 3 to 17 ms and the median was 69 to 70 ms. At 50 Hz this is not possible with an NTSC camera, and one of six pictures is not shown.
+With *Refresh rate* on *Auto* the GS keeps the display in step with the camera: every picture is finished about 3.6 ms before the display takes it. Before that was added, a picture waited 3 to 17 ms and the median was 69 to 70 ms. At 50 Hz this is not possible with an NTSC camera, and one of six pictures is not shown.
 
-Latency with a PAL camera was not measured.
+Latency with a PAL camera was not measured on the Radxa.
 
 | | |
 |---|---|
@@ -250,6 +252,22 @@ The largest values come from lost packets: the camera saw only the LED in the da
 |---|---|
 | ![1920x1080 60 fps](/doc/images/latency/rpi4_wfbng_1920x1080_60.svg) | ![1280x720 60 fps](/doc/images/latency/rpi4_wfbng_1280x720_60.svg) |
 | ![1280x720 120 fps](/doc/images/latency/rpi4_wfbng_1280x720_120.svg) | |
+
+### Raspberry Pi 4 GS, Analog, Monitor, HDMI 1280x720
+
+PAL camera with an analog 5.8 GHz video transmitter, channel A3, received by one RTL8812BU in [Analog mode](/doc/analog.md). Monitor (1280x720), sensor in the center of the screen. Processor clock 1000 MHz. The latency with Skyzone SKY03O goggles instead of the monitor is about 8 ms less.
+
+HDMI Output | Picture settings | Trials | min | **median** | mean | max
+----------- | ---------------- | ------ | --- | ---------- | ---- | ---
+1280x720 50 Hz | Default | 83 | 56.1 ms | **72.0 ms** | 71.6 ms | 86.6 ms
+
+With *Refresh rate* on *Auto* and a PAL camera the GS switches the display to 50 Hz and keeps it in step with the camera: every picture is finished 6 ms before the display shows it. At 60 Hz a picture waited 13 ms in half of the cases and up to 21 ms.
+
+A PAL camera takes 20 ms for a picture, an NTSC camera 16.7 ms, so the values of the Radxa with an NTSC camera are not comparable. Latency with an NTSC camera was not measured on the Raspberry Pi 4.
+
+| | |
+|---|---|
+| ![HDMI 1280x720 50 Hz](/doc/images/latency/rpi4_analog_720p_50.svg) | |
 
 ### Raspberry Pi Zero 2W GS, ESP32 RAW Broadcast, Monitor, HDMI 1280x720
 

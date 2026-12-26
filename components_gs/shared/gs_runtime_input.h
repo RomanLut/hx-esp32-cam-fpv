@@ -5,6 +5,7 @@
 #include "core/osd_menu_common.h"
 #include "packets.h"
 #include "gs_analog_radio.h"
+#include "gs_analog_sample_recorder.h"
 #include "gs_analog_search.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_playback_manager.h"
@@ -41,6 +42,11 @@ inline bool handleRecordingKeysFromImGui(Ground2Air_Config_Packet& config, const
         if (airUnitControlsApply())
         {
             config.misc.air_record_btn++;
+        }
+        else if (currentTransportKind() == gs::core::TransportKind::Analog)
+        {
+            // There is no air unit that could record. Only the Oculus Go offers this.
+            gs::analog::sampleRecorder().toggle();
         }
         return true;
     }

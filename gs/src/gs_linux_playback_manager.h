@@ -5,12 +5,13 @@
 #include <thread>
 #include <vector>
 
-#include "gs_playback_manager.h"
+#include "gs_mp4_playback.h"
 
 //===================================================================================
 //===================================================================================
-// Plays local Linux GS AVI recordings through the normal JPEG decoder path.
-class LinuxPlaybackManager final : public PlaybackManager
+// Plays the recordings of the Linux GS: AVI through the normal JPEG decoder path, MP4 (OpenIPC) through the MP4
+// backend.
+class LinuxPlaybackManager final : public Mp4PlaybackManager
 {
 public:
     LinuxPlaybackManager();

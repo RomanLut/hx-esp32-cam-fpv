@@ -606,6 +606,7 @@ private:
     void leaveVrMode();
     void renderFrame();
     void applyRefreshRateSetting();
+    void prioritizeRendererThread();
     void updateDirectVideo();
     void withdrawDirectVideo();
     void syncControllerInputs();
@@ -658,6 +659,7 @@ private:
     AdaptiveLatchLead m_latch;
     // Display refresh rate last requested in this VR mode session (0 = none yet).
     float m_refresh_hz_applied = 0.0f;
+    int m_prioritized_thread = 0;
 
     // Go controller state.
     bool m_remote_caps_known = false;
@@ -1169,6 +1171,7 @@ void GoVrApiRuntime::enterVrModeIfWanted()
     // so the Screen menu rate is requested again on the first frame.
     m_latch.reset();
     m_refresh_hz_applied = 0.0f;
+    m_prioritized_thread = 0;
     vrapi_SetPerfThread(m_ovr, VRAPI_PERF_THREAD_TYPE_MAIN, static_cast<uint32_t>(gettid()));
     m_in_vr_mode.store(true);
     gs::mcp::setInjectedInputEnabled(true);
@@ -1228,6 +1231,24 @@ void GoVrApiRuntime::applyRefreshRateSetting()
     const ovrResult result = vrapi_SetDisplayRefreshRate(m_ovr, requested_hz);
     LOGI("VrApi: display refresh rate {:.0f} Hz requested, result {}", requested_hz, static_cast<int>(result));
     m_refresh_hz_applied = requested_hz;
+}
+
+//===================================================================================
+//===================================================================================
+// Real-time priority for the thread that draws the pictures. Without it, it waits for the decoding threads:
+// with an analog camera most pictures were drawn within 3 ms, but some took 7 to 18 ms, and the next one then
+// replaced them within the same refresh (49 of 50 pictures per second shown, 46 at times).
+// VrApi has room for one thread of this type, and a second call takes the priority from the first thread.
+void GoVrApiRuntime::prioritizeRendererThread()
+{
+    const int thread = gs::headset::getRendererThreadId();
+    if (thread == 0 || thread == m_prioritized_thread)
+    {
+        return;
+    }
+    m_prioritized_thread = thread;
+    const ovrResult result = vrapi_SetPerfThread(m_ovr, VRAPI_PERF_THREAD_TYPE_RENDERER, static_cast<uint32_t>(thread));
+    LOGI("VrApi: real-time priority for renderer thread {}, result {}", thread, static_cast<int>(result));
 }
 
 //===================================================================================
@@ -1302,6 +1323,7 @@ void GoVrApiRuntime::renderFrame()
     const double frame_start_vr = vrapi_GetTimeInSeconds();
     m_latch.tick(&m_java, frame_start_vr);
     applyRefreshRateSetting();
+    prioritizeRendererThread();
     updateDirectVideo();
 
     // Late latch. vrapi_SubmitFrame2 releases this thread about 40 ms before the next
@@ -1341,8 +1363,9 @@ void GoVrApiRuntime::renderFrame()
     // sampled, and the VrApi clock at that moment to convert the predicted display time.
     // Direct video is not in that texture and is not traced.
     const bool direct_video = gs::video::isDirectVideo();
-    uint32_t traced_frame_id = 0;
-    const bool traced = have_renderer_tex && !direct_video && gs::latency::renderedFrameId(traced_frame_id);
+    uint32_t rendered_frame_id = 0;
+    const bool rendered = have_renderer_tex && gs::latency::renderedFrameId(rendered_frame_id);
+    const bool traced = rendered && !direct_video;
     const TimePoint blit_tp = Clock::now();
     const double blit_vr_time = vrapi_GetTimeInSeconds();
     // Whether the copy will have to wait for the renderer's GPU work (LATCH log only).
@@ -1465,7 +1488,14 @@ void GoVrApiRuntime::renderFrame()
     {
         const TimePoint display_tp = blit_tp + std::chrono::duration_cast<Clock::duration>(
                                                    std::chrono::duration<double>(display_time - blit_vr_time));
-        gs::latency::markDisplayed(traced_frame_id, blit_tp, display_tp);
+        gs::latency::markDisplayed(rendered_frame_id, blit_tp, display_tp);
+    }
+    else if (rendered && show_direct_video)
+    {
+        // The compositor does not report which picture of the video surface it took. It takes the newest one
+        // once per refresh, and this loop runs once per refresh too: a picture that is replaced before the
+        // next pass is not counted. Pictures of a decoder have no number here and do not count.
+        gs::latency::markShown(rendered_frame_id);
     }
     m_frame_index++;
 }

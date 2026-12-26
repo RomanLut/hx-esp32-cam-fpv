@@ -117,17 +117,28 @@ bool printTiming(const std::vector<Report>& reports, double period_us)
     int worst_send = 0;
     size_t delayed = 0;
     size_t overrun = 0;
+    // A bank that is still being sent when the analyzer comes back to it loses samples.
+    size_t collided = 0;
+    std::vector<int> times;
     for (const Report& report : reports)
     {
         const int send = static_cast<int>(report.last_packet_us - report.due_us);
         worst_late = std::max(worst_late, report.late_us);
         worst_send = std::max(worst_send, send);
+        times.push_back(send - report.late_us);
+        collided += send > period_us ? 1 : 0;
         delayed += report.late_us > 2 ? 1 : 0;
         // The headers of a bank take about 50 us and must be in before the analyzer comes back.
         overrun += report.late_us > period_us - 150 ? 1 : 0;
     }
     printf("bank time %.1f us, %zu of %zu banks started late, by up to %d us, sent after up to %d us, overrun banks %zu\n", period_us, delayed, reports.size(), worst_late,
            worst_send, overrun);
+    if (!times.empty())
+    {
+        std::sort(times.begin(), times.end());
+        printf("sending takes %d us in half of the banks, %d us in 95 %% of them, %d us at most; %zu banks not sent in time\n", times[times.size() / 2],
+               times[times.size() * 95 / 100], times.back(), collided);
+    }
     return overrun == 0;
 }
 
@@ -149,6 +160,7 @@ bool testTransport(libusb_context* context, libusb_device_handle* handle, Realte
     RealtekIqStream::Settings settings;
     settings.period_us = 1;                           // as fast as it goes
     settings.period_fifths = 0;
+    settings.latest_us = 0x7fffffff;
     settings.banks = banks;
     settings.arm = 0;
     settings.raw = true;

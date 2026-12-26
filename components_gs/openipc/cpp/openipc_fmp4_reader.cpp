@@ -21,6 +21,7 @@ constexpr uint32_t kSampleNonSync = 0x10000;
 constexpr uint32_t kMaxFragmentSamples = 65536;
 constexpr uint64_t kMaxTrunBytes = 20 + 16ull * kMaxFragmentSamples;
 constexpr uint32_t kMaxSampleBytes = 16 * 1024 * 1024;
+constexpr uint64_t kMaxConfigBytes = 64 * 1024;
 
 //===================================================================================
 //===================================================================================
@@ -114,6 +115,22 @@ bool FragmentedMp4Reader::isFragmented() const
 uint32_t FragmentedMp4Reader::timescale() const
 {
     return m_timescale;
+}
+
+//===================================================================================
+//===================================================================================
+// Codec of the video track: H.265 or H.264.
+bool FragmentedMp4Reader::isH265() const
+{
+    return m_h265;
+}
+
+//===================================================================================
+//===================================================================================
+// What a decoder needs before the first sample.
+const std::vector<uint8_t>& FragmentedMp4Reader::parameterSets() const
+{
+    return m_parameter_sets;
 }
 
 //===================================================================================
@@ -351,7 +368,7 @@ bool FragmentedMp4Reader::parseTrak(uint64_t begin, uint64_t end)
 
 //===================================================================================
 //===================================================================================
-// Reads the NAL length size from the avcC/hvcC box of the first sample entry.
+// Reads the NAL length size and the parameter sets from the avcC/hvcC box of the first sample entry.
 bool FragmentedMp4Reader::parseStsd(uint64_t begin, uint64_t end)
 {
     // stsd: version/flags, entry count, then the first sample entry.
@@ -381,21 +398,85 @@ bool FragmentedMp4Reader::parseStsd(uint64_t begin, uint64_t end)
         {
             return false;
         }
-        uint8_t config[23];
-        if (avc && type == fourcc("avcC") && box_size >= header_size + 5 && readAt(offset + header_size, config, 5))
+        if ((avc && type == fourcc("avcC")) || (hevc && type == fourcc("hvcC")))
         {
-            m_nal_length_size = (config[4] & 3u) + 1;
-            return true;
-        }
-        if (hevc && type == fourcc("hvcC") && box_size >= header_size + 23 &&
-            readAt(offset + header_size, config, 23))
-        {
-            m_nal_length_size = (config[21] & 3u) + 1;
+            const uint64_t config_size = box_size - header_size;
+            if (config_size < (hevc ? 23u : 5u) || config_size > kMaxConfigBytes)
+            {
+                return false;
+            }
+            std::vector<uint8_t> config(static_cast<size_t>(config_size));
+            if (!readAt(offset + header_size, config.data(), config.size()))
+            {
+                return false;
+            }
+            m_h265 = hevc;
+            m_nal_length_size = (config[hevc ? 21 : 4] & 3u) + 1;
+            if (!parseParameterSets(config))
+            {
+                // Damaged. The samples of other recorders have their own, so this is no error.
+                m_parameter_sets.clear();
+            }
             return true;
         }
         offset += box_size;
     }
     return false;
+}
+
+//===================================================================================
+//===================================================================================
+// Collects the parameter sets of an avcC or hvcC box; false if it ends too early.
+bool FragmentedMp4Reader::parseParameterSets(const std::vector<uint8_t>& config)
+{
+    size_t at = m_h265 ? 22 : 5;
+    // Count of units, then each with a length of 16 bits.
+    const auto take = [this, &config, &at](uint32_t count)
+    {
+        for (; count > 0; count--)
+        {
+            if (config.size() - at < 2)
+            {
+                return false;
+            }
+            const size_t size = static_cast<size_t>(config[at]) << 8 | config[at + 1];
+            at += 2;
+            if (config.size() - at < size)
+            {
+                return false;
+            }
+            const uint8_t start_code[4] = {0, 0, 0, 1};
+            m_parameter_sets.insert(m_parameter_sets.end(), start_code, start_code + 4);
+            m_parameter_sets.insert(m_parameter_sets.end(), config.begin() + static_cast<long>(at), config.begin() + static_cast<long>(at + size));
+            at += size;
+        }
+        return true;
+    };
+    if (m_h265)
+    {
+        for (uint32_t arrays = config[at++]; arrays > 0; arrays--)
+        {
+            if (config.size() - at < 3)
+            {
+                return false;
+            }
+            const uint32_t count = static_cast<uint32_t>(config[at + 1]) << 8 | config[at + 2];
+            at += 3;
+            if (!take(count))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    for (const uint32_t mask : {0x1fu, 0xffu})
+    {
+        if (at >= config.size() || !take(config[at++] & mask))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 //===================================================================================

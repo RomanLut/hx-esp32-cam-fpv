@@ -215,6 +215,7 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
             {
                 LOGW("libusb_handle_events_timeout rc={}", rc);
             }
+            afterEvents();
         }
     });
 

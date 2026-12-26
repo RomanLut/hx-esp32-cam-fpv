@@ -203,6 +203,7 @@ struct VideoLayer::Impl
     int fd = -1;
     uint32_t crtc_id = 0;
     uint32_t connector_id = 0;
+    int connector_type_id = 0;  // 1 for HDMI-A-1
     uint32_t connector_crtc_prop = 0;
     uint32_t crtc_mode_prop = 0;
     uint32_t crtc_active_prop = 0;
@@ -220,17 +221,17 @@ struct VideoLayer::Impl
     std::vector<drmModeModeInfo> slower_timings;
     DisplayVideoMode current_mode;
 
-    // Keeps the display in step with an analog camera. The clock is only open while the display runs in one
-    // of slower_timings.
+    // Keeps the display in step with an analog camera, see followVideo(). The clock is only open while the display
+    // runs at the rate of a camera.
     DisplayClock display_clock;
     std::unique_ptr<gs::display::DisplaySync> display_sync;
-    std::atomic<bool> sync_wanted{false};
-    bool sync_refused = false;
+    // The rate of the camera the clock was opened for, or tried to, and that of the camera now received. 0: none.
+    double clock_fps = 0.0;
+    double analog_fps = 0.0;
+    // The display runs in the one of slower_timings.
     bool runs_slower = false;
-    // Analog pictures shown without a pause.
-    uint32_t analog_pictures = 0;
-    TimePoint analog_since = {};
-    TimePoint analog_last = {};
+    // Modes the display refused to Auto, the second value is runs_slower.
+    std::vector<std::pair<DisplayVideoMode, bool>> refused;
 
     EGLDisplay egl_display = EGL_NO_DISPLAY;
     PFNEGLCREATEIMAGEKHRPROC create_image = nullptr;
@@ -307,7 +308,8 @@ struct VideoLayer::Impl
     uint32_t findProperty(uint32_t object_id, uint32_t object_type, const char* name) const;
     bool createOsdBuffers(std::array<OsdBuffer, kOsdBuffers>& buffers, int width, int height);
     void destroyOsdBuffer(OsdBuffer& buffer);
-    bool switchDisplay(const DisplayVideoMode& mode, const drmModeModeInfo& timing, bool slower);
+    bool switchDisplay(size_t index, bool slower);
+    bool isRefused(const DisplayVideoMode& mode, bool slower) const;
     void forgetPicturesLocked(std::vector<std::shared_ptr<const LinuxDmabufFrame>>& released);
     int commitMode(uint32_t mode_blob, const OsdBuffer& picture, int width, int height, uint32_t flags);
     void submitOsd(bool bottom_up);
@@ -334,9 +336,8 @@ struct VideoLayer::Impl
     void presenterThread();
     void reportShownLocked(const VideoBuffer& buffer, TimePoint vblank);
     size_t currentModeIndex() const;
-    bool canFollowAnalog() const;
-    void openDisplayClock(const drmModeModeInfo& timing);
-    void followAnalogLocked(const VideoBuffer& buffer, TimePoint vblank);
+    void openDisplayClockLocked(double fps);
+    void keepInStepLocked(const VideoBuffer& buffer, TimePoint vblank);
     void logStatsLocked(TimePoint now);
 
     // Lens correction of decoder buffers, on a thread of its own that always takes the newest one. On the decoder's
@@ -476,6 +477,7 @@ void VideoLayer::Impl::findModes(drmModeRes* resources)
         if (encoder != nullptr && encoder->crtc_id == crtc_id)
         {
             connector_id = connector->connector_id;
+            connector_type_id = static_cast<int>(connector->connector_type_id);
             for (int j = 0; j < connector->count_modes; j++)
             {
                 const drmModeModeInfo& timing = connector->modes[j];
@@ -483,7 +485,7 @@ void VideoLayer::Impl::findModes(drmModeRes* resources)
                 const bool offered = (mode.width == 1280 && mode.height == 720) ||
                                      (mode.width == 1920 && mode.height == 1080);
                 // A display lists some rates twice (60 and 59.94 Hz): the first one is used,
-                // as SDL does at start. For the other one see followAnalog().
+                // as SDL does at start. For the other one see followVideo().
                 if (offered && timing.clock > 0 &&
                     (timing.flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN)) == 0 &&
                     std::find(modes.begin(), modes.end(), mode) == modes.end())
@@ -903,7 +905,8 @@ void VideoLayer::Impl::queueVideoBufferLocked(int index)
 {
     // Drain the write-combining buffers before the display may read the rows.
     __sync_synchronize();
-    video[static_cast<size_t>(index)].complete_tp = Clock::now();
+    VideoBuffer& buffer = video[static_cast<size_t>(index)];
+    buffer.complete_tp = Clock::now();
     if (ready_buffer >= 0)
     {
         stats.dropped++;
@@ -1094,7 +1097,7 @@ void VideoLayer::Impl::reportShownLocked(const VideoBuffer& buffer, TimePoint vb
     stats.last_row_to_display_ms.push_back(Ms(vblank - buffer.complete_tp).count());
     if (buffer.analog)
     {
-        followAnalogLocked(buffer, vblank);
+        keepInStepLocked(buffer, vblank);
     }
 }
 
@@ -1108,57 +1111,40 @@ size_t VideoLayer::Impl::currentModeIndex() const
 
 //===================================================================================
 //===================================================================================
-// Whether the display has a mode for followAnalog() and does not run in it yet.
-bool VideoLayer::Impl::canFollowAnalog() const
+// Before the display is kept in step with an analog camera: possible only if the mode has the camera's rate, or a
+// multiple, and the clock can be changed.
+void VideoLayer::Impl::openDisplayClockLocked(double fps)
 {
+    display_clock.close();
+    clock_fps = fps;
     const size_t index = currentModeIndex();
-    return !runs_slower && !sync_refused && index < modes.size() && slower_timings[index].clock != 0 && DisplayClock::isAvailable();
-}
-
-//===================================================================================
-//===================================================================================
-// After a change of the mode: the display can be kept in step from now on, if its clock allows it.
-void VideoLayer::Impl::openDisplayClock(const drmModeModeInfo& timing)
-{
-    if (display_clock.open(timing.clock))
+    if (fps <= 0.0 || index >= modes.size())
+    {
+        return;
+    }
+    const drmModeModeInfo& timing = runs_slower ? slower_timings[index] : mode_timings[index];
+    const double period = Ms(refreshPeriod(timing)).count();
+    // 59.94 and 60 Hz are 0.1 % apart.
+    if (gs::display::showsEvenly(1000.0 / period, fps, 0.0003) && DisplayClock::canChange(timing.clock) &&
+        display_clock.open(timing.clock, connector_type_id))
     {
         // A little earlier than the commit, as the presenter may wake up late.
         display_sync = std::make_unique<gs::display::DisplaySync>(display_clock.slowest(), display_clock.fastest(),
-                                                                  Ms(refreshPeriod(timing)).count(), Ms(commit_lead).count() + 0.2);
+                                                                  period, Ms(commit_lead).count() + 0.2);
     }
 }
 
 //===================================================================================
 //===================================================================================
-// Corrects the clock of the display by the time that an analog picture had to wait. Without the mode for it,
-// asks the render thread to switch once pictures have come at the camera's rate for two seconds. A PAL camera
-// is not followed: 50 pictures do not fit into 60 refreshes.
-void VideoLayer::Impl::followAnalogLocked(const VideoBuffer& buffer, TimePoint vblank)
+// Corrects the clock of the display by the time that an analog picture had to wait. Not with a camera of another
+// rate: its pictures wait for a different time each.
+void VideoLayer::Impl::keepInStepLocked(const VideoBuffer& buffer, TimePoint vblank)
 {
-    if (display_clock.isOpen())
+    if (display_clock.isOpen() && analog_fps == clock_fps &&
+        display_sync->shown(Ms(vblank - buffer.complete_tp).count()))
     {
-        if (display_sync->shown(Ms(vblank - buffer.complete_tp).count()))
-        {
-            display_clock.set(display_sync->ppm());
-        }
-        return;
+        display_clock.set(display_sync->ppm());
     }
-    constexpr auto kPause = std::chrono::milliseconds(100);
-    constexpr auto kSteady = std::chrono::seconds(2);
-    if (analog_pictures > 0 && vblank - analog_last < kPause && vblank - analog_since < kSteady)
-    {
-        analog_pictures++;
-        analog_last = vblank;
-        return;
-    }
-    const double seconds = Ms(analog_last - analog_since).count() / 1000.0;
-    if (seconds > 1.5 && analog_pictures > 59.0 * seconds && canFollowAnalog())
-    {
-        sync_wanted.store(true);
-    }
-    analog_pictures = 1;
-    analog_since = vblank;
-    analog_last = vblank;
 }
 
 //===================================================================================
@@ -1802,7 +1788,7 @@ bool VideoLayer::presentsAll() const
 // the first swap: SetDisplayMode makes a new surface without freeing the old one, keeps the old
 // plane size, and the next swap releases the old surface's buffer to the new one.
 // If the display refuses the mode, everything stays as it was.
-bool VideoLayer::setMode(const DisplayVideoMode& mode)
+bool VideoLayer::setMode(const DisplayVideoMode& mode, bool automatic)
 {
     Impl& impl = *m_impl;
     const auto found = std::find(impl.modes.begin(), impl.modes.end(), mode);
@@ -1810,35 +1796,107 @@ bool VideoLayer::setMode(const DisplayVideoMode& mode)
     {
         return false;
     }
-    if (mode == impl.current_mode)
+    const size_t index = static_cast<size_t>(found - impl.modes.begin());
+    // Beside an NTSC camera the display would soon go back to the slower timing and be dark a second time.
+    const bool slower = automatic && impl.runs_slower && impl.slower_timings[index].clock != 0;
+    impl.refused.clear();
+    if (mode == impl.current_mode && slower == impl.runs_slower)
     {
         return true;
     }
-    // After an analog camera the display would soon go back to the slower timing and be dark a second time.
-    const size_t index = static_cast<size_t>(found - impl.modes.begin());
-    const bool slower = impl.runs_slower && impl.slower_timings[index].clock != 0;
-    return impl.switchDisplay(mode, slower ? impl.slower_timings[index] : impl.mode_timings[index], slower);
+    return impl.switchDisplay(index, slower);
 }
 
 //===================================================================================
 //===================================================================================
-// Lets the display run at the rate of the analog camera, once the presenter asks for it. The display is dark
-// for a moment, only this one time.
-void VideoLayer::followAnalog()
+DisplayVideoMode VideoLayer::mode() const
+{
+    return m_impl->current_mode;
+}
+
+//===================================================================================
+//===================================================================================
+// The display is dark for a moment when it switches, so it only does so for a camera that would not be shown evenly:
+// 59.94 Hz stay for all other video of 30 or 60 pictures per second.
+void VideoLayer::followVideo(const gs::display::LiveVideoRate::Rate& video)
 {
     Impl& impl = *m_impl;
-    if (impl.sync_wanted.exchange(false) && impl.canFollowAnalog())
     {
-        impl.sync_refused = !impl.switchDisplay(impl.current_mode, impl.slower_timings[impl.currentModeIndex()], true);
+        std::lock_guard<std::mutex> lock(impl.mutex);
+        impl.analog_fps = video.analog ? video.fps : 0.0;
+    }
+    const int suitable = gs::display::pickModeForVideo(impl.modes, impl.current_mode.width, impl.current_mode.height, video.fps);
+    if (suitable < 0)
+    {
+        return;
+    }
+    const size_t index = static_cast<size_t>(suitable);
+    const DisplayVideoMode& mode = impl.modes[index];
+    const drmModeModeInfo& slower_timing = impl.slower_timings[index];
+    bool slower = mode == impl.current_mode && impl.runs_slower;
+    // The slower timing is only worth it when the display can be kept in step.
+    if (video.analog && !gs::display::showsEvenly(mode.refresh_hz, video.fps, 0.0003) && slower_timing.clock != 0 &&
+        DisplayClock::canChange(slower_timing.clock) && !impl.isRefused(mode, true))
+    {
+        slower = true;
+    }
+    if (!(mode == impl.current_mode) || slower != impl.runs_slower)
+    {
+        // Not to be tried at every picture.
+        if (impl.isRefused(mode, slower))
+        {
+            return;
+        }
+        if (!impl.switchDisplay(index, slower))
+        {
+            impl.refused.emplace_back(mode, slower);
+            return;
+        }
+    }
+    if (video.analog)
+    {
+        std::lock_guard<std::mutex> lock(impl.mutex);
+        if (impl.clock_fps != video.fps)
+        {
+            impl.openDisplayClockLocked(video.fps);
+        }
     }
 }
 
 //===================================================================================
 //===================================================================================
-// Switches to a mode in one of its timings, see setMode().
-bool VideoLayer::Impl::switchDisplay(const DisplayVideoMode& mode, const drmModeModeInfo& timing, bool slower)
+// Only does something after the setting has changed from Auto.
+void VideoLayer::keepRate()
+{
+    Impl& impl = *m_impl;
+    const size_t index = impl.currentModeIndex();
+    if (impl.runs_slower && !impl.isRefused(impl.current_mode, false) && !impl.switchDisplay(index, false))
+    {
+        impl.refused.emplace_back(impl.current_mode, false);
+    }
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    impl.analog_fps = 0.0;
+    if (impl.clock_fps != 0.0)
+    {
+        impl.openDisplayClockLocked(0.0);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+bool VideoLayer::Impl::isRefused(const DisplayVideoMode& mode, bool slower) const
+{
+    return std::find(refused.begin(), refused.end(), std::make_pair(mode, slower)) != refused.end();
+}
+
+//===================================================================================
+//===================================================================================
+// Switches to one of modes, or to its slower timing, see setMode() and followVideo().
+bool VideoLayer::Impl::switchDisplay(size_t index, bool slower)
 {
     Impl& impl = *this;
+    const DisplayVideoMode mode = modes[index];
+    const drmModeModeInfo& timing = slower ? slower_timings[index] : mode_timings[index];
     std::array<OsdBuffer, kOsdBuffers> buffers;
     const auto destroy_buffers = [&impl, &buffers]
     {
@@ -1890,17 +1948,14 @@ bool VideoLayer::Impl::switchDisplay(const DisplayVideoMode& mode, const drmMode
     lock.lock();
     if (result != 0)
     {
-        if (impl.runs_slower)
-        {
-            impl.openDisplayClock(impl.slower_timings[impl.currentModeIndex()]);
-        }
+        impl.openDisplayClockLocked(impl.clock_fps);
         impl.enabled.store(was_enabled);
         impl.running.store(was_running);
         impl.cv.notify_all();
         lock.unlock();
         destroy_buffers();
         LOGE("Video layer: the display refused {}x{} {} Hz: {}",
-             mode.width, mode.height, mode.refresh_hz, std::strerror(-result));
+             mode.width, mode.height, timing.vrefresh, std::strerror(-result));
         return false;
     }
 
@@ -1914,10 +1969,8 @@ bool VideoLayer::Impl::switchDisplay(const DisplayVideoMode& mode, const drmMode
     impl.refresh_period = refreshPeriod(timing);
     impl.current_mode = mode;
     impl.runs_slower = slower;
-    if (slower)
-    {
-        impl.openDisplayClock(timing);
-    }
+    // followVideo() opens the clock again.
+    impl.clock_fps = 0.0;
     impl.owns_display = true;
     impl.presents_all.store(true);
     impl.running.store(true);
@@ -1929,7 +1982,7 @@ bool VideoLayer::Impl::switchDisplay(const DisplayVideoMode& mode, const drmMode
     lock.unlock();
     destroy_buffers();
     LOGI("Video layer: display switched to {}x{} {} Hz, refresh {:.3f} ms",
-         mode.width, mode.height, mode.refresh_hz, Ms(refreshPeriod(timing)).count());
+         mode.width, mode.height, timing.vrefresh, Ms(refreshPeriod(timing)).count());
     return true;
 }
 
@@ -2017,7 +2070,7 @@ bool VideoLayer::endPicture(TimePoint& shown)
 bool VideoLayer::osdIsShown(uint64_t content, const VideoLayerLayout& layout) const
 {
     // Contents that are equal by accident, or a texture that changed in place, stay wrong for this long at most.
-    constexpr auto kNewOsdAfter = std::chrono::seconds(1);
+    constexpr auto kNewOsdAfter = std::chrono::seconds(5);
     const Impl& impl = *m_impl;
     std::lock_guard<std::mutex> lock(impl.mutex);
     const bool kept = impl.osd_screen >= 0 || impl.osd_pending >= 0 || !impl.osd_queue.empty();

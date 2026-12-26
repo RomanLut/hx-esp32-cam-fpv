@@ -2745,7 +2745,7 @@ static std::vector<int> refreshRatesOf(const std::vector<DisplayVideoMode>& mode
 //===================================================================================
 //===================================================================================
 // Draws the output screen settings: video mode (Linux GS only), how the picture fits the
-// screen, display refresh rate (headsets and Radxa displays with several rates), its orientation
+// screen, display refresh rate (headsets, and Linux GS displays with several rates), its orientation
 // and presentation, and the display mode in use.
 void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config)
 {
@@ -2754,7 +2754,7 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
     this->drawMenuTitle( "GS Display -> Screen" );
 
     int next_screen_item_index = 0;
-    // Not empty where the display can switch while the GS runs (Radxa).
+    // Not empty where the display can switch while the GS runs (Radxa, Raspberry Pi 4).
     const std::vector<DisplayVideoMode> video_modes = s_RuntimePlatformServices != nullptr
         ? s_RuntimePlatformServices->getVideoModes()
         : std::vector<DisplayVideoMode>();
@@ -2773,7 +2773,9 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
                  active_mode.width, active_mode.height, other < 0 ? " (the only one)" : "");
         if ( this->drawMenuItem( buf, next_screen_item_index++) && other >= 0 )
         {
-            this->startVideoModeTest(video_modes[static_cast<size_t>(other)], gs_config.videoModeRefreshHz);
+            DisplayVideoMode wanted = video_modes[static_cast<size_t>(other)];
+            wanted.refresh_hz = gs_config.videoModeRefreshHz == 0 ? 0 : wanted.refresh_hz;
+            this->startVideoModeTest(wanted, gs_config.videoModeRefreshHz);
             return;
         }
     }
@@ -2837,11 +2839,20 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         }) > 1)
     {
         char buf[256];
-        snprintf(buf, sizeof(buf), "Refresh rate: %d Hz##video_refresh", active_mode.refresh_hz);
+        const bool automatic = gs_config.videoModeRefreshHz == 0;
+        if (automatic)
+        {
+            snprintf(buf, sizeof(buf), "Refresh rate: Auto##video_refresh");
+        }
+        else
+        {
+            snprintf(buf, sizeof(buf), "Refresh rate: %d Hz##video_refresh", active_mode.refresh_hz);
+        }
         if ( this->drawMenuChoiceItem( buf, next_screen_item_index++) )
         {
             const std::vector<int> rates = refreshRatesOf(video_modes, active_mode);
-            const auto current = std::find(rates.begin(), rates.end(), active_mode.refresh_hz);
+            // Auto comes after the rates.
+            const auto current = automatic ? rates.end() : std::find(rates.begin(), rates.end(), active_mode.refresh_hz);
             this->goToChoices( OSDMenuId::GSRefreshRate, static_cast<int>(current - rates.begin()) );
             return;
         }
@@ -2979,8 +2990,8 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
 
 //===================================================================================
 //===================================================================================
-// Draws the refresh rates of the display in the current size (Radxa). A choice is switched to
-// at once and has to be confirmed.
+// Draws the refresh rates of the display in the current size (Linux GS), and Auto. A choice is switched to at once
+// and has to be confirmed, except Auto and the rate in use.
 void OSDMenuController::drawGSRefreshRateMenu()
 {
     this->drawMenuTitle( "Screen -> Refresh rate" );
@@ -2995,12 +3006,30 @@ void OSDMenuController::drawGSRefreshRateMenu()
         {
             // Keep and Go back lead to the Screen page, not to this one.
             this->goBack();
+            const DisplayVideoMode wanted = {active_mode.width, active_mode.height, rate};
             if (rate != active_mode.refresh_hz)
             {
-                this->startVideoModeTest({active_mode.width, active_mode.height, rate}, rate);
+                this->startVideoModeTest(wanted, rate);
+            }
+            else if (s_groundstation_config.videoModeRefreshHz != rate)
+            {
+                s_RuntimePlatformServices->requestVideoMode(wanted);
+                s_groundstation_config.videoModeRefreshHz = rate;
+                s_settingsStorage.saveGroundStationConfig();
             }
             return;
         }
+    }
+    if ( this->drawMenuItem( "Auto##refresh_auto", item) )
+    {
+        this->goBack();
+        if (s_groundstation_config.videoModeRefreshHz != 0)
+        {
+            s_RuntimePlatformServices->requestVideoMode({active_mode.width, active_mode.height, 0});
+            s_groundstation_config.videoModeRefreshHz = 0;
+            s_settingsStorage.saveGroundStationConfig();
+        }
+        return;
     }
 
     if (this->exitKeyPressed())
@@ -3018,6 +3047,10 @@ void OSDMenuController::startVideoModeTest(const DisplayVideoMode& mode, int ref
     m_video_mode_test = true;
     m_video_mode_wanted = mode;
     m_video_mode_previous = s_RuntimePlatformServices->getActiveVideoMode();
+    if (s_groundstation_config.videoModeRefreshHz == 0)
+    {
+        m_video_mode_previous.refresh_hz = 0;
+    }
     m_video_mode_refresh_setting_hz = refresh_setting_hz;
     m_video_mode_deadline = {};
     s_RuntimePlatformServices->requestVideoMode(mode);
@@ -3040,7 +3073,9 @@ void OSDMenuController::updateVideoModeTest()
         // The switch itself blocks the frame, so the time starts after it.
         m_video_mode_deadline = Clock::now() + kVideoModeTestTime;
         // Refused: nothing to return from. The page says so.
-        m_video_mode_test = s_RuntimePlatformServices->getActiveVideoMode() == m_video_mode_wanted;
+        DisplayVideoMode active = s_RuntimePlatformServices->getActiveVideoMode();
+        active.refresh_hz = m_video_mode_wanted.refresh_hz == 0 ? 0 : active.refresh_hz;
+        m_video_mode_test = active == m_video_mode_wanted;
     }
     else if (Clock::now() >= m_video_mode_deadline)
     {
@@ -3063,6 +3098,15 @@ void OSDMenuController::revertVideoMode()
 
 //===================================================================================
 //===================================================================================
+// "1280x720 60 Hz", or only the size when the refresh rate is on Auto.
+static std::string describeVideoMode(const DisplayVideoMode& mode)
+{
+    const std::string size = std::to_string(mode.width) + "x" + std::to_string(mode.height);
+    return mode.refresh_hz == 0 ? size : size + " " + std::to_string(mode.refresh_hz) + " Hz";
+}
+
+//===================================================================================
+//===================================================================================
 // Draws the question whether to keep the mode the display was just switched to.
 void OSDMenuController::drawGSVideoModeConfirmMenu()
 {
@@ -3079,8 +3123,7 @@ void OSDMenuController::drawGSVideoModeConfirmMenu()
     {
         const bool leave = this->drawMenuItem( "Back##video_mode_back", 0);
         this->drawLargeGapIfTallScreen();
-        snprintf(buf, sizeof(buf), "The display refused %dx%d %d Hz##video_mode_refused",
-                 m_video_mode_wanted.width, m_video_mode_wanted.height, m_video_mode_wanted.refresh_hz);
+        snprintf(buf, sizeof(buf), "The display refused %s##video_mode_refused", describeVideoMode(m_video_mode_wanted).c_str());
         this->drawStatusError( buf );
         if (leave || this->exitKeyPressed())
         {
@@ -3102,8 +3145,7 @@ void OSDMenuController::drawGSVideoModeConfirmMenu()
     const bool revert = this->drawMenuItem( "Go back##video_mode_revert", 1);
 
     this->drawLargeGapIfTallScreen();
-    snprintf(buf, sizeof(buf), "%dx%d %d Hz##video_mode_tested",
-             m_video_mode_wanted.width, m_video_mode_wanted.height, m_video_mode_wanted.refresh_hz);
+    snprintf(buf, sizeof(buf), "%s##video_mode_tested", describeVideoMode(m_video_mode_wanted).c_str());
     this->drawStatus( buf );
     const auto left = std::chrono::duration_cast<std::chrono::seconds>(m_video_mode_deadline - Clock::now()).count();
     snprintf(buf, sizeof(buf), "Goes back by itself in %d s##video_mode_time_left", std::max(0, static_cast<int>(left) + 1));
@@ -5586,7 +5628,7 @@ void OSDMenuController::drawOpenIpcCameraPasswordMenu(Ground2Air_Config_Packet& 
 //===================================================================================
 // On-screen keyboard for the camera's password, used with the menu keys only (on the Go
 // the volume buttons): Down/Up walk the keys column by column, Right types the key, Left
-// cancels, R (Vol+ held 3 s) submits, G (Vol- held 3 s) deletes the last character.
+// cancels, R (Vol+ held 5 s) submits, G (Vol- held 5 s) deletes the last character.
 void OSDMenuController::drawTextKeyboardMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle("Camera Settings -> Password");
@@ -5630,7 +5672,7 @@ void OSDMenuController::drawTextKeyboardMenu(Ground2Air_Config_Packet& /*config*
     this->drawStatus("Vol+ / Vol-: next / previous key##keyboard_help1");
     this->drawStatus("(down a column, then the next)##keyboard_help2");
     this->drawStatus("Hold Vol+: type, Vol-: cancel##keyboard_help3");
-    this->drawStatus("Hold 3 s: Vol+ OK, Vol- delete##keyboard_help4");
+    this->drawStatus("Hold 5 s: Vol+ OK, Vol- delete##keyboard_help4");
 
     if (!interactive)
     {

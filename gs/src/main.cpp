@@ -19,6 +19,8 @@
 #include "gs_linux_transport_manager.h"
 #include "gs_linux_playback_manager.h"
 #include "gs_linux_video_decoder.h"
+#include "gs_mp4_playback.h"
+#include "linux_openipc_mp4_playback.h"
 #include "gs_runtime_state.h"
 #include "ISerialTelemetry.h"
 #include "linux_serial_telemetry.h"
@@ -61,6 +63,7 @@ int main(int argc, const char* argv[])
     s_RuntimePlatformServices = &getLinuxRuntimePlatformServices();
     s_OSDFontStorage = &getLinuxOsdFontStorage();
     s_recordingsStorage = &getLinuxRecordingsStorage();
+    getLinuxPlaybackManager().setMp4Backend(&getLinuxMp4Playback());
     s_playbackManager = &getLinuxPlaybackManager();
     s_transportManager = &getLinuxTransportManager();
     return runLinuxBootstrap(argc, argv);

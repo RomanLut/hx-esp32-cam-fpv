@@ -9,6 +9,7 @@ Streams the receiver's samples of an RTL8812BU, RTL8822BU or RTL8812EU without g
 | `main.cpp` | Tests the transport, records, decodes live. |
 | `decode.py` | Makes pictures from a recording. Needs `numpy` and `pillow`. NTSC only. The reference for the quality of the black and white picture. |
 | `decoder_bench.cpp` | Runs the real-time decoder over a recording and measures its processor time. |
+| `recording_reader.h` | Reads recordings of `analog_stream` and the `.iq` files of the ground station. |
 
 Shared with the ground station:
 
@@ -50,7 +51,9 @@ analog_stream live 164 300 field
 
 `live` receives and decodes at the same time for 300 seconds, prints a line every 10 seconds and at the end writes one picture of each as `field_<n>.pgm`.
 
-`test` needs no camera. It sends a known pattern as fast as possible, compares every byte and prints the speed: 5 MS/s needs 40.0 MB/s.
+`test` needs no camera. It sends a known pattern as fast as possible, compares every byte and prints the speed: 5 MS/s needs 40.0 MB/s. A Raspberry Pi 4 reaches 40.5.
+
+`record` also prints how long the sending of a bank takes. It has to be over within the bank time of 1638 us, or samples get lost: "banks not sent in time" should be few.
 
 `record` takes a Wi-Fi channel number. Tune 5 MHz beside the camera, 164 for A3 (5825 MHz): the receiver is blind at the exact centre, which shows as speckles at one brightness. The fifth argument is the gain index, a higher number is a lower gain. Too much gain shows as a fine ripple.
 
@@ -61,6 +64,8 @@ decoder_bench camera.bin 20 field color
 ```
 
 `decoder_bench` decodes the recording 20 times, prints the processor time and writes the fields of the first round as `field_<n>.ppm`, or nothing with `-` in place of `field`. Without `color` the decoder works in black and white. A `2` after that lets the decoder draw on a second thread, as in the ground station on Linux; it then prints the time of that thread too. It needs no adapter, so on a headset the GS may keep running.
+
+It also takes the `.iq` files of the ground station's [test recording](/doc/analog.md#test-recording) and then prints how they were received: lost blocks, the range of the gain, and how long both antennas were used. The format is in `components_gs/shared/gs_analog_sample_file.h`. `decode.py` does not read them.
 
 ## How it works
 
@@ -75,6 +80,9 @@ decoder_bench camera.bin 20 field color
 - The camera's second field lies half a row lower, as it should, but the OSD writes the same rows into both. So no fixed shift stops the picture and the letters from nodding, 25 times a second. The mean of the last two fields does, and is shown where nothing moves; where something moves only the new field is shown.
 - The color carrier (3.58 MHz in NTSC, 4.43 MHz in PAL) is above half the sample rate, so each antenna alone sees it at 1.42 or 0.57 MHz, mixed with the brightness. The uneven times of the two antennas tell them apart: `decode.py` shifts it back at the true sample times, the real-time decoder uses a filter over the samples of both that passes the carrier and stops the brightness. While one antenna is in a fade the filter leans on the other, as far as it can without coloured edges at the letters.
 - The color burst lies on black, so no brightness has to be kept out there and each antenna alone can measure it. With one antenna in a fade this gives a burst about 30 times stronger against the noise than the filter for the picture. So the decoder follows the carrier of a signal whose color is far below the noise in a single line, and averaging brings the color out.
+- Echoes make the carrier weaker, stronger or turned at one antenna, and the filter above, which works with the small difference between the two, turns that into much too strong or too weak color. So the decoder measures the burst of each antenna by itself, makes the filter for these carriers and compares the color to what the filter leaves of them. The learned echo curve above must not be used for the color: after somebody has walked by it can stay wrong for half a minute. The brightness does not suffer from that, but all letters got bright pink and green edges, on both receivers. Short pieces of a recording do not show it, because the curve starts anew in each.
+- What an echo lets through from the brightness is measured at each place of the picture: real color is alike in neighboring rows, but brightness that got through the filter changes its sign from row to row. The difference of the rows gets the same means over the fields as the color itself, and color that is not clearly stronger than it is held back. Five places in five rows decide together, and none counts as having less noise than the rows around have on average: when one place decided alone, some noise passed by chance, as bright streaks while an antenna was in a deep fade. Nothing in that is set for a certain receiver or signal.
+- The bursts of both antennas have to be measured at the same time: with the samples of antenna B that come 175 ns later the end of the burst was in one window only, and equal antennas looked 0.7 to 0.95 times different.
 - The real-time decoder takes the carrier out of the brightness again and averages the color with the neighbouring rows and, where nothing moves, over the fields. It computes the noise of the color from the noise of the antennas: with little noise the mean goes over about five fields, with much noise over about 33, and the color gets coarser. A single field whose burst is lost in the noise does not end the color: the mean of the fields before stays, and the color fades out only when the burst stays away. Color that is not stronger than the noise left in the mean is held back, so grey areas stay grey; where something moves the color is pale for a moment.
 - Antenna B has a constant offset, about 14 of 2048. On a signal of 120 to 170 it turns the phase by 5 to 7 degrees, more than the whole color carrier of a weak camera (3.5 degrees): evenly bright areas get colored rings. The decoder measures the offset and removes it, which also makes the black and white picture about 2 dB cleaner. It leaves out overloaded samples and never takes an offset as large as the signal: seen from outside the circle of the samples its middle looks right too, and the picture stayed away after an overload.
 
@@ -106,7 +114,7 @@ At high gain the signal sometimes drops by 10 dB and more for 30 to 64 us. Both 
 
 The Go's USB pauses now and then; blocks started up to 153 us late. The program tolerates more than 1 ms.
 
-The real-time decoder needs 57 % of one of the Go's four cores at 1.13 GHz, in color and with the drawing. The longest 1.64 ms block took 2.9 ms, at the end of a field. The search for a signal needs 27 %. The loops that take most of the time are written for ARM in `gs_analog_neon.h`; in plain C++ they took 85 % in all, and live the decoder then fell behind and lost blocks. Both give the same pictures, at most 4 of 255 apart. The first, black and white decoder matched the pictures of `decode.py` (correlation 0.98 to 0.99 on three recordings). Lost blocks, tested by cutting two gaps into a recording, cost one or two fields each.
+The real-time decoder needs 57 % of one of the Go's four cores at 1.13 GHz, in color and with the drawing. The longest 1.64 ms block took 2.9 ms, at the end of a field. The search for a signal needs 27 %. The loops that take most of the time are written for ARM in `gs_analog_neon.h`; in plain C++ they took 85 % in all, and live the decoder then fell behind and lost blocks. Both give the same pictures, at most 4 of 255 apart. (These are older numbers, see "Less processor time" at the end.) The first, black and white decoder matched the pictures of `decode.py` (correlation 0.98 to 0.99 on three recordings). Lost blocks, tested by cutting two gaps into a recording, cost one or two fields each.
 
 Share of wrong pixels with noise added to a recording, the signal to noise ratio of each antenna in dB:
 
@@ -198,6 +206,17 @@ Then recordings of a really weak NTSC camera showed that even a burst far below 
 
 At 8 dB the color has more noise (11 to 12 steps of 255). One early recording with wrong receive filters gets false color in 80 % of its fields.
 
+Color with two antennas and echoes: a PAL recording of the RTL8812EU, two minutes of a still scene, in which the receiver changed between antenna A twice and both antennas. The parts with antenna A twice show the right color. The strength of the color in the others, as a multiple of that, and the mean error in percent of white:
+
+| Part, seconds | Strength, before | Now | Error, before | Now |
+| --- | --- | --- | --- | --- |
+| 4 to 56, both antennas most of the time | 0.64 to 2.22 | 0.66 to 1.13 | 3.7 | 1.4 |
+| 60 to 84, antenna A twice | 0.95 to 1.05 | 0.93 to 1.04 | 1.5 | 1.0 |
+| 86 to 96, both antennas | 0.40 to 1.04 | 0.29 to 0.98 | 4.8 | 2.0 |
+| 96 to 118, both antennas | -0.47 to 1.21 | 0.36 to 1.09 | 4.3 | 1.6 |
+
+The recording has to be decoded in one go, see above. In deep fades the color gets paler, and with a weak signal it is patchy. An echo changes the carrier differently for each brightness, but the burst only shows it at black, so some false color is left. Computed color bars without an echo are within 0.009 of the right color in PAL and 0.008 in NTSC (before 0.010 and 0.035). With an echo half of the cases are within 0.024 and 0.033 (before 0.044 and 0.050), but when it moves the antennas 195 ns apart the colors are wrong, before and now. On the Raspberry Pi 4 all this makes the decoder about 10 % slower.
+
 In the second of these recordings the black right edge of the picture was white in 23 % of the rows: a single antenna cannot tell white from black there. Now the decoder uses that a line always ends in black, and 0.6 % are left.
 
 ## Known limits
@@ -206,3 +225,23 @@ In the second of these recordings the black right edge of the picture was white 
 - With one antenna without any signal, a pure white stripe over the whole width gets lost: it is 5 MHz above black, so nothing tells it from black.
 - With both antennas, a dark picture that suddenly turns fully white has colored stripes for one or two fields, and a start in the middle of such a white picture shows black and white exchanged for about 8 fields. Recorded with an LED in front of the camera on the RTL8812EU. With antenna A twice neither was seen.
 - `decode.py` takes about 10 s for a picture.
+
+## Less processor time
+
+The numbers above are from before this change. The decoder now works with numbers of 16 bits, eight at a time, nearly everywhere. The samples of the RTL8812EU are changed to the format of the RTL8812BU straight from the USB packets, without a copy in between. And with the RTL8812EU the thread of the USB events sleeps through the first packets of a block, as only the last one is waited for. Live on the Oculus Go with an RTL8812EU, PAL in color, 30 dB, in millions of processor cycles per second and in percent of one core:
+
+| | Before | Now |
+| --- | --- | --- |
+| Decoding thread | 824, 67 % | 611, 52 % |
+| Thread of the USB events | 515, 42 % | 373, 33 % |
+| Whole GS | 147 % | 126 % |
+
+On two recordings in `decoder_bench` the decoder alone takes 37 % fewer cycles. The percentages depend on the clock, which the Go changes all the time, so compare cycles.
+
+The sleep costs no delay on the Go: with it and without it, the last packet of half of the blocks is handled within 0.2 to 0.3 ms of the earliest possible time, and of 99 % within 1.5 to 2.6 ms.
+
+The RTL8812BU does without the sleep. On a Raspberry Pi 4 its USB is only just fast enough, and samples that were sent too late have to be repaired. How many depends on the start of the stream: after some there are none, after others 4000 to 20000 in 10 seconds, also with the old version. Turned on and off every 10 seconds within the same stream, the sleep made it 1.5 to 3 times as many.
+
+Raspberry Pi 4, RTL8812BU, PAL in color, 1 GHz, in percent of one core: the decoding thread takes 44 instead of 74, the drawing thread 33 instead of 40. On the same recording the decoder takes 77 % instead of 118 %, and the longest block 2.3 ms instead of 3.5 ms.
+
+The pictures are the same to the eye. Recordings down to 7 dB have the same number of good lines (at most 2 of 33000 different) and the same brightness; weak colors are up to 12 % stronger, because small values are no longer rounded towards grey. The plain C++ version is only used on PCs. There the new decoder is not faster, but slower: 19 % of a core instead of 14 % on one recording.

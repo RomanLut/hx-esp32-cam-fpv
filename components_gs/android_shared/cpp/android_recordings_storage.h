@@ -7,6 +7,9 @@
 // Implements Android-specific filesystem access for shared recording logic.
 class AndroidRecordingsStorage final : public RecordingsStorage
 {
+public:
+    std::string sampleRecordingDirectory() const override;
+
 protected:
     bool queryGroundStorageStatus(GroundStorageStatus& status) const override;
     std::string recordingDirectory() const override;

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <complex>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -118,8 +119,9 @@ private:
 
     struct Line
     {
-        // Frequency above black, taken as -1 to 4 MHz: the mean of both antennas.
-        std::array<int32_t, kLineSamples> value;
+        // Frequency above black, taken as -1 to 4 MHz: the mean of both antennas. Unlike in a phase step 5 MHz are
+        // 16384 here, so that 5 MHz more fit into 16 bits too.
+        std::array<int16_t, kLineSamples> value;
         // What the mean is above the frequency of antenna A alone.
         std::array<int16_t, kLineSamples> added;
         // How much more likely the frequency is as it is than 5 MHz higher.
@@ -175,11 +177,13 @@ private:
     // Weights of the steps around a sample, for the real and the imaginary part.
     struct ColourFilter
     {
-        // Share of the step and noise of the phases of each antenna that it was made for.
+        // Share of the step, noise of the phases of each antenna, and carrier that antenna B receives for that of
+        // antenna A, which it was made for.
         float split = 0;
         std::array<float, 2> noise = {};
-        // What it leaves of the carrier.
-        float gain = 1;
+        std::complex<float> ratio = 1.0f;
+        // What it leaves of the carrier in each antenna.
+        std::array<std::complex<float>, 2> gain = {0.5f, 0.5f};
         std::array<float, kTaps> step_re = {};
         std::array<float, kTaps> step_im = {};
         std::array<float, kTaps> short_re = {};
@@ -205,10 +209,11 @@ private:
     struct EchoCurve
     {
         static constexpr size_t kParts = 3;
-        // Frequencies in steps of 0.31 MHz from 3 MHz below black on; sixteen of them are 5 MHz.
+        // Frequencies in steps of 0.31 MHz from 3 MHz below black on; sixteen of them are 5 MHz. In the unit of the
+        // values of a line.
         static constexpr int kPlaces = 32;
-        static constexpr int kLowest = -39322;
-        static constexpr int kPlaceShift = 12;
+        static constexpr int kLowest = -9830;
+        static constexpr int kPlaceShift = 10;
 
         std::array<float, kParts> parts;
         std::array<std::array<float, kParts>, kParts> variance;
@@ -227,10 +232,57 @@ private:
         void learn(float frequency, float phase, float error);
         // Computes the values above. "error" is the mean square of a single phase.
         void draw(float error);
-        // Value and mean square error at a frequency in units of 5 MHz.
-        std::array<float, 2> at(float frequency) const;
         static size_t place(int32_t frequency);
         static float frequency(size_t place);
+    };
+
+    // What the search in decideLine() weighs the samples of a line with. Shares are in 1/32768, frequencies in the unit of
+    // the values of a line.
+    struct Votes
+    {
+        static constexpr int16_t kTurn = 16384;                                  // 5 MHz
+        // Frequencies closer than this are the same, and a difference larger than "far" tells no more.
+        static constexpr int16_t kSame = kTurn / 10;
+        static constexpr int16_t kFar = kTurn * 3 / 5;
+        // Above this a frequency cannot be 5 MHz higher still.
+        static constexpr int16_t kHighest = kTurn / 2;
+        static constexpr int16_t kLargestJump = kTurn * 6 / 5;
+        // Darker than the one as it is, or brighter than the other one 5 MHz higher, is unlikely. The price for
+        // that is five times the frequency beyond, which counts up to half a MHz.
+        static constexpr int16_t kDarkest = -kTurn * 7 / 100;
+        static constexpr int16_t kUnlikely = 1600;
+        // Share of the hint of the last picture.
+        static constexpr int16_t kHintBefore = 832;
+
+        // Shares of the evidence of the line and of its neighbours, and of the hint of the line above.
+        int16_t weight = 0;
+        int16_t weight_above = 0;
+        int16_t weight_below = 0;
+        int16_t hint_above = 0;
+        int16_t brightest = 0;
+        // Frequency for a pixel value, in 1/256.
+        int16_t from_pixel = 0;
+    };
+
+    // How finishColour() averages, in 1/32768.
+    struct RowMean
+    {
+        // Sum of the change of five pixel values that is noise only, how much more is surely a movement, and what
+        // a step of it adds to the share of the new field.
+        static constexpr uint16_t kNoise = 20;
+        static constexpr uint16_t kMoving = 74;
+        static constexpr int16_t kPerStep = 437;
+
+        int16_t still = 0;
+        // The fading may be more than 1: it is 2^fading_shift times as much.
+        int16_t fading = 0;
+        int16_t fading_shift = 0;
+        // Shares of a place itself, of the mean of the two beside it and of the mean of the two after those.
+        int16_t own = 0;
+        int16_t near = 0;
+        int16_t far = 0;
+        // Of the mean over the rows.
+        int16_t colour = 0;
     };
 
     // What differs between NTSC and PAL.
@@ -273,8 +325,8 @@ private:
     // A line whose samples are decided, with all that drawing it needs.
     struct Drawing
     {
-        // Frequency above black, with 5 MHz added where they belong.
-        std::array<int32_t, kLineSamples> brightness;
+        // Frequency above black, with 5 MHz added where they belong, in the unit of the values of a line.
+        std::array<int16_t, kLineSamples> brightness;
         const Standard* standard = nullptr;
         int row = 0;
         bool good = false;
@@ -293,6 +345,8 @@ private:
         float red = 1;
         // And these those of the decoder at this line.
         ColourFilter filter;
+        // What the filter leaves of the carrier, see carrierGain().
+        std::complex<float> gain = 1.0f;
         double carrier_step = 0;
         float split = 0;
         float depth = 0;
@@ -327,11 +381,15 @@ private:
     void trackVertical(const Line& line);
     // Teaches the curve of the echoes the levels that are known in every line, and what the picture shows.
     void learnFromSync(int first, const Line& line);
-    void learnFromPicture(const Line& line, const std::array<int32_t, kLineSamples>& brightness);
+    void learnFromPicture(const Line& line, const std::array<int16_t, kLineSamples>& brightness);
     void decideLine(const Line& above, const Line& line, const Line& below, Drawing& drawing);
     void designColourFilter();
     void designBurstFilter();
     void trackBurst(int first, const Line& line);
+    // What the colour filter leaves of a carrier that is as strong as the measured burst.
+    std::complex<float> carrierGain() const;
+    // Carrier that antenna B receives for that of antenna A, as the bursts show it.
+    std::complex<float> carrierRatio() const;
     ColourMean planColour();
     // Square of what the noise of the phases becomes behind the colour filter.
     float colourNoise() const;
@@ -354,11 +412,13 @@ private:
 
     FieldCallback m_on_field;
     RowsCallback m_on_rows;
+    // The samples that are not used up yet, and their number: the vectors have room for more.
+    size_t m_samples = 0;
     std::vector<int16_t> m_phase_a;
     std::vector<int16_t> m_phase_b;
-    // Strength of the samples, squared.
-    std::vector<float> m_power_a;
-    std::vector<float> m_power_b;
+    // Strength of the samples: nearly their length, in 1/8 of a step of the receiver.
+    std::vector<int16_t> m_strength_a;
+    std::vector<int16_t> m_strength_b;
     // Of the antennas A and B.
     std::array<Balance, 2> m_balance;
 
@@ -420,6 +480,8 @@ private:
     float m_burst_re = 0;
     float m_burst_im = 0;
     float m_swing = 0;
+    // The burst that each antenna receives, turned in the same way: real where nothing is different between them.
+    std::array<std::complex<float>, 2> m_burst_of = {};
     float m_burst_noise = 0;
     // What that would be by the noise in the sync pulses.
     float m_burst_expected = 0;
@@ -429,7 +491,7 @@ private:
     int m_colour_fields = 0;
 
     // The line decided last, with 5 MHz added where they belong.
-    std::array<int32_t, kLineSamples> m_last_brightness = {};
+    std::array<int16_t, kLineSamples> m_last_brightness = {};
     int m_last_row = -2;
     uint32_t m_field_number = 0;
     // How the colour of the field in work is averaged, and which field that is.
@@ -444,6 +506,11 @@ private:
     std::vector<int16_t> m_raw_v;
     std::vector<int16_t> m_mean_u;
     std::vector<int16_t> m_mean_v;
+    // What neighbouring rows of the mean differ by, which real colour hardly does.
+    std::vector<int16_t> m_leak_u;
+    std::vector<int16_t> m_leak_v;
+    // The square of that for the places finishColour() decides by, a mean over the last rows.
+    float m_leak_level = 0;
     std::vector<int16_t> m_colour_u;
     std::vector<int16_t> m_colour_v;
     // Brightness of the last two fields at the places of the colour, to see what moves.
@@ -477,7 +544,8 @@ private:
     std::thread m_second_thread;
 };
 
-// Turns a field into an RGBA picture of the same size, or only the rows from "from" to before "to" of it.
+// Turns a field of the decoder into an RGBA picture of the same size, or only the rows from "from" to before "to" of it.
+// The width has to be a multiple of 16.
 void drawField(const AnalogDecoder::Field& field, uint8_t* rgba, int from, int to);
 inline void drawField(const AnalogDecoder::Field& field, uint8_t* rgba)
 {
@@ -490,7 +558,7 @@ constexpr int wideWidth(int height)
     return height * 16 / 9 / 2 * 2;
 }
 // Stretches an RGBA picture to wideWidth(height), or only the rows from "from" to before "to" of it. "wide" must not
-// overlap "rgba".
+// overlap "rgba". Only for the two sizes that the decoder gives, 320 x 240 and 384 x 288.
 void widenPicture(const uint8_t* rgba, int width, int height, uint8_t* wide, int from, int to);
 inline void widenPicture(const uint8_t* rgba, int width, int height, uint8_t* wide)
 {

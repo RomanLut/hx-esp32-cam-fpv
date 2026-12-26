@@ -32,6 +32,9 @@ void* getSharedEglContext();
 // compositor thread can sample it directly into its head-locked layer.
 void publishRendererTexture(unsigned int gl_texture, int width, int height);
 bool getRendererTexture(unsigned int& gl_texture, int& width, int& height);
+// Kernel id of the thread that publishes the texture, 0 before the first time. The headset
+// runtime gives it the scheduling priority of a render thread.
+int getRendererThreadId();
 
 // Cross-context GPU synchronisation for the shared texture above. The renderer thread and
 // the compositor thread own separate GL contexts in one share group, so the producer's

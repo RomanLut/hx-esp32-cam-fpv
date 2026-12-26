@@ -223,6 +223,15 @@ TEST(OpenIpcMp4, RecorderStartsAtKeyframeAndReaderReturnsEverySample)
     REQUIRE(reader.open());
     REQUIRE(reader.isFragmented());
     CHECK_EQ(reader.timescale(), 90000u);
+    // The samples have no parameter sets, so a decoder needs those of the header.
+    CHECK(reader.isH265());
+    std::vector<uint8_t> parameter_sets;
+    for (const std::vector<uint8_t>& nal : {kVps, kSps, kPps})
+    {
+        const std::vector<uint8_t> unit = annexB(nal);
+        parameter_sets.insert(parameter_sets.end(), unit.begin(), unit.end());
+    }
+    CHECK(reader.parameterSets() == parameter_sets);
     FragmentedMp4Reader::Sample sample;
     int index = 0;
     while (reader.next(sample))
@@ -270,6 +279,35 @@ TEST(OpenIpcMp4, SamplesAreTimedByRtpTimestamps)
     // (minimp4's movie timescale).
     const std::vector<uint8_t> header = file.head(4096);
     CHECK_EQ(OpenIpcMp4Recorder::headerDurationUs(header.data(), header.size()), (9000 + 1500) * 1000 / 90000 * 1000);
+}
+
+TEST(OpenIpcMp4, ReaderGivesTheParameterSetsOfH264)
+{
+    TempFile file;
+    REQUIRE(file.fd >= 0);
+    const std::vector<uint8_t> sps = {0x67, 0x42, 0xc0, 0x1f, 0xda, 0x01, 0x40, 0x16, 0xe4};
+    const std::vector<uint8_t> pps = {0x68, 0xce, 0x3c, 0x80};
+    AccessUnitAssembler assembler;
+    AccessUnit unit;
+    assembler.on_access_unit = [&unit](AccessUnit&& done) { unit = std::move(done); };
+    for (const std::vector<uint8_t>& nal : {sps, pps, std::vector<uint8_t>{0x65, 0x88, 0x84, 0x21}})
+    {
+        const std::vector<uint8_t> data = annexB(nal);
+        assembler.pushNalu(data.data(), data.size(), false);
+    }
+    assembler.endAccessUnit();
+    OpenIpcMp4Recorder recorder;
+    REQUIRE(recorder.start(file.dupForRecorder(), file.path));
+    recorder.writeAccessUnit(unit, assembler, 1280, 720);
+    recorder.stop();
+
+    FragmentedMp4Reader reader = readerFor(file);
+    REQUIRE(reader.open());
+    CHECK(!reader.isH265());
+    std::vector<uint8_t> expected = annexB(sps);
+    const std::vector<uint8_t> second = annexB(pps);
+    expected.insert(expected.end(), second.begin(), second.end());
+    CHECK(reader.parameterSets() == expected);
 }
 
 TEST(OpenIpcMp4, ReaderStopsAtATruncatedFragment)

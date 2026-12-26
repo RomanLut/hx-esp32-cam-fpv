@@ -73,6 +73,10 @@ bool g_window_started = false;
 std::atomic<bool> g_has_rendered{false};
 std::atomic<uint32_t> g_rendered_frame_id{0};
 
+// Frame marked as shown last, or negative, and how many there were.
+std::atomic<int64_t> g_last_shown{-1};
+std::atomic<uint32_t> g_shown_frames{0};
+
 //===================================================================================
 //===================================================================================
 // Returns the slot of frame_id if it currently tracks that frame, otherwise nullptr.
@@ -236,6 +240,16 @@ void markRenderEnd(uint32_t frame_id, TimePoint tp)
             slot->render_end_tp = tp;
         }
     }
+    markRendered(frame_id);
+}
+
+//===================================================================================
+//===================================================================================
+// Publishes the newest frame that the headset compositor can take. Direct video has its own surface: a frame
+// is there before the text over it is drawn, so waiting for markRenderEnd() would count frames as lost that
+// were on the display.
+void markRendered(uint32_t frame_id)
+{
     g_rendered_frame_id.store(frame_id);
     g_has_rendered.store(true);
 }
@@ -255,11 +269,32 @@ bool renderedFrameId(uint32_t& frame_id)
 
 //===================================================================================
 //===================================================================================
+// Counts a frame that is on the display. Repeated calls for the same frame count once. For display paths that
+// cannot give the times markDisplayed() needs; that one calls this itself.
+void markShown(uint32_t frame_id)
+{
+    if (g_last_shown.exchange(frame_id) != static_cast<int64_t>(frame_id))
+    {
+        g_shown_frames.fetch_add(1);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Number of frames shown since the start. It wraps, so only differences are of use.
+uint32_t shownFrames()
+{
+    return g_shown_frames.load();
+}
+
+//===================================================================================
+//===================================================================================
 // Records the first time the frame was sampled for display (later samples of the same
 // frame are ignored), adds its stage durations to the window and logs the summary once
 // per kSummaryPeriod. Only frames that went through every stage are counted.
 void markDisplayed(uint32_t frame_id, TimePoint blit_tp, TimePoint display_tp)
 {
+    markShown(frame_id);
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_window_started)
     {

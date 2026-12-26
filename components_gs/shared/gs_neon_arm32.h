@@ -25,6 +25,7 @@
 #define vuzp2q_u32(a, b) vuzpq_u32(a, b).val[1]
 #define vuzp1q_s16(a, b) vuzpq_s16(a, b).val[0]
 #define vuzp2q_s16(a, b) vuzpq_s16(a, b).val[1]
+#define vuzp1q_u16(a, b) vuzpq_u16(a, b).val[0]
 #define vuzp2q_u16(a, b) vuzpq_u16(a, b).val[1]
 #define vzip1q_s16(a, b) vzipq_s16(a, b).val[0]
 #define vzip2q_s16(a, b) vzipq_s16(a, b).val[1]
@@ -34,15 +35,20 @@
 #define vmovl_high_u16(x) vmovl_u16(vget_high_u16(x))
 #define vaddl_high_s16(a, b) vaddl_s16(vget_high_s16(a), vget_high_s16(b))
 #define vaddw_high_s16(a, b) vaddw_s16(a, vget_high_s16(b))
+#define vsubw_high_s16(a, b) vsubw_s16(a, vget_high_s16(b))
 #define vsubl_high_u8(a, b) vsubl_u8(vget_high_u8(a), vget_high_u8(b))
+#define vmull_high_u8(a, b) vmull_u8(vget_high_u8(a), vget_high_u8(b))
 #define vmull_high_s16(a, b) vmull_s16(vget_high_s16(a), vget_high_s16(b))
 #define vmull_high_u16(a, b) vmull_u16(vget_high_u16(a), vget_high_u16(b))
+#define vmlal_high_u8(sum, a, b) vmlal_u8(sum, vget_high_u8(a), vget_high_u8(b))
 #define vmlal_high_s16(sum, a, b) vmlal_s16(sum, vget_high_s16(a), vget_high_s16(b))
 #define vmlal_high_u16(sum, a, b) vmlal_u16(sum, vget_high_u16(a), vget_high_u16(b))
 #define vshll_high_n_u8(x, shift) vshll_n_u8(vget_high_u8(x), shift)
+#define vshll_high_n_s16(x, shift) vshll_n_s16(vget_high_s16(x), shift)
 #define vshll_high_n_u16(x, shift) vshll_n_u16(vget_high_u16(x), shift)
 #define vmovn_high_s32(low, high) vcombine_s16(low, vmovn_s32(high))
 #define vshrn_high_n_s32(low, high, shift) vcombine_s16(low, vshrn_n_s32(high, shift))
+#define vrshrn_high_n_u16(low, high, shift) vcombine_u8(low, vrshrn_n_u16(high, shift))
 #define vrshrn_high_n_u32(low, high, shift) vcombine_u16(low, vrshrn_n_u32(high, shift))
 #define vqrshrun_high_n_s16(low, high, shift) vcombine_u8(low, vqrshrun_n_s16(high, shift))
 
@@ -50,6 +56,7 @@
 namespace gs::neon32
 {
 
+#ifndef vld1q_s8_x2
 //===================================================================================
 //===================================================================================
 // Reads the 32 bytes of a table.
@@ -57,6 +64,7 @@ inline int8x16x2_t vld1q_s8_x2(const int8_t* from)
 {
     return {{vld1q_s8(from), vld1q_s8(from + 16)}};
 }
+#endif
 
 //===================================================================================
 //===================================================================================
@@ -74,6 +82,24 @@ inline uint8x8_t vqtbl1_u8(uint8x16_t table, uint8x8_t place)
 {
     const uint8x8x2_t parts = {{vget_low_u8(table), vget_high_u8(table)}};
     return vtbl2_u8(parts, place);
+}
+
+//===================================================================================
+//===================================================================================
+// The same for sixteen places.
+inline uint8x16_t vqtbl1q_u8(uint8x16_t table, uint8x16_t place)
+{
+    const uint8x8x2_t parts = {{vget_low_u8(table), vget_high_u8(table)}};
+    return vcombine_u8(vtbl2_u8(parts, vget_low_u8(place)), vtbl2_u8(parts, vget_high_u8(place)));
+}
+
+//===================================================================================
+//===================================================================================
+// The same for sixteen places in a table of 32 bytes.
+inline uint8x16_t vqtbl2q_u8(const uint8x16x2_t& table, uint8x16_t place)
+{
+    const uint8x8x4_t parts = {{vget_low_u8(table.val[0]), vget_high_u8(table.val[0]), vget_low_u8(table.val[1]), vget_high_u8(table.val[1])}};
+    return vcombine_u8(vtbl4_u8(parts, vget_low_u8(place)), vtbl4_u8(parts, vget_high_u8(place)));
 }
 
 //===================================================================================

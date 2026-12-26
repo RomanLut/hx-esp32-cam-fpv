@@ -17,8 +17,11 @@
 #include "Log.h"
 #include "flight_osd.h"
 #include "gs_analog_radio.h"
+#include "gs_analog_sample_recorder.h"
 #include "gs_analog_search.h"
 #include "gs_interrupt_core.h"
+#include "gs_latency_trace.h"
+#include "gs_picture_rate.h"
 #include "gs_spectrum_dsp.h"
 #include "realtek_iq_capture.h"
 #include "realtek_iq_stream.h"
@@ -47,8 +50,11 @@ constexpr auto kPictureTimeout = std::chrono::milliseconds(500);
 // to 1.00 good lines down to 7 dB, and the last field after the camera was gone 0.10 to 0.92.
 constexpr float kGoodLines = 0.03f;
 constexpr float kUsualLinesFall = 0.002f;
-constexpr uint32_t kStatusBanks = 305;                // half a second
-constexpr uint32_t kLogBanks = 20 * kStatusBanks;
+constexpr auto kStatusPeriod = std::chrono::milliseconds(500);
+constexpr auto kLogPeriod = std::chrono::seconds(10);
+// The numbers on the screen hold still while nothing changes. A display that shows as many pictures as the camera
+// sends has no refresh to spare: on a Raspberry Pi 4 each change of the OSD costs a picture of the camera.
+constexpr float kStrengthStep = 0.04f;               // of the full bar
 // The Cortex-A55 of the Radxa ZERO 3 needs 103 % of a core for a picture in colour with one thread. The
 // Oculus Go needs 69 %, and its other cores are busy.
 #ifdef __ANDROID__
@@ -252,6 +258,8 @@ AndroidAnalogTransport::~AndroidAnalogTransport()
     // Its state outlives this object: Android may destroy the screen of the app and make a new one.
     gs::analog::stopSearch();
     stopUsbAdapter();
+    // Before the video, which it may have started.
+    gs::analog::sampleRecorder().leaveMode();
     m_recorder.stop();
 }
 
@@ -263,6 +271,7 @@ void AndroidAnalogTransport::activate()
     // An analog camera draws its own OSD into the picture; that of the mode before stays away.
     s_flightOSD.clear();
     m_recorder.start();
+    gs::analog::sampleRecorder().enterMode();
     AndroidWifiScanTransport::activate();
 }
 
@@ -273,6 +282,7 @@ void AndroidAnalogTransport::deactivate()
 {
     gs::analog::stopSearch();
     AndroidWifiScanTransport::deactivate();
+    gs::analog::sampleRecorder().leaveMode();
     m_recorder.stop();
     setReception({});
     hidePicture();
@@ -300,7 +310,7 @@ std::string AndroidAnalogTransport::getTransportMessage() const
 
 //===================================================================================
 //===================================================================================
-// Channel, and what is received there. During a search, the channel it is at.
+// Channel, what is received there, and how many of the pictures are shown. During a search, the channel it is at.
 std::vector<gs::imgui::ExternalLinkChip> AndroidAnalogTransport::overlayChips() const
 {
     const gs::analog::SearchView search = gs::analog::searchView();
@@ -315,6 +325,7 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAnalogTransport::overlayChips() 
     else if (now.video)
     {
         chips.push_back({std::string(now.pal ? "PAL " : "NTSC ") + std::to_string(std::lround(now.fields_per_second)) + " FPS", false});
+        chips.push_back({std::to_string(std::lround(now.shown_per_second)), now.shown_low});
     }
     else
     {
@@ -369,6 +380,14 @@ devourer::DeviceConfig AndroidAnalogTransport::deviceConfig() const
 void AndroidAnalogTransport::prepareEventThread()
 {
     raiseThreadPriority(kEventPriority);
+}
+
+//===================================================================================
+//===================================================================================
+// Saves processor time without a delay, see there.
+void AndroidAnalogTransport::afterEvents()
+{
+    RealtekIqStream::restBetweenBanks();
 }
 
 //===================================================================================
@@ -497,7 +516,7 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
                                                             LOGW("Analog: the decoder stays on the core of the interrupts");
                                                         }
 #endif
-                                                        decode(stream, ended);
+                                                        decode(stream, channel, ended);
                                                     })};
         Clock::time_point next_gain = Clock::now() + kGainPeriod;
         uint32_t seen = 0;
@@ -620,8 +639,9 @@ std::optional<float> AndroidAnalogTransport::measuredLevel(size_t antenna) const
 //===================================================================================
 // Decodes the samples as they come, on its own thread. The decoder may have a second one, which then shows the
 // fields.
-void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<bool>& ended)
+void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const std::atomic<bool>& ended)
 {
+    m_stream_run++;
     std::atomic<uint32_t> fields = {0};
     std::atomic<Clock::time_point> last_field = {Clock::now()};
     m_last_field_time = -1.0;
@@ -638,23 +658,99 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
     uint32_t next = 0;
     uint32_t lost = 0;
     double longest_delay_ms = 0.0;
+    gs::analog::PictureRate field_rate;
+    gs::analog::PictureRate shown_rate;
+    gs::analog::LowRateAlarm shown_alarm;
+    Clock::time_point status_time = Clock::now();
     uint32_t status_fields = 0;
+    uint32_t status_shown = gs::latency::shownFrames();
+    Clock::time_point log_time = status_time;
+    uint32_t log_shown = status_shown;
+    // The shown number of the status line since the last log line: its lowest value, and the seconds it was red.
+    std::optional<float> log_lowest_shown;
+    double log_red_seconds = 0.0;
     AnalogDecoder::Stats log_start;
     uint32_t log_fields = 0;
     uint32_t log_lost = 0;
+    uint32_t log_repaired = 0;
     std::array<float, 2> powers = {};
     std::array<uint32_t, 2> power_banks = {};
     while (!ended)
     {
+        // Also while no samples come: a stream that stands still must not leave the last numbers on the screen.
+        const Clock::time_point loop_time = Clock::now();
+        if (loop_time - status_time >= kStatusPeriod)
+        {
+            const double seconds = std::chrono::duration<double>(loop_time - status_time).count();
+            const uint32_t fields_now = fields;
+            const uint32_t shown_now = gs::latency::shownFrames();
+            const AnalogDecoder::Stats stats = decoder.stats();
+            Reception result;
+            result.video = fields_now != status_fields;
+            result.pal = stats.pal;
+            const Reception before = reception();
+            const bool goes_on = result.video && before.video && before.pal == result.pal;
+            result.fields_per_second = field_rate.update(fields_now - status_fields, seconds);
+            result.shown_per_second = shown_rate.update(shown_now - status_shown, seconds);
+            if (!result.video)
+            {
+                shown_alarm = {};
+            }
+            else
+            {
+                result.shown_low = shown_alarm.update(result.shown_per_second, result.pal ? 50.0f : 60.0f, seconds);
+                log_lowest_shown = std::min(log_lowest_shown.value_or(result.shown_per_second), result.shown_per_second);
+                log_red_seconds += result.shown_low ? seconds : 0.0;
+                const auto mean = [&](size_t n) { return powers[n] / static_cast<float>(std::max(power_banks[n], 1u)); };
+                result.strength = gs::analog::signalStrength(std::max(mean(0), mean(1)));
+                if (goes_on && std::abs(result.strength - before.strength) < kStrengthStep)
+                {
+                    result.strength = before.strength;
+                }
+            }
+            m_first_snr_db = result.video ? stats.antenna_snr_db[0] : 0.0f;
+            setReception(result);
+            gs::analog::setPictureNoise(stats.picture_noise);
+            powers = {};
+            power_banks = {};
+            status_fields = fields_now;
+            status_shown = shown_now;
+            status_time = loop_time;
+        }
+        if (loop_time - log_time >= kLogPeriod)
+        {
+            const double seconds = std::chrono::duration<double>(loop_time - log_time).count();
+            const uint32_t fields_now = fields;
+            const uint32_t shown_now = gs::latency::shownFrames();
+            const AnalogDecoder::Stats stats = decoder.stats();
+            const uint32_t lines = stats.lines - log_start.lines;
+            LOGI("Analog: {:.2f} fields/s, {:.2f} shown (lowest {:.0f}, red for {:.1f} s), {} of {} lines bad, {:.0f} dB ({:.0f}/{:.0f}), strength {:.0f}%, colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, {} samples replaced, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}, {}",
+                 (fields_now - log_fields) / seconds, (shown_now - log_shown) / seconds, log_lowest_shown.value_or(0.0f), log_red_seconds, lines - (stats.good_lines - log_start.good_lines), lines, stats.snr_db, stats.antenna_snr_db[0],
+                 stats.antenna_snr_db[1], 100 * reception().strength,
+                 100 * stats.colour, stats.burst_snr,
+                 stats.acquisitions - log_start.acquisitions, lost - log_lost, stream.repairedSamples() - log_repaired, longest_delay_ms, m_levels[0].load().level, m_levels[1].load().level, m_gain_index[0].load(),
+                 m_gain_index[1].load(), m_both_antennas ? "both antennas" : "antenna A only");
+            log_start = stats;
+            log_fields = fields_now;
+            log_shown = shown_now;
+            log_lowest_shown.reset();
+            log_red_seconds = 0.0;
+            log_time = loop_time;
+            log_lost = lost;
+            log_repaired = stream.repairedSamples();
+            longest_delay_ms = 0.0;
+        }
+
         const uint32_t have = stream.banks();
         if (next >= have)
         {
             stream.waitForMore(next);
             continue;
         }
-        if (have - next >= kBanks - 2)
+        if (have - next >= kBanks * 3 / 4)
         {
-            // Too far behind: the oldest banks are being overwritten.
+            // Too far behind: the oldest banks are being overwritten soon. The packets go straight into them, so there has to
+            // be time left to finish the one that is read: 50 ms.
             next = have - 1;
         }
         const uint32_t sequence = stream.report(next).sequence;
@@ -666,6 +762,8 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
         expected_sequence = sequence + 1;
 
         const uint8_t* bank = stream.bank(next);
+        gs::analog::sampleRecorder().add({bank, stream.arrival(next), m_stream_run, sequence, gs::analog::channels()[static_cast<size_t>(channel)].mhz,
+                                          {m_gain_index[0], m_gain_index[1]}, m_both_antennas, m_can_choose_antennas});
         const std::array<float, 2> levels = measureLevels(bank);
         for (size_t n = 0; n < levels.size(); n++)
         {
@@ -690,40 +788,6 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, const std::atomic<b
             // A field may still be on its way to the screen.
             decoder.finish();
             showGoodPicture();
-        }
-        if (next % kStatusBanks == 0)
-        {
-            const AnalogDecoder::Stats stats = decoder.stats();
-            Reception result;
-            result.video = fields != status_fields;
-            result.pal = stats.pal;
-            result.fields_per_second = static_cast<float>((fields - status_fields) / (kStatusBanks * kBankSeconds));
-            if (result.video)
-            {
-                const auto mean = [&](size_t n) { return powers[n] / static_cast<float>(std::max(power_banks[n], 1u)); };
-                result.strength = gs::analog::signalStrength(std::max(mean(0), mean(1)));
-            }
-            m_first_snr_db = result.video ? stats.antenna_snr_db[0] : 0.0f;
-            setReception(result);
-            gs::analog::setPictureNoise(stats.picture_noise);
-            powers = {};
-            power_banks = {};
-            status_fields = fields;
-        }
-        if (next % kLogBanks == 0)
-        {
-            const AnalogDecoder::Stats stats = decoder.stats();
-            const uint32_t lines = stats.lines - log_start.lines;
-            LOGI("Analog: {:.2f} fields/s, {} of {} lines bad, {:.0f} dB ({:.0f}/{:.0f}), strength {:.0f}%, colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}, {}",
-                 (fields - log_fields) / (kLogBanks * kBankSeconds), lines - (stats.good_lines - log_start.good_lines), lines, stats.snr_db, stats.antenna_snr_db[0],
-                 stats.antenna_snr_db[1], 100 * reception().strength,
-                 100 * stats.colour, stats.burst_snr,
-                 stats.acquisitions - log_start.acquisitions, lost - log_lost, longest_delay_ms, m_levels[0].load().level, m_levels[1].load().level, m_gain_index[0].load(),
-                 m_gain_index[1].load(), m_both_antennas ? "both antennas" : "antenna A only");
-            log_start = stats;
-            log_fields = fields;
-            log_lost = lost;
-            longest_delay_ms = 0.0;
         }
     }
     decoder.finish();

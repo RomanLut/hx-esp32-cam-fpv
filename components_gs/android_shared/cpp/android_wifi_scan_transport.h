@@ -60,6 +60,8 @@ protected:
     virtual void onFrame(const Packet& packet);
     // Called on the thread that handles the USB events before it begins.
     virtual void prepareEventThread() {}
+    // The same after each time that it has handled some.
+    virtual void afterEvents() {}
     // Runs on the control thread from the start of the adapter until controlStopRequested():
     // the only thread that may tune the radio. Overriding classes stop the adapter in their
     // destructor, before their part of the object is gone.

@@ -37,6 +37,8 @@ bool LinuxPlaybackManager::startPlayback(const RecordingEntry& entry)
         s_decoder.keepExternalPicture();
     }
 
+    const bool mp4 = entry.extension == "mp4";
+    beginFile(mp4);
     m_speed_index.store(kPlaybackNormalSpeedIndex);
     m_source_path = entry.path;
     PlaybackStatus status = {};
@@ -52,8 +54,13 @@ bool LinuxPlaybackManager::startPlayback(const RecordingEntry& entry)
     // the first one of the file.
     s_decoder.pauseAnalog(true);
     s_decoder.invalidate_displayed_frame();
-    m_thread = std::thread([this, path = entry.path]()
+    m_thread = std::thread([this, path = entry.path, mp4]()
     {
+        if (mp4)
+        {
+            runMp4File(path);
+            return;
+        }
         runPlaybackFile(path);
     });
     return true;
@@ -98,6 +105,7 @@ void LinuxPlaybackManager::endPlayback()
     {
         m_thread.join();
     }
+    endFile();
 
     PlaybackStatus status = {};
     setStatus(status);

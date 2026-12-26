@@ -41,6 +41,9 @@ public:
     bool open();
     bool isFragmented() const;
     uint32_t timescale() const;
+    bool isH265() const;
+    // VPS, SPS and PPS from the header, Annex-B. The recorder's samples do not have them.
+    const std::vector<uint8_t>& parameterSets() const;
 
     // Next sample of the video track; false at the end of the file or on a damaged
     // fragment (a recording cut off by a crash ends at its last complete fragment).
@@ -63,6 +66,7 @@ private:
     bool parseMoov(uint64_t begin, uint64_t end);
     bool parseTrak(uint64_t begin, uint64_t end);
     bool parseStsd(uint64_t begin, uint64_t end);
+    bool parseParameterSets(const std::vector<uint8_t>& config);
     bool loadNextFragment();
     bool parseTraf(uint64_t moof_offset, uint64_t begin, uint64_t end);
     bool toAnnexB(const uint8_t* data, size_t size, std::vector<uint8_t>& out) const;
@@ -78,6 +82,8 @@ private:
     uint32_t m_track_id = 0;
     uint32_t m_timescale = 0;
     uint32_t m_nal_length_size = 4;
+    bool m_h265 = false;
+    std::vector<uint8_t> m_parameter_sets;
     uint32_t m_trex_duration = 0;
     uint32_t m_trex_size = 0;
     uint32_t m_trex_flags = 0;

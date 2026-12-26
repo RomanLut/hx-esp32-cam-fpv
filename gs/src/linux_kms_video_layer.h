@@ -9,6 +9,7 @@
 #include "gs_lens_correction_shared.h"
 #include "gs_linux_dmabuf_frame.h"
 #include "gs_shared_state.h"
+#include "gs_video_rate.h"
 
 struct SDL_Window;
 
@@ -71,13 +72,18 @@ public:
 
     // Modes of 1280x720 and 1920x1080 the display offers; empty when the mode cannot be changed.
     const std::vector<DisplayVideoMode>& modes() const;
+    // The mode in use.
+    DisplayVideoMode mode() const;
     // Render thread, GL context current, outside beginOsd(): switches to one of modes() and
     // blocks meanwhile. False when the display refuses it; then nothing changes.
-    bool setMode(const DisplayVideoMode& mode);
-    // Render thread, like setMode(): once an analog NTSC camera is shown, switches from 60 to 59.94 Hz and
-    // keeps the display in step with the camera from then on, which saves up to a refresh of waiting.
-    // Returns at once when there is nothing to do or the hardware cannot do it.
-    void followAnalog();
+    // automatic says that followVideo() will be called from now on.
+    bool setMode(const DisplayVideoMode& mode, bool automatic);
+    // Render thread, like setMode(), before every frame while the refresh rate is on Auto: switches to the rate that suits
+    // the camera. An analog camera (59.94 Hz for NTSC, 50 Hz for PAL) is also kept in step with the display then, where the
+    // hardware can do it, which saves up to a refresh of waiting. Returns at once when there is nothing to do.
+    void followVideo(const gs::display::LiveVideoRate::Rate& video);
+    // The same while the user has chosen a refresh rate: goes back to exactly this rate.
+    void keepRate();
     // The mode was changed: SDL_GL_SwapWindow must not be called for the rest of the run.
     bool presentsAll() const;
 

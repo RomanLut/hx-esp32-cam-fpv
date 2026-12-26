@@ -57,6 +57,8 @@ public:
     GroundStorageStatus groundStorageStatus() const;
     bool isRecording() const;
     void toggleRecording(int width, int height, const char* reason);
+    // Ends a running recording, does nothing without one.
+    void stopRecording(const char* reason);
     // fps is the frame rate of the source, 0 for an ESP32 camera, whose mode tells it.
     void writeVideoFrame(const uint8_t* frame_data, size_t frame_size, uint32_t frame_index, uint8_t fps = 0);
     std::vector<RecordingEntry> listRecordings() const;
@@ -69,6 +71,10 @@ public:
     // The text of that report for the status line; empty after a while, and as soon as a
     // recording runs again.
     std::string recordingAlert() const;
+    // Where the raw samples of the analog mode are recorded, see SampleRecorder. Empty where that is not offered.
+    virtual std::string sampleRecordingDirectory() const { return {}; }
+    // A new file there, named by the time like the videos.
+    std::string buildSamplePath(const char* extension) const;
 
 protected:
     virtual bool queryGroundStorageStatus(GroundStorageStatus& status) const = 0;
@@ -89,6 +95,7 @@ private:
     bool updateRecordingModeLocked(int width, int height, const Ground2Air_Config_Packet& config_snapshot, bool source_changed);
     bool writeAviFrameLocked(const uint8_t* frame_data, size_t frame_size, int width, int height);
     std::string buildRecordingPath(const char* extension) const;
+    static std::string buildTimePath(const std::string& directory, const std::string& list_directory, const char* extension);
     void failRecordingLocked(const char* reason);
     void clearRecordingAlert();
 

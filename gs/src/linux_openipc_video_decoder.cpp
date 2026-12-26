@@ -22,6 +22,7 @@ extern "C"
 #include "gs_linux_dmabuf_frame.h"
 #include "gs_linux_runtime.h"
 #include "gs_nv12_picture.h"
+#include "gs_video_rate.h"
 #include "gs_video_stabilization_shared.h"
 #include "linux_rpi_frame_buffers.h"
 #include "Log.h"
@@ -231,6 +232,11 @@ void OpenIpcVideoDecoder::submitAccessUnit(const AccessUnit& unit, const AccessU
     if (!m_attached.load() || !unit.has_vcl)
     {
         return;
+    }
+    // Pictures of a recording have no RTP time.
+    if (unit.has_rtp_timestamp)
+    {
+        gs::display::liveVideoRate().openIpcPicture(unit.rtp_timestamp);
     }
     const bool configured = m_mpp || m_codec;
     bool first = false;
