@@ -644,12 +644,15 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
     m_stream_run++;
     std::atomic<uint32_t> fields = {0};
     std::atomic<Clock::time_point> last_field = {Clock::now()};
+    std::atomic<bool> snow = {false};
     m_last_field_time = -1.0;
     m_usual_lines = 0.0f;
     uint32_t expected_sequence = 0;
     AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
     {
-        fields++;
+        // Snow is shown, but it is nothing received.
+        fields += field.snow ? 0 : 1;
+        snow = field.snow;
         last_field = Clock::now();
         showField(field, static_cast<double>(field.sample) * kBankSeconds / RealtekIqStream::kBankSamples);
     }, kSecondThread, [this](const AnalogDecoder::Field& field, int from, int to) { showRows(field, from, to); });
@@ -783,8 +786,10 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
         longest_delay_ms = std::max(longest_delay_ms, std::chrono::duration<double, std::milli>(now - stream.arrival(next)).count());
         next++;
 
-        if (now - last_field.load() > kPictureTimeout)
+        // The snow ends when the decoder gives the signal up, after three seconds.
+        if (now - last_field.load() > kPictureTimeout || (snow && !decoder.stats().locked))
         {
+            snow = false;
             // A field may still be on its way to the screen.
             decoder.finish();
             showGoodPicture();
@@ -859,8 +864,12 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
     {
         const std::lock_guard<std::mutex> lock(m_last_good_mutex);
         m_on_screen = m_picture.get();
-        m_usual_lines = std::max(field.good_lines, m_usual_lines - kUsualLinesFall);
-        if (field.good_lines >= m_usual_lines - kGoodLines)
+        // Seconds of snow would make it count as usual.
+        if (!field.snow)
+        {
+            m_usual_lines = std::max(field.good_lines, m_usual_lines - kUsualLinesFall);
+        }
+        if (!field.snow && field.good_lines >= m_usual_lines - kGoodLines)
         {
             m_last_good = Shown{m_picture, m_picture_width, field.height};
         }

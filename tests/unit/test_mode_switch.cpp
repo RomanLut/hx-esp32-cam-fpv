@@ -926,7 +926,7 @@ TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannelRtl8812eu)
     checkAnalogPicture(fakeusb::Chip::Rtl8822E);
 }
 
-// A camera that goes away in the middle of a field: half a field of snow must not be what stays on the screen.
+// A camera that goes away in the middle of a field: snow must not be what stays on the screen.
 TEST(ModeSwitch, AnalogKeepsTheLastGoodPicture)
 {
     {
@@ -972,8 +972,12 @@ TEST(ModeSwitch, AnalogKeepsTheLastGoodPicture)
             std::this_thread::sleep_for(std::chrono::milliseconds(3 * round));
             camera.setAntennas(gone, gone);
             CHECK(waitUntil([&]() { return analog.overlayChips().back().text == "No video"; }));
-            std::this_thread::sleep_for(std::chrono::milliseconds(700));
-            CHECK(snow() < 0.05);
+            // Like an analog receiver it goes on with snow for three seconds, and then the good picture is back.
+            CHECK(snow() > 0.2);
+            CHECK(waitUntil([&]() { return snow() < 0.05; }, std::chrono::seconds(5)));
+            const int last = pictures;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            CHECK_EQ(pictures.load(), last);
         }
         CHECK_EQ(clears.load(), 0);
         CHECK(gs.chooseMode(TransportKind::WifiChannelScan));

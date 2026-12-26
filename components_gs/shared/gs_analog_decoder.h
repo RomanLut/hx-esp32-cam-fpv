@@ -33,6 +33,9 @@ namespace gs::analog
 // The work of a line has two parts. What it teaches about the signal the next line needs at once, so this
 // is done in order. Its colour and its pixels nothing waits for before the next field: a second thread can
 // draw them, for processors whose cores are too slow to do both. The pictures are the same.
+//
+// When the signal gets lost, the lines go on for three seconds where the next ones of the camera are expected, as snow,
+// like in an analog receiver. Meanwhile the lines are searched for: a signal that comes back is in its place at once.
 class AnalogDecoder
 {
 public:
@@ -60,6 +63,8 @@ public:
         uint64_t sample = 0;
         // Share of the lines with a sync pulse where it belongs. Below a fifth in noise alone.
         float good_lines = 0;
+        // Whether it was drawn mostly without a signal: snow.
+        bool snow = false;
     };
 
     struct Stats
@@ -68,6 +73,8 @@ public:
         uint32_t good_lines = 0;
         uint32_t acquisitions = 0;
         bool locked = false;
+        // The signal is lost, and only snow is drawn.
+        bool snow = false;
         bool pal = false;
         // Signal to noise ratio of the receiver, measured in the sync pulses.
         float snr_db = 0;
@@ -150,6 +157,38 @@ private:
         int row = -1;
         // Whether its sync pulse is where it belongs.
         bool good = false;
+    };
+
+    // The lines that the search finds in some samples: how clearly, the start of one of them in the phase buffers, and
+    // the levels.
+    struct FoundLines
+    {
+        float quality = 0;
+        double start = 0;
+        float black = 0;
+        float depth = 0;
+    };
+
+    // Where the lines of the camera are, from all of them in the last seconds: the straight line with the least square
+    // error through their starts. So exact that after three seconds without a signal the place is still known to
+    // about a sample.
+    struct LineClock
+    {
+        // Lines between two measurements.
+        static constexpr uint64_t kEvery = 64;
+        // Measurements after which it counts, 0.2 s, and the most that it looks back, 8 s.
+        static constexpr int kSure = 50;
+        static constexpr int kLongest = 2000;
+
+        int count = 0;
+        // Start of a line in samples since the start of the decoder, and the number of that line in half lines.
+        double start = 0;
+        int64_t half_line = 0;
+        double period = 0;
+
+        void learn(double line_start, int64_t line, double line_period);
+        double predict(int64_t line) const { return start + 0.5 * static_cast<double>(line - half_line) * period; }
+        bool sure() const { return count >= kSure; }
     };
 
     // What the receiver of an antenna adds to its samples: an offset, and Q a little larger than I or
@@ -330,6 +369,8 @@ private:
         const Standard* standard = nullptr;
         int row = 0;
         bool good = false;
+        // Drawn without a signal.
+        bool snow = false;
         // Place of the first pixel and from one to the next, in samples, and pixel value for a frequency.
         float first_place = 0;
         float step = 0;
@@ -372,9 +413,17 @@ private:
     void clearPicture();
     static void measureBalance(Balance& balance, const uint64_t* samples, size_t count, bool antenna_b);
     bool acquire();
-    // Best place of the line syncs with the line period of a standard. Returns its quality.
-    float findLines(const Standard& standard, double& start, float& black, float& depth) const;
+    // Best place of the line syncs with the line period of a standard, in the kAcquireSamples samples from "from" on. For
+    // a place where a line is expected, "near" gets the best one around it.
+    FoundLines findLines(const Standard& standard, size_t from, double expected = 0, FoundLines* near = nullptr) const;
+    // Starts with lines that were found.
+    void begin(const Standard& standard, const FoundLines& found);
     void processLine();
+    // For the time without a signal: keeps what is known while there is one, goes on without it, looks for it.
+    void keepLevels();
+    void hold();
+    void searchWhileHeld();
+    bool isSnow() const;
     // Mean of the phase steps of both antennas, for the line whose first sample is given.
     void mixAntennas(int first, Line& line);
     void trackSync(int first, Line& line);
@@ -451,6 +500,59 @@ private:
     // squared.
     float m_misfit = 0;
 
+    // The colour carrier, followed by the burst.
+    struct BurstState
+    {
+        // The sample at which its phase was last computed.
+        int64_t carrier_sample = 0;
+        // Phase of the carrier in turns and its turns per sample.
+        double carrier = 0;
+        double carrier_step = 0;
+        int lines = 0;
+        // Size of the burst: its mean, turned so that it lies on the real axis, and in PAL the part that
+        // changes its sign with every line, on the imaginary axis. Then the mean square around it.
+        float size = 0;
+        float re = 0;
+        float im = 0;
+        float swing = 0;
+        // The burst that each antenna receives, turned in the same way: real where nothing is different between them.
+        std::array<std::complex<float>, 2> of = {};
+        float noise = 0;
+        // What that would be by the noise in the sync pulses.
+        float expected = 0;
+        // Mean square of the noise of a phase of each antenna while colour is decoded, in radians squared.
+        std::array<float, 2> phase_noise = {};
+    };
+
+    // What is followed from line to line, as it was when the signal was last as good as usual. While it gets lost, some
+    // hundred lines of noise go by until this is noticed, and all of the above has followed them.
+    struct Levels
+    {
+        std::array<float, 2> noise = {};
+        std::array<float, 2> antenna_noise = {};
+        float step_noise = 0;
+        float black = 0;
+        float black_ab = 0;
+        float depth = 0;
+        float split = 0;
+        EchoCurve curve;
+        float misfit = 0;
+        BurstState burst_state;
+    };
+    Levels m_kept;
+    LineClock m_clock;
+    // Mean of the quality over about 2000 lines.
+    float m_usual_quality = 0;
+    // The same over about 30 lines.
+    float m_last_quality = 0;
+    // Whether the lines go on by the clock, because there is no signal or only one that is too weak to follow single
+    // lines. Until which sample there was a signal, and the start of the samples in the phase buffers that were not
+    // searched yet.
+    bool m_held = false;
+    int64_t m_last_signal = 0;
+    int64_t m_search_from = 0;
+    uint32_t m_searches = 0;
+
     std::array<Line, 3> m_lines;
     uint64_t m_line_number = 0;
 
@@ -466,27 +568,9 @@ private:
     bool m_colour = false;
     ColourFilter m_filter;
     BurstFilter m_burst_filter;
-    // Samples that were taken out of the phase buffers so far, and the sample at which the phase of
-    // the carrier was last computed.
+    // Samples that were taken out of the phase buffers so far.
     int64_t m_dropped = 0;
-    int64_t m_carrier_sample = 0;
-    // Phase of the carrier in turns and its turns per sample, following the burst.
-    double m_carrier = 0;
-    double m_carrier_step = 0;
-    int m_burst_lines = 0;
-    // Size of the burst: its mean, turned so that it lies on the real axis, and in PAL the part that
-    // changes its sign with every line, on the imaginary axis. Then the mean square around it.
-    float m_burst = 0;
-    float m_burst_re = 0;
-    float m_burst_im = 0;
-    float m_swing = 0;
-    // The burst that each antenna receives, turned in the same way: real where nothing is different between them.
-    std::array<std::complex<float>, 2> m_burst_of = {};
-    float m_burst_noise = 0;
-    // What that would be by the noise in the sync pulses.
-    float m_burst_expected = 0;
-    // Mean square of the noise of a phase of each antenna while colour is decoded, in radians squared.
-    std::array<float, 2> m_phase_noise = {};
+    BurstState m_burst_state;
     // Fields in the mean of the colour.
     int m_colour_fields = 0;
 
@@ -497,6 +581,8 @@ private:
     // How the colour of the field in work is averaged, and which field that is.
     ColourMean m_mean;
     int64_t m_planned_field = -1;
+    // Snow gets no colour, and the mean over the fields stays as it is meanwhile.
+    bool m_field_in_colour = false;
     Stats m_stats;
 
     // Drawn: only the thread that draws may touch these, others after waitForDrawing().
@@ -526,6 +612,7 @@ private:
     int m_next_row = 0;
     int m_finished_rows = 0;
     int m_good_rows = 0;
+    int m_snow_rows = 0;
 
     // Lines to draw, in a ring, and how many were given to the second thread and drawn by it. At the end
     // of a field it is busy for a while with handing the picture over.

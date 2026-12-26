@@ -826,6 +826,79 @@ TEST(Analog, SnowHasFewGoodLines)
     }
 }
 
+// Without a signal the lines go on as snow, and when it comes back the picture is in its place at once.
+TEST(Analog, SnowUntilTheSignalIsBack)
+{
+    for (const bool pal : {false, true})
+    {
+        AnalogSignal signal(pal, testPicture);
+        signal.setOffset(-0.8);
+        signal.setNoise(0.3f);
+        std::vector<Picture> fields;
+        std::vector<bool> snow;
+        AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
+        {
+            fields.push_back({field.width, field.height, field.pal, field.second,
+                              std::vector<uint8_t>(field.pixels, field.pixels + field.width * field.height)});
+            snow.push_back(field.snow);
+        });
+        const auto receive = [&](int blocks)
+        {
+            for (int n = 0; n < blocks; n++)
+            {
+                decoder.push(signal.read(kBlock).data(), kBlock);
+            }
+        };
+        receive(250);
+        CHECK(std::none_of(snow.begin(), snow.end(), [](bool value) { return value; }));
+        // Half a second, a second and a moment.
+        for (const int blocks : {305, 610, 20})
+        {
+            signal.setNoise(100.0f);
+            const size_t before = fields.size();
+            receive(blocks);
+            // 10 or 12 blocks a field.
+            CHECK(fields.size() >= before + static_cast<size_t>(blocks / 13));
+            if (blocks > 100)
+            {
+                CHECK(snow.back());
+                CHECK(decoder.stats().snow);
+            }
+            signal.setNoise(0.3f);
+            receive(30);
+            CHECK(!snow.back());
+            CHECK(!decoder.stats().snow);
+            CHECK(pictureError(fields.back()).first < 0.08f);
+            receive(150);
+        }
+        CHECK_EQ(decoder.stats().acquisitions, 1u);
+    }
+}
+
+// The snow ends after three seconds, and a signal that was there for a moment only leaves none.
+TEST(Analog, SnowEnds)
+{
+    for (const int signal_blocks : {250, 60})
+    {
+        AnalogSignal signal(true, testPicture);
+        Reception reception;
+        reception.receive(signal, signal_blocks);
+        const size_t before = reception.fields.size();
+        signal.setNoise(100.0f);
+        reception.receive(signal, 1950);
+        CHECK(!reception.decoder().stats().locked);
+        const size_t snow = reception.fields.size() - before;
+        CHECK(signal_blocks < 100 ? snow <= 3 : snow >= 145 && snow <= 157);
+        const size_t end = reception.fields.size();
+        reception.receive(signal, 60);
+        CHECK_EQ(reception.fields.size(), end);
+        signal.setNoise(0.0f);
+        reception.receive(signal, 40);
+        REQUIRE(reception.fields.size() > end);
+        CHECK(pictureError(reception.fields.back()).first < 0.08f);
+    }
+}
+
 // Samples that got lost on the way cost only the lines in the gap: the picture does not roll.
 TEST(Analog, GoesOnAfterAGap)
 {
@@ -848,6 +921,7 @@ TEST(Analog, GoesOnAfterAGap)
     }
 }
 
+// Also while the lines of the last camera still go on.
 TEST(Analog, FollowsAChangeOfTheCamera)
 {
     AnalogSignal ntsc(false, testPicture);
@@ -856,6 +930,13 @@ TEST(Analog, FollowsAChangeOfTheCamera)
     Reception reception;
     reception.receive(ntsc, 40);
     CHECK(!reception.decoder().stats().pal);
+    reception.receive(pal, 250);
+    CHECK(reception.decoder().stats().pal);
+    AnalogSignal other(false, testPicture);
+    other.setOffset(-1.2);
+    reception.receive(other, 250);
+    CHECK(!reception.decoder().stats().pal);
+    CHECK(pictureError(reception.fields.back()).first < 0.08f);
     reception.receive(pal, 92);
     CHECK(reception.decoder().stats().pal);
     REQUIRE(!reception.fields.empty());
