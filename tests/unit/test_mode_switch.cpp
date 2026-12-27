@@ -998,7 +998,7 @@ static void checkAnalogPicture(fakeusb::Chip chip)
             int delay = 0;
             return std::sscanf(rows.at("Samples").c_str(), "%f of 5 MS/s", &samples) == 1 && samples > 1.0f && std::sscanf(rows.at("Sync").c_str(), "%d %%, 0 relocks", &lines) == 1 &&
                    lines > 95 && std::sscanf(rows.at("Pictures/s").c_str(), "PAL %d, shown %d", &received, &shown) == 2 && std::abs(2 * shown - received) <= 8 &&
-                   std::sscanf(rows.at("CPU load %").c_str(), "dec %d", &load) == 1 && load > 0 && std::sscanf(rows.at("Delay ms").c_str(), "%d, screen -", &delay) == 1 && delay < 500;
+                   std::sscanf(rows.at("CPU load %").c_str(), "%d", &load) == 1 && load > 0 && std::sscanf(rows.at("Delay ms").c_str(), "%d, screen -", &delay) == 1 && delay < 500;
         }, std::chrono::seconds(6)));
         for (const auto& [name, text] : analogStatistics())
         {

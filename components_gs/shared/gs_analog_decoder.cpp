@@ -322,56 +322,79 @@ const AnalogDecoder::Standard AnalogDecoder::kPal = {true, 64.0 * kRate, 625, 2 
 //===================================================================================
 //===================================================================================
 // Starts without a lock.
-AnalogDecoder::AnalogDecoder(FieldCallback on_field, bool second_thread, RowsCallback on_rows, Rate rate)
+AnalogDecoder::AnalogDecoder(FieldCallback on_field, int threads, RowsCallback on_rows, Rate rate)
     : m_on_field(std::move(on_field)), m_on_rows(std::move(on_rows)), m_fine(rate == Rate::Fine), m_picture(static_cast<size_t>(kMaxWidth) * kMaxHeight),
-      m_fine_picture(m_fine ? 2 * m_picture.size() : 0), m_shown(m_fine ? m_fine_picture.size() : m_picture.size()), m_drawings(second_thread ? kDrawings : 1)
+      m_fine_picture(m_fine ? 2 * m_picture.size() : 0), m_shown(m_fine ? m_fine_picture.size() : m_picture.size()), m_drawings(threads > 1 ? kDrawings : 1),
+      m_finishings(threads > 2 ? kFinishings : 1)
 {
     m_fields.fill(m_shown);
-    if (second_thread)
+    if (threads > 2)
     {
-        m_second_thread = std::thread([this] { runSecondThread(); });
+        m_finisher.start([this](uint64_t number) { finishRows(m_finishings[number % m_finishings.size()]); });
+    }
+    if (threads > 1)
+    {
+        m_drawer.start([this](uint64_t number) { drawLine(m_drawings[number % m_drawings.size()]); });
     }
 }
 
 //===================================================================================
 //===================================================================================
-// Ends the second thread after the last line.
+// Ends the other threads after the last line.
 AnalogDecoder::~AnalogDecoder()
 {
-    if (m_second_thread.joinable())
-    {
-        {
-            const std::lock_guard<std::mutex> lock(m_mutex);
-            m_stopping = true;
-        }
-        m_more.notify_one();
-        m_second_thread.join();
-    }
+    m_drawer.stop();
+    m_finisher.stop();
 }
 
 //===================================================================================
 //===================================================================================
-// Draws the lines in the order in which they were given.
-void AnalogDecoder::runSecondThread()
+// Begins to work.
+void AnalogDecoder::Helper::start(std::function<void(uint64_t)> work)
 {
-    uint64_t drawn = 0;
+    m_thread = std::thread([this, work = std::move(work)] { run(work); });
+}
+
+//===================================================================================
+//===================================================================================
+// Waits for the end of the last job.
+void AnalogDecoder::Helper::stop()
+{
+    if (!m_thread.joinable())
+    {
+        return;
+    }
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_stopping = true;
+    }
+    m_more.notify_one();
+    m_thread.join();
+}
+
+//===================================================================================
+//===================================================================================
+// Does the jobs in the order in which they were given.
+void AnalogDecoder::Helper::run(const std::function<void(uint64_t)>& work)
+{
+    uint64_t done = 0;
     while (true)
     {
-        if (drawn == m_given.load(std::memory_order_acquire))
+        if (done == m_given.load(std::memory_order_acquire))
         {
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_more.wait(lock, [this, drawn] { return m_stopping || drawn != m_given; });
-            if (drawn == m_given)
+            m_more.wait(lock, [this, done] { return m_stopping || done != m_given; });
+            if (done == m_given)
             {
                 return;
             }
         }
-        drawLine(m_drawings[drawn % m_drawings.size()]);
-        drawn++;
+        work(done);
+        done++;
         // Either this sees that the other thread waits, or that one sees the new count before it does:
         // both are in the one order of all such accesses.
-        m_drawn = drawn;
-        if (drawn >= m_awaited)
+        m_done = done;
+        if (done >= m_awaited)
         {
             {
                 const std::lock_guard<std::mutex> lock(m_mutex);
@@ -383,8 +406,20 @@ void AnalogDecoder::runSecondThread()
 
 //===================================================================================
 //===================================================================================
-// Lets the second thread go on if it sleeps.
-void AnalogDecoder::wakeSecondThread()
+// Counts one more job, which has to be complete in its ring.
+void AnalogDecoder::Helper::give(bool wake_up)
+{
+    m_given = m_given.load(std::memory_order_relaxed) + 1;
+    if (wake_up)
+    {
+        wake();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Lets the thread go on if it sleeps.
+void AnalogDecoder::Helper::wake()
 {
     {
         // It may be between its look at the count and its sleep.
@@ -395,26 +430,43 @@ void AnalogDecoder::wakeSecondThread()
 
 //===================================================================================
 //===================================================================================
-// Waits until so many lines are drawn.
-void AnalogDecoder::waitForDrawing(uint64_t count)
+// Without a thread there is nothing to wait for.
+void AnalogDecoder::Helper::waitFor(uint64_t count)
 {
-    if (!m_second_thread.joinable() || m_drawn.load(std::memory_order_acquire) >= count)
+    if (!runs() || m_done.load(std::memory_order_acquire) >= count)
     {
         return;
     }
-    wakeSecondThread();
+    wake();
     std::unique_lock<std::mutex> lock(m_mutex);
     m_awaited = count;
-    m_less.wait(lock, [this, count] { return m_drawn >= count; });
+    m_less.wait(lock, [this, count] { return m_done >= count; });
     m_awaited = UINT64_MAX;
 }
 
 //===================================================================================
 //===================================================================================
-// Without a second thread there is nothing to wait for.
+// First the lines, as they give the other thread its work. That count is only read when no line is being drawn any more.
 void AnalogDecoder::finish()
 {
-    waitForDrawing(m_given.load(std::memory_order_relaxed));
+    m_drawer.waitFor(m_drawer.given());
+    m_finisher.waitFor(m_finisher.given());
+}
+
+//===================================================================================
+//===================================================================================
+// None with a single thread.
+std::vector<std::thread::native_handle_type> AnalogDecoder::threads()
+{
+    std::vector<std::thread::native_handle_type> handles;
+    for (Helper* helper : {&m_drawer, &m_finisher})
+    {
+        if (helper->runs())
+        {
+            handles.push_back(helper->thread().native_handle());
+        }
+    }
+    return handles;
 }
 
 //===================================================================================
@@ -423,10 +475,10 @@ void AnalogDecoder::finish()
 // for it, so that no line gets lost.
 AnalogDecoder::Drawing& AnalogDecoder::nextDrawing()
 {
-    const uint64_t given = m_given.load(std::memory_order_relaxed);
+    const uint64_t given = m_drawer.given();
     if (given >= m_drawings.size())
     {
-        waitForDrawing(given + 1 - m_drawings.size());
+        m_drawer.waitFor(given + 1 - m_drawings.size());
     }
     return m_drawings[given % m_drawings.size()];
 }
@@ -436,20 +488,15 @@ AnalogDecoder::Drawing& AnalogDecoder::nextDrawing()
 // Has the line drawn that nextDrawing() gave the place for.
 void AnalogDecoder::giveDrawing()
 {
-    const uint64_t given = m_given.load(std::memory_order_relaxed);
+    const uint64_t given = m_drawer.given();
     Drawing& drawing = m_drawings[given % m_drawings.size()];
-    if (!m_second_thread.joinable())
+    if (!m_drawer.runs())
     {
         drawLine(drawing);
         return;
     }
     m_row_given[static_cast<size_t>(drawing.row)] = given + 1;
-    m_given = given + 1;
-    // Waking a thread costs about as much as drawing a line, so not for each.
-    if (drawing.ends_field || (given + 1) % 8 == 0)
-    {
-        wakeSecondThread();
-    }
+    m_drawer.give(drawing.ends_field || (given + 1) % 8 == 0);
 }
 
 //===================================================================================
@@ -1079,6 +1126,8 @@ void AnalogDecoder::begin(const Standard& standard, const FoundLines& found)
     m_fine_lines = 0;
     m_burst_state.lines = 0;
     m_colour_fields = 0;
+    // The last lines may still be drawn, and their colour changes it.
+    finish();
     m_leak_level = 0;
     m_planned_field = -1;
     m_burst_state.carrier_step = 0;
@@ -2131,7 +2180,7 @@ void AnalogDecoder::decideLine(const Line& above, const Line& line, const Line& 
     const float step = (m_standard->last_pixel_us - m_standard->first_pixel_us) * kRate / static_cast<float>(m_standard->width - 1);
     const float scale = 255.0f / (m_depth * m_standard->white);
     const float first_place = m_standard->first_pixel_us * kRate - 0.5f - line.offset + line.early;
-    waitForDrawing(m_row_given[static_cast<size_t>(line.row)]);
+    m_drawer.waitFor(m_row_given[static_cast<size_t>(line.row)]);
     const uint8_t* last_row = &m_picture[static_cast<size_t>(line.row * m_standard->width)];
 
     // The evidence counts up to eight times. The votes are summed up in 1/8, which leaves room for that.
@@ -2309,6 +2358,9 @@ void AnalogDecoder::decideLine(const Line& above, const Line& line, const Line& 
 void AnalogDecoder::drawLine(Drawing& drawing)
 {
     const Standard& standard = *drawing.standard;
+    // The last field may still be read there. At the fine rate the rows drawn below are ones before this one, for which this was
+    // waited for already.
+    m_finisher.waitFor(m_row_read[static_cast<size_t>(drawing.row)]);
     if (drawing.in_colour)
     {
         drawColour(drawing);
@@ -2339,7 +2391,7 @@ void AnalogDecoder::drawLine(Drawing& drawing)
     if (drawing.field != m_drawn_field || drawing.row < m_next_row)
     {
         m_drawn_field = drawing.field;
-        m_finished_rows = 0;
+        m_given_rows = 0;
         m_good_rows = 0;
         m_snow_rows = 0;
         m_next_row = drawing.row;
@@ -2365,19 +2417,13 @@ void AnalogDecoder::drawLine(Drawing& drawing)
     if (!drawing.ends_field)
     {
         const int ready = drawing.row - 1 - waiting;
-        if (ready - m_finished_rows >= kRowsAtOnce)
+        if (ready - m_given_rows >= kRowsAtOnce)
         {
-            finishRows(drawing, ready);
+            giveFinishing(drawing, ready);
         }
         return;
     }
-    finishRows(drawing, standard.height);
-    Field field = shownField(drawing);
-    field.number = drawing.number;
-    field.sample = drawing.sample;
-    field.good_lines = static_cast<float>(m_good_rows) / static_cast<float>(standard.height);
-    field.snow = 2 * m_snow_rows > standard.height;
-    m_on_field(field);
+    giveFinishing(drawing, standard.height);
 }
 
 //===================================================================================
@@ -2680,9 +2726,9 @@ void AnalogDecoder::drawFine(const FineLine& line)
 //===================================================================================
 //===================================================================================
 // Describes the shown picture, without what is known only at its end.
-AnalogDecoder::Field AnalogDecoder::shownField(const Drawing& drawing) const
+AnalogDecoder::Field AnalogDecoder::shownField(const Finishing& rows) const
 {
-    const Standard& standard = *drawing.standard;
+    const Standard& standard = *rows.standard;
     Field field;
     field.pixels = m_shown.data();
     field.width = m_fine ? 2 * standard.width : standard.width;
@@ -2690,8 +2736,8 @@ AnalogDecoder::Field AnalogDecoder::shownField(const Drawing& drawing) const
     field.lines = standard.height;
     field.colour_width = standard.width / 2;
     field.pal = standard.pal;
-    field.second = drawing.second;
-    if (drawing.in_colour && drawing.mean.colour > 0.0f)
+    field.second = rows.second;
+    if (rows.in_colour && rows.mean.colour > 0.0f)
     {
         field.colour_u = m_colour_u.data();
         field.colour_v = m_colour_v.data();
@@ -2701,21 +2747,69 @@ AnalogDecoder::Field AnalogDecoder::shownField(const Drawing& drawing) const
 
 //===================================================================================
 //===================================================================================
-// Goes on with the shown picture up to a row, also over rows that a gap left out: they show the last field.
-void AnalogDecoder::finishRows(const Drawing& drawing, int to)
+// Describes the rows that can be finished now, also those that a gap left out: they show the last field.
+void AnalogDecoder::giveFinishing(const Drawing& drawing, int to)
 {
-    steadyPicture(*drawing.standard, drawing.second, m_finished_rows, to);
-    if (drawing.in_colour)
+    const uint64_t given = m_finisher.given();
+    if (given >= m_finishings.size())
     {
-        finishColour(*drawing.standard, drawing.second, drawing.mean, m_finished_rows, to);
+        m_finisher.waitFor(given + 1 - m_finishings.size());
     }
+    Finishing& rows = m_finishings[given % m_finishings.size()];
+    rows.standard = drawing.standard;
+    rows.from = m_given_rows;
+    rows.to = to;
+    rows.second = drawing.second;
+    rows.in_colour = drawing.in_colour;
+    rows.mean = drawing.mean;
+    rows.ends_field = drawing.ends_field;
+    if (drawing.ends_field)
+    {
+        rows.number = drawing.number;
+        rows.sample = drawing.sample;
+        rows.good_lines = static_cast<float>(m_good_rows) / static_cast<float>(drawing.standard->height);
+        rows.snow = 2 * m_snow_rows > drawing.standard->height;
+    }
+    m_given_rows = to;
+    if (!m_finisher.runs())
+    {
+        finishRows(rows);
+        return;
+    }
+    // finishColour() reads two rows more on both sides.
+    for (int row = std::max(rows.from - 2, 0); row < std::min(to + 2, drawing.standard->height); row++)
+    {
+        m_row_read[static_cast<size_t>(row)] = given + 1;
+    }
+    m_finisher.give(true);
+}
+
+//===================================================================================
+//===================================================================================
+// Goes on with the shown picture, and passes it on after its last row.
+void AnalogDecoder::finishRows(const Finishing& rows)
+{
+    const Standard& standard = *rows.standard;
+    steadyPicture(standard, rows.second, rows.from, rows.to);
+    if (rows.in_colour)
+    {
+        finishColour(standard, rows.second, rows.mean, rows.from, rows.to);
+    }
+    Field field = shownField(rows);
     if (m_on_rows)
     {
         // Two rows of the fine picture lie around each line, and drawField() needs the two lines after them.
-        const auto rows = [this, &drawing](int lines) { return !m_fine ? lines : lines == drawing.standard->height ? 2 * lines : std::max(2 * lines - 4, 0); };
-        m_on_rows(shownField(drawing), rows(m_finished_rows), rows(to));
+        const auto shown_rows = [this, &standard](int lines) { return !m_fine ? lines : lines == standard.height ? 2 * lines : std::max(2 * lines - 4, 0); };
+        m_on_rows(field, shown_rows(rows.from), shown_rows(rows.to));
     }
-    m_finished_rows = to;
+    if (rows.ends_field)
+    {
+        field.number = rows.number;
+        field.sample = rows.sample;
+        field.good_lines = rows.good_lines;
+        field.snow = rows.snow;
+        m_on_field(field);
+    }
 }
 
 //===================================================================================

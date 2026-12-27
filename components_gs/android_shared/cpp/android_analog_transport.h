@@ -156,10 +156,10 @@ private:
     // Counts the starts of the sample stream, for a recording of the samples.
     uint32_t m_stream_run = 0;
 
-    // For the Statistics overlay. The threads that handle the USB events, decode and draw; the last two may be one.
+    // For the Statistics overlay. The threads that handle the USB events and decode, and those that help with that.
     gs::analog::ThreadLoad m_usb_load;
     gs::analog::ThreadLoad m_decoder_load;
-    gs::analog::ThreadLoad m_drawing_load;
+    std::array<gs::analog::ThreadLoad, 2> m_drawing_loads;
     // From the last sample of a picture until it is decoded.
     gs::MeanTime m_decoding_time;
     // The channel that the statistics are of, -1 for none.

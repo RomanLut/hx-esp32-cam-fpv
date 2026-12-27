@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 
+#include <pthread.h>
 #include <time.h>
 
 #include "../../components/common/Clock.h"
@@ -64,10 +65,10 @@ struct StatisticsSecond
     bool pal = false;
     float fields = 0;
     float shown = 0;
-    // Shares of a core that the threads needed. Drawing is empty when the decoder has no second thread.
+    // Shares of a core that the threads needed. The decoder may have up to two threads more.
     std::optional<float> usb_load;
     std::optional<float> decoder_load;
-    std::optional<float> drawing_load;
+    std::array<std::optional<float>, 2> drawing_loads;
     // From the last sample of a picture until it is decoded and until it is on the display.
     std::optional<float> decoded_ms;
     std::optional<float> displayed_ms;
@@ -111,12 +112,14 @@ class ThreadLoad
 {
 public:
     // From now on it is that of the calling thread. Cheap, no system call.
-    void follow();
+    void follow() { follow(pthread_self()); }
+    // The same for another thread, which must not have ended.
+    void follow(pthread_t thread);
+    // No thread, until the next one.
+    void forget() { m_clock = kNone; }
     // Processor time as a share of the time since the last call. Empty at the first call, for another thread than
     // at the last one, and when the thread has ended. The calls must not overlap.
     std::optional<float> take(TimePoint now);
-    // Whether both follow the same thread.
-    bool isSameThread(const ThreadLoad& other) const { return m_clock == other.m_clock; }
 
 private:
     static constexpr clockid_t kNone = CLOCK_REALTIME;

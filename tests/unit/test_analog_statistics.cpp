@@ -136,7 +136,7 @@ TEST(AnalogStatistics, NormalReception)
     CHECK_EQ(value(stats, "Sync/burst MHz"), std::string("2.12/0.20"));
     CHECK_EQ(value(stats, "Color"), std::string("100 %, burst 13 dB"));
     CHECK_EQ(value(stats, "Pictures/s"), std::string("PAL 50, shown 49"));
-    CHECK_EQ(value(stats, "CPU load %"), std::string("dec 62, USB 14"));
+    CHECK_EQ(value(stats, "CPU load %"), std::string("62, USB 14"));
     CHECK_EQ(value(stats, "Delay ms"), std::string("3, screen 21"));
 
     CHECK_EQ(graph(stats, "SNR A").overlay, std::string("29 dB"));
@@ -289,13 +289,13 @@ TEST(AnalogStatistics, GroundStationTooSlow)
     second.lost_share = 0.31f;
     second.shown = 31.0f;
     second.decoder_load = 1.0f;
-    second.drawing_load = 0.97f;
+    second.drawing_loads = {0.97f, 0.4f};
     second.decoded_ms = 143.0f;
     second.displayed_ms = 171.0f;
     const OpenIpcStats stats = describe(second);
     checkFits(stats);
     CHECK_EQ(value(stats, "Lost blocks"), std::string("USB 0, GS 190"));
-    CHECK_EQ(value(stats, "CPU load %"), std::string("dec 100+97, USB 14"));
+    CHECK_EQ(value(stats, "CPU load %"), std::string("100+97+40, USB 14"));
     CHECK_EQ(value(stats, "Pictures/s"), std::string("PAL 50, shown 31"));
     CHECK_EQ(value(stats, "Delay ms"), std::string("143, screen 171"));
 }
@@ -368,7 +368,6 @@ TEST(AnalogStatistics, MeasuresTheLoadOfAThread)
     {
         std::this_thread::sleep_for(milliseconds(1));
     }
-    CHECK(!busy.isSameThread(idle));
     CHECK(!busy.take(Clock::now()));
     CHECK(!idle.take(Clock::now()));
     std::this_thread::sleep_for(milliseconds(200));

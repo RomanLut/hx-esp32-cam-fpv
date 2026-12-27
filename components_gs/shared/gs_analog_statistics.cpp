@@ -94,11 +94,15 @@ std::string describeColour(const StatisticsSecond& now)
 
 //===================================================================================
 //===================================================================================
-// Load of the threads. The decoder may have two.
+// Load of the threads: up to three of the decoder, which leaves no room for its name.
 std::string describeLoad(const StatisticsSecond& now)
 {
-    const std::string drawing = now.drawing_load ? "+" + percent(now.drawing_load) : std::string();
-    return "dec " + percent(now.decoder_load) + drawing + ", USB " + percent(now.usb_load);
+    std::string drawing;
+    for (const std::optional<float>& load : now.drawing_loads)
+    {
+        drawing += load ? "+" + percent(load) : std::string();
+    }
+    return percent(now.decoder_load) + drawing + ", USB " + percent(now.usb_load);
 }
 
 //===================================================================================
@@ -253,10 +257,10 @@ OpenIpcStats statistics()
 //===================================================================================
 //===================================================================================
 // The clock belongs to the thread, and other threads of the process can read it.
-void ThreadLoad::follow()
+void ThreadLoad::follow(pthread_t thread)
 {
     clockid_t clock = kNone;
-    if (pthread_getcpuclockid(pthread_self(), &clock) == 0)
+    if (pthread_getcpuclockid(thread, &clock) == 0)
     {
         m_clock = clock;
     }

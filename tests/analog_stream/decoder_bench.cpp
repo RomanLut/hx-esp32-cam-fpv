@@ -41,7 +41,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        printf("decoder_bench <recording> [rounds] [picture prefix or -] [color or -] [threads, 1 or 2] [10 for 10 MS/s, which a recording of the ground station says itself]\n");
+        printf("decoder_bench <recording> [rounds] [picture prefix or -] [color or -] [threads, 1 to 3] [10 for 10 MS/s, which a recording of the ground station says itself]\n");
         return 2;
     }
     // Block by block, as a recording of the ground station has up to 3.6 GB.
@@ -54,7 +54,7 @@ int main(int argc, char** argv)
     const int rounds = argc > 2 ? atoi(argv[2]) : 1;
     const bool pictures = argc > 3 && std::string(argv[3]) != "-";
     const bool colour = argc > 4 && std::string(argv[4]) == "color";
-    const bool second_thread = argc > 5 && atoi(argv[5]) == 2;
+    const int threads = argc > 5 ? atoi(argv[5]) : 1;
     const bool fine = (argc > 6 && atoi(argv[6]) == 10) || recording.samplesPerSecond() == 10000000;
     constexpr size_t kBank = RecordingReader::kBlock;
     size_t blocks = 0;
@@ -90,7 +90,7 @@ int main(int argc, char** argv)
                     out.write(reinterpret_cast<const char*>(&rgba[4 * n]), 3);
                 }
             }
-        }, second_thread, nullptr, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
+        }, threads, nullptr, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
         decoder.setColour(colour);
         recording.rewind();
         while (recording.next())
@@ -142,10 +142,10 @@ int main(int argc, char** argv)
     printf("drawing the pictures %.1f %% of one core, included below unless pictures are written\n", 100 * drawing / signal);
     printf("processor time %.1f %% of one core, longest block %.2f ms, %.2f ms while searching (a block lasts %.2f ms)\n",
            100 * total / signal, 1000 * worst, 1000 * worst_search, fine ? 0.82 : 1.64);
-    if (second_thread)
+    if (threads > 1)
     {
-        // The first thread waits when the second one is behind, so the clock shows whether both keep up.
-        printf("second thread %.1f %% of one core, both took %.1f %% of the time of the signal\n", 100 * (all - total) / signal, 100 * clock / signal);
+        // The first thread waits when the others are behind, so the clock shows whether both keep up.
+        printf("the other threads %.1f %% of one core, all took %.1f %% of the time of the signal\n", 100 * (all - total) / signal, 100 * clock / signal);
     }
     return 0;
 }

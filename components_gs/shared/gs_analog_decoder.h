@@ -34,7 +34,8 @@ namespace gs::analog
 //
 // The work of a line has two parts. What it teaches about the signal the next line needs at once, so this
 // is done in order. Its colour and its pixels nothing waits for before the next field: a second thread can
-// draw them, for processors whose cores are too slow to do both. The pictures are the same.
+// draw them, for processors whose cores are too slow to do both. What makes the shown picture of the drawn rows
+// can go to a third one. The pictures are the same.
 //
 // With 10 MS/s, which need USB 3, there is a sample more between each two of the others. Those of before still do all the
 // work above, as they do without them. The steps over 100 ns tell on their own whether a frequency is 5 MHz higher than it
@@ -114,9 +115,13 @@ public:
     // of the next one without having been complete.
     using RowsCallback = std::function<void(const Field&, int from, int to)>;
 
-    // With a second thread the callbacks run on that one, otherwise within push(). The field has the same pixels as
-    // the rows before it.
-    explicit AnalogDecoder(FieldCallback on_field, bool second_thread = false, RowsCallback on_rows = nullptr, Rate rate = Rate::Normal);
+    // How many threads share the work, the one of push() included. A second one draws the lines. A third one makes the shown
+    // picture of them, which is about a third of that work: on a Raspberry Pi 4 the lines of the fine rate in PAL leave
+    // a single thread no time for it. The callbacks run on the last one. The pictures are the same in all cases.
+    static constexpr int kMostThreads = 3;
+
+    // The field has the same pixels as the rows before it.
+    explicit AnalogDecoder(FieldCallback on_field, int threads = 1, RowsCallback on_rows = nullptr, Rate rate = Rate::Normal);
     // Draws what is left first.
     ~AnalogDecoder();
     AnalogDecoder(const AnalogDecoder&) = delete;
@@ -135,6 +140,8 @@ public:
     void finish();
 
     Stats stats() const;
+    // The other threads that share the work, for their processor time.
+    std::vector<std::thread::native_handle_type> threads();
 
 private:
     // Samples of a line that are worked on, from the start of its sync pulse on.
@@ -433,6 +440,56 @@ private:
         uint64_t sample = 0;
     };
 
+    // Rows of the shown picture to make, with what is known of their field.
+    struct Finishing
+    {
+        const Standard* standard = nullptr;
+        int from = 0;
+        int to = 0;
+        bool second = false;
+        bool in_colour = false;
+        ColourMean mean;
+        // Set for the last rows of a field, together with the rest.
+        bool ends_field = false;
+        uint32_t number = 0;
+        uint64_t sample = 0;
+        float good_lines = 0;
+        bool snow = false;
+    };
+
+    // A thread that does jobs in the order in which one other thread gives them, and what the two know of each other. The jobs
+    // themselves lie in a ring outside: here they are only counted. Without its thread, a job is done by the one that gives it.
+    class Helper
+    {
+    public:
+        ~Helper() { stop(); }
+        // "work" gets the number of each job.
+        void start(std::function<void(uint64_t)> work);
+        // Ends the thread after the last job.
+        void stop();
+        bool runs() const { return m_thread.joinable(); }
+        std::thread& thread() { return m_thread; }
+        uint64_t given() const { return m_given.load(std::memory_order_relaxed); }
+        // Waking a thread costs about as much as drawing a line, so not every job has to do it.
+        void give(bool wake);
+        // Waits until so many jobs are done.
+        void waitFor(uint64_t count);
+
+    private:
+        void run(const std::function<void(uint64_t)>& work);
+        void wake();
+
+        std::atomic<uint64_t> m_given = {0};
+        std::atomic<uint64_t> m_done = {0};
+        // The count that the other thread waits for.
+        std::atomic<uint64_t> m_awaited = {UINT64_MAX};
+        std::mutex m_mutex;
+        std::condition_variable m_more;
+        std::condition_variable m_less;
+        bool m_stopping = false;
+        std::thread m_thread;
+    };
+
     // A line of the fine rate that waits for the ones after it, see separateFine().
     struct FineLine
     {
@@ -513,9 +570,6 @@ private:
     // Room for the next line to draw, and its drawing: at once or by the second thread.
     Drawing& nextDrawing();
     void giveDrawing();
-    void waitForDrawing(uint64_t count);
-    void wakeSecondThread();
-    void runSecondThread();
     // Called by the thread that draws. The members under "Drawn" below belong to it.
     void drawLine(Drawing& drawing);
     void drawColour(Drawing& drawing);
@@ -525,10 +579,13 @@ private:
     void drawFineUpTo(int row);
     void separateFine(FineLine& line) const;
     void drawFine(const FineLine& line);
-    // These work on the rows from "from" to before "to", once the two rows below them are drawn.
-    void finishRows(const Drawing& drawing, int to);
-    // The shown picture of the field that a line is of.
-    Field shownField(const Drawing& drawing) const;
+    // Has the rows up to before "to" finished, at once or by the third thread. "to" is the height after the last line of the field.
+    void giveFinishing(const Drawing& drawing, int to);
+    // Called by the thread that finishes. The members under "Finished" below belong to it. These work on the rows from "from" to
+    // before "to", once the two rows below them are drawn.
+    void finishRows(const Finishing& rows);
+    // The shown picture of the field that the rows are of.
+    Field shownField(const Finishing& rows) const;
     void steadyPicture(const Standard& standard, bool second, int from, int to);
     void finishColour(const Standard& standard, bool second, const ColourMean& mean, int from, int to);
 
@@ -688,11 +745,32 @@ private:
     bool m_field_in_colour = false;
     Stats m_stats;
 
-    // Drawn: only the thread that draws may touch these, others after waitForDrawing().
+    // Drawn: only the thread that draws may touch these, others after finish(). The first five are also read by the thread that
+    // finishes, so a row of them may only change when m_row_read says so.
     //
-    // Colour of the field as decoded, the mean over some fields, and what of it is shown.
+    // Colour of the field as decoded.
     std::vector<int16_t> m_raw_u;
     std::vector<int16_t> m_raw_v;
+    std::vector<uint8_t> m_picture;
+    // The same with the fine rate, or empty.
+    std::vector<uint8_t> m_fine_picture;
+    // Which rows of the picture are snow.
+    std::array<bool, kMaxHeight> m_row_snow = {};
+    // The last lines of the fine rate, each at its row modulo their number: as many as separateFine() looks at in PAL. And the
+    // first row that is not drawn yet.
+    std::array<FineLine, 5> m_waiting_lines;
+    int m_next_fine_row = 0;
+    // The field in work, the row after the last one drawn, the row up to which the shown picture was given to be finished, and
+    // how many good lines the field has.
+    int64_t m_drawn_field = -1;
+    int m_next_row = 0;
+    int m_given_rows = 0;
+    int m_good_rows = 0;
+    int m_snow_rows = 0;
+
+    // Finished: only the thread that finishes may touch these, others after finish().
+    //
+    // Mean of the colour over some fields, and what of it is shown.
     std::vector<int16_t> m_mean_u;
     std::vector<int16_t> m_mean_v;
     // What neighbouring rows of the mean differ by, which real colour hardly does.
@@ -704,43 +782,25 @@ private:
     std::vector<int16_t> m_colour_v;
     // Brightness of the last two fields at the places of the colour, to see what moves.
     std::array<std::vector<uint8_t>, 2> m_before;
-
-    std::vector<uint8_t> m_picture;
-    // The same with the fine rate, or empty.
-    std::vector<uint8_t> m_fine_picture;
-    // The last lines of the fine rate, each at its row modulo their number: as many as separateFine() looks at in PAL. And the
-    // first row that is not drawn yet.
-    std::array<FineLine, 5> m_waiting_lines;
-    int m_next_fine_row = 0;
     // The last first and the last second field as decoded, and the picture made of them.
     std::array<std::vector<uint8_t>, 2> m_fields;
     std::vector<uint8_t> m_shown;
-    // Which rows of the picture and of the last two fields are snow.
-    std::array<bool, kMaxHeight> m_row_snow = {};
+    // Which rows of the last two fields are snow.
     std::array<std::array<bool, kMaxHeight>, 2> m_field_snow = {};
-    // The field in work, the row after the last one drawn, how many rows of the shown picture are finished, and
-    // how many good lines the field has.
-    int64_t m_drawn_field = -1;
-    int m_next_row = 0;
-    int m_finished_rows = 0;
-    int m_good_rows = 0;
-    int m_snow_rows = 0;
 
-    // Lines to draw, in a ring, and how many were given to the second thread and drawn by it. At the end
-    // of a field it is busy for a while with handing the picture over.
+    // Lines to draw, in a ring. At the end of a field the thread that draws may be busy for a while with handing the picture over.
     static constexpr size_t kDrawings = 192;
     std::vector<Drawing> m_drawings;
-    std::atomic<uint64_t> m_given = {0};
-    std::atomic<uint64_t> m_drawn = {0};
-    // The count that the first thread waits for.
-    std::atomic<uint64_t> m_awaited = {UINT64_MAX};
     // Lines given when each row was drawn last: the hint from the last picture needs that to be over.
     std::array<uint64_t, kMaxHeight> m_row_given = {};
-    std::mutex m_mutex;
-    std::condition_variable m_more;
-    std::condition_variable m_less;
-    bool m_stopping = false;
-    std::thread m_second_thread;
+    // Rows to finish, in a ring, and how many of these jobs were given when each row was read last. A row of the next field is
+    // only drawn over it when that is over.
+    static constexpr size_t kFinishings = 64;
+    std::vector<Finishing> m_finishings;
+    std::array<uint64_t, kMaxHeight> m_row_read = {};
+    // The one that finishes ends last, as the other one gives it work.
+    Helper m_finisher;
+    Helper m_drawer;
 };
 
 // Turns a field of the decoder into an RGBA picture, or only the rows from "from" to before "to" of it, which are those that

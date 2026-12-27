@@ -65,7 +65,7 @@ analog_stream live 164 300 field
 decoder_bench camera.bin 20 field color
 ```
 
-`decoder_bench` decodes the recording 20 times, prints the processor time and writes the fields of the first round as `field_<n>.ppm`, or nothing with `-` in place of `field`. Without `color` the decoder works in black and white. A `2` after that lets the decoder draw on a second thread, as in the ground station on Linux; it then prints the time of that thread too. It needs no adapter, so on a headset the GS may keep running.
+`decoder_bench` decodes the recording 20 times, prints the processor time and writes the fields of the first round as `field_<n>.ppm`, or nothing with `-` in place of `field`. Without `color` the decoder works in black and white. A `2` after that lets the decoder draw on a second thread, as in the ground station on Linux, and a `3` gives it a third one, as with *Detail: High*; it then prints the time of those threads too. It needs no adapter, so on a headset the GS may keep running.
 
 It also takes the `.iq` files of the ground station's [test recording](/doc/analog.md#test-recording) and then prints how they were received: lost blocks, the range of the gain, and how long both antennas were used. The format is in `components_gs/shared/gs_analog_sample_file.h`. `decode.py` does not read them.
 
@@ -312,7 +312,9 @@ At 10 MS/s most of the new loops ran one number at a time at first. Now they do 
 
 Comparing the lines to tell detail from color came after that. Measured beside a running ground station, before and with it: 164 and 183 % for NTSC, 173 and 196 % for PAL. This is on the thread that draws.
 
-The ground station on the Raspberry Pi 4 keeps up at 10 MS/s with an NTSC camera: 60 fields per second received, 59 shown, no block lost. The thread that draws is the busiest one, with 88 % of a core at 1 GHz, and 78 % without the comparison of the lines. PAL is not tested there.
+The ground station on the Raspberry Pi 4 keeps up at 10 MS/s with an NTSC camera: 60 fields per second received, 59 shown, no block lost. The thread that draws is the busiest one, with 88 % of a core at 1 GHz, and 78 % without the comparison of the lines.
+
+PAL needs more than that: the thread that draws was at 95 %, only 45 of 50 fields per second came through, and up to 1300 of 12000 blocks were lost in 10 seconds. Since then a third thread makes the shown picture of the drawn rows. All 50 fields arrive, 49 are shown, no block is lost. In percent of one core at 1 GHz: decoding 69, drawing 54, making the shown picture 57, USB 53, copying to the display 19.
 
 The changed loops give the same pictures as plain C++, byte by byte on 32 and 64 bit ARM. The only one that differs is the one for the finest detail, in less than 0.01 % of the values and by 2 of 255 at most.
 

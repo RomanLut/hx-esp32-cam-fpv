@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <pthread.h>
 #include <sched.h>
@@ -64,11 +65,11 @@ constexpr auto kStatisticsPeriod = std::chrono::seconds(1);
 // sends has no refresh to spare: on a Raspberry Pi 4 each change of the OSD costs a picture of the camera.
 constexpr float kStrengthStep = 0.04f;               // of the full bar
 // The Cortex-A55 of the Radxa ZERO 3 needs 103 % of a core for a picture in colour with one thread. The
-// Oculus Go needs 69 %, and its other cores are busy.
+// Oculus Go needs 69 %, and its other cores are busy. High detail takes as many threads as the decoder can use.
 #ifdef __ANDROID__
-constexpr bool kSecondThread = false;
+constexpr int kThreads = 1;
 #else
-constexpr bool kSecondThread = true;
+constexpr int kThreads = 2;
 #endif
 // Real-time priorities on Linux, below that of the thread that sends the pictures to the display.
 constexpr int kEventPriority = 11;
@@ -821,9 +822,9 @@ void AndroidAnalogTransport::addStatistics(SecondCounts& counts, const RealtekIq
     second.shown = static_cast<float>(next.shown - counts.shown) / seconds;
     second.usb_load = m_usb_load.take(now);
     second.decoder_load = m_decoder_load.take(now);
-    if (!m_drawing_load.isSameThread(m_decoder_load))
+    for (size_t n = 0; n < m_drawing_loads.size(); n++)
     {
-        second.drawing_load = m_drawing_load.take(now);
+        second.drawing_loads[n] = m_drawing_loads[n].take(now);
     }
     second.decoded_ms = m_decoding_time.take();
     second.displayed_ms = gs::latency::takeReceivedToDisplay();
@@ -833,7 +834,7 @@ void AndroidAnalogTransport::addStatistics(SecondCounts& counts, const RealtekIq
 
 //===================================================================================
 //===================================================================================
-// Decodes the samples as they come, on its own thread. The decoder may have a second one, which then shows the
+// Decodes the samples as they come, on its own thread. The decoder may have more of them, the last of which then shows the
 // fields.
 void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const std::atomic<bool>& ended)
 {
@@ -844,7 +845,7 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
     m_last_field_time = -1.0;
     m_usual_lines = 0.0f;
     uint32_t expected_sequence = 0;
-    // When the banks came, by their sequence number. The thread that draws reads those of the last few milliseconds only.
+    // When the banks came, by their sequence number. The thread that shows the fields reads those of the last few milliseconds only.
     std::array<Clock::time_point, kBanks> arrivals = {};
     const uint32_t bank_time = RealtekIqStream::kBankSamples / (m_fine ? 2 : 1);
     AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
@@ -853,11 +854,11 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
         fields += field.snow ? 0 : 1;
         snow = field.snow;
         last_field = Clock::now();
-        m_drawing_load.follow();
         showField(field, static_cast<double>(field.sample) / 5e6, arrivals[field.sample / bank_time % kBanks]);
-    }, kSecondThread || m_fine, [this](const AnalogDecoder::Field& field, int from, int to) { showRows(field, from, to); },
+    }, m_fine ? AnalogDecoder::kMostThreads : kThreads, [this](const AnalogDecoder::Field& field, int from, int to) { showRows(field, from, to); },
     m_fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
     decoder.setColour(true);
+    const std::vector<std::thread::native_handle_type> helpers = decoder.threads();
 
     uint32_t next = 0;
     uint32_t lost = 0;
@@ -883,6 +884,16 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
     second.start = status_time;
     second.shown = status_shown;
     m_decoder_load.follow();
+    for (size_t n = 0; n < m_drawing_loads.size(); n++)
+    {
+        // Those of the last decoder have ended.
+        m_drawing_loads[n].forget();
+        if (n < helpers.size())
+        {
+            m_drawing_loads[n].follow(helpers[n]);
+        }
+        m_drawing_loads[n].take(second.start);
+    }
     for (gs::analog::ThreadLoad* load : {&m_usb_load, &m_decoder_load})
     {
         load->take(second.start);

@@ -1481,19 +1481,19 @@ TEST(Analog, BothFieldsLieAtTheSameHeight)
     }
 }
 
-// A second thread draws the lines, but the pictures are the same, also after gaps, without a signal in between,
+// Other threads draw the lines and finish the picture, but the pictures are the same, also after gaps, without a signal in between,
 // and when the colour is switched off and on.
-TEST(Analog, SecondThreadDrawsTheSame)
+TEST(Analog, MoreThreadsDrawTheSame)
 {
     // The number of a field, the sample at which it was complete, and its pixels in RGBA.
     using Drawn = std::tuple<uint32_t, uint64_t, std::vector<uint8_t>>;
     for (const auto& [pal, fine] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
     {
         const size_t block = fine ? 2 * kBlock : kBlock;
-        std::array<std::vector<Drawn>, 2> all;
-        for (const bool second_thread : {false, true})
+        std::array<std::vector<Drawn>, AnalogDecoder::kMostThreads> all;
+        for (int threads = 1; threads <= AnalogDecoder::kMostThreads; threads++)
         {
-            std::vector<Drawn>& drawn = all[second_thread ? 1 : 0];
+            std::vector<Drawn>& drawn = all[static_cast<size_t>(threads - 1)];
             AnalogSignal signal(pal, testPicture);
             signal.setColours(colourBars);
             signal.setNoise(0.05f);
@@ -1509,7 +1509,7 @@ TEST(Analog, SecondThreadDrawsTheSame)
                     gs::analog::drawField(field, rgba.data());
                     drawn.emplace_back(field.number, field.sample, std::move(rgba));
                     drawing_thread = std::this_thread::get_id();
-                }, second_thread, nullptr, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
+                }, threads, nullptr, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
                 decoder.setColour(true);
                 for (int n = 0; n < 140; n++)
                 {
@@ -1535,10 +1535,10 @@ TEST(Analog, SecondThreadDrawsTheSame)
                 // What is left in the ring is drawn when the decoder goes away.
                 decoder.push(signal.read(block * 12).data(), block * 12);
             }
-            CHECK_EQ(drawing_thread != std::this_thread::get_id(), second_thread);
+            CHECK_EQ(drawing_thread != std::this_thread::get_id(), threads > 1);
+            CHECK_EQ(all[0].size(), drawn.size());
+            CHECK(all[0] == drawn);
         }
-        CHECK_EQ(all[0].size(), all[1].size());
-        CHECK(all[0] == all[1]);
     }
 }
 
@@ -1834,7 +1834,7 @@ TEST(Analog, RowsComeBeforeTheField)
 {
     for (const auto& [pal, fine] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
     {
-        for (const bool second_thread : {false, true})
+        for (int threads = 1; threads <= AnalogDecoder::kMostThreads; threads++)
         {
             std::vector<uint8_t> rows;
             int next = 0;
@@ -1847,7 +1847,7 @@ TEST(Analog, RowsComeBeforeTheField)
                 gs::analog::drawField(field, whole.data());
                 wrong += next != field.height || parts < 20 || rows != whole ? 1 : 0;
                 fields++;
-            }, second_thread, [&](const AnalogDecoder::Field& field, int from, int to)
+            }, threads, [&](const AnalogDecoder::Field& field, int from, int to)
             {
                 if (from == 0)
                 {
