@@ -45,7 +45,7 @@ Linux script copy rule:
 ESP32 PlatformIO build rule:
 - never run ESP32 PlatformIO builds or clean commands concurrently; all firmware targets share PlatformIO packages and tools, and concurrent runs cause package-manager collisions and locked build files
 - build `air_firmware_esp32cam`, `air_firmware_esp32s3sense`, and `air_firmware_esp32c5` strictly one at a time, including when using orchestration tools; do not use `Promise.all`, parallel jobs, or overlapping shells for these targets
-- use `C:\Users\roman\.platformio\penv\Scripts\pio.exe` instead of the global `pio` command or `python -m platformio`
+- use `& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"` from PowerShell instead of the global `pio` command or `python -m platformio`; `air_firmware_esp32c5` needs Core 6.2 and keeps its own tools in `~/.platformio-c5` (`core_dir` in its `platformio.ini`), so do not set `PLATFORMIO_CORE_DIR`, which overrides that
 - do not clean a target unless regeneration is actually required; a clean ESP-IDF build is much slower than an incremental build
 - allow at least 15 minutes for a clean ESP32 build command so the tool wrapper does not time out while the compiler is still working
 - if any PlatformIO command times out, assume its child processes may still be running; inspect PlatformIO, Python, CMake, Ninja, and Xtensa/RISC-V compiler processes and wait for the original build to finish before starting another build or clean command
@@ -56,7 +56,7 @@ ESP32-C5 USB reset rule:
 - after flashing an ESP32-C5 over USB Serial/JTAG, a normal esptool hard reset or manual RTS pulse can leave the chip in the ROM loader with `boot:0xf (DOWNLOAD(UART0/USB))`; do not conclude that the application or flash is broken from this state
 - the C5 application reassigns the native USB pins to UART, so the COM port disappearing immediately after reset normally means the application booted successfully; use the watchdog-reset recovery only when the COM port remains present in ROM download mode
 - to start the flashed application without using the external reset/boot lines, connect to the existing ROM loader without a stub and request the C5 watchdog reset:
-  `C:\Users\roman\.platformio\penv\Scripts\python.exe -m esptool --chip esp32c5 --port <PORT> --no-stub --before no-reset --after watchdog-reset chip-id`
+  `& "$env:USERPROFILE\.platformio-c5\penv\Scripts\python.exe" -m esptool --chip esp32c5 --port <PORT> --no-stub --before no-reset --after watchdog-reset chip-id`
 - `--no-stub` is required because esptool's watchdog reset does not work through the flasher stub; `--before no-reset` is required so esptool does not first reassert the external download/reset sequence
 - verify success from serial output showing `boot:0x19 (SPI_FAST_FLASH_BOOT)` followed by the ESP-IDF bootloader and application logs
 

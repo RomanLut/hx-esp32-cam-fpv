@@ -5,26 +5,28 @@ description: Build, rebuild, clean, flash, or package OTA and merged artifacts f
 
 # Build ESP32-C5 Firmware
 
-Use `scripts/build-esp32c5.ps1` for every operation. It establishes the short paths required by ESP-IDF on Windows, selects the project's ESP-IDF 5.5.5 package under a stable short directory, and refuses to overlap another firmware build.
+Build with plain PlatformIO. `scripts/build-esp32c5.ps1` only flashes.
 
-## Workflow
+## Build
 
-Run commands from the repository root:
+Run from the repository root, in PowerShell. Git Bash does not work: the ESP-IDF tool installer refuses it.
 
 ```powershell
-& '.\.codex\skills\build-esp32c5\scripts\build-esp32c5.ps1' -Action build
+& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -d air_firmware_esp32c5
 ```
 
-Never run this target concurrently with any ESP32 firmware build or clean. Use only `C:\Users\roman\.platformio\penv\Scripts\pio.exe`; never use global `pio`, `platformio`, or `python -m platformio`.
+This needs PlatformIO Core 6.2. The first build downloads about 7 GB of tools into `~/.platformio-c5`.
 
-Do not clean routinely. Use `-Action clean` only when CMake regeneration is proven necessary, such as a build-directory/source-path mismatch or missing generated CMake metadata. After a timed-out PlatformIO call, inspect PlatformIO, Python, CMake, Ninja, and RISC-V compiler processes and wait until the original process exits before taking another action.
+Never run this target concurrently with any ESP32 firmware build or clean. Do not set `PLATFORMIO_CORE_DIR`: it overrides the `core_dir` of the project.
+
+Do not clean routinely. Add `-t clean` only when CMake regeneration is proven necessary, such as a build-directory/source-path mismatch or missing generated CMake metadata. After a timed-out PlatformIO call, inspect PlatformIO, Python, CMake, Ninja, and RISC-V compiler processes and wait until the original process exits before taking another action.
 
 ## Flash
 
 First place the C5 in USB download mode. Enumerate only present ports; never choose a historical/absent COM device.
 
 ```powershell
-& '.\.codex\skills\build-esp32c5\scripts\build-esp32c5.ps1' -Action upload
+& '.\.codex\skills\build-esp32c5\scripts\build-esp32c5.ps1'
 ```
 
 The script auto-selects one present Espressif VID `303A` port. If multiple are present, pass `-Port COMx`. If none is present, do not infer that the connected board is missing: the running application intentionally reassigns the USB pins to UART. Require ROM download mode, usually by holding BOOT, tapping RESET, then releasing BOOT.
@@ -34,20 +36,20 @@ Flash with direct esptool using `--before no-reset`; PlatformIO's default upload
 After upload, the helper checks USB state. The native USB COM port disappearing normally means the application booted because the firmware reassigns those pins to UART. If the COM port remains, the helper connects without a stub and requests the C5 watchdog reset:
 
 ```powershell
-& 'C:\Users\roman\.platformio\penv\Scripts\python.exe' -m esptool --chip esp32c5 --port COMx --no-stub --before no-reset --after watchdog-reset chip-id
+& "$env:USERPROFILE\.platformio-c5\penv\Scripts\python.exe" -m esptool --chip esp32c5 --port COMx --no-stub --before no-reset --after watchdog-reset chip-id
 ```
 
 Treat disappearance after the watchdog reset as expected application startup. Verify `boot:0x19 (SPI_FAST_FLASH_BOOT)` and ESP-IDF application logs when serial remains available. Do not use the watchdog reset through the flasher stub.
 
 ## Package OTA artifacts
 
-After a successful build, run:
+After a successful build, run from the repository root, with the version made of `FW_VERSION` (`components/common/packets.h`) and `PACKET_VERSION` (`components/common/fec.h`), joined by a dot:
 
 ```powershell
-& '.\.codex\skills\build-esp32c5\scripts\build-esp32c5.ps1' -Action package -OpenExplorer
+& "$env:USERPROFILE\.platformio-c5\penv\Scripts\python.exe" .github\scripts\package_firmware.py --project air_firmware_esp32c5 --version <FW_VERSION>.<PACKET_VERSION> --output-dir firmware_artifacts\air_firmware_esp32c5
 ```
 
-This calls the repository's canonical `.github/scripts/package_firmware.py`, derives the version from `FW_VERSION` and `PACKET_VERSION`, and creates these files under `firmware_artifacts/air_firmware_esp32c5`:
+GitHub Actions uses the same script. It creates these files:
 
 - `air_firmware_esp32c5_ota.bin`: application-only OTA image.
 - `air_firmware_esp32c5_merged.bin`: complete image for offset `0x0`.
@@ -56,6 +58,7 @@ This calls the repository's canonical `.github/scripts/package_firmware.py`, der
 
 Report the build/upload outcome and the OTA path and SHA-256. When requested, open Explorer with the OTA file selected.
 
-## Root cause preserved by this skill
+## Why the project has its own tools folder
 
-ESP-IDF's linker generator repeats the framework directory many times. A hashed PlatformIO package path produced an 8,654-character batch command, exceeding Windows `cmd.exe`'s 8,191-character limit. Retrying or cleaning does not fix that defect. The helper maps the repository and PlatformIO core to `Q:` and `P:` and gives the exact ESP-IDF package the stable `framework-espidf` directory name before invoking PlatformIO.
+- The pioarduino platform of this target deletes other versions of its tools from the shared `~/.platformio`, and builds for ESP8266 or older ESP32 platforms put theirs back. `core_dir = ~/.platformio-c5` in `platformio.ini` keeps them apart.
+- ESP-IDF's linker generator repeats the framework directory about 60 times in one command, and Windows `cmd.exe` allows 8,191 characters. A hashed package path once made it 8,654. With `~/.platformio-c5` it is about 6,300. Keep that path short: a `core_dir` inside the project would exceed the limit again.
