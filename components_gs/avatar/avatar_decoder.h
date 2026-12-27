@@ -1,0 +1,205 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "avatar_fft.h"
+#include "avatar_ldpc.h"
+#include "avatar_signal.h"
+
+namespace gs::avatar
+{
+
+// Rate of the recordings of the receiver.
+constexpr double kRecordingRate = 20e6;
+
+// Values of all carriers, or of those with data. Copies of whole vectors may write behind the last one.
+constexpr size_t kSpare = 16;
+using CarrierValues = std::array<float, kCarriers + kSpare>;
+using DataValues = std::array<float, kDataCarriers + kSpare>;
+
+//===================================================================================
+//===================================================================================
+// Values of all carriers with zeros before and behind, for what looks at the neighbours of each carrier or runs a
+// little ahead or behind.
+class PaddedValues
+{
+public:
+    static constexpr size_t kPad = 32;
+
+    PaddedValues()
+    {
+        std::fill_n(m_values.begin(), kPad, 0.0f);
+        clearEnd();
+    }
+    float* data() { return &m_values[kPad]; }
+    const float* data() const { return &m_values[kPad]; }
+    float& operator[](size_t n) { return m_values[kPad + n]; }
+    float operator[](size_t n) const { return m_values[kPad + n]; }
+    // After a copy that wrote too much.
+    void clearEnd() { std::fill_n(m_values.end() - kPad, kPad, 0.0f); }
+
+private:
+    alignas(16) std::array<float, kPad + kCarriers + kPad> m_values;
+};
+
+//===================================================================================
+//===================================================================================
+// One block of a burst, as far as it was received.
+struct Block
+{
+    // Its place in the burst, 0 to 3, and how many of its symbols were in the recording.
+    int place = 0;
+    int symbols = 0;
+    int bits_per_carrier = 0;
+    // Code words that could be corrected, of 8 for each bit per carrier.
+    int words = 0;
+    // Distance of the received points from where they should be, in dB: -10 is bad, -30 very good.
+    float error_db = 0.0f;
+    // All words are right and the content makes sense.
+    bool complete = false;
+    // Counts the blocks of the stream. The VTX sends each one more than once, in another order.
+    uint8_t number = 0;
+    // A piece of the H.265 stream, cut anywhere.
+    std::vector<uint8_t> video;
+    // Messages of the VTX, see avatar_messages.h.
+    std::vector<uint8_t> messages;
+};
+
+//===================================================================================
+//===================================================================================
+// What was found in a recording.
+struct Reception
+{
+    // A signal with symbols of the right length is there: how much their starts repeat their ends, 0 to 1.
+    float repetition = 0.0f;
+    // The pilots were found. How well they match, 0 to 1.
+    bool synced = false;
+    float pilots = 0.0f;
+    // The signal's centre against where it is expected, in carriers (10.9 kHz).
+    double offset = 0.0;
+    // Where the burst starts, in samples of the recording from its start; negative when that was before.
+    double burst_start = 0.0;
+    // Root mean square of the samples of each antenna.
+    std::array<float, 2> levels = {};
+    // Shape of the received points: 1.0 for 2 or 4 of them, 1.3 to 1.4 for more. The VTX sends video with 4 or more and
+    // everything before that with 2.
+    float shape = 0.0f;
+    std::vector<Block> blocks;
+};
+
+//===================================================================================
+//===================================================================================
+// Finds the signal of an Avatar VTX in a recording of 16384 samples (819 us) of an RTL8812EU and gives the blocks that
+// it holds. That is at most one: a block takes 1234 us. Its code still corrects what is missing when 8 of its 12 symbols
+// are there.
+//
+// Keeps what it learned about the modulation from one recording to the next. One object for each thread.
+class RecordingDecoder
+{
+public:
+    // The signal's centre lies so far above the frequency that the adapter is tuned to, in whole MHz. A recording holds
+    // 20 MHz, so what is further away than 10 MHz comes out on the other side; nothing is lost with that.
+    explicit RecordingDecoder(int offset_mhz);
+
+    // Samples in the format of the RTL8822E: antenna A with I in bits 0-11 and Q in 12-23, B with I in 44-55 and Q in
+    // 32-43. `offset` is what the last recordings had, in carriers. Without it the signal is searched, up to 200 kHz to
+    // each side; that takes much longer.
+    Reception decode(const uint64_t* samples, size_t count, std::optional<double> offset);
+
+    // Symbols that a block needs to be tried.
+    static constexpr int kSymbolsNeeded = 8;
+
+private:
+    // Real and imaginary parts of all carriers in use.
+    struct Carriers
+    {
+        PaddedValues re;
+        PaddedValues im;
+    };
+    // A received symbol: its spectrum at each antenna, from carrier -1024 on.
+    struct Symbol
+    {
+        // Counted from the first one in the recording.
+        int number;
+        // The samples were taken so much earlier than the symbol starts, which turns the carriers.
+        int early;
+        std::array<std::vector<float>, 2> re;
+        std::array<std::vector<float>, 2> im;
+    };
+    // Where the pilots were found.
+    struct Match
+    {
+        float quality = 0.0f;
+        Layout layout = Layout::TwoAntennas;
+        int shift = 0;
+        // Of the burst, for the first received one.
+        int symbol = 0;
+    };
+    // The equalized data carriers of a symbol, and how sure each is.
+    struct Points
+    {
+        DataValues re;
+        DataValues im;
+        DataValues trust;
+        // To be multiplied with re and im.
+        std::array<float, 2> signs;
+        // Which symbol of the block they are.
+        int row;
+    };
+    // A bit of the first code word: its line in m_lines and the place of this word there, and which bit it is.
+    struct BitPlace
+    {
+        uint32_t line;
+        uint16_t word;
+        uint16_t bit;
+    };
+
+    void resample(const uint64_t* samples, size_t count, std::array<float, 2>& levels);
+    // Start of a symbol, and how much the signal is off, within half a carrier.
+    float findSymbols(size_t& start, double& offset) const;
+    void transformSymbols(size_t start, double offset);
+    Match findPilots(Layout layout, int shift) const;
+    Match searchPilots() const;
+    bool equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, Points& points, float& error, float& shape);
+    template <int kBits, typename Run>
+    static void forBits(const Points& points, size_t axis, size_t d, Run run);
+    template <int kBits>
+    void takeBits(size_t symbols);
+    void takeCarriers(const Symbol& symbol, size_t antenna, int shift, float slope, Carriers& to) const;
+    void correct(Block& block);
+    static bool readContent(const std::vector<uint8_t>& bits, Block& block);
+    const std::vector<BitPlace>& placesOf(int bits_per_carrier);
+
+    const int m_offset_mhz;
+    Fft<kFftSize> m_fft;
+    LdpcDecoder m_ldpc;
+
+    // Taps of the resampler for each of its 28 phases.
+    std::vector<float> m_taps;
+    std::array<std::vector<float>, 4> m_input;
+    std::array<std::vector<float>, 2> m_re;
+    std::array<std::vector<float>, 2> m_im;
+    std::vector<Symbol> m_symbols;
+    size_t m_symbol_count = 0;
+    // Where the first of them starts, in resampled samples of the recording.
+    int m_first_start = 0;
+
+    // Which half of the pilots is not sent, or -1.
+    int m_silent_comb = -1;
+    std::array<Points, kBlockSymbols> m_points;
+
+    // The received bits of a block, in the order of the air and as takeBits() leaves them.
+    std::vector<int8_t> m_quantized;
+    std::vector<int8_t> m_lines;
+    std::array<std::vector<BitPlace>, 3> m_places;
+    int m_last_bits = kMostBits;
+    Layout m_last_layout = Layout::TwoAntennas;
+};
+
+} // namespace gs::avatar

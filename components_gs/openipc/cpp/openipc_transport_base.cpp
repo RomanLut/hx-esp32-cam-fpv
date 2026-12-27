@@ -14,14 +14,6 @@
 #include "gs_shared_runtime.h"
 #include "openipc_telemetry.h"
 
-#ifdef __ANDROID__
-// Implemented in android_gs_native_bridge.cpp: MediaStore recording file descriptors.
-int createRecordingFdFromNative(const std::string& path);
-void finalizeRecordingFdFromNative();
-#else
-#include <fcntl.h>
-#endif
-
 namespace gs::openipc
 {
 
@@ -45,40 +37,6 @@ int64_t steadyNowMs()
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
-}
-
-//===================================================================================
-//===================================================================================
-// Creates a recording file (a MediaStore entry on Android); -1 on failure. Readable too:
-// the recorder reads the header back to write the duration into it.
-int createRecordingFile(const std::string& path)
-{
-#ifdef __ANDROID__
-    return createRecordingFdFromNative(path);
-#else
-    return open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-#endif
-}
-
-//===================================================================================
-//===================================================================================
-// Publishes the file that createRecordingFile() created last.
-void publishRecordingFile()
-{
-#ifdef __ANDROID__
-    finalizeRecordingFdFromNative();
-#endif
-}
-
-//===================================================================================
-//===================================================================================
-// Tells the user that a recording ended by itself.
-void reportRecordingEnded(const char* reason)
-{
-    if (s_recordingsStorage != nullptr)
-    {
-        s_recordingsStorage->reportRecordingFailure(reason);
-    }
 }
 
 }
@@ -109,10 +67,7 @@ OpenIpcTransportBase::~OpenIpcTransportBase()
         // recording and drop the pointer to this transport (as deactivate() does).
         s_recordingsStorage->setExternalRecorder(nullptr);
     }
-    {
-        std::lock_guard<std::mutex> lock(m_recording_mutex);
-        finishRecordingLocked();
-    }
+    m_recording_files.stop();
     m_active = false;
     m_session.stop();
 }
@@ -193,8 +148,7 @@ void OpenIpcTransportBase::beginDeactivate()
         s_recordingsStorage->setExternalRecorder(nullptr);
     }
     // Also an entry whose recorder already closed by itself.
-    std::lock_guard<std::mutex> lock(m_recording_mutex);
-    finishRecordingLocked();
+    m_recording_files.stop();
 }
 
 //===================================================================================
@@ -231,26 +185,10 @@ void OpenIpcTransportBase::process()
         control->pollTemperature();
     }
 
+    m_recording_files.follow();
+
     // A playing recording owns the video surface; live video keeps being received and
     // recorded, and takes the surface back when the playback ends.
-    {
-        // The recorder closes its file by itself on a codec change or a failed write;
-        // the MediaStore entry is finalized here then (checked under the lock, so a
-        // recording being started is not mistaken for an ended one).
-        // A changed resolution is not an end: the recording goes on in its next file.
-        std::lock_guard<std::mutex> lock(m_recording_mutex);
-        if (m_recording_transaction && m_session.recordingNeedsNextFile())
-        {
-            continueRecordingLocked();
-        }
-        if (m_recording_transaction && !m_session.isRecording())
-        {
-            LOGW("OpenIPC recording ended by the recorder; finalizing it");
-            finishRecordingLocked();
-            reportRecordingEnded("the recorder closed the file");
-        }
-    }
-
     const bool playback_active = s_playbackManager != nullptr && s_playbackManager->status().active;
     if (playback_active != m_live_suspended_for_playback)
     {
@@ -433,47 +371,7 @@ void OpenIpcTransportBase::contributeGroundStats(GSStats& stats)
 // Creates the output file and starts recording the received stream into it.
 bool OpenIpcTransportBase::startExternalRecording(const std::string& path)
 {
-    std::lock_guard<std::mutex> lock(m_recording_mutex);
-    finishRecordingLocked();
-    const int fd = createRecordingFile(path);
-    if (fd < 0)
-    {
-        return false;
-    }
-    // The recorder owns the descriptor from here on, also when start fails.
-    if (!m_session.startRecording(fd, path))
-    {
-        publishRecordingFile();
-        return false;
-    }
-    m_recording_transaction = true;
-    m_recording_path = path;
-    m_recording_files = 1;
-    return true;
-}
-
-//===================================================================================
-//===================================================================================
-// The camera changed the stream and the recorder closed its file: publishes that one and
-// goes on in "<first file>_2.mp4", "_3" and so on. The names stay unique when the camera
-// changes twice within the second a timestamp resolves.
-void OpenIpcTransportBase::continueRecordingLocked()
-{
-    publishRecordingFile();
-    m_recording_files++;
-    std::string path = m_recording_path;
-    path.insert(path.rfind('.'), "_" + std::to_string(m_recording_files));
-    const int fd = createRecordingFile(path);
-    if (fd < 0)
-    {
-        LOGE("OpenIPC recording stopped: cannot create {}", path);
-        m_session.stopRecording();
-        m_recording_transaction = false;
-        reportRecordingEnded("cannot create the next file");
-        return;
-    }
-    // On failure the recording has ended meanwhile; process() publishes the file.
-    m_session.continueRecording(fd, path);
+    return m_recording_files.start(path);
 }
 
 //===================================================================================
@@ -481,26 +379,7 @@ void OpenIpcTransportBase::continueRecordingLocked()
 // Finishes the MP4 and publishes it in MediaStore on Android.
 void OpenIpcTransportBase::stopExternalRecording()
 {
-    std::lock_guard<std::mutex> lock(m_recording_mutex);
-    finishRecordingLocked();
-}
-
-//===================================================================================
-//===================================================================================
-// Stops the recorder if needed and finalizes an open MediaStore entry (once).
-void OpenIpcTransportBase::finishRecordingLocked()
-{
-    if (!m_recording_transaction)
-    {
-        return;
-    }
-    const bool complete = m_session.stopRecording();
-    publishRecordingFile();
-    m_recording_transaction = false;
-    if (!complete)
-    {
-        reportRecordingEnded("cannot finish the file");
-    }
+    m_recording_files.stop();
 }
 
 //===================================================================================

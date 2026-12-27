@@ -202,6 +202,16 @@ void OpenIpcTelemetry::feed(const uint8_t* data, size_t size, std::chrono::stead
 
 //===================================================================================
 //===================================================================================
+// Where the gap may be in other data, the frame of MSP goes on.
+void OpenIpcTelemetry::gap()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_msp_parser.dropHeader();
+    m_redraw.gap();
+}
+
+//===================================================================================
+//===================================================================================
 // Takes a new OSD configuration; a MAVLink OSD is redrawn at once so layout edits in
 // the menu show without waiting for the next telemetry datagram.
 void OpenIpcTelemetry::setConfig(const OpenIpcConfig& config)
@@ -367,6 +377,7 @@ void OpenIpcTelemetry::reset()
     m_mavlink_frames = 0;
     m_last_msp_tp = {};
     m_msp_work = {};
+    m_redraw = {};
     m_osd = {};
     m_osd_dirty = true;
     m_mavlink = {};
@@ -452,7 +463,11 @@ void OpenIpcTelemetry::onMspMessage(const MspMessage& message)
     m_protocol = Protocol::Msp;
     if (message.code == kMspDisplayPortCode)
     {
-        decodeMspDisplayPort(message.payload, message.size, *this);
+        // The packed screen comes from a Walksnail Avatar VTX, whose mode uses this class too.
+        if (!decodePackedMspScreen(message.payload, message.size, *this))
+        {
+            decodeMspDisplayPort(message.payload, message.size, *this);
+        }
     }
 }
 
@@ -461,6 +476,7 @@ void OpenIpcTelemetry::onMspMessage(const MspMessage& message)
 // DisplayPort CLEAR_SCREEN: clears the work grid.
 void OpenIpcTelemetry::clearScreen()
 {
+    m_redraw.cleared(m_msp_work);
     m_msp_work = {};
 }
 
@@ -471,6 +487,7 @@ void OpenIpcTelemetry::writeString(uint8_t row, uint8_t col, uint8_t attribute, 
 {
     const bool extended = (attribute & kMspAttributeFontPageMask) != 0;
     writeOsdString(m_msp_work, row, col, extended, reinterpret_cast<const char*>(text), length);
+    m_redraw.wrote(row, col, length);
 }
 
 //===================================================================================
@@ -478,6 +495,7 @@ void OpenIpcTelemetry::writeString(uint8_t row, uint8_t col, uint8_t attribute, 
 // DisplayPort DRAW_SCREEN: publishes the work grid as one complete picture.
 void OpenIpcTelemetry::drawScreen()
 {
+    m_redraw.end(m_msp_work);
     if (m_preview)
     {
         // The layout preview owns the grid; setLayoutPreview(false) publishes m_msp_work.

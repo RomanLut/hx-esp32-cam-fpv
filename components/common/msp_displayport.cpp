@@ -39,3 +39,33 @@ bool decodeMspDisplayPort(const uint8_t* payload, size_t size, IMspDisplayPortSi
         return true;
     }
 }
+
+//===================================================================================
+//===================================================================================
+// Decodes one screen of a Walksnail Avatar VTX. Nothing is drawn of a damaged one.
+bool decodePackedMspScreen(const uint8_t* payload, size_t size, IMspDisplayPortSink& sink)
+{
+    constexpr size_t kHeader = 3;
+    constexpr size_t kRecordHeader = 4;
+    if (payload == nullptr || size < kHeader || payload[0] != MSP_DP_PACKED_SCREEN)
+    {
+        return false;
+    }
+    size_t at = kHeader;
+    while (at < size && payload[at] >= kRecordHeader)
+    {
+        at += payload[at];
+    }
+    if (at != size)
+    {
+        return false;
+    }
+    sink.clearScreen();
+    for (at = kHeader; at < size; at += payload[at])
+    {
+        const uint8_t* record = payload + at;
+        sink.writeString(record[1], record[2], record[3], record + kRecordHeader, record[0] - kRecordHeader);
+    }
+    sink.drawScreen();
+    return true;
+}

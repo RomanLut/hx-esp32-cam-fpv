@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -25,6 +26,9 @@ struct libusb_transfer;
 // meanwhile, and the driver has to bring the chip up again before it is used for Wi-Fi. The driver must
 // not read from the USB endpoint of the packets beside the stream: for the RTL8822E that needs
 // tuning.j3_runtime_thread = false.
+//
+// The RTL8822E can also take recordings at set times, faster than USB could follow all the time, and send packets
+// at others in between: startSchedule().
 //
 // Use it on the thread that tunes the radio. Every method that talks to the chip throws
 // std::runtime_error when it does not answer. The samples arrive on whichever thread handles the
@@ -63,7 +67,34 @@ public:
         bool raw = false;
     };
 
-    // Keeps the newest `slots` banks.
+    // Recordings at set times, with another program (realtek_schedule.S). Each is two banks long and always raw. All
+    // times are in fifths of a microsecond.
+    struct Schedule
+    {
+        // From each recording to the next one, then again from the first one on.
+        std::array<uint32_t, 4> intervals;
+        // How long a recording takes.
+        uint32_t length;
+        // Packets that the driver sends leave the adapter only from `gate_first` after the start of the first
+        // recording on, for `gate_open`, and then again after each `gate_period`.
+        uint32_t gate_first;
+        uint32_t gate_open;
+        uint32_t gate_period;
+    };
+    // What the program sends with each bank then. The time is of the chip's clock, and overflows.
+    struct ScheduleReport
+    {
+        // Twice the number of the recording, plus one for the second half. Those that USB left no time for count too.
+        uint32_t half;
+        uint32_t start;
+        // The value of steer() that this recording was the first to follow, or a later one.
+        uint32_t steering;
+        // When this was sent.
+        uint32_t sent;
+    };
+
+    // Keeps the newest `slots` banks. For startSchedule() there may be only one such object after each start of the chip
+    // by the driver.
     RealtekIqStream(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, uint32_t slots);
     // Ends the transfers, but does not touch the chip.
     ~RealtekIqStream();
@@ -86,6 +117,12 @@ public:
 
     // Loads the program and starts it. The banks count from 0 again.
     void start(const Settings& settings);
+    // The same with a schedule, only for the RTL8822E. Afterwards the driver can send packets, but it receives none.
+    void startSchedule(const Schedule& schedule);
+    // Moves the recordings after the next one, by a time in fifths of a microsecond of 23 bits at most. `tag`, 1 to 255,
+    // must differ from the one before; ScheduleReport::steering has it in its upper byte. The first value is kNoSteering.
+    void steer(uint8_t tag, int32_t by);
+    static constexpr uint32_t kNoSteering = 0x01000000;
     // Lets the program end after the bank it is at, and takes in what it has sent. Also after an error of the
     // transfers: a program that is left alone goes on sending until the chip is started again.
     void stop();
@@ -103,6 +140,7 @@ public:
     // Valid for the banks not older than the number of slots.
     const uint8_t* bank(uint32_t number) const { return &m_data[static_cast<size_t>(number % m_slots) * kBankSize]; }
     const Report& report(uint32_t number) const { return m_reports[number % m_slots]; }
+    ScheduleReport scheduleReport(uint32_t number) const;
     std::chrono::steady_clock::time_point arrival(uint32_t number) const { return m_arrivals[number % m_slots]; }
     // Packets that did not fit into a bank.
     uint32_t strayPackets() const { return m_stray_packets; }
@@ -144,7 +182,10 @@ private:
     void write(uint16_t reg, const void* data, int size);
     // Lets the chip copy between its memories.
     void copyInChip(uint32_t source, uint32_t target, uint32_t size);
-    void loadProgram();
+    void prepareStart();
+    void dividePacketMemory();
+    void loadProgram(const uint8_t* program, size_t size);
+    void runProgram();
     void haltProcessor();
     void submitTransfers();
     void cancelTransfers();
@@ -179,6 +220,9 @@ private:
     uint64_t m_last_b = 0;
     uint64_t m_next_b = 0;
     bool m_repair = false;
+    // Whether the program with the schedule runs.
+    bool m_scheduled = false;
+    bool m_divided = false;
     int32_t m_period_us = 0;
     // Time to record a bank, and when the last packet of the latest one was there if nothing delayed it.
     std::chrono::nanoseconds m_period = {};

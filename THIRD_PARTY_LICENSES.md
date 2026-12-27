@@ -78,6 +78,22 @@ licenses are not recorded in the repository yet.
 - Apache-2.0 components (ESP-IDF, esp32-camera, esp_tinyusb, OpenCV) are compatible with
   GPL-3.0-or-later.
 
+## Walksnail Avatar
+
+How the radio link of the Walksnail Avatar works was learned from
+[AVATAR-OPENRF](https://github.com/Fire18Parrot/AVATAR-OPENRF) by Fire18Parrot (GPL version 2, without the "or later"
+clause): its documentation, and the numbers and rules of the protocol in its sources. The code in
+[components_gs/avatar](/components_gs/avatar) was written for this project.
+
+For some numbers of the protocol no rule is known, so they could not be computed. These tables have the values that
+AVATAR-OPENRF found out:
+
+- [avatar_tables.inc](/components_gs/avatar/avatar_tables.inc): the order of the bits inside a code word.
+- [avatar_beacon_tables.inc](/components_gs/avatar/avatar_beacon_tables.inc): which bit each carrier of the beacon
+  has, the check equations of its code, and its reference signs and first samples.
+
+"Walksnail" and "Avatar" are names of their owner. This project has no connection to the manufacturer.
+
 ## Snapdragon Game Super Resolution
 
 ```

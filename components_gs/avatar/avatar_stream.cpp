@@ -1,0 +1,287 @@
+#include "avatar_stream.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <utility>
+
+namespace gs::avatar
+{
+
+namespace
+{
+
+// Frame of a message, in both directions: these three bytes, two of length, one with the sum of those five, the
+// message, two with its sum. Numbers have their low byte first here.
+constexpr uint8_t kFrameStart[] = {0xff, 0x5a, 0x0f};
+constexpr size_t kFrameHeader = 6;
+constexpr size_t kFrameSum = 2;
+
+//===================================================================================
+//===================================================================================
+unsigned sumOf(const uint8_t* data, size_t size)
+{
+    return std::accumulate(data, data + size, 0u);
+}
+
+//===================================================================================
+//===================================================================================
+uint32_t low32(const uint8_t* p)
+{
+    return static_cast<uint32_t>(p[0] | p[1] << 8 | p[2] << 16) | static_cast<uint32_t>(p[3]) << 24;
+}
+
+//===================================================================================
+//===================================================================================
+uint32_t high32(const uint8_t* p)
+{
+    return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1] << 16 | p[2] << 8 | p[3]);
+}
+
+} // namespace
+
+//===================================================================================
+//===================================================================================
+// A block that is still missing is given up when one arrives that was sent so long after it that no repetition can come.
+void StreamJoiner::add(const Block& block)
+{
+    constexpr int64_t kDepth = 12;
+    const int64_t number =
+        m_newest < 0 ? block.number : m_newest + static_cast<int8_t>(static_cast<uint8_t>(block.number - (m_newest & 255)));
+    if (m_next < 0)
+    {
+        m_next = number;
+    }
+    if (number < m_next || m_waiting.contains(number))
+    {
+        return;
+    }
+    m_newest = std::max(m_newest, number);
+    m_waiting.emplace(number, Waiting{block.video, block.messages});
+    while (!m_waiting.empty())
+    {
+        const auto first = m_waiting.begin();
+        if (first->first != m_next)
+        {
+            if (m_newest - m_next < kDepth)
+            {
+                break;
+            }
+            // What was cut there is of no use, and the next NAL unit starts at the next start code.
+            m_lost += static_cast<uint64_t>(first->first - m_next);
+            m_next = first->first;
+            m_stream.clear();
+            m_searched = 0;
+            if (on_lost)
+            {
+                on_lost();
+            }
+        }
+        const Waiting content = std::move(first->second);
+        m_waiting.erase(first);
+        m_next++;
+        m_received++;
+        if (on_messages && !content.messages.empty())
+        {
+            on_messages(content.messages);
+        }
+        join(content.video);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+void StreamJoiner::reset()
+{
+    m_waiting.clear();
+    m_next = -1;
+    m_newest = -1;
+    m_stream.clear();
+    m_searched = 0;
+}
+
+//===================================================================================
+//===================================================================================
+// m_stream begins with the start code of the unit that is being collected, or it is not known yet where one starts.
+void StreamJoiner::join(const std::vector<uint8_t>& video)
+{
+    constexpr size_t kCode = 3;
+    m_stream.insert(m_stream.end(), video.begin(), video.end());
+    const auto isCode = [this](size_t at)
+    {
+        return m_stream[at] == 0 && m_stream[at + 1] == 0 && m_stream[at + 2] == 1;
+    };
+    size_t begin = 0;
+    bool started = m_stream.size() >= kCode && isCode(0);
+    for (size_t at = started ? std::max(m_searched, kCode) : 0; at + kCode <= m_stream.size(); at++)
+    {
+        if (!isCode(at))
+        {
+            continue;
+        }
+        size_t end = at;
+        while (end > begin && m_stream[end - 1] == 0)
+        {
+            end--;
+        }
+        if (started && end > begin + kCode && on_nal)
+        {
+            on_nal(&m_stream[begin + kCode], end - begin - kCode);
+        }
+        started = true;
+        begin = at;
+        at += kCode - 1;
+    }
+    if (!started)
+    {
+        begin = m_stream.size() - std::min<size_t>(m_stream.size(), kCode - 1);
+    }
+    m_stream.erase(m_stream.begin(), m_stream.begin() + static_cast<ptrdiff_t>(begin));
+    // The last bytes may be the beginning of a start code.
+    m_searched = m_stream.size() - std::min<size_t>(m_stream.size(), kCode - 1);
+}
+
+//===================================================================================
+//===================================================================================
+// A block's messages start with two lengths.
+void MessageReader::read(const std::vector<uint8_t>& messages)
+{
+    if (on_empty && std::all_of(messages.begin(), messages.end(), [](uint8_t byte) { return byte == 0; }))
+    {
+        on_empty();
+        return;
+    }
+    size_t at = 4;
+    while (at + kFrameHeader + kFrameSum <= messages.size())
+    {
+        const uint8_t* frame = &messages[at];
+        const size_t size = static_cast<size_t>(frame[3] | frame[4] << 8);
+        const size_t whole = kFrameHeader + size + kFrameSum;
+        if (!std::equal(std::begin(kFrameStart), std::end(kFrameStart), frame) || (sumOf(frame, 5) & 0xff) != frame[5] ||
+            at + whole > messages.size())
+        {
+            at++;
+            continue;
+        }
+        const uint8_t* content = frame + kFrameHeader;
+        if ((sumOf(content, size) & 0xffff) == static_cast<unsigned>(content[size] | content[size + 1] << 8))
+        {
+            readOne(content, size);
+        }
+        else if (on_empty)
+        {
+            on_empty();
+        }
+        at += whole;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+void MessageReader::readOne(const uint8_t* data, size_t size)
+{
+    constexpr size_t kStatusAt = 15;
+    // Some VTX send much more after these values, others almost nothing.
+    constexpr size_t kLeastStatus = 7;
+    if (size > 2 && data[0] == 0x20 && data[1] == 0x42)
+    {
+        if (on_flight_controller)
+        {
+            on_flight_controller(data + 2, size - 2);
+        }
+        return;
+    }
+    if (size >= kStatusAt + kLeastStatus && data[0] == 0x20 && data[1] == 0x0e && data[kStatusAt] == 0xfe)
+    {
+        const uint8_t* values = data + kStatusAt;
+        const auto valueAt = [values](size_t at)
+        {
+            return static_cast<float>(values[at] << 8 | values[at + 1]);
+        };
+        VtxStatus status;
+        status.volts = valueAt(1) * 18.162f / 1023.0f;
+        status.celsius = (4825.0f * valueAt(3) - 777000.0f) / 1e4f;
+        status.snr_db = valueAt(5) > 0.0f ? 10.0f * std::log10(valueAt(5) / 64.0f) : 0.0f;
+        if (on_status)
+        {
+            on_status(status);
+        }
+        return;
+    }
+    if (size == 29 && data[0] == 0x01)
+    {
+        if (on_identity)
+        {
+            on_identity(high32(data + 3), high32(data + 7));
+        }
+        return;
+    }
+    if (size >= 40 && size <= 80 && data[0] == 0x04)
+    {
+        const uint32_t width = low32(data + 9);
+        const uint32_t height = low32(data + 13);
+        constexpr uint32_t kLeast = 16;
+        constexpr uint32_t kMost = 8192;
+        if (width < kLeast || width > kMost || height < kLeast || height > kMost || !on_picture_size)
+        {
+            return;
+        }
+        // The answer has the number of the message, its last four bytes.
+        std::vector<uint8_t> answer = {kFrameStart[0], kFrameStart[1], kFrameStart[2], 5, 0};
+        answer.push_back(static_cast<uint8_t>(sumOf(answer.data(), answer.size())));
+        const size_t content = answer.size();
+        answer.push_back(0x08);
+        answer.insert(answer.end(), data + size - 4, data + size);
+        const unsigned sum = sumOf(&answer[content], answer.size() - content);
+        answer.push_back(static_cast<uint8_t>(sum));
+        answer.push_back(static_cast<uint8_t>(sum >> 8));
+        on_picture_size(static_cast<int>(width), static_cast<int>(height), answer);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Each piece has its length, times four, in front.
+std::vector<std::vector<uint8_t>> commandPieces(const std::vector<uint8_t>& message)
+{
+    constexpr size_t kPiece = 10;
+    std::vector<std::vector<uint8_t>> pieces;
+    for (size_t at = 0; at < message.size(); at += kPiece)
+    {
+        const size_t size = std::min(kPiece, message.size() - at);
+        std::vector<uint8_t> piece = {static_cast<uint8_t>(size << 2)};
+        piece.insert(piece.end(), message.begin() + static_cast<ptrdiff_t>(at), message.begin() + static_cast<ptrdiff_t>(at + size));
+        pieces.push_back(std::move(piece));
+    }
+    return pieces;
+}
+
+//===================================================================================
+//===================================================================================
+uint32_t PictureClock::next(double arrival)
+{
+    constexpr double kUsualInterval = 1.0 / 60.0;
+    constexpr double kShortest = 1.0 / 200.0;
+    constexpr double kLongest = 1.0 / 20.0;
+    // Farther off, there was a pause or the rate is another one now.
+    constexpr double kMostError = 0.2;
+    constexpr double kPull = 1.0 / 32.0;
+    constexpr double kLearn = 1.0 / 4096.0;
+    const double error = arrival - (m_time + m_interval);
+    if (!m_started || std::abs(error) > kMostError)
+    {
+        // Later than the picture before in any case.
+        m_time = m_started ? std::max(arrival, m_time + kShortest) : arrival;
+        m_interval = kUsualInterval;
+        m_started = true;
+    }
+    else
+    {
+        m_interval = std::clamp(m_interval + kLearn * error, kShortest, kLongest);
+        m_time += std::max(kShortest, m_interval + kPull * error);
+    }
+    constexpr double kRate = 90000.0;
+    return static_cast<uint32_t>(static_cast<uint64_t>(std::llround(m_time * kRate)));
+}
+
+} // namespace gs::avatar

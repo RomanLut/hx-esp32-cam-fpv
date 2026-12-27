@@ -222,4 +222,8 @@ object RtlUsbDeviceAllowlist {
     // and without a pause for the analog mode (realtek_iq_stream.h).
     fun givesSamples(device: UsbDevice): Boolean =
         (device.vendorId to device.productId) in RTL8822B_DEVICE_IDS + RTL8812E_DEVICE_IDS
+
+    // The one that can also record at set times and send in between, for the Walksnail Avatar mode.
+    fun keepsSchedule(device: UsbDevice): Boolean =
+        (device.vendorId to device.productId) in RTL8812E_DEVICE_IDS
 }

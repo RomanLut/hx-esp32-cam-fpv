@@ -10,6 +10,7 @@
 #include "hx_mavlink_parser.h"
 #include "msp_displayport.h"
 #include "msp_stream_parser.h"
+#include "openipc_osd_redraw.h"
 #include "packets.h"
 
 namespace gs::openipc
@@ -96,6 +97,8 @@ public:
     void feed(const uint8_t* data, size_t size);
     // As above with the receive time (tests drive the protocol hold with it).
     void feed(const uint8_t* data, size_t size, std::chrono::steady_clock::time_point now);
+    // A part of the stream is missing here. For a link that knows it; see OsdRedraw.
+    void gap();
     void reset();
     // OSD switch and MAVLink element layout. The receiver keeps its own copy so the
     // worker thread never reads s_openipcConfig while the menu changes it.
@@ -148,6 +151,7 @@ private:
     // Receive time of the datagram being parsed (for the message callbacks).
     std::chrono::steady_clock::time_point m_feed_tp = {};
     OSDBuffer m_msp_work = {};
+    OsdRedraw m_redraw;
     OSDBuffer m_osd = {};
     bool m_osd_dirty = false;
     MavlinkTelemetry m_mavlink;

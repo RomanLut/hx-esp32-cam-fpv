@@ -197,14 +197,22 @@ std::optional<std::string> processPendingOsdFontReload(const Ground2Air_Config_P
 {
     // The mode is checked here, after a switch completed: a transport's activate() runs
     // before the manager reports the new kind.
-    const bool openipc = gs::core::isOpenIpcTransportKind(currentTransportKind());
-    if (!s_runtimeCore.osd_font_reload_pending && openipc == s_runtimeCore.osd_font_openipc)
+    const gs::core::TransportKind kind = currentTransportKind();
+    const bool openipc = gs::core::isOpenIpcTransportKind(kind);
+    if (!s_runtimeCore.osd_font_reload_pending && kind == s_runtimeCore.osd_font_kind)
     {
         return std::nullopt;
     }
     s_runtimeCore.osd_font_reload_pending = false;
-    s_runtimeCore.osd_font_openipc = openipc;
+    s_runtimeCore.osd_font_kind = kind;
     const std::vector<std::string>& font_names = s_OSDFontStorage->osdFontsList();
+    if (kind == gs::core::TransportKind::Avatar)
+    {
+        // An Avatar VTX has no settings here either: the font of the GS.
+        const std::string selected = s_flightOSD.selectedFontName();
+        const bool known = std::find(font_names.begin(), font_names.end(), selected) != font_names.end();
+        return known ? selected : s_flightOSD.defaultFontName();
+    }
     if (openipc)
     {
         const std::string camera_key = s_openipcControl != nullptr ? s_openipcControl->openIpcCameraKey() : std::string();

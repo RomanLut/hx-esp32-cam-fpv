@@ -45,6 +45,16 @@ add_executable(gs_mode_switch_tests
     ${ANDROID_SHARED}/cpp/realtek_iq_capture.cpp
     ${ANDROID_SHARED}/cpp/android_analog_transport.cpp
     ${ANDROID_SHARED}/cpp/realtek_iq_stream.cpp
+    ${ANDROID_SHARED}/cpp/android_avatar_transport.cpp
+    ${GS_ROOT}/avatar/avatar_beacon.cpp
+    ${GS_ROOT}/avatar/avatar_beacon_reader.cpp
+    ${GS_ROOT}/avatar/avatar_decoder.cpp
+    ${GS_ROOT}/avatar/avatar_fft.cpp
+    ${GS_ROOT}/avatar/avatar_ldpc.cpp
+    ${GS_ROOT}/avatar/avatar_link.cpp
+    ${GS_ROOT}/avatar/avatar_receiver.cpp
+    ${GS_ROOT}/avatar/avatar_signal.cpp
+    ${GS_ROOT}/avatar/avatar_stream.cpp
     ${GS_OPENIPC_GLUE_SOURCES}
     ${GS_SHARED}/core/gs_protocol.cpp
     ${GS_SHARED}/core/gs_session_core.cpp
@@ -74,6 +84,7 @@ add_executable(gs_mode_switch_tests
     ${GS_SHARED}/gs_analog_recorder.cpp
     ${GS_SHARED}/gs_analog_sample_recorder.cpp
     ${GS_SHARED}/gs_analog_search.cpp
+    ${GS_SHARED}/gs_avatar_settings.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
     ${GS_SHARED}/gs_spectrum_model.cpp
     ${GS_SHARED}/gs_spectrum_still.cpp
@@ -96,6 +107,7 @@ target_include_directories(gs_mode_switch_tests PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}
     ${CC}
     ${GS_SHARED}
+    ${GS_ROOT}/avatar
     ${ANDROID_SHARED}/cpp
     ${ANDROID_SHARED}
     ${GS_OPENIPC_INCLUDE_DIRS}
@@ -104,7 +116,7 @@ target_include_directories(gs_mode_switch_tests PRIVATE
     ${REPO_ROOT}/gs/src)
 target_include_directories(gs_mode_switch_tests SYSTEM PRIVATE
     ${GS_ROOT} ${GS_ROOT}/utils ${GS_ROOT}/imgui ${ANDROID_SHARED}/third_party/include ${SODIUM_INCLUDE_DIR})
-target_compile_definitions(gs_mode_switch_tests PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM GS_ENABLE_ANALOG REPO_ROOT="${REPO_ROOT}")
+target_compile_definitions(gs_mode_switch_tests PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM GS_ENABLE_ANALOG GS_ENABLE_AVATAR REPO_ROOT="${REPO_ROOT}")
 # The app sources have their own warning level; this target reports only sanitizer findings.
 target_compile_options(gs_mode_switch_tests PRIVATE -g -w -fsanitize=address,undefined -fno-sanitize-recover=all)
 # The fake analog receiver sends about as fast as the real one. Without optimization the decoder cannot

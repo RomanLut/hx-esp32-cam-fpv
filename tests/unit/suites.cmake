@@ -33,7 +33,9 @@ target_sources(gs_unit_tests PRIVATE
     test_analog.cpp
     test_analog_search.cpp
     test_iq_repair.cpp
+    test_avatar.cpp
     analog_signal.cpp
+    avatar_test_signal.cpp
     ${CC}/avi.cpp
     ${CC}/fec.cpp
     ${CC}/hx_mavlink_parser.cpp
@@ -52,6 +54,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/gs_analog_painter.cpp
     ${GS_SHARED}/gs_analog_radio.cpp
     ${GS_SHARED}/gs_analog_search.cpp
+    ${GS_SHARED}/gs_avatar_settings.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
     ${GS_SHARED}/gs_spectrum_model.cpp
     ${GS_SHARED}/gs_spectrum_still.cpp
@@ -68,6 +71,15 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/core/menu_keyboard.cpp
     ${REPO_ROOT}/gs/src/gs_linux_radio_slots.cpp
     ${REPO_ROOT}/gs/src/gs_linux_log_limit.cpp
+    ${GS_ROOT}/avatar/avatar_beacon.cpp
+    ${GS_ROOT}/avatar/avatar_beacon_reader.cpp
+    ${GS_ROOT}/avatar/avatar_decoder.cpp
+    ${GS_ROOT}/avatar/avatar_fft.cpp
+    ${GS_ROOT}/avatar/avatar_ldpc.cpp
+    ${GS_ROOT}/avatar/avatar_link.cpp
+    ${GS_ROOT}/avatar/avatar_receiver.cpp
+    ${GS_ROOT}/avatar/avatar_signal.cpp
+    ${GS_ROOT}/avatar/avatar_stream.cpp
     ${GS_ROOT}/fmt/format.cc
 )
 
@@ -75,10 +87,19 @@ target_sources(gs_unit_tests PRIVATE
 # minimp4 from the PixelPilot submodule, as in the app build. imgui.h is only for its types. SYSTEM keeps their warnings
 # out of the test output.
 target_include_directories(gs_unit_tests SYSTEM PRIVATE ${GS_ROOT} ${GS_ROOT}/imgui ${PIXELPILOT_NATIVE})
-target_include_directories(gs_unit_tests PRIVATE ${REPO_ROOT}/gs/src)
+target_include_directories(gs_unit_tests PRIVATE ${REPO_ROOT}/gs/src ${GS_ROOT}/avatar)
 set_source_files_properties(${GS_ROOT}/fmt/format.cc PROPERTIES COMPILE_OPTIONS "-w")
 # The signal generator and the decoder work on millions of samples a second.
 set_source_files_properties(analog_signal.cpp ${GS_SHARED}/gs_analog_decoder.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+set_source_files_properties(
+    test_avatar.cpp
+    avatar_test_signal.cpp
+    ${GS_ROOT}/avatar/avatar_beacon.cpp
+    ${GS_ROOT}/avatar/avatar_beacon_reader.cpp
+    ${GS_ROOT}/avatar/avatar_decoder.cpp
+    ${GS_ROOT}/avatar/avatar_fft.cpp
+    ${GS_ROOT}/avatar/avatar_ldpc.cpp
+    PROPERTIES COMPILE_OPTIONS "-O2")
 set_source_files_properties(test_iq_repair.cpp PROPERTIES INCLUDE_DIRECTORIES "${GS_ROOT}/android_shared/cpp")
 # The OpenIPC, spectrum and analog transport kinds exist only in builds with them, as in the app.
-set_source_files_properties(${GS_SHARED}/core/transport_kind.cpp PROPERTIES COMPILE_DEFINITIONS "GS_ENABLE_OPENIPC;GS_ENABLE_SPECTRUM;GS_ENABLE_ANALOG")
+set_source_files_properties(${GS_SHARED}/core/transport_kind.cpp PROPERTIES COMPILE_DEFINITIONS "GS_ENABLE_OPENIPC;GS_ENABLE_SPECTRUM;GS_ENABLE_ANALOG;GS_ENABLE_AVATAR")

@@ -83,6 +83,9 @@ const char* TransportManagerBase::transportModeLabel(TransportKind kind)
     case TransportKind::Analog:
         return "Analog";
 
+    case TransportKind::Avatar:
+        return "Walksnail Avatar";
+
     case TransportKind::Count:
         break;
     }

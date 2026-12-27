@@ -64,6 +64,7 @@ Open source digital FPV system based on esp32cam https://romanlut.github.io/hx-e
 - [x] telemetry sharing on RPI Bluetooth for Android Telemetry Viewer https://github.com/RomanLut/android-taranis-smartport-telemetry
 - [x] hx_esp32_rc BLE direct mode communication
 - [x] analog receiver in GS
+- [x] Walksnail Avatar reception in GS (Android, Oculus)
 - [x] **Release v0.7.5**
 - [ ] color grading on GS ?
 - [ ] tune image stabilization
@@ -262,11 +263,11 @@ Hint: For quick start, you can use Android GS and esp32cam in APFPV mode.
 
 ## Supported network cards
 
-All ground stations (Radxa, Raspberry Pi, Linux, Android, Oculus Quest and Oculus Go) use the same [OpenIPC Devourer](https://github.com/OpenIPC/devourer) driver and support the same cards. It drives the USB adapter directly in ESP32 RAW Broadcast, OpenIPC WFB-ng, OpenIPC APFPV, Wi-Fi scan, Spectrum and Analog modes.
+All ground stations (Radxa, Raspberry Pi, Linux, Android, Oculus Quest and Oculus Go) use the same [OpenIPC Devourer](https://github.com/OpenIPC/devourer) driver and support the same cards. It drives the USB adapter directly in ESP32 RAW Broadcast, OpenIPC WFB-ng, OpenIPC APFPV, Wi-Fi scan, Spectrum, Walksnail Avatar and Analog modes.
 
 ESP32 APFPV mode does not use Devourer: it uses the built-in Wi-Fi on Android and Oculus, and a managed network interface on Linux. This allows using the system on devices with any Wi-Fi card, including ones not listed here.
 
-**Recommended card:** for 5.8 GHz, one **RTL8812EU** card is enough: it has high output power and works with the spectrum analyzer and analog video. It does not receive 2.4 GHz.
+**Recommended card:** for 5.8 GHz, one **RTL8812EU** card is enough: it has high output power and works with the spectrum analyzer, analog video and Walksnail Avatar. It does not receive 2.4 GHz.
 
 **Recommended combination for both bands:** one **RTL8812BU / RTL8822BU** card for the spectrum analyzer, plus one card with high output power, such as [Comfast CF-912AC](/doc/wifi_cards.md#comfast-cf-912ac-rtl8812au) (RTL8812AU). In ESP32 RAW Broadcast and OpenIPC WFB-ng modes both cards receive video, and the one selected in *RAW TX Interface* transmits: select the high-power card there.
 
@@ -274,14 +275,14 @@ ESP32 APFPV mode does not use Devourer: it uses the built-in Wi-Fi on Android an
 
 Tested cards:
 
-| Network card | 2.4GHz | 5.8GHz | [Spectrum analyzer](/doc/spectrum.md) | [Analog video](/doc/analog.md) | RubyFPV |
-|--------------|:------:|:------:|:------:|:------:|:------:|
-| RTL8812AU | + | + | - | - | + |
-| RTL8811AU / RTL8821AU | + | + | - | - | + |
-| RTL8812BU / RTL8822BU | ? | + | + | + | - |
-| RTL8812EU | - | + | + | + | + |
+| Network card | 2.4GHz | 5.8GHz | [Spectrum analyzer](/doc/spectrum.md) | [Analog video](/doc/analog.md) | [Walksnail Avatar](/doc/avatar.md) | RubyFPV |
+|--------------|:------:|:------:|:------:|:------:|:------:|:------:|
+| RTL8812AU | + | + | - | - | - | + |
+| RTL8811AU / RTL8821AU | + | + | - | - | - | + |
+| RTL8812BU / RTL8822BU | ? | + | + | + | - | - |
+| RTL8812EU | - | + | + | + | + | + |
 
-The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** card. RTL8812EU cards show 5.8 and 5.2 GHz, not 2.4 GHz. The [Analog](/doc/analog.md) mode, which shows the picture of an analog camera, works with the same cards.
+The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** card. RTL8812EU cards show 5.8 and 5.2 GHz, not 2.4 GHz. The [Analog](/doc/analog.md) mode, which shows the picture of an analog camera, works with the same cards. The [Walksnail Avatar](/doc/avatar.md) mode, which shows the picture of a Walksnail Avatar VTX, needs an **RTL8812EU** card and an Android, Oculus Go or Oculus Quest ground station.
 
 On Radxa, Raspberry Pi and Linux, cards can be plugged in or swapped while the ground station is running, and it also starts without a card.
 
@@ -387,6 +388,8 @@ Only adapters marked **Tested** were checked. Other models are listed because th
 [Wifi channels scanning](/doc/wifi_channels_scanning.md)
 
 [Spectrum](/doc/spectrum.md)
+
+[Walksnail Avatar](/doc/avatar.md): receive a Walksnail Avatar VTX, based on the work of the [AVATAR-OPENRF](https://github.com/Fire18Parrot/AVATAR-OPENRF) project
 
 [Analog video](/doc/analog.md)
 

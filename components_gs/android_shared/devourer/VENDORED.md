@@ -51,6 +51,10 @@ resync, then check whether upstream has fixed the underlying issue.
 5. `src/IRadio.h` and `start_rx_loop()` of every backend: `RxLoopStarted()` tells when the
    bring-up inside the blocking `Init()` is over. The Wi-Fi channel scan retuned after a
    fixed second instead, in the middle of the RTL8812AU's calibration.
+6. `src/DeviceConfig.h` and `src/jaguar3/RadioManagementJaguar3.cpp`:
+   `tuning.skip_spur_elimination` keeps the RTL8822E's notch and CSI mask off. The Walksnail
+   Avatar mode records the baseband samples, and one of its channels has them (5795 MHz,
+   40 MHz wide).
 
 Not carried over from the previous vendored copy (fixed upstream): composite-device
 interface selection in `UsbTransport`, and the Jaguar2 RCR `APP_FCS` bit. The old

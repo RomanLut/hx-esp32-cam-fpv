@@ -309,13 +309,14 @@ class WifiScanUsbController(
         }
     }
 
-    // The spectrum and the analog mode need an RTL8822B or RTL8822E, so of several adapters they take
+    // The spectrum and the analog mode need an RTL8822B or RTL8822E, Avatar the latter, so of several adapters they take
     // such a one, also when it is plugged in later. Without one they still get another adapter: the
     // screen then says which chip is needed. Between two that suit, the name decides.
     private fun findSupportedAdapter(): UsbDevice? {
         val supported = usbManager.deviceList.values.filter { RtlUsbDeviceAllowlist.isSupported(it) }
         val suits: (UsbDevice) -> Boolean = when (measuringTransportKind) {
             NativeCore.TRANSPORT_SPECTRUM, NativeCore.TRANSPORT_ANALOG -> RtlUsbDeviceAllowlist::givesSamples
+            NativeCore.TRANSPORT_AVATAR -> RtlUsbDeviceAllowlist::keepsSchedule
             else -> return supported.firstOrNull()
         }
         return supported.minWithOrNull(compareBy<UsbDevice> { !suits(it) }.thenBy { it.deviceName })

@@ -57,6 +57,13 @@ gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::Transp
     case gs::core::TransportKind::Analog:
         return m_analog_transport;
 
+    case gs::core::TransportKind::Avatar:
+#if defined(GS_ENABLE_AVATAR)
+        return m_avatar_transport;
+#else
+        return m_raw_broadcast_transport;
+#endif
+
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
         return m_openipc_wfb_transport;
@@ -102,6 +109,13 @@ bool AndroidTransportManager::isTransportInitialized(gs::core::TransportKind kin
 
     case gs::core::TransportKind::Analog:
         return m_analog_transport_initialized;
+
+    case gs::core::TransportKind::Avatar:
+#if defined(GS_ENABLE_AVATAR)
+        return m_avatar_transport_initialized;
+#else
+        return m_raw_broadcast_transport_initialized;
+#endif
 
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
@@ -155,6 +169,14 @@ void AndroidTransportManager::setTransportInitialized(gs::core::TransportKind ki
         m_analog_transport_initialized = initialized;
         break;
 
+    case gs::core::TransportKind::Avatar:
+#if defined(GS_ENABLE_AVATAR)
+        m_avatar_transport_initialized = initialized;
+#else
+        m_raw_broadcast_transport_initialized = initialized;
+#endif
+        break;
+
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
         m_openipc_wfb_transport_initialized = initialized;
@@ -201,6 +223,13 @@ const gs::core::ITransport& AndroidTransportManager::resolveTransport(gs::core::
     case gs::core::TransportKind::Analog:
         return m_analog_transport;
 
+    case gs::core::TransportKind::Avatar:
+#if defined(GS_ENABLE_AVATAR)
+        return m_avatar_transport;
+#else
+        return m_raw_broadcast_transport;
+#endif
+
     case gs::core::TransportKind::OpenIpcWfb:
 #if defined(GS_ENABLE_OPENIPC)
         return m_openipc_wfb_transport;
@@ -246,6 +275,11 @@ AndroidWifiScanTransport* AndroidTransportManager::activeMeasurementTransport()
     case gs::core::TransportKind::Analog:
         return &m_analog_transport;
 
+#if defined(GS_ENABLE_AVATAR)
+    case gs::core::TransportKind::Avatar:
+        return &m_avatar_transport;
+#endif
+
     default:
         return nullptr;
     }
@@ -259,6 +293,9 @@ void AndroidTransportManager::stopMeasurementUsbAdapter()
     m_wifi_scan_transport.stopUsbAdapter();
     m_spectrum_transport.stopUsbAdapter();
     m_analog_transport.stopUsbAdapter();
+#if defined(GS_ENABLE_AVATAR)
+    m_avatar_transport.stopUsbAdapter();
+#endif
 }
 
 #if defined(GS_ENABLE_OPENIPC)

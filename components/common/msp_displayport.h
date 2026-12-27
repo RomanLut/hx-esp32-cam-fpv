@@ -39,3 +39,9 @@ enum MspDisplayPortSubCommand : uint8_t
 // Decodes one MSP_DISPLAYPORT payload into sink calls. Returns false for an empty or
 // truncated payload.
 bool decodeMspDisplayPort(const uint8_t* payload, size_t size, IMspDisplayPortSink& sink);
+
+// The same for a payload of a Walksnail Avatar VTX, which packs all texts of the flight controller's screen into
+// one: MSP_DP_PACKED_SCREEN, a counter, 0, then for each text the length of its record, row, column, attribute and
+// the characters. False for any other payload, and when the records do not fill it exactly.
+constexpr uint8_t MSP_DP_PACKED_SCREEN = 53;
+bool decodePackedMspScreen(const uint8_t* payload, size_t size, IMspDisplayPortSink& sink);

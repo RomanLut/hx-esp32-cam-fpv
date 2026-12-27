@@ -666,3 +666,162 @@ TEST(OpenIpcTelemetry, LayoutPreviewEndRestoresTheMspScreen)
     CHECK_EQ(osd.screenLow[12][20], 'B');
     CHECK_EQ(osd.screenLow[voltage.y][voltage.x], 0);
 }
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// WRITE_STRING of the MSP OSD.
+std::vector<uint8_t> osdText(uint8_t row, uint8_t column, const std::string& text)
+{
+    std::vector<uint8_t> payload = {3, row, column, 0};
+    payload.insert(payload.end(), text.begin(), text.end());
+    return mspFrame(182, payload);
+}
+
+}
+
+TEST(OpenIpcTelemetry, KeepsTheTextsThatARedrawLost)
+{
+    const std::vector<uint8_t> clear = mspFrame(182, {2});
+    const std::vector<uint8_t> draw = mspFrame(182, {4});
+    const std::vector<std::vector<uint8_t>> texts = {osdText(1, 2, "ONE"), osdText(5, 2, "TWO"), osdText(5, 20, "THREE"), osdText(9, 2, "FOUR")};
+    OpenIpcTelemetry telemetry;
+    OSDBuffer osd = {};
+    const auto screen = [&]
+    {
+        CHECK(telemetry.takeOsdUpdate(osd));
+        return std::string(osd.screenLow[1][2] != 0 ? "1" : "") + (osd.screenLow[5][2] != 0 ? "2" : "") +
+               (osd.screenLow[5][20] != 0 ? "3" : "") + (osd.screenLow[9][2] != 0 ? "4" : "");
+    };
+    feed(telemetry, concat({clear, texts[0], texts[1], texts[2], texts[3], draw}));
+    CHECK_EQ(screen(), std::string("1234"));
+
+    // The gap is behind the first text, and cuts the next frame. Of the last text it is known that it is gone.
+    feed(telemetry, concat({clear, texts[0], {'$', 'M', '>'}}));
+    telemetry.gap();
+    feed(telemetry, concat({texts[1], texts[2], draw}));
+    CHECK_EQ(screen(), std::string("123"));
+    CHECK_EQ(cells(osd, 5, 2, 3), std::string("TWO"));
+
+    // At the end of the redraw, and nothing at all of it.
+    feed(telemetry, concat({clear, texts[0]}));
+    telemetry.gap();
+    feed(telemetry, draw);
+    CHECK_EQ(screen(), std::string("123"));
+    feed(telemetry, clear);
+    telemetry.gap();
+    feed(telemetry, draw);
+    CHECK_EQ(screen(), std::string("123"));
+
+    // Without a gap a text that does not come is gone.
+    feed(telemetry, concat({clear, texts[1], draw}));
+    CHECK_EQ(screen(), std::string("2"));
+
+    // Texts in another order do not tell where the gap was. But nothing is kept for ever.
+    feed(telemetry, concat({clear, texts[3], texts[2], texts[1], texts[0], draw}));
+    CHECK_EQ(screen(), std::string("1234"));
+    constexpr int kMostKept = 30;
+    for (int n = 0; n <= kMostKept; n++)
+    {
+        feed(telemetry, concat({clear, texts[3], texts[0]}));
+        telemetry.gap();
+        feed(telemetry, draw);
+        CHECK_EQ(screen(), std::string(n < kMostKept ? "1234" : "14"));
+    }
+}
+
+// The end of a redraw is lost together with the command that shows it, so the next change seems to be a part of it.
+TEST(OpenIpcTelemetry, KeepsTheScreenWhenTheEndOfARedrawIsLost)
+{
+    const std::vector<uint8_t> clear = mspFrame(182, {2});
+    const std::vector<uint8_t> draw = mspFrame(182, {4});
+    const std::vector<uint8_t> change = osdText(7, 21, "=====");
+    const std::vector<uint8_t> above = osdText(1, 2, "ABOVE");
+    const std::vector<uint8_t> below = concat({osdText(12, 2, "BELOW"), osdText(15, 16, "UNABLE"), osdText(15, 23, "TO"), osdText(15, 26, "ARM")});
+    OpenIpcTelemetry telemetry;
+    OSDBuffer osd = {};
+    const auto isWhole = [&]
+    {
+        CHECK(telemetry.takeOsdUpdate(osd));
+        return cells(osd, 1, 2, 5) == "ABOVE" && cells(osd, 7, 21, 5) == "=====" && cells(osd, 12, 2, 5) == "BELOW" && cells(osd, 15, 26, 3) == "ARM";
+    };
+    feed(telemetry, concat({clear, above, change, below, draw}));
+    CHECK(isWhole());
+    // With the beginning of the redraw, and without anything of it.
+    for (const std::vector<uint8_t>& start : {concat({clear, above}), clear})
+    {
+        feed(telemetry, start);
+        telemetry.gap();
+        feed(telemetry, concat({change, draw}));
+        CHECK(isWhole());
+        feed(telemetry, concat({change, draw}));
+        CHECK(isWhole());
+    }
+    // What a whole redraw does not have is gone.
+    feed(telemetry, concat({clear, above, change, draw}));
+    CHECK(!isWhole());
+}
+
+// INAV writes messages of different lengths at the same place, and leaves the spaces out when it writes everything.
+TEST(OpenIpcTelemetry, DoesNotMixTheMessagesOfLostRedraws)
+{
+    const std::vector<uint8_t> clear = mspFrame(182, {2});
+    const std::vector<uint8_t> draw = mspFrame(182, {4});
+    // Texts that stay the same, around the message.
+    const std::vector<uint8_t> above = concat({osdText(1, 2, "ONE"), osdText(3, 2, "TWO"), osdText(5, 2, "THREE"), osdText(7, 2, "FOUR")});
+    const std::vector<uint8_t> below = osdText(18, 2, "FIVE");
+    const std::vector<uint8_t> gps = concat({osdText(15, 16, "WAITING"), osdText(15, 24, "FOR"), osdText(15, 28, "GPS"), osdText(15, 32, "FIX")});
+    OpenIpcTelemetry telemetry;
+    OSDBuffer osd = {};
+    const auto message = [&]
+    {
+        CHECK(telemetry.takeOsdUpdate(osd));
+        CHECK_EQ(cells(osd, 1, 2, 3), std::string("ONE"));
+        CHECK_EQ(cells(osd, 18, 2, 4), std::string("FIVE"));
+        std::string text;
+        for (int column = 14; column < 40; column++)
+        {
+            const char c = static_cast<char>(osd.screenLow[15][column]);
+            text += c == 0 ? ' ' : c;
+        }
+        return text.substr(0, text.find_last_not_of(' ') + 1);
+    };
+    const std::string kGps = "  WAITING FOR GPS FIX";
+    feed(telemetry, concat({clear, above, gps, below, draw}));
+    CHECK_EQ(message(), kGps);
+
+    // Of a message that is still the same, the missing words are kept.
+    feed(telemetry, concat({clear, above, osdText(15, 16, "WAITING")}));
+    telemetry.gap();
+    feed(telemetry, concat({osdText(15, 32, "FIX"), below, draw}));
+    CHECK_EQ(message(), kGps);
+
+    // Of another one only a part comes: nothing of the old one stays.
+    feed(telemetry, concat({clear, above}));
+    telemetry.gap();
+    feed(telemetry, concat({osdText(15, 24, "RC"), osdText(15, 27, "LINK"), below, draw}));
+    CHECK_EQ(message(), std::string("          RC LINK"));
+
+    // The screen is cleared in the gap.
+    feed(telemetry, concat({clear, above, gps, below, draw}));
+    CHECK_EQ(message(), kGps);
+    telemetry.gap();
+    feed(telemetry, concat({above, osdText(15, 21, "NO"), osdText(15, 24, "RC"), osdText(15, 27, "LINK"), below, draw}));
+    CHECK_EQ(message(), std::string("       NO RC LINK"));
+
+    // Without everything being written again: a change of which the end is lost.
+    feed(telemetry, concat({clear, above, gps, below, draw}));
+    CHECK_EQ(message(), kGps);
+    feed(telemetry, osdText(15, 16, "     NO "));
+    telemetry.gap();
+    feed(telemetry, draw);
+    CHECK_EQ(message(), std::string("       NO"));
+
+    // A change without a gap is taken as it is: the letters that both messages have in common are not sent.
+    feed(telemetry, concat({clear, above, gps, below, draw}));
+    CHECK_EQ(message(), kGps);
+    feed(telemetry, concat({osdText(15, 24, "THE"), draw}));
+    CHECK_EQ(message(), std::string("  WAITING THE GPS FIX"));
+}

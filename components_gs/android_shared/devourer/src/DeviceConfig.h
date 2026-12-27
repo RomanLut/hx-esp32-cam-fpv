@@ -460,6 +460,11 @@ struct DeviceConfig {
      * MIX_MODE swing compensation (0xc94/0xe94 TXAGC + 0xc1c/0xe1c BB scale)
      * so on-air power holds flat as the PA heats over a sustained TX link. */
     bool thermal_track = true;
+    /* esp32-cam-fpv local patch: true leaves the 8822E's narrow-band notch and
+     * CSI mask off also on the channels that phydm_spur_eliminate_8822e has
+     * them for. Meant for a host that records the baseband samples: the notch
+     * would cut a hole into the signal. No env. */
+    bool skip_spur_elimination = false;
     /* env: DEVOURER_FASTRETUNE_FW — FastRetune firmware fast path (H2C 0x1D
      * SINGLE_CHANNELSWITCH_V2, the switch the vendor drivers gate behind
      * rtw_ch_switch_offload) on the Jaguar2 dies (8822B, 8821C) and the

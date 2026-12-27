@@ -1,0 +1,101 @@
+#pragma once
+
+#include <array>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <vector>
+
+// The beacon of Avatar goggles, which a video transmitter (VTX) needs in every frame to send its picture, and a WiFi
+// packet that contains it. An RTL8812EU cannot send any signal, only WiFi packets. But the content of a packet decides
+// its signal, and the beacon is so slow (4.7 MHz wide) that a packet of 40 MHz can follow it with 25 of its carriers.
+namespace gs::avatar
+{
+
+// The beacon's centre lies so far above the channel that the goggles show, in Hz.
+constexpr double kBeaconAboveChannelHz = 2.5e6;
+constexpr double kBeaconSampleRate = 5.6e6;
+constexpr size_t kBeaconSamples = 5247;
+constexpr size_t kBeaconMessageBytes = 36;
+// A packet without its 4 bytes of checksum, which the adapter adds.
+constexpr size_t kBeaconPacketBytes = 17813;
+
+using BeaconMessage = std::array<uint8_t, kBeaconMessageBytes>;
+
+//===================================================================================
+//===================================================================================
+// What a beacon tells the VTX.
+struct BeaconContent
+{
+    int channel_mhz = 0;
+    uint32_t goggles = 0;
+    // 0xffffffff: any that is bound to the goggles.
+    uint32_t vtx = 0xffffffff;
+    // Counts the frames.
+    int number = 0;
+    // So many beacons were sent before since the goggles count the VTX as connected; negative: they search for it.
+    int connected_for = -1;
+    // Which modulation the VTX shall use, 0 to 7: a higher one carries more video and needs a better signal.
+    int modulation = 4;
+    // A piece of a message for the VTX, up to 10 bytes. Only when connected.
+    std::vector<uint8_t> command;
+};
+
+BeaconMessage makeBeaconMessage(const BeaconContent& content);
+
+// The 576 coded bits of a message, as the signal carries them.
+std::array<uint8_t, 576> codeBeacon(const BeaconMessage& message);
+
+// The message that these bits belong to, if they fit together without a wrong one.
+std::optional<BeaconMessage> decodeBeacon(const std::array<uint8_t, 576>& bits);
+
+// The signal itself, kBeaconSamples around 0 Hz with a mean power of 1: some samples to start with, then nine OFDM
+// symbols of 512 samples, each with a prefix. The first three are the same in all beacons.
+std::vector<std::complex<double>> makeBeaconWave(const BeaconMessage& message);
+constexpr size_t kBeaconLead = 63;
+constexpr size_t kBeaconFft = 512;
+constexpr size_t kBeaconPrefix = 64;
+constexpr size_t kBeaconSymbols = 9;
+// Carriers -216 to -1 and 1 to 216.
+constexpr size_t kBeaconCarriers = 432;
+
+//===================================================================================
+//===================================================================================
+// What a carrier of the symbols 2 to 8 has: always the same sign, or that of a coded bit. Each symbol is also turned by
+// 90 degrees against the one before.
+struct BeaconCarrier
+{
+    bool fixed = false;
+    // The sign, or whether the bit is inverted.
+    bool minus = false;
+    size_t bit = 0;
+};
+constexpr size_t kFirstBeaconCarriers = 2;
+BeaconCarrier beaconCarrier(size_t symbol, size_t carrier);
+
+//===================================================================================
+//===================================================================================
+// Makes the packets. They are for HT40, MCS 7, short guard interval, no LDPC, and the scrambler has to start with
+// kScramblerStart. The constructor does the work that is the same for all packets; make() may be called by several
+// threads at once.
+class BeaconPacketMaker
+{
+public:
+    // So the RTL8812EU starts its scrambler when nothing else is asked for.
+    static constexpr int kScramblerStart = 71;
+
+    // Centre of the beacon against the centre of the packet. The carriers of the beacon must not touch the packet's
+    // pilots (3.4, 7.8 and 16.6 MHz to each side) nor its centre, so about 10 to 14 MHz are possible.
+    explicit BeaconPacketMaker(double offset_hz);
+    ~BeaconPacketMaker();
+
+    std::vector<uint8_t> make(const BeaconMessage& message) const;
+
+private:
+    struct Plan;
+    std::unique_ptr<const Plan> m_plan;
+};
+
+} // namespace gs::avatar

@@ -40,6 +40,11 @@ TransportKind transportKindFromInt(int value, TransportKind fallback)
         return TransportKind::Analog;
 #endif
 
+#if defined(GS_ENABLE_AVATAR)
+    case 8:
+        return TransportKind::Avatar;
+#endif
+
     default:
         return fallback;
     }
@@ -76,6 +81,9 @@ int transportKindToInt(TransportKind kind)
     case TransportKind::Analog:
         return 7;
 
+    case TransportKind::Avatar:
+        return 8;
+
     case TransportKind::Count:
         break;
     }
@@ -104,7 +112,7 @@ bool isMeasurementTransportKind(TransportKind kind)
 // True for the modes with a driver of their own for one USB adapter.
 bool usesOwnAdapterTransport(TransportKind kind)
 {
-    return isMeasurementTransportKind(kind) || kind == TransportKind::Analog;
+    return isMeasurementTransportKind(kind) || kind == TransportKind::Analog || kind == TransportKind::Avatar;
 }
 
 }

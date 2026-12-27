@@ -31,6 +31,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_analog_recorder.cpp \
 	../components_gs/shared/gs_analog_sample_recorder.cpp \
 	../components_gs/shared/gs_analog_search.cpp \
+	../components_gs/shared/gs_avatar_settings.cpp \
 	../components_gs/shared/gs_analog_search_screen.cpp \
 	../components_gs/shared/gs_spectrum_dsp.cpp \
 	../components_gs/shared/gs_spectrum_model.cpp \

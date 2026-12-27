@@ -213,6 +213,7 @@ object NativeCore {
     const val TRANSPORT_OPENIPC_APFPV = 5
     const val TRANSPORT_SPECTRUM = 6
     const val TRANSPORT_ANALOG = 7
+    const val TRANSPORT_AVATAR = 8
 
     /**
      * Transport kinds whose radio is the USB Wi-Fi adapter driven by devourer (monitor mode,
@@ -221,9 +222,10 @@ object NativeCore {
     fun usesUsbMonitorRadio(kind: Int): Boolean =
         kind == TRANSPORT_RAW_BROADCAST || kind == TRANSPORT_OPENIPC_WFB || kind == TRANSPORT_OPENIPC_APFPV
 
-    /** Transport kinds with a driver of their own for one USB Wi-Fi adapter: Wi-Fi scan, spectrum, analog. */
+    /** Transport kinds with a driver of their own for one USB Wi-Fi adapter: Wi-Fi scan, spectrum, analog, Avatar. */
     fun usesUsbMeasurementRadio(kind: Int): Boolean =
-        kind == TRANSPORT_WIFI_SCAN || kind == TRANSPORT_SPECTRUM || kind == TRANSPORT_ANALOG
+        kind == TRANSPORT_WIFI_SCAN || kind == TRANSPORT_SPECTRUM || kind == TRANSPORT_ANALOG ||
+            kind == TRANSPORT_AVATAR
 
     init {
         System.loadLibrary("android_gs_core")

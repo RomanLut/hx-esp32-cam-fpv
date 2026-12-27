@@ -212,9 +212,11 @@ void RadioManagementJaguar3::set_channel_bwmode(uint8_t channel,
    * setup for the channels whose synthesizer harmonics land in-band
    * (5760/5280/5600 MHz spurs), and the explicit spur-free default state
    * everywhere else — run at every switch_channel so no stale NBI/CSI
-   * state survives a channel change. 8822E only (the 8822C table differs). */
+   * state survives a channel change. 8822E only (the 8822C table differs).
+   * esp32-cam-fpv local patch: channel 0 is in no case of it, so it gets the
+   * spur-free default (skip_spur_elimination). */
   if (_variant == ChipVariant::C8822E)
-    spur_eliminate_8822e(central, bwmode);
+    spur_eliminate_8822e(_cfg.tuning.skip_spur_elimination ? 0 : central, bwmode);
 
   /* phydm_bb_reset_8822c: toggle the BB reset (MAC reg 0x0 BIT16, 1->0->1) to
    * (re)start the receiver after channel/BW config — the kernel does this after

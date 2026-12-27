@@ -18,6 +18,7 @@
 #include "gs_runtime_config.h"
 #include "gs_analog_radio.h"
 #include "gs_analog_search.h"
+#include "gs_avatar_settings.h"
 #include "gs_camera_calibration_shared.h"
 #include "core/transport_manager.h"
 #include "core/transport_manager_base.h"
@@ -90,6 +91,9 @@ std::vector<gs::core::TransportKind> visibleTransportKinds()
         kinds.push_back(gs::core::TransportKind::OpenIpcWfb);
         kinds.push_back(gs::core::TransportKind::OpenIpcApfpv);
     }
+#if defined(GS_ENABLE_AVATAR)
+    kinds.push_back(gs::core::TransportKind::Avatar);
+#endif
 #if defined(GS_ENABLE_ANALOG)
     kinds.push_back(gs::core::TransportKind::Analog);
 #endif
@@ -1029,6 +1033,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::TextKeyboard: this->drawTextKeyboardMenu(config); break;
         case OSDMenuId::AnalogChannel: this->drawAnalogChannelMenu(); break;
         case OSDMenuId::AnalogPicture: this->drawAnalogPictureMenu(); break;
+        case OSDMenuId::AvatarChannel: this->drawAvatarChannelMenu(); break;
     }
 
     if (isImageHistogramMenu(drawn_menu_id))
@@ -1130,6 +1135,11 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
     if (currentTransportKind() == gs::core::TransportKind::Analog)
     {
         drawAnalogMainMenu();
+        return;
+    }
+    if (currentTransportKind() == gs::core::TransportKind::Avatar)
+    {
+        drawAvatarMainMenu();
         return;
     }
     {
@@ -2581,8 +2591,10 @@ void OSDMenuController::drawGSSettingsMenu(Ground2Air_Config_Packet& config)
                 "IP: %s##status_ip",
                 s_RuntimePlatformServices->getSystemIPv4().c_str());
         this->drawStatus( buf );
-        // The ESP32 air unit knows this ground station by its ID; an analog camera knows none.
-        if (currentTransportKind() != gs::core::TransportKind::Analog)
+        // The ESP32 air unit knows this ground station by its ID; an analog camera knows none, and an Avatar VTX
+        // that of the goggles.
+        if (currentTransportKind() != gs::core::TransportKind::Analog &&
+            currentTransportKind() != gs::core::TransportKind::Avatar)
         {
             sprintf(buf, "GS ID: 0x%04X##status_id", s_runtimeCore.gs_device_id);
             this->drawStatus( buf );
@@ -2677,10 +2689,11 @@ void OSDMenuController::drawGSScreenMenu(Ground2Air_Config_Packet& config)
     }
 
     // Postprocessing (deblocking, dithering) applies to ESP32 JPEG video only: OpenIPC
-    // H.264/H.265 video and analog video get lens correction and stabilization only, so hide
-    // the entry.
+    // and Avatar H.264/H.265 video and analog video get lens correction and stabilization only,
+    // so hide the entry.
     if (!gs::core::isOpenIpcTransportKind(currentTransportKind()) &&
-        currentTransportKind() != gs::core::TransportKind::Analog)
+        currentTransportKind() != gs::core::TransportKind::Analog &&
+        currentTransportKind() != gs::core::TransportKind::Avatar)
     {
         if ( this->drawMenuItem( "Postprocessing...##postprocessing", next_screen_item_index) )
         {
@@ -4135,8 +4148,12 @@ void OSDMenuController::drawOSDFontMenu(Ground2Air_Config_Packet& config)
                 else
                 {
                     s_flightOSD.setSelectedFontName(fonts[i]);
-                    config.misc.osdFontCRC32 = lodepng_crc32(reinterpret_cast<const unsigned char*>(fonts[i].c_str()),
-                                                             fonts[i].length());
+                    // An Avatar VTX has no such config; that of the ESP32 air unit stays as it is.
+                    if (currentTransportKind() != gs::core::TransportKind::Avatar)
+                    {
+                        config.misc.osdFontCRC32 = lodepng_crc32(reinterpret_cast<const unsigned char*>(fonts[i].c_str()),
+                                                                 fonts[i].length());
+                    }
                 }
                 s_settingsStorage.save();
                 pendingOsdFontReload();
@@ -4261,6 +4278,11 @@ void OSDMenuController::drawConnectMenu(Ground2Air_Config_Packet& config)
         }
     }
 
+    if (transport_kind == gs::core::TransportKind::Avatar)
+    {
+        this->drawAvatarConnectItems();
+    }
+
     if (uses_channel_search)
     {
         {
@@ -4308,6 +4330,7 @@ void OSDMenuController::drawConnectMenu(Ground2Air_Config_Packet& config)
         transport_kind != gs::core::TransportKind::APFPV &&
         !gs::core::isOpenIpcTransportKind(transport_kind) &&
         transport_kind != gs::core::TransportKind::Analog &&
+        transport_kind != gs::core::TransportKind::Avatar &&
         this->selectedItem > 0)
     {
         this->selectedItem = 0;
@@ -4995,6 +5018,135 @@ void OSDMenuController::drawAnalogChannelMenu()
         if (this->drawMenuItem(buf, i, true))
         {
             gs::analog::selectChannel(i);
+            s_settingsStorage.saveGroundStationConfig();
+            exit = true;
+        }
+    }
+
+    if (exit || this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Top-level menu of the Walksnail Avatar mode. The VTX is set up with its own goggles.
+void OSDMenuController::drawAvatarMainMenu()
+{
+    char buf[128];
+    snprintf(buf, sizeof(buf), "Walksnail Avatar  (GS v%s.%d)##avatar_title", FW_VERSION, PACKET_VERSION);
+    this->drawMenuTitle(buf);
+
+    if (this->drawMenuItem("Search & Connect...##avatar_connect", 0))
+    {
+        this->goForward(OSDMenuId::Search, 1);
+        return;
+    }
+
+    gs::avatar::Settings settings = gs::avatar::settings();
+    const gs::avatar::Settings before = settings;
+    // The VTX sends no video without hearing the ground station all the time.
+    using Power = gs::avatar::Settings::Power;
+    const char* power = settings.power == Power::Low ? "Low" : settings.power == Power::Medium ? "Medium" : "High";
+    snprintf(buf, sizeof(buf), "Uplink Power: %s##avatar_power", power);
+    if (this->drawMenuItem(buf, 1))
+    {
+        settings.power = settings.power == Power::High ? Power::Low : static_cast<Power>(static_cast<int>(settings.power) + 1);
+    }
+
+    snprintf(buf, sizeof(buf), "Video Quality: %s##avatar_rate", settings.more_video ? "High" : "Standard");
+    if (this->drawMenuItem(buf, 2))
+    {
+        settings.more_video = !settings.more_video;
+    }
+    if (settings != before)
+    {
+        gs::avatar::setSettings(settings);
+        s_settingsStorage.saveGroundStationConfig();
+    }
+
+    if (this->drawMenuItem("Ground Station Settings...##avatar_gs", 3))
+    {
+        this->goForward(OSDMenuId::GSSettings, 0);
+        return;
+    }
+
+    drawLargeGapIfTallScreen();
+    {
+        std::string line = this->formatGroundStorageStatusLine(s_recordingsStorage->groundStorageStatus());
+        line += "##avatar_status_gs";
+        this->drawStatus(line.c_str());
+    }
+
+    if (this->exitKeyPressed())
+    {
+        this->visible = false;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Rows of the Search & Connect page for an Avatar VTX: its channel, and the pairing.
+void OSDMenuController::drawAvatarConnectItems()
+{
+    const gs::avatar::Settings settings = gs::avatar::settings();
+    char buf[96];
+    snprintf(buf, sizeof(buf), "Channel: %d MHz##avatar_channel", settings.channel_mhz);
+    if (this->drawMenuChoiceItem(buf, 1))
+    {
+        const auto chosen = std::find(gs::avatar::kChannelsMhz.begin(), gs::avatar::kChannelsMhz.end(), settings.channel_mhz);
+        this->goToChoices(OSDMenuId::AvatarChannel, static_cast<int>(chosen - gs::avatar::kChannelsMhz.begin()));
+        return;
+    }
+
+    // Without a pairing it goes on anyway.
+    const bool pairing = gs::avatar::pairingWanted();
+    // The space keeps the dots in the text: at the end they would be the mark of a page.
+    if (this->drawMenuItem(pairing && settings.isPaired() ? "Cancel Pairing##avatar_pair" : "Pair... ##avatar_pair", 2))
+    {
+        if (pairing && settings.isPaired())
+        {
+            gs::avatar::cancelPairing();
+        }
+        else
+        {
+            gs::avatar::startPairing();
+        }
+        this->close();
+        return;
+    }
+
+    drawLargeGapIfTallScreen();
+    if (settings.isPaired())
+    {
+        snprintf(buf, sizeof(buf), "Goggles %08X, VTX %08X##avatar_ids", static_cast<unsigned>(settings.goggles), static_cast<unsigned>(settings.vtx));
+        this->drawStatus(buf);
+    }
+    else
+    {
+        this->drawStatus("Not paired##avatar_ids");
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Selection of the channel, named by its frequency as in the goggles.
+void OSDMenuController::drawAvatarChannelMenu()
+{
+    this->drawMenuTitle("Walksnail Avatar -> Channel");
+
+    bool exit = false;
+    for (int i = 0; i < static_cast<int>(gs::avatar::kChannelsMhz.size()); i++)
+    {
+        const int mhz = gs::avatar::kChannelsMhz[static_cast<size_t>(i)];
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d MHz", mhz);
+        if (this->drawMenuItem(buf, i, true))
+        {
+            gs::avatar::Settings settings = gs::avatar::settings();
+            settings.channel_mhz = mhz;
+            gs::avatar::setSettings(settings);
             s_settingsStorage.saveGroundStationConfig();
             exit = true;
         }

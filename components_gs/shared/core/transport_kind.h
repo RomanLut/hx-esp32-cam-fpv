@@ -23,7 +23,9 @@ enum class TransportKind
     Spectrum = 6,
     // Analog video cameras (GS_ENABLE_ANALOG builds only).
     Analog = 7,
-    Count = 8
+    // Walksnail Avatar video transmitters (GS_ENABLE_AVATAR builds only).
+    Avatar = 8,
+    Count = 9
 };
 
 //===================================================================================
@@ -49,8 +51,8 @@ bool isMeasurementTransportKind(TransportKind kind);
 
 //===================================================================================
 //===================================================================================
-// True for the modes with a driver of their own for one USB adapter: the measurements and the
-// analog video.
+// True for the modes with a driver of their own for one USB adapter: the measurements, the
+// analog video and Walksnail Avatar.
 bool usesOwnAdapterTransport(TransportKind kind);
 
 }

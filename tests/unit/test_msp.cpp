@@ -294,6 +294,28 @@ TEST(MspDisplayPort, DecodesSubCommands)
     CHECK_EQ(recorder.calls[3], std::string("options 0,3"));
 }
 
+TEST(MspDisplayPort, DecodesPackedScreen)
+{
+    DisplayPortRecorder recorder;
+    const uint8_t screen[] = {MSP_DP_PACKED_SCREEN, 7, 0, 7, 5, 10, 1, 'A', 'B', 'C', 5, 19, 52, 0, 'D'};
+    CHECK(decodePackedMspScreen(screen, sizeof(screen), recorder));
+    REQUIRE(recorder.calls.size() == 4);
+    CHECK_EQ(recorder.calls[0], std::string("clear"));
+    CHECK_EQ(recorder.calls[1], std::string("write 5,10,1:ABC"));
+    CHECK_EQ(recorder.calls[2], std::string("write 19,52,0:D"));
+    CHECK_EQ(recorder.calls[3], std::string("draw"));
+
+    // Another sub-command, a record that reaches over the end, and one of no length.
+    recorder.calls.clear();
+    const uint8_t draw[] = {MSP_DP_DRAW_SCREEN, 0, 0};
+    const uint8_t endless[] = {MSP_DP_PACKED_SCREEN, 7, 0, 0, 5, 10, 1};
+    CHECK(!decodePackedMspScreen(draw, sizeof(draw), recorder));
+    CHECK(!decodePackedMspScreen(screen, sizeof(screen) - 1, recorder));
+    CHECK(!decodePackedMspScreen(endless, sizeof(endless), recorder));
+    CHECK(!decodePackedMspScreen(nullptr, 0, recorder));
+    CHECK(recorder.calls.empty());
+}
+
 TEST(MspDisplayPort, RejectsTruncatedWriteString)
 {
     DisplayPortRecorder recorder;

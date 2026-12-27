@@ -45,6 +45,9 @@ void writeLowLatencyParams(AMediaFormat* format)
     AMediaFormat_setInt32(format, "vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1);
     AMediaFormat_setInt32(format, "vendor.rtc-ext-dec-low-latency.enable", 1);
     AMediaFormat_setInt32(format, "priority", 0);
+    // More pictures per second than any camera sends: otherwise the decoder's clock follows the usual rate of a video, and
+    // with 1080p60 the Oculus Go needed 21 ms for a picture instead of 9 ms, was too slow at times and lost pictures.
+    AMediaFormat_setInt32(format, "operating-rate", 240);
 }
 
 }

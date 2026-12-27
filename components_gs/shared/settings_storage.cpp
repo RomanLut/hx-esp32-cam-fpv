@@ -6,6 +6,7 @@
 #include "core/osd_menu_common.h"
 #include "core/transport_kind.h"
 #include "gs_analog_radio.h"
+#include "gs_avatar_settings.h"
 #include "gs_openipc_config.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_platform_services.h"
@@ -324,6 +325,18 @@ void SettingsStorage::loadGroundStationConfig()
         picture.saturation = std::atoi((*this)["gs"]["analog_saturation"].c_str());
         gs::analog::setPictureSettings(picture);
     }
+    {
+        gs::avatar::Settings avatar;
+        const int channel = std::atoi((*this)["gs"]["avatar_channel"].c_str());
+        const bool known = std::find(gs::avatar::kChannelsMhz.begin(), gs::avatar::kChannelsMhz.end(), channel) != gs::avatar::kChannelsMhz.end();
+        avatar.channel_mhz = known ? channel : avatar.channel_mhz;
+        avatar.goggles = static_cast<uint32_t>(std::strtoul((*this)["gs"]["avatar_goggles"].c_str(), nullptr, 16));
+        avatar.vtx = static_cast<uint32_t>(std::strtoul((*this)["gs"]["avatar_vtx"].c_str(), nullptr, 16));
+        const std::string& power = (*this)["gs"]["avatar_power"];
+        avatar.power = power.empty() ? avatar.power : static_cast<gs::avatar::Settings::Power>(std::clamp(std::atoi(power.c_str()), 0, 2));
+        avatar.more_video = (*this)["gs"]["avatar_more_video"] == "1";
+        gs::avatar::setSettings(avatar);
+    }
 
     {
         std::string& temp = (*this)["gs"]["apfpv_camera_id"];
@@ -521,6 +534,20 @@ void SettingsStorage::saveGroundStationConfig()
         (*this)["gs"]["analog_brightness"] = std::to_string(picture.brightness);
         (*this)["gs"]["analog_contrast"] = std::to_string(picture.contrast);
         (*this)["gs"]["analog_saturation"] = std::to_string(picture.saturation);
+    }
+    {
+        const gs::avatar::Settings avatar = gs::avatar::settings();
+        const auto hex = [](uint32_t id)
+        {
+            char text[16];
+            snprintf(text, sizeof(text), "%08x", static_cast<unsigned>(id));
+            return std::string(text);
+        };
+        (*this)["gs"]["avatar_channel"] = std::to_string(avatar.channel_mhz);
+        (*this)["gs"]["avatar_goggles"] = hex(avatar.goggles);
+        (*this)["gs"]["avatar_vtx"] = hex(avatar.vtx);
+        (*this)["gs"]["avatar_power"] = std::to_string(static_cast<int>(avatar.power));
+        (*this)["gs"]["avatar_more_video"] = avatar.more_video ? "1" : "0";
     }
     (*this)["gs"]["apfpv_camera_id"] = std::to_string(s_groundstation_config.apfpvPreferredCameraId);
     (*this)["gs"]["gpio_keys_layout"] = std::to_string((int)s_groundstation_config.GPIOKeysLayout);

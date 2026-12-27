@@ -59,6 +59,10 @@ The following elements appear only when needed:
 * ```OVERHEAT!``` Camera temperature is 100°C or higher
 * ```BAT:75%```, ```GS REC```, ```GS HOT```, ```GS OVERHEAT!``` and the OSD font warning are the same as for the ESP32 air unit
 
+### Walksnail Avatar
+
+The status line shows the channel, the video and the temperature of the VTX, see [Walksnail Avatar](/doc/avatar.md#status-line).
+
 ### Analog camera
 
 The status line shows the channel and the type of the video, see [Analog video](/doc/analog.md#status-line).
@@ -73,8 +77,8 @@ A red message below the status line, as in the picture above, shows what the GS 
 
 Two bars in the bottom corners of the screen:
 
-* **Bottom left** Video link quality: the share of video packets received by the GS. For analog cameras: the strength of the signal
-* **Bottom right** RC link quality: the share of GS packets received by the air unit. Not shown for OpenIPC and analog cameras
+* **Bottom left** Video link quality: the share of video packets received by the GS. For analog cameras: the strength of the signal, for Walksnail Avatar: how clear it is
+* **Bottom right** RC link quality: the share of GS packets received by the air unit. Not shown for OpenIPC, Walksnail Avatar and analog cameras
 
 A full green bar means that no packets are lost.
 

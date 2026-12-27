@@ -20,11 +20,12 @@ namespace gs::runtime
 //===================================================================================
 //===================================================================================
 // True while the active transport talks to an esp32 air unit (its config packet,
-// resolution and air recording exist); false in the OpenIPC modes and the analog mode.
+// resolution and air recording exist); false in the OpenIPC, Analog and Walksnail Avatar modes.
 inline bool airUnitControlsApply()
 {
     const gs::core::TransportKind kind = currentTransportKind();
-    return !gs::core::isOpenIpcTransportKind(kind) && kind != gs::core::TransportKind::Analog;
+    return !gs::core::isOpenIpcTransportKind(kind) && kind != gs::core::TransportKind::Analog &&
+           kind != gs::core::TransportKind::Avatar;
 }
 
 //===================================================================================

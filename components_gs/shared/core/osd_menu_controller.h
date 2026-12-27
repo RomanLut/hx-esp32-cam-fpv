@@ -224,6 +224,9 @@ private:
     void drawAnalogChannelMenu();
     void drawAnalogPictureMenu();
     void drawAnalogChannelItem(int item_index);
+    void drawAvatarMainMenu();
+    void drawAvatarConnectItems();
+    void drawAvatarChannelMenu();
     void drawOpenIpcMainMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcChannelMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcLinkMenu(Ground2Air_Config_Packet& config);

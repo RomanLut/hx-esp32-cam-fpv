@@ -68,7 +68,8 @@ enum class OSDMenuId
     OpenIpcCameraPassword,
     TextKeyboard,
     AnalogChannel,
-    AnalogPicture
+    AnalogPicture,
+    AvatarChannel
 };
 
 namespace gs::menu

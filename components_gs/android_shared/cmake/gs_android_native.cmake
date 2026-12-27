@@ -150,6 +150,7 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_analog_sample_recorder.cpp
         ${CG}/shared/gs_analog_search.cpp
         ${CG}/shared/gs_analog_search_screen.cpp
+        ${CG}/shared/gs_avatar_settings.cpp
         ${CG}/shared/gs_spectrum_dsp.cpp
         ${CG}/shared/gs_spectrum_model.cpp
         ${CG}/shared/gs_spectrum_screen.cpp
@@ -246,6 +247,32 @@ function(gs_add_android_native_library)
         target_include_directories(android_gs_core PRIVATE ${GS_OPENIPC_INCLUDE_DIRS})
         target_compile_definitions(android_gs_core PRIVATE GS_ENABLE_OPENIPC=1)
         target_link_libraries(android_gs_core openipc_pixelpilot ${mediandk-lib})
+
+        # The Walksnail Avatar mode. Its H.265 video goes the way of that of an OpenIPC camera.
+        target_sources(android_gs_core PRIVATE
+            ${AS}/android_avatar_transport.cpp
+            ${CG}/avatar/avatar_beacon.cpp
+            ${CG}/avatar/avatar_beacon_reader.cpp
+            ${CG}/avatar/avatar_decoder.cpp
+            ${CG}/avatar/avatar_fft.cpp
+            ${CG}/avatar/avatar_ldpc.cpp
+            ${CG}/avatar/avatar_link.cpp
+            ${CG}/avatar/avatar_receiver.cpp
+            ${CG}/avatar/avatar_signal.cpp
+            ${CG}/avatar/avatar_stream.cpp
+        )
+        target_include_directories(android_gs_core PRIVATE ${CG}/avatar)
+        target_compile_definitions(android_gs_core PRIVATE GS_ENABLE_AVATAR=1)
+        # Decodes 20 MS/s in real time.
+        set_source_files_properties(
+            ${CG}/avatar/avatar_beacon.cpp
+            ${CG}/avatar/avatar_beacon_reader.cpp
+            ${CG}/avatar/avatar_decoder.cpp
+            ${CG}/avatar/avatar_fft.cpp
+            ${CG}/avatar/avatar_ldpc.cpp
+            ${CG}/avatar/avatar_signal.cpp
+            PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math"
+        )
     endif()
 
     find_library(log-lib log)

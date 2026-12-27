@@ -55,10 +55,10 @@ using gs::core::TransportKind;
 namespace
 {
 
-constexpr std::array<TransportKind, 8> kModes = {TransportKind::RawBroadcast, TransportKind::APFPV,
+constexpr std::array<TransportKind, 9> kModes = {TransportKind::RawBroadcast, TransportKind::APFPV,
                                                  TransportKind::TestTransport, TransportKind::WifiChannelScan,
                                                  TransportKind::OpenIpcWfb, TransportKind::OpenIpcApfpv,
-                                                 TransportKind::Spectrum, TransportKind::Analog};
+                                                 TransportKind::Spectrum, TransportKind::Avatar, TransportKind::Analog};
 // Far above any normal switch (well under a second), so only a real hang reaches it.
 constexpr auto kHangTimeout = std::chrono::seconds(20);
 
@@ -585,12 +585,13 @@ private:
 
 //===================================================================================
 //===================================================================================
-// True once the mode receives through its adapter. The analog mode needs another chip than the
-// default one to get further than that: it only opens this one.
+// True once the mode receives through its adapter. The analog and the Avatar mode need another chip than the
+// default one to get further than that: they only open this one.
 bool receives(TransportKind kind, int frames_before)
 {
-    return kind == TransportKind::Analog ? fakeusb::liveRadios() == 1
-                                         : fakeusb::counters().frames_delivered >= frames_before + 3;
+    const bool samples = kind == TransportKind::Analog || kind == TransportKind::Avatar;
+    return samples ? fakeusb::liveRadios() == 1
+                   : fakeusb::counters().frames_delivered >= frames_before + 3;
 }
 
 //===================================================================================

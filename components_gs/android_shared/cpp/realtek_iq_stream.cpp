@@ -23,6 +23,9 @@ constexpr uint8_t kProgram8822b[] = {
 constexpr uint8_t kProgram8822e[] = {
 #include "realtek_stream_8822e.inc"
 };
+constexpr uint8_t kScheduleProgram8822e[] = {
+#include "realtek_schedule_8822e.inc"
+};
 
 constexpr uint32_t kFirmwareHeaderSize = 64;
 constexpr uint32_t kFirmwareSectionTrailer = 8;
@@ -53,6 +56,12 @@ constexpr int kTransfers = 256;
 
 constexpr uint32_t kProgramEnded = 0xd04e;
 
+// Steers the program with the schedule, see realtek_schedule.S. The vendor's firmware uses it, which does not run then.
+constexpr uint16_t kSteeringRegister = 0x01f0;
+// Holds packets back that are to be sent, while bit 4 is set.
+constexpr uint16_t kSendingRegister = 0x0522;
+constexpr uint8_t kSendingClosed = 0x10;
+
 // Until when the thread that handled the last packet of a bank has nothing to do.
 thread_local std::chrono::steady_clock::time_point t_rest_until = {};
 
@@ -66,6 +75,20 @@ struct StreamParameters
     uint32_t alive;
     uint32_t latest_us;
     uint32_t reserved[2];
+    uint32_t requests[2][kPackets];
+};
+
+// The parameter block of realtek_schedule.S.
+struct ScheduleParameters
+{
+    uint32_t arm;
+    uint32_t first;
+    uint32_t intervals[4];
+    uint32_t half;
+    uint32_t stop;
+    uint32_t gate_first;
+    uint32_t gate_open;
+    uint32_t gate_shut;
     uint32_t requests[2][kPackets];
 };
 
@@ -109,6 +132,9 @@ struct RealtekIqStream::Layout
     uint32_t pitch;
     uint32_t kept;
 
+    // The requests that make the chip send the packets of both banks.
+    void fillRequests(uint32_t (&requests)[2][kPackets]) const;
+
     // Samples behind the last large packet.
     uint32_t tail() const { return kBankSize - (kLargePackets - 1) * pitch - kHeaderSize - kPacketSize; }
     uint32_t lastSize() const { return kReportSize + kLargePackets * kept + tail(); }
@@ -127,6 +153,21 @@ const RealtekIqStream::Layout& RealtekIqStream::layoutOf(RealtekIqChip chip)
     static const Layout s_8822b = {0, 0, kProgram8822b, sizeof(kProgram8822b), array_mp_8822b_fw_nic, 0x230, 0, true, kHeaderSize + kPacketSize, 4};
     static const Layout s_8822e = {0x6000, 2, kProgram8822e, sizeof(kProgram8822e), array_mp_8822e_fw_nic, 0x3c, 0x30000, false, kPacketSize, kHeaderSize};
     return chip == RealtekIqChip::Rtl8822E ? s_8822e : s_8822b;
+}
+
+//===================================================================================
+//===================================================================================
+void RealtekIqStream::Layout::fillRequests(uint32_t (&requests)[2][kPackets]) const
+{
+    const auto request = [](uint32_t address) { return (address & 0xffff) | (address >> 16) << 24 | 0x10000; };
+    for (uint32_t bank = 0; bank < 2; bank++)
+    {
+        for (int n = 0; n < kLargePackets; n++)
+        {
+            requests[bank][n] = request(kUsbBanks[bank] + usbOffset(n));
+        }
+        requests[bank][kLargePackets] = request(0x1000 + bank * 0x400);
+    }
 }
 
 //===================================================================================
@@ -242,14 +283,14 @@ void RealtekIqStream::haltProcessor()
 
 //===================================================================================
 //===================================================================================
-// Loads the vendor's start-up code and the streaming program, and compares them in the chip.
-void RealtekIqStream::loadProgram()
+// Loads the vendor's start-up code and a program of ours, and compares them in the chip.
+void RealtekIqStream::loadProgram(const uint8_t* program, size_t program_size)
 {
     uint32_t dmem_size = 0;
     std::memcpy(&dmem_size, m_layout.firmware + 0x24, 4);
     const uint8_t* startup = m_layout.firmware + kFirmwareHeaderSize + dmem_size + kFirmwareSectionTrailer;
     std::vector<uint8_t> image(startup, startup + m_layout.startup_size);
-    image.insert(image.end(), m_layout.program, m_layout.program + m_layout.program_size);
+    image.insert(image.end(), program, program + program_size);
     image.resize((image.size() + 7) / 8 * 8);
     const uint32_t size = static_cast<uint32_t>(image.size());
 
@@ -368,41 +409,27 @@ void RealtekIqStream::setGain(int antenna, int index)
 
 //===================================================================================
 //===================================================================================
-// Loads the program into the chip, starts it and begins to receive.
-void RealtekIqStream::start(const Settings& settings)
+// Forgets what the program before has sent.
+void RealtekIqStream::prepareStart()
 {
     cancelTransfers();
     m_banks = 0;
     m_stray_packets = 0;
     m_packet = 0;
     m_transfer_error = 0;
-    m_convert = m_chip == RealtekIqChip::Rtl8822E && !settings.raw;
+    m_convert = false;
     m_last_b = 0;
-    m_repair = m_chip == RealtekIqChip::Rtl8822B && !settings.raw;
+    m_repair = false;
     m_repaired = 0;
-    m_period_us = static_cast<int32_t>(settings.period_us);
-    m_period = std::chrono::nanoseconds(settings.period_us * 1000 + settings.period_fifths * 200);
+    m_scheduled = false;
     m_due = {};
+}
 
-    StreamParameters parameters = {};
-    parameters.period_us = settings.period_us;
-    parameters.period_fifths = settings.period_fifths;
-    parameters.banks = settings.banks;
-    parameters.arm = settings.arm;
-    parameters.latest_us = settings.latest_us;
-    const auto request = [](uint32_t address) { return (address & 0xffff) | (address >> 16) << 24 | 0x10000; };
-    for (uint32_t bank = 0; bank < 2; bank++)
-    {
-        for (int n = 0; n < kLargePackets; n++)
-        {
-            parameters.requests[bank][n] = request(kUsbBanks[bank] + m_layout.usbOffset(n));
-        }
-        parameters.requests[bank][kLargePackets] = request(0x1000 + bank * 0x400);
-    }
-    loadProgram();
-    writeMemory(kParameters, &parameters, sizeof(parameters));
-    submitTransfers();
-
+//===================================================================================
+//===================================================================================
+// Lets the chip's processor run the program that was loaded.
+void RealtekIqStream::runProgram()
+{
     set<uint16_t>(0x0080, static_cast<uint16_t>((get<uint16_t>(0x0080) & 0x3800) | 0x4078));
     update<uint8_t>(0x001d, 0x01, 0x01);
     update<uint8_t>(0x0003, 0x04, 0x04);
@@ -416,9 +443,139 @@ void RealtekIqStream::start(const Settings& settings)
 
 //===================================================================================
 //===================================================================================
+// Loads the program into the chip, starts it and begins to receive.
+void RealtekIqStream::start(const Settings& settings)
+{
+    prepareStart();
+    m_convert = m_chip == RealtekIqChip::Rtl8822E && !settings.raw;
+    m_repair = m_chip == RealtekIqChip::Rtl8822B && !settings.raw;
+    m_period_us = static_cast<int32_t>(settings.period_us);
+    m_period = std::chrono::nanoseconds(settings.period_us * 1000 + settings.period_fifths * 200);
+
+    StreamParameters parameters = {};
+    parameters.period_us = settings.period_us;
+    parameters.period_fifths = settings.period_fifths;
+    parameters.banks = settings.banks;
+    parameters.arm = settings.arm;
+    parameters.latest_us = settings.latest_us;
+    m_layout.fillRequests(parameters.requests);
+    loadProgram(m_layout.program, m_layout.program_size);
+    writeMemory(kParameters, &parameters, sizeof(parameters));
+    submitTransfers();
+    runProgram();
+}
+
+//===================================================================================
+//===================================================================================
+// The packets to be sent get the first half of the packet memory, as the recordings are in the second one.
+//
+// Only once after the driver has started the chip: this puts the list of free pages back to its beginning, but the chip
+// goes on from the page it was at. With packets sent in between, it counted wrong after the second time and soon took no
+// more packets at all (error in register 0x210, more free pages in 0x240 than there are).
+void RealtekIqStream::dividePacketMemory()
+{
+    if (m_divided)
+    {
+        return;
+    }
+    // Pages of 128 bytes. The last 16 before the recordings stay free. Each of the three queues that are not used here
+    // keeps 64 for itself.
+    constexpr uint16_t kPages = 1008;
+    constexpr uint16_t kReserved = 3 * 64 + 1;
+    set<uint16_t>(0x0240, kPages - kReserved);
+    update<uint32_t>(0x022c, 1u << 31, 1u << 31);
+    for (const uint16_t reg : {0x0204, 0x0424, 0x0206, 0x0456})
+    {
+        set<uint16_t>(reg, kPages);
+    }
+    update<uint8_t>(0x0208, 0x01, 0x01);
+    for (int n = 0; (get<uint8_t>(0x0208) & 0x01) != 0; n++)
+    {
+        if (n == 1000)
+        {
+            throw std::runtime_error("IQ stream: the packet memory cannot be divided");
+        }
+    }
+    m_divided = true;
+}
+
+//===================================================================================
+//===================================================================================
+void RealtekIqStream::startSchedule(const Schedule& schedule)
+{
+    if (m_chip != RealtekIqChip::Rtl8822E)
+    {
+        throw std::runtime_error("IQ stream: this adapter cannot keep a schedule");
+    }
+    prepareStart();
+    m_scheduled = true;
+
+    set<uint8_t>(kSendingRegister, kSendingClosed);
+    dividePacketMemory();
+    // A packet leaves as soon as the gate opens, without a random wait.
+    for (const uint16_t reg : {0x0500, 0x0504, 0x0508, 0x050c})
+    {
+        update<uint32_t>(reg, 0xff00, 0);
+    }
+
+    ScheduleParameters parameters = {};
+    parameters.arm = 0xcb;
+    parameters.first = 10000;
+    std::copy(schedule.intervals.begin(), schedule.intervals.end(), parameters.intervals);
+    // The first half is complete after so many fifths of a microsecond, and 2 us later for sure.
+    parameters.half = schedule.length / 2 + 10;
+    // The program is up to 2 us late with that, and what comes too much lands on the first samples.
+    parameters.stop = schedule.length - 10;
+    parameters.gate_first = schedule.gate_first;
+    parameters.gate_open = schedule.gate_open;
+    parameters.gate_shut = schedule.gate_period - schedule.gate_open;
+    m_layout.fillRequests(parameters.requests);
+    loadProgram(kScheduleProgram8822e, sizeof(kScheduleProgram8822e));
+    writeMemory(kParameters, &parameters, sizeof(parameters));
+    set<uint32_t>(kSteeringRegister, kNoSteering);
+    submitTransfers();
+    runProgram();
+}
+
+//===================================================================================
+//===================================================================================
+void RealtekIqStream::steer(uint8_t tag, int32_t by)
+{
+    set<uint32_t>(kSteeringRegister, static_cast<uint32_t>(tag) << 24 | (static_cast<uint32_t>(by) & 0xffffff));
+}
+
+//===================================================================================
+//===================================================================================
+RealtekIqStream::ScheduleReport RealtekIqStream::scheduleReport(uint32_t number) const
+{
+    static_assert(sizeof(ScheduleReport) == sizeof(Report));
+    ScheduleReport report;
+    std::memcpy(&report, &m_reports[number % m_slots], sizeof(report));
+    return report;
+}
+
+//===================================================================================
+//===================================================================================
 // Ends the program and waits until no USB transfer is left.
 void RealtekIqStream::stop()
 {
+    if (m_scheduled)
+    {
+        set<uint32_t>(kSteeringRegister, 0);
+        for (int n = 0; get<uint32_t>(kSteeringRegister) != kProgramEnded; n++)
+        {
+            if (n == 100)
+            {
+                haltProcessor();
+                set<uint8_t>(kSendingRegister, kSendingClosed);
+                throw std::runtime_error("IQ stream: the program in the adapter does not end");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        haltProcessor();
+        cancelTransfers();
+        return;
+    }
     // The program ends by itself after a whole bank. Halting the processor in the middle of a
     // packet could leave half of it in the chip's USB buffer.
     StreamParameters parameters = {};
@@ -639,7 +796,7 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
     // A bank that was handled late must not make the next one late too. The microsecond is for the clocks, which are
     // not equally fast.
     const uint32_t steps = number > 0 ? m_reports[number % m_slots].sequence - m_reports[(number - 1) % m_slots].sequence : 0;
-    const bool follows = steps > 0 && steps < 100;
+    const bool follows = steps > 0 && steps < 100 && !m_scheduled;
     m_due = follows ? std::min(now, m_due + steps * (m_period + std::chrono::microseconds(1))) : now;
     // The first one may itself be late, and tells nothing about the next. The RTL8822B is only just fast enough where
     // the USB is slow, and with the rest it was late more often: on a Raspberry Pi 4 1.5 to 3 times as many samples had

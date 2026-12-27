@@ -7,6 +7,9 @@
 #include "android_wifi_scan_transport.h"
 #include "core/transport_manager_base.h"
 #include "gs_test_transport.h"
+#if defined(GS_ENABLE_AVATAR)
+#include "android_avatar_transport.h"
+#endif
 #if defined(GS_ENABLE_OPENIPC)
 #include "openipc_apfpv_transport.h"
 #include "openipc_wfb_transport.h"
@@ -25,6 +28,9 @@ public:
     const AndroidRawBroadcastTransport& rawBroadcastTransport() const;
 
     AndroidAnalogTransport& analogTransport();
+#if defined(GS_ENABLE_AVATAR)
+    const AndroidAvatarTransport& avatarTransport() const { return m_avatar_transport; }
+#endif
     // The active transport with a USB adapter of its own (usesOwnAdapterTransport()), nullptr in
     // other modes.
     AndroidWifiScanTransport* activeMeasurementTransport();
@@ -49,6 +55,10 @@ private:
     AndroidWifiScanTransport      m_wifi_scan_transport;
     AndroidSpectrumTransport      m_spectrum_transport;
     AndroidAnalogTransport        m_analog_transport;
+#if defined(GS_ENABLE_AVATAR)
+    AndroidAvatarTransport        m_avatar_transport;
+    bool m_avatar_transport_initialized = false;
+#endif
 #if defined(GS_ENABLE_OPENIPC)
     // Declared after the raw transport it shares the adapters with, so it is destroyed
     // first (its session stops before the adapters go away).

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "openipc_access_unit.h"
+#include "openipc_recording_files.h"
 #include "openipc_wfb_link.h"
 
 class BufferedPacketQueue;
@@ -33,7 +34,7 @@ class OpenIpcMp4Recorder;
 // decoding, recording, telemetry parsing and the adaptive-link reports. The receiving
 // thread only copies frames (enqueueFrame) or datagrams (enqueueDatagram, UDP source) in;
 // nothing here runs on it.
-class OpenIpcSession
+class OpenIpcSession final : public IRecordedStream
 {
 public:
     //===================================================================================
@@ -114,7 +115,7 @@ public:
     };
 
     OpenIpcSession();
-    ~OpenIpcSession();
+    ~OpenIpcSession() override;
 
     void start(const Config& config, InjectFrame inject);
     void stop();
@@ -164,14 +165,11 @@ public:
     void setLiveVideoSuspended(bool suspended);
 
     // Recording of the received stream (MP4, no re-encoding).
-    bool startRecording(int fd, const std::string& path);
-    // The camera changed the stream (a new resolution): the recording goes on once
-    // continueRecording() brings its next file.
-    bool recordingNeedsNextFile() const;
-    bool continueRecording(int fd, const std::string& path);
-    // False when the end of the file could not be written.
-    bool stopRecording();
-    bool isRecording() const;
+    bool startRecording(int fd, const std::string& path) override;
+    bool recordingNeedsNextFile() const override;
+    bool continueRecording(int fd, const std::string& path) override;
+    bool stopRecording() override;
+    bool isRecording() const override;
 
     Status status() const;
     OpenIpcTelemetry& telemetry();

@@ -1,0 +1,836 @@
+#include "test_framework.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <functional>
+#include <map>
+#include <numbers>
+#include <numeric>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "avatar_beacon.h"
+#include "avatar_beacon_reader.h"
+#include "avatar_decoder.h"
+#include "avatar_link.h"
+#include "avatar_receiver.h"
+#include "avatar_stream.h"
+#include "avatar_test_signal.h"
+
+using namespace gs::avatar;
+
+namespace
+{
+
+using Complex = std::complex<double>;
+
+constexpr size_t kUsedSamples = 16320;
+
+//===================================================================================
+//===================================================================================
+avatar_test::Content makeContent(uint8_t number, size_t video_size, std::mt19937& random)
+{
+    avatar_test::Content content;
+    content.number = number;
+    content.video.resize(video_size);
+    std::generate(content.video.begin(), content.video.end(), [&random] { return static_cast<uint8_t>(random()); });
+    content.messages = {1, 2, 3, 4, 5};
+    return content;
+}
+
+//===================================================================================
+//===================================================================================
+// The signal of a WiFi packet for HT40, MCS 7 and a short guard interval at 40 MS/s, without its header.
+std::vector<Complex> modulateWifi(const std::vector<uint8_t>& packet)
+{
+    constexpr size_t kSymbols = 264;
+    constexpr size_t kBits = 540;
+    constexpr size_t kCoded = 648;
+    std::vector<int> bits(kSymbols * kBits);
+    for (size_t n = 0; n < packet.size() * 8; n++)
+    {
+        bits[16 + n] = packet[n / 8] >> (n % 8) & 1;
+    }
+    int state = BeaconPacketMaker::kScramblerStart;
+    for (int& bit : bits)
+    {
+        const int next = (state >> 6 ^ state >> 3) & 1;
+        state = (state << 1 | next) & 127;
+        bit ^= next;
+    }
+    std::vector<int> coded;
+    unsigned history = 0;
+    for (size_t n = 0; n < bits.size(); n++)
+    {
+        history = (history << 1 | static_cast<unsigned>(bits[n])) & 127;
+        const auto sum = [history](unsigned taps) { return __builtin_popcount(history & taps) & 1; };
+        // The newest bit is the lowest one here, so the polynomials 133 and 171 are turned around.
+        const int a = sum(0155);
+        const int b = sum(0117);
+        switch (n % 5)
+        {
+        case 0:
+            coded.push_back(a);
+            coded.push_back(b);
+            break;
+        case 1:
+        case 3:
+            coded.push_back(a);
+            break;
+        default:
+            coded.push_back(b);
+        }
+    }
+    std::vector<int> carriers;
+    for (int k = -58; k <= 58; k++)
+    {
+        const int distance = std::abs(k);
+        if (distance > 1 && distance != 11 && distance != 25 && distance != 53)
+        {
+            carriers.push_back(k);
+        }
+    }
+    constexpr std::array<double, 8> kLevels = {-7, 7, -1, 1, -5, 5, -3, 3};
+    std::array<Complex, 128> turns;
+    for (size_t n = 0; n < turns.size(); n++)
+    {
+        turns[n] = std::polar(1.0, 2.0 * std::numbers::pi * static_cast<double>(n) / 128.0);
+    }
+    std::vector<Complex> signal;
+    for (size_t symbol = 0; symbol < kSymbols; symbol++)
+    {
+        std::array<int, kCoded> placed;
+        for (size_t k = 0; k < kCoded; k++)
+        {
+            const size_t i = 36 * (k % 18) + k / 18;
+            placed[3 * (i / 3) + (i + kCoded - 18 * i / kCoded) % 3] = coded[symbol * kCoded + k];
+        }
+        for (int t = -16; t < 128; t++)
+        {
+            Complex sample;
+            for (size_t c = 0; c < carriers.size(); c++)
+            {
+                const int* b = &placed[c * 6];
+                const Complex point(kLevels[static_cast<size_t>(b[0] | b[1] << 1 | b[2] << 2)], kLevels[static_cast<size_t>(b[3] | b[4] << 1 | b[5] << 2)]);
+                sample += point * turns[static_cast<size_t>(carriers[c] * t + (carriers[c] > 0 ? 32 : 0)) % turns.size()];
+            }
+            signal.push_back(sample);
+        }
+    }
+    return signal;
+}
+
+//===================================================================================
+//===================================================================================
+// A message as the VTX packs it.
+std::vector<uint8_t> frameOf(const std::vector<uint8_t>& content)
+{
+    std::vector<uint8_t> frame = {0xff, 0x5a, 0x0f, static_cast<uint8_t>(content.size()), static_cast<uint8_t>(content.size() >> 8)};
+    frame.push_back(static_cast<uint8_t>(std::accumulate(frame.begin(), frame.end(), 0)));
+    frame.insert(frame.end(), content.begin(), content.end());
+    const int sum = std::accumulate(content.begin(), content.end(), 0);
+    frame.push_back(static_cast<uint8_t>(sum));
+    frame.push_back(static_cast<uint8_t>(sum >> 8));
+    return frame;
+}
+
+//===================================================================================
+//===================================================================================
+Block blockWith(uint8_t number, const std::vector<uint8_t>& video, const std::vector<uint8_t>& messages = {})
+{
+    Block block;
+    block.complete = true;
+    block.number = number;
+    block.video = video;
+    block.messages = messages;
+    return block;
+}
+
+//===================================================================================
+//===================================================================================
+// An adapter with its schedule and a VTX that follows the beacons, without any signal.
+class FakeLink
+{
+public:
+    FakeLink(const LinkSettings& settings, double phase) : link(settings), m_phase(phase), m_intervals(recordingIntervals())
+    {
+    }
+
+    // Goes on for so many frames.
+    void run(int64_t frames, bool vtx_on)
+    {
+        const int64_t end = m_time + frames * kFrameTicks;
+        while (m_time < end)
+        {
+            const int64_t frame = (m_time - Link::kFirstBeaconTicks) / kFrameTicks;
+            for (; m_time >= Link::kFirstBeaconTicks && m_asked <= frame; m_asked++)
+            {
+                if (const std::optional<BeaconMessage> beacon = link.beaconFor(m_asked))
+                {
+                    beacons[m_asked] = *beacon;
+                }
+            }
+            record(vtx_on);
+        }
+    }
+
+    Link link;
+    std::map<int64_t, BeaconMessage> beacons;
+    // For each recording that held a whole block: the frame and the block.
+    std::vector<std::pair<int64_t, int>> blocks;
+    int recordings = 0;
+
+private:
+    void record(bool vtx_on)
+    {
+        // Bursts in frames that the VTX was called for lately.
+        const int64_t start = m_time;
+        const double after_burst = static_cast<double>(start - Link::kFirstBeaconTicks) - m_phase;
+        const int64_t burst = static_cast<int64_t>(std::floor(after_burst / kFrameTicks));
+        const double from = after_burst - static_cast<double>(burst) * kFrameTicks;
+        const auto last_beacon = beacons.upper_bound(burst);
+        const bool called = last_beacon != beacons.begin() && burst - std::prev(last_beacon)->first < 280;
+        Reception reception;
+        if (vtx_on && called && from < 49 * kSymbolTicks)
+        {
+            reception.synced = true;
+            reception.pilots = 0.9f;
+            reception.offset = 1.3;
+            reception.shape = 1.35f;
+            reception.burst_start = -from / kTicksPerUs * 20.0;
+            const double in_block = from / kSymbolTicks - kHeaderSymbols;
+            const int block = static_cast<int>(std::floor(in_block / kBlockSymbols + 0.35));
+            const double missing = in_block - block * kBlockSymbols;
+            if (block >= 0 && block < kBlocks && missing < 0.11 && missing > -0.5)
+            {
+                reception.blocks.push_back(blockWith(0, {}));
+                blocks.emplace_back(burst, block);
+            }
+        }
+        link.received({m_number, static_cast<uint32_t>(m_offset + start), m_tag}, reception);
+        // The host learns of a recording when the next one is planned already, so what it says counts from the one after.
+        m_time += m_intervals[m_number++ % 4] + m_change.ticks;
+        m_tag = m_change.number;
+        m_change.ticks = 0;
+        m_change = link.steering().value_or(m_change);
+        recordings++;
+    }
+
+    const double m_phase;
+    const std::array<uint32_t, 4> m_intervals;
+    // The clock overflows after 10 seconds.
+    const int64_t m_offset = 0xffffffff - 50000000LL;
+    int64_t m_time = 0;
+    int64_t m_asked = 0;
+    uint32_t m_number = 0;
+    uint8_t m_tag = 1;
+    Link::Steering m_change = {1, 0};
+};
+
+constexpr LinkSettings kSettings = {5735, 0x11223344, 0x55667788, false};
+
+} // namespace
+
+//===================================================================================
+//===================================================================================
+// All modulations and all places in the burst, with echoes and an error of the carrier, close to the weakest signal that
+// each modulation needs.
+TEST(Avatar, DecodesBlocks)
+{
+    std::mt19937 random(1);
+    for (const auto& [bits, noise_db] : {std::pair(2, 8.0), std::pair(4, 13.0), std::pair(6, 20.0)})
+    {
+        for (int place = 0; place < kBlocks; place++)
+        {
+            avatar_test::Conditions conditions;
+            conditions.carrier_error = 37000.0 * (place - 1.5);
+            conditions.noise_db = noise_db;
+            const avatar_test::Content content = makeContent(static_cast<uint8_t>(200 + place), 900, random);
+            const std::vector<uint64_t> recording = avatar_test::makeRecording(content, place, bits, conditions, random);
+            RecordingDecoder decoder(10);
+            const Reception reception = decoder.decode(recording.data(), kUsedSamples, {});
+            CHECK(reception.synced);
+            CHECK(std::abs(reception.offset * kSampleRate / kFftSize - conditions.carrier_error) < 1000.0);
+            CHECK_EQ(reception.blocks.size(), size_t{1});
+            if (reception.blocks.empty())
+            {
+                continue;
+            }
+            const Block& block = reception.blocks[0];
+            CHECK(block.complete);
+            CHECK_EQ(block.place, place);
+            CHECK_EQ(block.bits_per_carrier, bits);
+            CHECK_EQ(block.number, content.number);
+            CHECK(block.video == content.video);
+            // The start of the burst is known to a small part of a symbol's prefix.
+            const double expected = -((kHeaderSymbols + place * kBlockSymbols) * kSymbolUs + conditions.late_us) * 20.0;
+            CHECK(std::abs(reception.burst_start - expected) < 12.0);
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+TEST(Avatar, FindsNothingInNoise)
+{
+    std::mt19937 random(2);
+    std::normal_distribution<float> normal(0.0f, 100.0f);
+    std::vector<uint64_t> recording(16384);
+    for (uint64_t& sample : recording)
+    {
+        const auto part = [&] { return static_cast<uint64_t>(static_cast<int>(normal(random)) & 0xfff); };
+        sample = part() | part() << 12 | part() << 32 | part() << 44;
+    }
+    RecordingDecoder decoder(10);
+    CHECK(!decoder.decode(recording.data(), kUsedSamples, {}).synced);
+    CHECK(decoder.decode(recording.data(), kUsedSamples, 0.0).blocks.empty());
+}
+
+//===================================================================================
+//===================================================================================
+// The VTX repeats blocks and sends them in another order; a NAL unit can begin and end anywhere, also in the middle of
+// a start code.
+TEST(Avatar, JoinsStream)
+{
+    std::mt19937 random(3);
+    std::vector<std::vector<uint8_t>> units;
+    std::vector<uint8_t> stream;
+    for (int n = 0; n < 200; n++)
+    {
+        std::vector<uint8_t> unit(1 + random() % 300);
+        std::generate(unit.begin(), unit.end(), [&random] { return static_cast<uint8_t>(1 + random() % 255); });
+        stream.insert(stream.end(), {0, 0, 0, 1});
+        stream.insert(stream.end(), unit.begin(), unit.end());
+        units.push_back(unit);
+    }
+    stream.insert(stream.end(), {0, 0, 1});
+    std::vector<std::vector<uint8_t>> pieces;
+    for (size_t at = 0; at < stream.size();)
+    {
+        const size_t size = std::min<size_t>(1 + random() % 40, stream.size() - at);
+        pieces.emplace_back(&stream[at], &stream[at] + size);
+        at += size;
+    }
+    CHECK(pieces.size() > 300);
+    StreamJoiner joiner;
+    std::vector<std::vector<uint8_t>> received;
+    joiner.on_nal = [&received](const uint8_t* data, size_t size) { received.emplace_back(data, data + size); };
+    const auto add = [&](size_t n)
+    {
+        if (n < pieces.size())
+        {
+            joiner.add(blockWith(static_cast<uint8_t>(250 + n), pieces[n]));
+        }
+    };
+    add(0);
+    for (size_t n = 1; n < pieces.size() + 6; n += 2)
+    {
+        add(n + 1);
+        add(n);
+        if (n >= 5)
+        {
+            add(n - 5);
+        }
+    }
+    CHECK_EQ(joiner.lost(), uint64_t{0});
+    CHECK_EQ(joiner.received(), static_cast<uint64_t>(pieces.size()));
+    CHECK(received == units);
+
+    // Without one block only the units in it are missing.
+    int gaps = 0;
+    joiner.on_lost = [&gaps] { gaps++; };
+    received.clear();
+    joiner.reset();
+    for (size_t n = 0; n < pieces.size(); n++)
+    {
+        if (n != 100)
+        {
+            add(n);
+        }
+    }
+    CHECK_EQ(joiner.lost(), uint64_t{1});
+    CHECK_EQ(gaps, 1);
+    CHECK(received.size() >= units.size() - 41 && received.size() < units.size());
+    CHECK(std::all_of(received.begin(), received.end(), [&units](const auto& unit) { return std::find(units.begin(), units.end(), unit) != units.end(); }));
+}
+
+//===================================================================================
+//===================================================================================
+TEST(Avatar, ReadsMessages)
+{
+    std::vector<uint8_t> messages = {0, 0, 0, 0, 0x99};
+    const auto append = [&messages](const std::vector<uint8_t>& frame) { messages.insert(messages.end(), frame.begin(), frame.end()); };
+    append(frameOf({0x20, 0x42, '$', 'M', '>'}));
+    std::vector<uint8_t> damaged = frameOf({0x20, 0x42, 1, 2, 3});
+    damaged[8] ^= 1;
+    append(damaged);
+    std::vector<uint8_t> status(80);
+    status[0] = 0x20;
+    status[1] = 0x0e;
+    status[15] = 0xfe;
+    // 8.0 V, 45 degrees, 20 dB.
+    const std::array<int, 3> values = {451, 254, 6400};
+    for (size_t n = 0; n < values.size(); n++)
+    {
+        status[16 + 2 * n] = static_cast<uint8_t>(values[n] >> 8);
+        status[17 + 2 * n] = static_cast<uint8_t>(values[n]);
+    }
+    append(frameOf(status));
+    std::vector<uint8_t> identity(29);
+    identity[0] = 1;
+    const std::array<uint8_t, 8> ids = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+    std::copy(ids.begin(), ids.end(), identity.begin() + 3);
+    append(frameOf(identity));
+    std::vector<uint8_t> size(50);
+    size[0] = 4;
+    size[9] = 0x80;
+    size[10] = 0x07;
+    size[13] = 0x38;
+    size[14] = 0x04;
+    size[46] = 0xaa;
+    size[49] = 0xdd;
+    append(frameOf(size));
+
+    MessageReader reader;
+    int calls = 0;
+    reader.on_flight_controller = [&](const uint8_t* data, size_t length)
+    {
+        calls++;
+        CHECK(std::string(data, data + length) == "$M>");
+    };
+    int empty = 0;
+    reader.on_empty = [&empty] { empty++; };
+    reader.read(std::vector<uint8_t>(41));
+    CHECK_EQ(empty, 1);
+    reader.on_status = [&](const VtxStatus& read)
+    {
+        calls++;
+        CHECK(std::abs(read.volts - 8.0f) < 0.1f);
+        CHECK(std::abs(read.celsius - 45.0f) < 1.0f);
+        CHECK(std::abs(read.snr_db - 20.0f) < 0.1f);
+    };
+    reader.on_identity = [&](uint32_t goggles, uint32_t vtx)
+    {
+        calls++;
+        CHECK_EQ(goggles, 0x11223344u);
+        CHECK_EQ(vtx, 0x55667788u);
+    };
+    reader.on_picture_size = [&](int width, int height, const std::vector<uint8_t>& answer)
+    {
+        calls++;
+        CHECK_EQ(width, 1920);
+        CHECK_EQ(height, 1080);
+        CHECK(answer == frameOf({0x08, 0xaa, 0, 0, 0xdd}));
+        const std::vector<std::vector<uint8_t>> pieces = commandPieces(answer);
+        CHECK_EQ(pieces.size(), size_t{2});
+        CHECK_EQ(pieces[0].size(), size_t{11});
+        CHECK_EQ(pieces[0][0], uint8_t{40});
+        CHECK_EQ(pieces[1][0], uint8_t{12});
+    };
+    reader.read(messages);
+    CHECK_EQ(calls, 4);
+
+    // The short status of a real VTX.
+    std::vector<uint8_t> from_vtx(4);
+    const std::vector<uint8_t> frame = frameOf({0x20, 0x0e, 0xff, 0x5a, 0x00, 0x04, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x6f, 0x76, 0x04, 0xfe, 0x00,
+                                                0xc8, 0x01, 0x06, 0x00, 0x45, 0x25, 0x6f, 0x98, 0x98, 0x95, 0x01, 0x00, 0x0a, 0x00, 0x00, 0x00});
+    from_vtx.insert(from_vtx.end(), frame.begin(), frame.end());
+    std::optional<VtxStatus> shorter;
+    reader.on_status = [&shorter](const VtxStatus& read) { shorter = read; };
+    reader.read(from_vtx);
+    REQUIRE(shorter.has_value());
+    CHECK(std::abs(shorter->volts - 3.55f) < 0.01f);
+    CHECK(std::abs(shorter->celsius - 48.7f) < 0.1f);
+    CHECK(std::abs(shorter->snr_db - 0.33f) < 0.01f);
+}
+
+//===================================================================================
+//===================================================================================
+// The packet, sent as WiFi, looks like the beacon at its place in the channel.
+TEST(Avatar, PacketContainsBeacon)
+{
+    BeaconContent content;
+    content.channel_mhz = 5735;
+    content.goggles = 0x11223344;
+    content.vtx = 0x55667788;
+    content.connected_for = 100;
+    content.number = 250;
+    const BeaconMessage message = makeBeaconMessage(content);
+    const std::vector<Complex> beacon = makeBeaconWave(message);
+    for (const Channel& channel : channels())
+    {
+        const double offset = channel.beaconOffsetHz();
+        const std::vector<uint8_t> packet = BeaconPacketMaker(offset).make(message);
+        CHECK_EQ(packet.size(), kBeaconPacketBytes);
+        const std::vector<Complex> signal = modulateWifi(packet);
+        // A filter that lets 4.7 MHz around the beacon pass, taken at each of its samples that falls on one of the packet.
+        constexpr int kReach = 60;
+        constexpr double kWidth = 0.13;
+        Complex product;
+        double power = 0.0;
+        double beacon_power = 0.0;
+        for (size_t n = 14; n < beacon.size(); n += 7)
+        {
+            const int at = static_cast<int>(2 * 144 + n / 7 * 50);
+            Complex sum;
+            for (int k = -kReach; k <= kReach; k++)
+            {
+                const double x = std::numbers::pi * kWidth * k;
+                const double tap = (k == 0 ? 1.0 : std::sin(x) / x) * (0.5 + 0.5 * std::cos(std::numbers::pi * k / kReach));
+                sum += signal[static_cast<size_t>(at + k)] * tap * std::polar(1.0, -2.0 * std::numbers::pi * offset * (at + k) / 40e6);
+            }
+            product += sum * std::conj(beacon[n]);
+            power += std::norm(sum);
+            beacon_power += std::norm(beacon[n]);
+        }
+        const double likeness = std::norm(product) / power / beacon_power;
+        CHECK(likeness > 0.75);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// A recording with a beacon at its place in the channel, which starts so long after the recording.
+std::vector<uint64_t> recordBeacon(const BeaconMessage& message, double offset_hz, double start_us, double noise, std::mt19937& random)
+{
+    const std::vector<Complex> beacon = makeBeaconWave(message);
+    std::normal_distribution<double> spread(0.0, noise * 200.0 / std::sqrt(2.0));
+    std::vector<uint64_t> samples(16384);
+    for (size_t n = 0; n < samples.size(); n++)
+    {
+        // Between the samples of the beacon in a straight line, which is good for 25 dB, of a filter that is long enough.
+        const auto at = [&](double us)
+        {
+            const double place = (us - start_us) * kBeaconSampleRate / 1e6;
+            Complex sum;
+            const int middle = static_cast<int>(std::floor(place));
+            for (int k = std::max(0, middle - 7); k <= std::min(static_cast<int>(beacon.size()) - 1, middle + 8); k++)
+            {
+                const double x = std::numbers::pi * (place - k);
+                sum += beacon[static_cast<size_t>(k)] * (std::abs(x) < 1e-9 ? 1.0 : std::sin(x) / x) * (0.5 + 0.5 * std::cos(x / 8.0));
+            }
+            return sum;
+        };
+        const double us = static_cast<double>(n) / 20.0;
+        const Complex turn = std::polar(200.0, 2.0 * std::numbers::pi * offset_hz * us / 1e6);
+        const Complex a = (at(us) + 0.4 * at(us - 0.2)) * turn + Complex(spread(random), spread(random));
+        const Complex b = Complex(0.0, 0.7) * at(us - 0.05) * turn + Complex(spread(random), spread(random));
+        const auto pack = [](double value, int shift) { return static_cast<uint64_t>(std::lround(value) & 0xfff) << shift; };
+        samples[n] = pack(a.real(), 0) | pack(a.imag(), 12) | pack(b.real(), 44) | pack(b.imag(), 32);
+    }
+    return samples;
+}
+
+//===================================================================================
+//===================================================================================
+// Beacons are read when most of them is in the recording, and nothing else is taken for one.
+TEST(Avatar, ReadsBeacons)
+{
+    std::mt19937 random(5);
+    BeaconContent content;
+    content.channel_mhz = 5770;
+    content.goggles = 0x11223344;
+    content.number = 7;
+    const BeaconMessage searching = makeBeaconMessage(content);
+    content.vtx = 0x55667788;
+    content.connected_for = 100;
+    const BeaconMessage connected = makeBeaconMessage(content);
+    const BeaconIds before = beaconIds(searching).value_or(BeaconIds{});
+    CHECK_EQ(before.goggles, 0x11223344u);
+    CHECK(!before.vtx.has_value());
+    const BeaconIds after = beaconIds(connected).value_or(BeaconIds{});
+    CHECK_EQ(after.vtx.value_or(0), 0x55667788u);
+    CHECK(!beaconIds(BeaconMessage{}).has_value());
+
+    const double offset = channels()[0].beaconOffsetHz();
+    BeaconReader reader(offset);
+    for (const double start : {-205.0, -165.0, -130.0})
+    {
+        for (const double error : {-52000.0, 0.0, 3000.0, 71000.0})
+        {
+            const auto found = reader.read(recordBeacon(connected, offset + error, start, 0.35, random).data(), 16384);
+            REQUIRE(found.has_value());
+            CHECK(std::abs(found->start_us - start) < 3.0);
+            REQUIRE(found->message.has_value());
+            CHECK(*found->message == connected);
+        }
+    }
+    // Its first symbols tell where it is.
+    const auto late = reader.read(recordBeacon(connected, offset, 300.0, 0.35, random).data(), 16384);
+    REQUIRE(late.has_value());
+    CHECK(std::abs(late->start_us - 300.0) < 3.0);
+    CHECK(!late->message.has_value());
+
+    std::normal_distribution<double> noise(0.0, 90.0);
+    for (int n = 0; n < 20; n++)
+    {
+        std::vector<uint64_t> samples(16384);
+        for (uint64_t& sample : samples)
+        {
+            for (const int shift : {0, 12, 32, 44})
+            {
+                sample |= static_cast<uint64_t>(std::lround(noise(random)) & 0xfff) << shift;
+            }
+        }
+        CHECK(!reader.read(samples.data(), samples.size()).has_value());
+        avatar_test::Content block;
+        block.video.assign(500, static_cast<uint8_t>(n));
+        CHECK(!reader.read(avatar_test::makeRecording(block, n % 4, 2 + n % 3 * 2, {}, random).data(), 16384).has_value());
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Pictures that come in groups get even times, and a recording is as long as it took.
+TEST(Avatar, TimesPictures)
+{
+    for (const double rate : {60.0, 100.0})
+    {
+        PictureClock clock;
+        constexpr double kGroup = 0.021489;
+        constexpr int kPictures = 6000;
+        std::vector<double> times;
+        for (int n = 0; n < kPictures; n++)
+        {
+            const double arrival = 100000.0 + std::ceil(n / rate / kGroup) * kGroup;
+            times.push_back(clock.next(arrival) / 90000.0);
+        }
+        const double length = times.back() - times.front();
+        CHECK(std::abs(length - (kPictures - 1) / rate) < 0.05);
+        double least = 1.0;
+        double most = 0.0;
+        for (size_t n = kPictures / 2; n < kPictures; n++)
+        {
+            least = std::min(least, times[n] - times[n - 1]);
+            most = std::max(most, times[n] - times[n - 1]);
+        }
+        CHECK(least > 0.8 / rate);
+        CHECK(most < 1.2 / rate);
+        // After a pause the times go on from the arrival.
+        const double before = clock.next(100000.0 + kPictures / rate) / 90000.0;
+        CHECK(std::abs(clock.next(100005.0 + kPictures / rate) / 90000.0 - before - 5.0) < 0.1);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The recordings come to lie on the blocks within a short time, wherever the bursts are, and take four different ones in
+// each round, whatever the clock of the adapter does.
+TEST(Avatar, RecordsBlocks)
+{
+    for (const double phase : {100.0, 9000.0, 20000.0, 35700.0})
+    {
+        FakeLink fake(kSettings, phase);
+        fake.run(400, true);
+        CHECK(fake.link.isInStep());
+        CHECK(fake.link.isReceiving());
+        CHECK_EQ(fake.link.calls(), 1);
+        fake.blocks.clear();
+        fake.recordings = 0;
+        fake.run(3000, true);
+        CHECK(fake.recordings >= 3990);
+        CHECK(static_cast<int>(fake.blocks.size()) >= fake.recordings - 2);
+        for (const auto& [frame, block] : fake.blocks)
+        {
+            // The last beacon came in this frame or in one of the two before.
+            const int64_t after = (frame - 220) % 3;
+            const bool planned = (after == 0 && (block == 0 || block == 3)) || (after == 1 && block == 3) || (after == 2 && block == 2);
+            CHECK(planned);
+        }
+        CHECK_EQ(fake.link.calls(), 1);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// First every frame has a beacon that asks for new blocks, later every third one, and one of the others asks for the same
+// blocks again. All of them were announced.
+TEST(Avatar, SendsBeacons)
+{
+    for (const bool more : {false, true})
+    {
+        LinkSettings settings = kSettings;
+        settings.more_video = more;
+        FakeLink fake(settings, 5000.0);
+        fake.run(700, true);
+        const std::vector<BeaconMessage> prepared = fake.link.beacons();
+        int late = 0;
+        int requests = 0;
+        std::array<int, 8> modulations = {};
+        for (const auto& [frame, beacon] : fake.beacons)
+        {
+            CHECK(std::find(prepared.begin(), prepared.end(), beacon) != prepared.end());
+            const bool connected = beacon[3] >> 6 == 3;
+            CHECK_EQ(connected, frame >= 150);
+            CHECK_EQ(beacon[4] >> 3, static_cast<int>(frame % 32));
+            const bool repeat = beacon[0] != 0;
+            CHECK(beacon[0] == 0 || beacon[0] == 0x0f);
+            CHECK_EQ(repeat, frame >= 220 && (frame - 220) % 3 == 2);
+            CHECK(frame < 220 || (frame - 220) % 3 != 1);
+            late += frame > 220 && !repeat;
+            requests += repeat;
+            modulations[beacon[7] & 7] += frame > 300;
+        }
+        CHECK(fake.beacons.contains(219));
+        CHECK(late > 155 && late < 162);
+        CHECK(more ? requests == 0 : requests > 155 && requests < 162);
+        CHECK_EQ(modulations[3] > 0, more);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// A VTX that is switched on late, and goes away for a while.
+TEST(Avatar, CallsAgain)
+{
+    FakeLink fake(kSettings, 5000.0);
+    fake.run(2000, false);
+    CHECK(!fake.link.isReceiving());
+    CHECK_EQ(fake.link.calls(), 2);
+    fake.run(1300, true);
+    CHECK(fake.link.isReceiving());
+    const int calls = fake.link.calls();
+    fake.run(500, false);
+    CHECK_EQ(fake.link.calls(), calls + 1);
+    // Silence, so that the VTX gives up the old connection.
+    const int64_t call = fake.link.callFrame();
+    const auto next = fake.beacons.lower_bound(call - 330);
+    CHECK(next == fake.beacons.end() || next->first >= call);
+    fake.run(1300, true);
+    CHECK(fake.link.isReceiving());
+    CHECK(fake.link.isInStep());
+}
+
+//===================================================================================
+//===================================================================================
+// A message goes out twice, in pieces, one in every beacon.
+TEST(Avatar, SendsCommand)
+{
+    FakeLink fake(kSettings, 5000.0);
+    fake.link.send(std::vector<uint8_t>(13, 0x77));
+    fake.run(700, true);
+    std::vector<uint8_t> sizes;
+    for (const auto& [frame, beacon] : fake.beacons)
+    {
+        if (frame >= 150 && beacon[25] != 0)
+        {
+            sizes.push_back(beacon[25] >> 2);
+            CHECK_EQ(beacon[2], 22 + (beacon[25] >> 2) + 1);
+        }
+    }
+    CHECK(sizes == std::vector<uint8_t>({10, 3, 10, 3}));
+}
+
+//===================================================================================
+//===================================================================================
+// The level comes to the wanted one and stays there without changes.
+TEST(Avatar, SetsGain)
+{
+    GainControl gain;
+    float strength_db = 58.0f;
+    int changes = 0;
+    for (int n = 0; n < 3000; n++)
+    {
+        const float level = std::pow(10.0f, (strength_db - static_cast<float>(gain.index() - 0x3c)) / 20.0f);
+        const bool changed = gain.add(n % 3 == 0 ? level * 0.1f : level).has_value();
+        changes += n > 1500 && changed;
+    }
+    CHECK_EQ(changes, 0);
+    CHECK(gain.index() > 0x3c + 7 && gain.index() < 0x3c + 16);
+}
+
+//===================================================================================
+//===================================================================================
+// Recordings that several threads decode give the video in order, and the link learns of each.
+TEST(Avatar, ReceivesOnSeveralThreads)
+{
+    std::mt19937 random(9);
+    constexpr int kBlockCount = 40;
+    // A stream of NAL units that are cut anywhere.
+    std::vector<uint8_t> stream;
+    std::vector<std::vector<uint8_t>> units;
+    for (int n = 0; n < 60; n++)
+    {
+        std::vector<uint8_t> unit(100 + random() % 700);
+        std::generate(unit.begin(), unit.end(), [&random] { return static_cast<uint8_t>(random() % 255 + 1); });
+        stream.insert(stream.end(), {0, 0, 1});
+        stream.insert(stream.end(), unit.begin(), unit.end());
+        units.push_back(std::move(unit));
+    }
+    std::vector<std::vector<uint64_t>> recordings;
+    for (int n = 0; n < kBlockCount; n++)
+    {
+        avatar_test::Content content;
+        content.number = static_cast<uint8_t>(240 + n);
+        const size_t from = stream.size() * static_cast<size_t>(n) / kBlockCount;
+        const size_t to = stream.size() * static_cast<size_t>(n + 1) / kBlockCount;
+        content.video.assign(stream.begin() + static_cast<ptrdiff_t>(from), stream.begin() + static_cast<ptrdiff_t>(to));
+        recordings.push_back(avatar_test::makeRecording(content, kRecordingSlots[static_cast<size_t>(n % 4)].block, 2 + n % 3 * 2, {}, random));
+    }
+
+    std::vector<std::vector<uint8_t>> received;
+    std::atomic<int> threads = {0};
+    Receiver::Output output;
+    output.nal = [&received](const uint8_t* data, size_t size) { received.emplace_back(data, data + size); };
+    output.prepare_thread = [&threads] { threads++; };
+    Receiver receiver(kSettings, 3, output);
+    const auto waitFor = [](const std::function<bool()>& done)
+    {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!done() && std::chrono::steady_clock::now() < end)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return done();
+    };
+    uint32_t start = 0xffff0000;
+    for (int n = 0; n < kBlockCount; n++)
+    {
+        const std::vector<uint64_t>& samples = recordings[static_cast<size_t>(n)];
+        receiver.add({static_cast<uint32_t>(n), start, 1}, samples.data(), samples.data() + 8192, 8192, 16320);
+        start += recordingIntervals()[static_cast<size_t>(n % 4)];
+        // Not faster than it is decoded, so that nothing is left out.
+        REQUIRE(waitFor([&] { return receiver.status().with_signal + 1 >= static_cast<uint64_t>(n); }));
+    }
+    CHECK(waitFor([&] { return receiver.status().blocks >= kBlockCount; }));
+    const Receiver::Status status = receiver.status();
+    CHECK_EQ(threads.load(), 3);
+    CHECK_EQ(status.blocks_lost, uint64_t{0});
+    CHECK_EQ(status.left_out, uint64_t{0});
+    CHECK(status.receiving);
+    CHECK(status.quality_db > 20.0f);
+    // The end of the last unit is not known yet.
+    REQUIRE(received.size() == units.size() - 1);
+    CHECK(std::equal(received.begin(), received.end(), units.begin()));
+}
+
+//===================================================================================
+//===================================================================================
+// Late messages do not put the clock of the adapter back, a single wrong one does not move it, and it may run slower.
+TEST(Avatar, FollowsAdapterClock)
+{
+    std::mt19937 random(3);
+    AdapterClock clock;
+    CHECK(!clock.at(0).has_value());
+    constexpr uint32_t kFirst = 0xfffff000;
+    constexpr double kSlower = 0.99998;
+    for (int n = 0; n < 4000; n++)
+    {
+        const int64_t now = 1000000 + n * 13430LL;
+        const double sent = static_cast<double>(now - 1000000) * kSlower + 5000.0;
+        const uint32_t late = random() % 8 == 0 ? random() % 30000 : random() % 200;
+        const uint32_t wrong = n == 2000 ? 400000 : 0;
+        clock.add(kFirst, kFirst + static_cast<uint32_t>(static_cast<int64_t>(sent)) + wrong, now + late);
+        // The wrong one is the only one with a clock that is ahead, so the next one goes back.
+        if (n > 20)
+        {
+            CHECK(std::abs(static_cast<double>(*clock.at(now)) - sent) < 400.0);
+        }
+    }
+}

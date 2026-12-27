@@ -23,6 +23,17 @@ void MspStreamParser::reset()
 
 //===================================================================================
 //===================================================================================
+// A frame with a known length ends soon, and may be whole if the gap was in something else.
+void MspStreamParser::dropHeader()
+{
+    if (m_state != State::Payload && m_state != State::SkipPayload && m_state != State::ChecksumV1 && m_state != State::ChecksumV2)
+    {
+        reset();
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Computes one step of the DVB-S2 CRC-8 (polynomial 0xD5) used by MSP v2.
 uint8_t MspStreamParser::crc8DvbS2(uint8_t crc, uint8_t value)
 {

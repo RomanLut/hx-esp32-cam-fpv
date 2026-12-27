@@ -52,6 +52,9 @@ public:
     static constexpr uint16_t kMaxPayload = 1024;
 
     void reset();
+    // Drops a frame of which not even the header is complete. For a gap in the stream: what follows would be taken for
+    // the length, and many good frames for the payload.
+    void dropHeader();
     void feed(const uint8_t* data, size_t size, IMspMessageSink& sink);
     const MspStreamParserStats& stats() const
     {

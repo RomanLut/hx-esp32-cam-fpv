@@ -117,7 +117,7 @@ struct GsRuntimeCore
     bool osd_font_reload_pending = false;
     // Whether the current OSD font was resolved for OpenIPC mode (GS setting per link
     // id) or for an esp32 mode (air config); a mode change resolves it again.
-    bool osd_font_openipc = false;
+    gs::core::TransportKind osd_font_kind = gs::core::TransportKind::RawBroadcast;
     bool last_had_frame_loss = false;
 };
 

@@ -400,7 +400,7 @@ bool showLastReceivedPictureLocked(NativeHandle& handle)
         return true;
     }
     default:
-        // The decoder of an OpenIPC camera lost its surface to the playback and has nothing to show before its next
+        // The decoder of an OpenIPC camera or an Avatar VTX lost its surface to the playback and has nothing to show before its next
         // picture. The measuring modes draw their own screen.
         return true;
     }
@@ -2227,6 +2227,18 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
                 s_settingsStorage.saveGroundStationConfig();
             }
         }
+#if defined(GS_ENABLE_AVATAR)
+        if (native_handle->transport_manager.activeKind() == gs::core::TransportKind::Avatar)
+        {
+            const AndroidAvatarTransport& avatar = native_handle->transport_manager.avatarTransport();
+            overlay_input.external_link_chips = avatar.overlayChips();
+            overlay_input.external_video_quality = avatar.videoQuality();
+            if (gs::avatar::takePaired())
+            {
+                s_settingsStorage.saveGroundStationConfig();
+            }
+        }
+#endif
         if (native_handle->playback_was_active && !playback_active)
         {
             // Without a reception nothing else would take the place of the playback's last picture.
