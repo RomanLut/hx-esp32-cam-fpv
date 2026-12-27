@@ -1103,6 +1103,7 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
         }
     }
     m_picture_shown = true;
+    gs::analog::setPictureStalled(false);
     const uint32_t number = ++m_picture_number;
     m_decoding_time.add(Clock::now() - received);
     gs::latency::markReceived(number, received);
@@ -1117,9 +1118,10 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
 
 //===================================================================================
 //===================================================================================
-// Shows the last good picture if another one is on the screen.
+// Nothing is received any more: shows the last good picture if another one is on the screen.
 void AndroidAnalogTransport::showGoodPicture()
 {
+    gs::analog::setPictureStalled(m_picture_shown);
     {
         const std::lock_guard<std::mutex> lock(m_last_good_mutex);
         if (m_on_screen == m_last_good.pixels.get())
@@ -1165,4 +1167,5 @@ void AndroidAnalogTransport::hidePicture()
         m_frame_sink(nullptr, 0, 0, ++m_picture_number);
     }
     m_picture_shown = false;
+    gs::analog::setPictureStalled(false);
 }

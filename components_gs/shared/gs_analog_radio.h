@@ -58,6 +58,10 @@ void setHighDetail(bool high);
 HighDetailState highDetailState();
 void setHighDetailState(HighDetailState state);
 
+// Whether the picture on the screen is an old one: the last good one stays there without a reception. Set by the receiver.
+bool pictureStalled();
+void setPictureStalled(bool stalled);
+
 //===================================================================================
 //===================================================================================
 // How the picture is drawn, set in the menu. It is done on the way to the screen, so recordings are without it:

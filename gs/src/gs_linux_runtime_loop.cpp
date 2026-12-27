@@ -12,6 +12,7 @@
 #include <vector>
 #include <unistd.h>
 
+#include "gs_analog_radio.h"
 #include "gs_analog_search.h"
 #include "gs_analog_search_screen.h"
 #include "gs_analog_statistics.h"
@@ -41,6 +42,7 @@
 #include "gs_runtime_platform_services.h"
 #include "gs_runtime_state.h"
 #include "gs_runtime_sync.h"
+#include "gs_stalled_picture.h"
 #include "gs_top_overlay_shared.h"
 #include "gs_video_rate.h"
 #include "gs_video_layout_shared.h"
@@ -613,6 +615,17 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             const float overlay_width = frame_ui.vr_mode ? display_size.x * 0.5f : display_size.x;
             // Linux VR is authored once into the left-eye area; PI_HAL replays the
             // final ImGui draw data into both halves so menu/overlay/video match.
+            if (currentTransportKind() == gs::core::TransportKind::Analog && gs::analog::pictureStalled() &&
+                (s_playbackManager == nullptr || !s_playbackManager->status().active))
+            {
+                const gs::render::RectI picture = gs::render::buildLetterboxedRect(0, 0, static_cast<int>(overlay_width), static_cast<int>(display_size.y),
+                                                                                   frame_ui.flight_osd_is_16x9 ? 16.0f / 9.0f : 4.0f / 3.0f,
+                                                                                   s_groundstation_config.screenAspectRatio);
+                gs::imgui::drawStalledPictureFrame(*ImGui::GetWindowDrawList(),
+                                                   {static_cast<float>(picture.x1), static_cast<float>(picture.y1),
+                                                    static_cast<float>(picture.x2 - picture.x1), static_cast<float>(picture.y2 - picture.y1)},
+                                                   s_groundstation_config.screenZoom, overlay_width, display_size.y);
+            }
             s_flightOSD.draw(static_cast<int>(overlay_width),
                              static_cast<int>(display_size.y),
                              frame_ui.flight_osd_is_16x9 ? 16 : 4,

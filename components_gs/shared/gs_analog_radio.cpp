@@ -16,6 +16,7 @@ std::atomic<int> s_selected_channel = {0};
 std::atomic<bool> s_wide_picture = {false};
 std::atomic<bool> s_high_detail = {false};
 std::atomic<HighDetailState> s_high_detail_state = {HighDetailState::Unknown};
+std::atomic<bool> s_picture_stalled = {false};
 std::atomic<float> s_picture_noise = {0.0f};
 // Guards the settings of the picture: they are too large for an atomic.
 std::mutex s_picture_settings_mutex;
@@ -141,6 +142,22 @@ HighDetailState highDetailState()
 void setHighDetailState(HighDetailState state)
 {
     s_high_detail_state = state;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether to draw the red frame around the picture.
+bool pictureStalled()
+{
+    return s_picture_stalled;
+}
+
+//===================================================================================
+//===================================================================================
+// Set by the receiver, also on the threads of the decoder.
+void setPictureStalled(bool stalled)
+{
+    s_picture_stalled = stalled;
 }
 
 //===================================================================================

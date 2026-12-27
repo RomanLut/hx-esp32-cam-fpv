@@ -18,7 +18,9 @@
 #include "gs_top_overlay_shared.h"
 #include "gs_no_video_background.h"
 #include "gs_spectrum_screen.h"
+#include "gs_analog_radio.h"
 #include "gs_analog_search_screen.h"
+#include "gs_stalled_picture.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_video_stabilization_shared.h"
 #include "gs_video_layout_shared.h"
@@ -1709,6 +1711,15 @@ void GsVideoRenderer::drawOverlayLocked()
 
     if (overlay_window_open)
     {
+        if (currentTransportKind() == gs::core::TransportKind::Analog && gs::analog::pictureStalled() &&
+            (s_playbackManager == nullptr || !s_playbackManager->status().active))
+        {
+            const float overlay_height = static_cast<float>(m_surface_height);
+            const gs::render::VideoQuad quad = gs::render::buildVideoQuad(0.0f, 0.0f, overlay_width, overlay_height,
+                                                                          m_direct_video ? direct_width : m_frame_width,
+                                                                          m_direct_video ? direct_height : m_frame_height, m_screen_mode);
+            gs::imgui::drawStalledPictureFrame(*ImGui::GetWindowDrawList(), {quad.x, quad.y, quad.width, quad.height}, m_zoom, overlay_width, overlay_height);
+        }
         s_flightOSD.draw(static_cast<int>(overlay_width), m_surface_height, m_frame_width, m_frame_height, m_screen_mode);
         // The Wi-Fi scan and spectrum modes have no link: the link status would be meaningless
         // and cover the graph, which shows the transport message itself.

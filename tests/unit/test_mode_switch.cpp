@@ -1107,12 +1107,15 @@ TEST(ModeSwitch, AnalogKeepsTheLastGoodPicture)
             // The camera of the test may need several times as long as a real one to compute its samples.
             constexpr std::chrono::seconds kLong(20);
             REQUIRE(waitUntil([&]() { return pictures > before + 30 && analog.overlayChips().back().text != "No video"; }, kLong));
+            CHECK(!gs::analog::pictureStalled());
             std::this_thread::sleep_for(std::chrono::milliseconds(3 * round));
             camera.setAntennas(gone, gone);
             CHECK(waitUntil([&]() { return analog.overlayChips().back().text == "No video"; }));
             // Like an analog receiver it goes on with snow for three seconds, and then the good picture is back.
             CHECK(snow() > 0.2);
+            CHECK(!gs::analog::pictureStalled());
             CHECK(waitUntil([&]() { return snow() < 0.05; }, kLong));
+            CHECK(waitUntil([]() { return gs::analog::pictureStalled(); }));
             const int last = pictures;
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             CHECK_EQ(pictures.load(), last);
@@ -1120,6 +1123,7 @@ TEST(ModeSwitch, AnalogKeepsTheLastGoodPicture)
         CHECK_EQ(clears.load(), 0);
         CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
         CHECK_EQ(clears.load(), 1);
+        CHECK(!gs::analog::pictureStalled());
         fakeusb::setBulkSource(nullptr);
     }
     checkNoViolations("analog last picture");
