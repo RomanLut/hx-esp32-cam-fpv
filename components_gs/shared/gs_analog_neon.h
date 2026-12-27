@@ -68,7 +68,8 @@ using namespace gs::neon32;
 // Phases and strengths of the samples of both antennas, the strengths in 1/8. "count" is a multiple of eight. The balance
 // has the members of AnalogDecoder::Balance: the samples come in 1/16, which fills 16 bits, and are halved with the offset
 // taken off, so that there is room for the gain. Otherwise strong samples end at the limit and turn to a wrong direction.
-template <typename Balance>
+// Without kStrengths the strengths are left out.
+template <bool kStrengths, typename Balance>
 void phases(const uint64_t* samples, size_t count, const Balance& a, const Balance& b, int16_t* phase_a, int16_t* phase_b, int16_t* strength_a, int16_t* strength_b)
 {
     struct Factors
@@ -86,14 +87,17 @@ void phases(const uint64_t* samples, size_t count, const Balance& a, const Balan
     };
     const Factors of_a = factors(a);
     const Factors of_b = factors(b);
-    const auto antenna = [](uint16x8_t i_top, uint16x8_t q_top, const Factors& set, int16_t* phase, int16_t* strength)
+    const auto antenna = [](uint16x8_t i_top, uint16x8_t q_top, const Factors& set, int16_t* phase, [[maybe_unused]] int16_t* strength)
     {
         const int16x8_t i = vhsubq_s16(vreinterpretq_s16_u16(i_top), set.offset_i);
         const int16x8_t q = vhsubq_s16(vreinterpretq_s16_u16(q_top), set.offset_q);
         const int16x8_t y = vaddq_s16(q, vaddq_s16(vqrdmulhq_n_s16(q, set.more), vqrdmulhq_n_s16(i, set.skew)));
         int16x8_t length;
         vst1q_s16(phase, direction(i, y, length));
-        vst1q_s16(strength, length);
+        if constexpr (kStrengths)
+        {
+            vst1q_s16(strength, length);
+        }
     };
     const uint16x8_t top = vdupq_n_u16(0xfff0);
     for (size_t n = 0; n < count; n += 8)
@@ -105,8 +109,31 @@ void phases(const uint64_t* samples, size_t count, const Balance& a, const Balan
         const uint16x8_t a_q = vandq_u16(vsliq_n_u16(vshrq_n_u16(words.val[0], 8), words.val[1], 8), top);
         const uint16x8_t b_i = vandq_u16(vsliq_n_u16(vshrq_n_u16(words.val[1], 4), words.val[2], 12), top);
         const uint16x8_t b_q = vandq_u16(words.val[2], top);
-        antenna(a_i, a_q, of_a, phase_a + n, strength_a + n);
-        antenna(b_i, b_q, of_b, phase_b + n, strength_b + n);
+        antenna(a_i, a_q, of_a, phase_a + n, kStrengths ? strength_a + n : nullptr);
+        antenna(b_i, b_q, of_b, phase_b + n, kStrengths ? strength_b + n : nullptr);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Adds the directions of the steps between the phases as unit vectors, 32768 long, see AnalogDecoder::findLines(). One phase
+// before the first is read. "count" is a multiple of eight.
+inline void addDirections(const int16_t* phases, int32_t* sum_x, int32_t* sum_y, size_t count)
+{
+    // The same two parabolas and correction as in sine().
+    const auto add = [](int16x8_t phase, int32_t* sum)
+    {
+        const int16x8_t rest = vsubq_s16(vdupq_n_s16(INT16_MAX), vqabsq_s16(phase));
+        const int16x8_t y = vqshlq_n_s16(vqrdmulhq_s16(phase, rest), 2);
+        const int16x8_t sine = vaddq_s16(y, vqrdmulhq_n_s16(vsubq_s16(vqrdmulhq_s16(y, vqabsq_s16(y)), y), 7373));
+        vst1q_s32(sum, vaddw_s16(vld1q_s32(sum), vget_low_s16(sine)));
+        vst1q_s32(sum + 4, vaddw_high_s16(vld1q_s32(sum + 4), sine));
+    };
+    for (size_t n = 0; n < count; n += 8)
+    {
+        const int16x8_t step = vsubq_s16(vld1q_s16(phases + n), vld1q_s16(phases + n - 1));
+        add(vaddq_s16(step, vdupq_n_s16(16384)), sum_x + n);
+        add(step, sum_y + n);
     }
 }
 
@@ -473,6 +500,242 @@ inline void colours(const std::array<const int16_t*, 2>& parts, uint32_t place, 
         }
         low = vaddq_u32(high, four);
         place += 8 * step;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Sorts samples that came at the fine rate: every second one to "first", those after them to "second". "count" is the number of
+// pairs, a multiple of two.
+inline void splitPairs(const uint64_t* samples, uint64_t* first, uint64_t* second, size_t count)
+{
+    for (size_t n = 0; n < count; n += 2)
+    {
+        const uint64x2_t one = vld1q_u64(samples + 2 * n);
+        const uint64x2_t other = vld1q_u64(samples + 2 * n + 2);
+        vst1q_u64(first + n, vcombine_u64(vget_low_u64(one), vget_low_u64(other)));
+        vst1q_u64(second + n, vcombine_u64(vget_high_u64(one), vget_high_u64(other)));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The frequencies of phase steps around "middle", in a quarter of a step, see AnalogDecoder::processLine(). "count" is a
+// multiple of eight.
+inline void valuesOf(const int16_t* steps, int16_t middle, int16_t value_of_middle, int16_t* value, int count)
+{
+    for (int n = 0; n < count; n += 8)
+    {
+        vst1q_s16(value + n, vsraq_n_s16(vdupq_n_s16(value_of_middle), vsubq_s16(vld1q_s16(steps + n), vdupq_n_s16(middle)), 2));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The short steps from antenna B to antenna A, see AnalogDecoder::processLine(). "count" is a multiple of eight.
+inline void shortSteps(const int16_t* a, const int16_t* b, int16_t black, int16_t* out, int count)
+{
+    for (int n = 0; n < count; n += 8)
+    {
+        vst1q_s16(out + n, vsubq_s16(vsubq_s16(vld1q_s16(a + n + 1), vld1q_s16(b + n)), vdupq_n_s16(black)));
+    }
+}
+
+// The phases that AnalogDecoder::readFine() compares: of the samples of the normal rate and of those between them.
+struct FinePhases
+{
+    const int16_t* a;
+    const int16_t* between_a;
+    const int16_t* b;
+    const int16_t* between_b;
+};
+
+//===================================================================================
+//===================================================================================
+// The two fine steps of each sample as frequencies, and what they say about "value", see AnalogDecoder::readFine(). "sure" is
+// four times the largest evidence, "most" the difference that gives it with the other sign. "count" is a multiple of eight.
+inline void fineSteps(const FinePhases& phases, int16_t middle, int16_t share, int16_t half_middle, int16_t most, int16_t sure, const int16_t* value,
+                      int16_t* fine, int16_t* evidence, int16_t* lower, int count)
+{
+    const int16x8_t zero = vdupq_n_s16(0);
+    const int16x8_t largest = vdupq_n_s16(static_cast<int16_t>(sure / 4));
+    const auto mean = [&](int16x8_t step_a, int16x8_t step_b)
+    {
+        const int16x8_t of_a = vshrq_n_s16(vsubq_s16(step_a, vdupq_n_s16(middle)), 1);
+        const int16x8_t of_b = vshrq_n_s16(vsubq_s16(step_b, vdupq_n_s16(middle)), 1);
+        return vaddq_s16(vaddq_s16(of_a, vqdmulhq_n_s16(vsubq_s16(of_b, of_a), share)), vdupq_n_s16(half_middle));
+    };
+    for (int n = 0; n < count; n += 8)
+    {
+        const int16x8_t between_a = vld1q_s16(phases.between_a + n);
+        const int16x8_t between_b = vld1q_s16(phases.between_b + n);
+        int16x8x2_t both;
+        both.val[0] = mean(vsubq_s16(between_a, vld1q_s16(phases.a + n)), vsubq_s16(between_b, vld1q_s16(phases.b + n)));
+        both.val[1] = mean(vsubq_s16(vld1q_s16(phases.a + n + 1), between_a), vsubq_s16(vld1q_s16(phases.b + n + 1), between_b));
+        vst2q_s16(fine + 2 * n, both);
+        const int16x8_t more = vsubq_s16(vhaddq_s16(both.val[0], both.val[1]), vld1q_s16(value + n));
+        const auto weighed = [&](int16x8_t difference) { return vqdmulhq_n_s16(vminq_s16(vmaxq_s16(difference, zero), vdupq_n_s16(most)), sure); };
+        vst1q_s16(evidence + n, vsubq_s16(largest, weighed(more)));
+        vst1q_s16(lower + n, vsubq_s16(weighed(vqnegq_s16(more)), largest));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Raises the values that are marked with the highest bit of a byte by 5 MHz. "count" is a multiple of eight.
+inline void raise(const int16_t* value, const uint8_t* marks, int16_t* out, int count)
+{
+    for (int n = 0; n < count; n += 8)
+    {
+        const uint16x8_t more = vandq_u16(vshll_n_u8(vld1_u8(marks + n), 7), vdupq_n_u16(16384));
+        vst1q_s16(out + n, vaddq_s16(vld1q_s16(value + n), vreinterpretq_s16_u16(more)));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Takes the fine steps where their mean is less than "off" away from the decided value, and that value elsewhere. "count" is
+// the number of pairs, a multiple of eight.
+inline void takeFitting(const int16_t* fine, const int16_t* decided, int16_t off, int16_t* out, int count)
+{
+    for (int n = 0; n < count; n += 8)
+    {
+        int16x8x2_t both = vld2q_s16(fine + 2 * n);
+        const int16x8_t value = vld1q_s16(decided + n);
+        const uint16x8_t fits = vcltq_s16(vqabsq_s16(vqsubq_s16(vhaddq_s16(both.val[0], both.val[1]), value)), vdupq_n_s16(off));
+        both.val[0] = vbslq_s16(fits, both.val[0], value);
+        both.val[1] = vbslq_s16(fits, both.val[1], value);
+        vst2q_s16(out + 2 * n, both);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Numbers times a share in 1/32768. "count" is a multiple of eight.
+inline void scaled(const int16_t* from, int16_t share, int16_t* out, int count)
+{
+    for (int n = 0; n < count; n += 8)
+    {
+        vst1q_s16(out + n, vqrdmulhq_n_s16(vld1q_s16(from + n), share));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// A filter that is the same to both sides, see AnalogDecoder::takeFineCarrier(). The weights are in 1/32768, that of the middle
+// first; the others are for the mean of the two samples so far away. "count" is a multiple of eight.
+template <size_t Weights>
+void filterEven(const int16_t* from, const std::array<int16_t, Weights>& weights, int16_t* out, size_t count)
+{
+    for (size_t n = 0; n < count; n += 8)
+    {
+        const int16_t* here = from + n;
+        int16x8_t sum = vqrdmulhq_n_s16(vld1q_s16(here), weights[0]);
+        for (size_t k = 1; k < Weights; k++)
+        {
+            sum = vqaddq_s16(sum, vqrdmulhq_n_s16(vhaddq_s16(vld1q_s16(here - k), vld1q_s16(here + k)), weights[k]));
+        }
+        vst1q_s16(out + n, sum);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Takes numbers from others, which end at the limits of 16 bits. "count" is a multiple of eight.
+inline void takeAway(const int16_t* what, int16_t* from, size_t count)
+{
+    for (size_t n = 0; n < count; n += 8)
+    {
+        vst1q_s16(from + n, vqsubq_s16(vld1q_s16(from + n), vld1q_s16(what + n)));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Twice the finest detail of a line, and the squares of the detail, see AnalogDecoder::drawFine(). One value more is read at
+// both ends. "count" is a multiple of eight.
+inline void detailOf(const int16_t* fine, int16_t* twice, int32_t* squares, size_t count)
+{
+    for (size_t n = 0; n < count; n += 8)
+    {
+        const int16x8_t detail = vqsubq_s16(vld1q_s16(fine + n), vhaddq_s16(vld1q_s16(fine + n - 1), vld1q_s16(fine + n + 1)));
+        vst1q_s16(twice + n, detail);
+        vst1q_s32(squares + n, vshrq_n_s32(vmull_s16(vget_low_s16(detail), vget_low_s16(detail)), 2));
+        vst1q_s32(squares + n + 4, vshrq_n_s32(vmull_high_s16(detail, detail), 2));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The levels of a line with as much of the detail as "set" says, see AnalogDecoder::drawFine(). Two squares more are read at
+// both ends. "count" is a multiple of eight. The inverse is good for 16 bits, so a level can differ by one from the plain one.
+template <typename Set>
+void levelsOf(const Set& set, const int16_t* fine, const int16_t* twice, const int32_t* squares, int16_t* levels, size_t count)
+{
+    const auto less = [&set](const int32_t* square)
+    {
+        const int32x4_t near = vaddq_s32(vaddq_s32(vld1q_s32(square - 1), vld1q_s32(square)), vld1q_s32(square + 1));
+        const float32x4_t strength = vcvtq_f32_s32(vaddq_s32(near, vaddq_s32(vld1q_s32(square - 2), vld1q_s32(square + 2))));
+        const float32x4_t whole = vaddq_f32(strength, vdupq_n_f32(5.0f));
+        float32x4_t inverse = vrecpeq_f32(whole);
+        inverse = vmulq_f32(inverse, vrecpsq_f32(whole, inverse));
+        const float32x4_t share = vminq_f32(vaddq_f32(vdupq_n_f32(set.least), vmulq_n_f32(inverse, set.noise)), vdupq_n_f32(set.most));
+        return vrshrn_n_s32(vcvtq_n_s32_f32(share, 16), 1);
+    };
+    for (size_t n = 0; n < count; n += 8)
+    {
+        const int16x8_t share = vcombine_s16(less(squares + n), less(squares + n + 4));
+        const int16x8_t value = vqsubq_s16(vld1q_s16(fine + n), vqrdmulhq_s16(vld1q_s16(twice + n), share));
+        const int16x8_t level = vqrdmulhq_n_s16(value, set.to_level);
+        vst1q_s16(levels + n, vminq_s16(vmaxq_s16(level, vdupq_n_s16(static_cast<int16_t>(-set.largest))), vdupq_n_s16(set.largest)));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Mixes the pixels of four lines, the nearest one first, see drawField(). "count" is a multiple of eight.
+inline void mixLines(const std::array<const uint8_t*, 4>& from, uint8_t* out, int count)
+{
+    for (int x = 0; x < count; x += 8)
+    {
+        uint16x8_t sum = vmlal_u8(vdupq_n_u16(64), vld1_u8(from[0] + x), vdup_n_u8(111));
+        sum = vmlal_u8(sum, vld1_u8(from[1] + x), vdup_n_u8(29));
+        const uint16x8_t less = vmlal_u8(vmull_u8(vld1_u8(from[2] + x), vdup_n_u8(9)), vld1_u8(from[3] + x), vdup_n_u8(3));
+        vst1_u8(out + x, vqshrn_n_u16(vqsubq_u16(sum, less), 7));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The same for a colour difference. "count" is a multiple of eight.
+inline void mixLines(const std::array<const int16_t*, 4>& from, int16_t* out, int count)
+{
+    for (int x = 0; x < count; x += 8)
+    {
+        const std::array<int16x8_t, 4> of = {vld1q_s16(from[0] + x), vld1q_s16(from[1] + x), vld1q_s16(from[2] + x), vld1q_s16(from[3] + x)};
+        const auto mixed = [](int16x4_t near, int16x4_t beside, int16x4_t behind, int16x4_t beyond)
+        {
+            const int32x4_t sum = vmlal_n_s16(vmull_n_s16(near, 111), beside, 29);
+            return vrshrn_n_s32(vmlsl_n_s16(vmlsl_n_s16(sum, behind, 9), beyond, 3), 7);
+        };
+        const int16x4_t low = mixed(vget_low_s16(of[0]), vget_low_s16(of[1]), vget_low_s16(of[2]), vget_low_s16(of[3]));
+        const int16x4_t high = mixed(vget_high_s16(of[0]), vget_high_s16(of[1]), vget_high_s16(of[2]), vget_high_s16(of[3]));
+        vst1q_s16(out + x, vcombine_s16(low, high));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Twice as many places of a colour difference, with one place more at both ends. The numbers are below 8192. "count" is that
+// of the places before, a multiple of eight.
+inline void twiceAsWide(const int16_t* place, int16_t* wide, int count)
+{
+    for (int x = 0; x < count; x += 8)
+    {
+        const int16x8_t here = vld1q_s16(place + x);
+        const int16x8_t most = vaddq_s16(here, vshlq_n_s16(here, 1));
+        const int16x8x2_t both = {{vrshrq_n_s16(vaddq_s16(most, vld1q_s16(place + x - 1)), 2), vrshrq_n_s16(vaddq_s16(most, vld1q_s16(place + x + 1)), 2)}};
+        vst2q_s16(wide + 2 * x, both);
     }
 }
 

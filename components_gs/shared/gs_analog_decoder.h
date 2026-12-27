@@ -488,6 +488,7 @@ private:
     void runSecondThread();
     // Called by the thread that draws. The members under "Drawn" below belong to it.
     void drawLine(Drawing& drawing);
+    static void takeFineCarrier(Drawing& drawing);
     void drawColour(Drawing& drawing);
     // Draws the row of the fine rate.
     void drawFine(const Drawing& drawing);
@@ -507,13 +508,12 @@ private:
     // Strength of the samples: nearly their length, in 1/8 of a step of the receiver.
     std::vector<int16_t> m_strength_a;
     std::vector<int16_t> m_strength_b;
-    // With the fine rate: the phases 100 ns after those, the samples of a push() parted, room for strengths that nobody
-    // needs, and a sample that still waits for the one after it.
+    // With the fine rate: the phases 100 ns after those, the samples of a push() parted, and a sample that still waits for the
+    // one after it.
     const bool m_fine;
     std::vector<int16_t> m_between_a;
     std::vector<int16_t> m_between_b;
     std::array<std::vector<uint64_t>, 2> m_parted;
-    std::vector<int16_t> m_unused;
     std::optional<uint64_t> m_waiting;
     // Whether the next sample belongs to one that was lost.
     bool m_without_first = false;
@@ -707,7 +707,7 @@ private:
 };
 
 // Turns a field of the decoder into an RGBA picture, or only the rows from "from" to before "to" of it, which are those that
-// a RowsCallback gets. The width has to be a multiple of 16.
+// a RowsCallback gets. The width has to be a multiple of 16, and of 32 with the fine rate.
 void drawField(const AnalogDecoder::Field& field, uint8_t* rgba, int from, int to);
 inline void drawField(const AnalogDecoder::Field& field, uint8_t* rgba)
 {

@@ -104,6 +104,7 @@ decoder_bench fine.bin 1 field color 2 10
 - The steps between samples are 100 ns. The frequency is then known modulo 10 MHz, more than any camera uses, so these steps alone tell black from white, without the time between the antennas.
 - The finest detail has more noise. It is made stronger with a clean signal and held back with a noisy one.
 - The rows between the lines come from the four lines around them.
+- The color carrier (3.58 or 4.43 MHz) is below half the sample rate now, so a filter of 17 samples around its frequency takes it out of the brightness. The carrier that the color decoder finds is known for every fourth sample only. Subtracting that put stripes of 2.5 and 5 MHz on even areas, and its noise on top.
 
 Measured on a PC with an RTL8812BU: 395 MB/s with the test pattern and no wrong byte. The sending of a bank takes 0.26 to 0.29 ms of the 0.82 ms that there are. The receiver is flat within about 1 dB over the 10 MHz.
 
@@ -116,7 +117,16 @@ Contrast of fine vertical stripes, computed signals sent with 0.40:
 | 2.5 MHz | 0.22 | 0.37 |
 | 3.5 MHz | 0.02 | 0.28 |
 
-With the PAL camera at hand little of this is seen: its color carrier arrives 14 dB weaker than the standard asks for, so camera and transmitter hardly send anything above 3 MHz. The decoder takes about twice the processor time, 45 to 56 % of a core of the PC instead of 23 to 29 %.
+An NTSC camera with a strong signal (38 dB) shows the difference: at the steepest edges the brightness changes by 71 instead of 46 of 255 within 0.12 us. That was measured before the filter for the color carrier. The same recording with it, root mean square of what the picture has around each frequency, in steps of 255:
+
+| | 2 MHz | 2.5 MHz | 3 MHz | 3.58 MHz | 5 MHz |
+| --- | --- | --- | --- | --- | --- |
+| White wall, before | 0.98 | 1.81 | 0.75 | 1.40 | 0.72 |
+| White wall, now | 0.87 | 0.60 | 0.32 | 0.15 | 0.20 |
+| Box with detail, before | 4.07 | 3.17 | 1.92 | 1.56 | 0.62 |
+| Box with detail, now | 4.02 | 2.72 | 1.18 | 0.23 | 0.39 |
+
+With the PAL camera at hand little of all this is seen: its color carrier arrives 14 dB weaker than the standard asks for, so camera and transmitter hardly send anything above 3 MHz. The decoder takes about twice the processor time, 41 to 56 % of a core of the PC instead of 23 to 29 %.
 
 ## RTL8812EU
 
@@ -276,4 +286,18 @@ The RTL8812BU does without the sleep. On a Raspberry Pi 4 its USB is only just f
 
 Raspberry Pi 4, RTL8812BU, PAL in color, 1 GHz, in percent of one core: the decoding thread takes 44 instead of 74, the drawing thread 33 instead of 40. On the same recording the decoder takes 77 % instead of 118 %, and the longest block 2.3 ms instead of 3.5 ms.
 
-The pictures are the same to the eye. Recordings down to 7 dB have the same number of good lines (at most 2 of 33000 different) and the same brightness; weak colors are up to 12 % stronger, because small values are no longer rounded towards grey. The plain C++ version is only used on PCs. There the new decoder is not faster, but slower: 19 % of a core instead of 14 % on one recording.
+At 10 MS/s most of the new loops ran one number at a time at first. Now they do eight at once too, and so does the search for the lines. `decoder_bench` on the Raspberry Pi 4 at 1.5 GHz, in color, in percent of one core:
+
+| | Before | Now |
+| --- | --- | --- |
+| 10 MS/s, PAL, one thread | 211 | 142 |
+| 10 MS/s, NTSC, one thread | 204 | 135 |
+| 10 MS/s with two threads, time for 1 s of PAL video | 1.44 s | 0.85 s |
+| 5 MS/s, PAL, one thread | 84 | 82 |
+| 5 MS/s without a signal | 59 | 26 |
+
+With two threads the decoder alone now keeps up at 10 MS/s. The rest of the ground station comes on top, which is not tested there.
+
+The changed loops give the same pictures as plain C++, byte by byte on 32 and 64 bit ARM. The only one that differs is the one for the finest detail, in less than 0.01 % of the values and by 2 of 255 at most.
+
+The pictures of the first change are the same to the eye. Recordings down to 7 dB have the same number of good lines (at most 2 of 33000 different) and the same brightness; weak colors are up to 12 % stronger, because small values are no longer rounded towards grey. The plain C++ version is only used on PCs. There the new decoder is not faster, but slower: 19 % of a core instead of 14 % on one recording.

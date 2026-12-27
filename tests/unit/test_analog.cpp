@@ -199,6 +199,41 @@ public:
         return static_cast<float>(largest) / 255.0f;
     }
 
+    // Size of the stripes with this frequency in the middle of the picture, root mean square of the lines, as a share of white.
+    float stripes(float mhz, float visible_us) const
+    {
+        const int width = m_width / 2;
+        float squares = 0.0f;
+        int rows = 0;
+        for (int row = m_height / 4; row < m_height * 3 / 4; row += 2)
+        {
+            std::complex<float> sum;
+            std::complex<float> mean;
+            float window = 0.0f;
+            for (const bool second : {false, true})
+            {
+                for (int n = 0; n < width; n++)
+                {
+                    const float bell = 0.5f - 0.5f * std::cos(6.2831853f * static_cast<float>(n) / static_cast<float>(width));
+                    const float level = static_cast<float>(m_rgba[static_cast<size_t>(4 * (row * m_width + width / 2 + n) + 1)]) / 255.0f;
+                    const std::complex<float> turn = std::polar(1.0f, 6.2831853f * mhz * visible_us * static_cast<float>(n) / static_cast<float>(m_width));
+                    if (!second)
+                    {
+                        mean += bell * level;
+                        window += bell;
+                    }
+                    else
+                    {
+                        sum += bell * (level - mean.real() / window) * turn;
+                    }
+                }
+            }
+            squares += 2.0f * std::norm(sum / window);
+            rows++;
+        }
+        return std::sqrt(squares / static_cast<float>(rows));
+    }
+
     // Largest difference of a single green value from the mean of its bar: dots of the carrier.
     float dots() const
     {
@@ -617,6 +652,31 @@ TEST(Analog, FineDecodesColour)
             dots[fine ? 1 : 0] = reception.dots();
         }
         CHECK(dots[1] < std::max(1.5f * dots[0], 0.04f));
+    }
+}
+
+// Taking the carrier out of the brightness must not put a pattern of its own there. It did: stripes of a quarter and half of
+// the sample rate, on every even area.
+TEST(Analog, FineLeavesEvenAreasEven)
+{
+    for (const bool pal : {false, true})
+    {
+        for (const float grey : {0.3f, 0.8f})
+        {
+            AnalogSignal signal(pal, [grey](float, float) { return grey; });
+            signal.setFine();
+            signal.setNoise(0.03f);
+            signal.setColours([grey](float x, float) { return x < 0.1f ? std::array{0.2f, 0.4f, 0.9f} : std::array{grey, grey, grey}; });
+            ColourReception reception(AnalogDecoder::Rate::Fine);
+            reception.receive(signal, 150);
+            CHECK(reception.coloured);
+            const float visible_us = pal ? 52.0f : 52.6f;
+            for (const float mhz : {2.5f, 5.0f, pal ? 4.43f : 3.58f})
+            {
+                // Up to 0.011 before, 0.0004 now.
+                CHECK(reception.stripes(mhz, visible_us) < 0.001f);
+            }
+        }
     }
 }
 

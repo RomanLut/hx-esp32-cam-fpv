@@ -59,10 +59,10 @@ These settings do not apply to recordings, except the aspect. Fine details are a
 
 *Picture... -> Detail: High* receives twice as many samples. The picture then has twice as many columns, 640x480 for NTSC and 768x576 for PAL, and shows fine detail that is a flat grey otherwise. The number of lines that the camera sends stays the same, and so do the colors.
 
-It is off by default, and it is new: so far it is tested on a PC with one PAL camera, not on a ground station.
+It is off by default, and it is new: so far it is tested on a PC with one PAL and one NTSC camera, not on a ground station.
 
 - It needs an **RTL8812BU or RTL8822BU** in a **USB 3** port, with a USB 3 cable. The menu shows *High (needs USB 3)* when the adapter has only USB 2, and the picture stays as it was. The RTL8812EU and the Oculus Go have USB 2 only.
-- It only helps with a camera and a video transmitter that send such fine detail. With the tested camera letters became slightly crisper, and nothing else changed.
+- It only helps with a camera and a video transmitter that send such fine detail. With the tested NTSC camera all edges became clearly crisper, with the PAL camera only letters a little.
 - It needs about twice the processor time. A Raspberry Pi 4 or a Radxa ZERO 3 may be too slow for it.
 - On Linux boards *Upscaling: Sharp* and *Sharpness* have no effect with it.
 - The adapter always starts with USB 2. It disconnects once and comes back with USB 3, which takes a few seconds, and Android may ask for the USB permission again. It keeps USB 3 until it is unplugged, also in the other modes.
