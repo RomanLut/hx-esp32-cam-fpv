@@ -120,6 +120,7 @@ set(GS_OPENIPC_GLUE_SOURCES
     ${GS_OPENIPC_DIR}/cpp/openipc_telemetry.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_mp4_recorder.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_recording_files.cpp
+    ${GS_OPENIPC_DIR}/cpp/openipc_picture_recorder.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_fmp4_reader.cpp
     $<$<BOOL:${ANDROID}>:${GS_OPENIPC_DIR}/cpp/openipc_mp4_playback.cpp>
     ${GS_OPENIPC_DIR}/cpp/openipc_session.cpp

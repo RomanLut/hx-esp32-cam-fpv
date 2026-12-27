@@ -77,7 +77,9 @@ The aspect also applies to recordings.
 
 ## Recording
 
-The ground station records what you see to an AVI file, 35 to 100 MB per minute: PAL and color take more. A new file starts every 50 MB, and when the camera changes between NTSC and PAL or you change the [aspect](#aspect). Changing the channel does not end the recording, choosing another mode does. While no video is received, nothing is recorded.
+The ground station records what you see to an AVI file, 35 to 100 MB per minute: PAL and color take more. A new file starts every 50 MB, and when the camera changes between NTSC and PAL or you change the [aspect](#aspect) or the [detail](#high-detail). Changing the channel does not end the recording, choosing another mode does. While no video is received, nothing is recorded.
+
+The Raspberry Pi 4 has a hardware encoder and records to MP4 files (H.264) instead, 15 to 110 MB per minute. This also keeps up with the high detail, where the processor is too slow for AVI. If it does not keep up all the same, every second picture is recorded for a while.
 
 Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/doc/playback.md).
 

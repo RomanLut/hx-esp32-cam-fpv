@@ -35,6 +35,32 @@ int AccessUnitAssembler::nalType(const uint8_t* data, size_t size, bool h265)
 
 //===================================================================================
 //===================================================================================
+// Adds the NAL units of a buffer. Each start code of three bytes begins one; a zero before it belongs to it.
+void AccessUnitAssembler::pushAnnexB(const uint8_t* data, size_t size, bool h265)
+{
+    size_t begin = size;
+    for (size_t at = 0; at + 3 <= size; at++)
+    {
+        if (data[at] != 0 || data[at + 1] != 0 || data[at + 2] != 1)
+        {
+            continue;
+        }
+        const size_t start = at > 0 && data[at - 1] == 0 ? at - 1 : at;
+        if (begin < start)
+        {
+            pushNalu(data + begin, start - begin, h265);
+        }
+        begin = start;
+        at += 2;
+    }
+    if (begin < size)
+    {
+        pushNalu(data + begin, size - begin, h265);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Adds one NAL unit, closing the previous access unit when this one starts a new picture.
 void AccessUnitAssembler::pushNalu(const uint8_t* data, size_t size, bool h265)
 {

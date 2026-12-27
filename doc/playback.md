@@ -2,12 +2,12 @@
 
 ## Introduction
 
-Playback lets the GS open recorded video files from local GS storage and replay them through the normal video display path.
+Playback lets the GS open recorded video files from local GS storage and replay them through the normal video display path. A running GS recording ends when you start a playback.
 
 All ground stations play both kinds of recordings:
 
 * AVI files, recorded in the ESP32 and Analog modes
-* MP4 files (H.264 and H.265), recorded in the OpenIPC and Walksnail Avatar modes
+* MP4 files (H.264 and H.265), recorded in the OpenIPC and Walksnail Avatar modes, and in the Analog mode on the Raspberry Pi 4
 
 MP4 files play forward only: `Left` slows down to the pause and does not go backwards. At the end the last picture stays on the screen.
 

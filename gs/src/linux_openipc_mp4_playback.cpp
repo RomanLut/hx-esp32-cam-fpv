@@ -42,33 +42,6 @@ struct OpenFile
 
 //===================================================================================
 //===================================================================================
-// Gives the NAL units of Annex-B data to the assembler.
-void pushUnits(AccessUnitAssembler& assembler, const std::vector<uint8_t>& data, bool h265)
-{
-    // Each start code of three bytes begins a unit; a zero before it belongs to it.
-    size_t begin = data.size();
-    for (size_t at = 0; at + 3 <= data.size(); at++)
-    {
-        if (data[at] != 0 || data[at + 1] != 0 || data[at + 2] != 1)
-        {
-            continue;
-        }
-        const size_t start = at > 0 && data[at - 1] == 0 ? at - 1 : at;
-        if (begin < start)
-        {
-            assembler.pushNalu(data.data() + begin, start - begin, h265);
-        }
-        begin = start;
-        at += 2;
-    }
-    if (begin < data.size())
-    {
-        assembler.pushNalu(data.data() + begin, data.size() - begin, h265);
-    }
-}
-
-//===================================================================================
-//===================================================================================
 // Player for the recorder's MP4 files. The pictures take the way of the live ones: the same decoder, the same
 // layers of the display. The live decoder is detached meanwhile (OpenIpcSession::setLiveVideoSuspended()).
 class LinuxMp4Playback final : public IMp4PlaybackBackend
@@ -121,7 +94,7 @@ std::string LinuxMp4Playback::playMp4(const std::string& path, const Mp4Playback
             submitted++;
         }
     };
-    pushUnits(assembler, reader.parameterSets(), reader.isH265());
+    assembler.pushAnnexB(reader.parameterSets().data(), reader.parameterSets().size(), reader.isH265());
     LOGI("MP4 playback started: {} ({} ms, {})", path, total_ms, reader.isH265() ? "H.265" : "H.264");
 
     // A picture is decoded when its time has come, so the one on the screen in a pause is the last one given
@@ -129,7 +102,7 @@ std::string LinuxMp4Playback::playMp4(const std::string& path, const Mp4Playback
     FragmentedMp4Reader::Sample sample;
     while (!control.stop->load() && reader.next(sample) && gate.wait(sample.pts_us))
     {
-        pushUnits(assembler, sample.data, reader.isH265());
+        assembler.pushAnnexB(sample.data.data(), sample.data.size(), reader.isH265());
         assembler.endAccessUnit();
     }
 

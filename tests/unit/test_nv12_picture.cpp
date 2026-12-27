@@ -274,6 +274,66 @@ TEST(Nv12, IsConvertedToRgb)
 
 //===================================================================================
 //===================================================================================
+// Also the sizes that NEON does not do as a whole, and nothing is written beside the picture.
+TEST(Nv12, RgbaForAVideoEncoder)
+{
+    for (const auto& [width, height] : {std::pair{768, 576}, std::pair{426, 240}, std::pair{852, 480}, std::pair{18, 2}, std::pair{2, 2}})
+    {
+        const size_t stride = static_cast<size_t>(width + 31) / 32 * 32;
+        std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4);
+        uint32_t random = 1;
+        for (size_t i = 0; i < rgba.size(); i++)
+        {
+            random = random * 1664525 + 1013904223;
+            // Rows of black, white and noise.
+            const size_t row = i / (static_cast<size_t>(width) * 4) / 2 % 4;
+            rgba[i] = row == 0 ? 0 : row == 1 ? 255 : static_cast<uint8_t>(random >> 24);
+        }
+        const auto sizeOf = [&](int rows) { return stride * static_cast<size_t>(rows); };
+        std::vector<uint8_t> luma(sizeOf(height), 1);
+        std::vector<uint8_t> chroma(sizeOf(height / 2), 1);
+        gs::convertRgbaToNv12(rgba.data(), width, height, luma.data(), chroma.data(), stride);
+        const auto color = [&](int x, int y, int channel) { return double{1} * rgba[(static_cast<size_t>(y) * width + x) * 4 + channel]; };
+        double worst = 0.0;
+        int beside = 0;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < static_cast<int>(stride); x++)
+            {
+                const int value = luma[sizeOf(y) + x];
+                if (x >= width)
+                {
+                    beside += value != 1;
+                    continue;
+                }
+                const double expected = 16.0 + (65.481 * color(x, y, 0) + 128.553 * color(x, y, 1) + 24.966 * color(x, y, 2)) / 255.0;
+                worst = std::max(worst, std::abs(value - expected));
+            }
+        }
+        CHECK(worst < 1.5);
+        worst = 0.0;
+        for (int y = 0; y < height; y += 2)
+        {
+            const uint8_t* row = chroma.data() + sizeOf(y / 2);
+            for (int x = 0; x < width; x += 2)
+            {
+                const auto mean = [&](int channel)
+                {
+                    return (color(x, y, channel) + color(x + 1, y, channel) + color(x, y + 1, channel) + color(x + 1, y + 1, channel)) / 4.0 / 255.0;
+                };
+                const double u = 128.0 - 37.797 * mean(0) - 74.203 * mean(1) + 112.0 * mean(2);
+                const double v = 128.0 + 112.0 * mean(0) - 93.786 * mean(1) - 18.214 * mean(2);
+                worst = std::max({worst, std::abs(row[x] - u), std::abs(row[x + 1] - v)});
+            }
+            beside += static_cast<int>(std::count_if(row + width, row + stride, [](uint8_t value) { return value != 1; }));
+        }
+        CHECK(worst < 1.5);
+        CHECK_EQ(beside, 0);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 TEST(Nv12, LensCorrectionIsTheShaders)
 {
     checkCorrection(1280, 720, 1280, 720, makeLens(-0.31f, 0.09f), false);

@@ -3,10 +3,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
-#include <memory>
 #include <mutex>
 #include <thread>
-#include <vector>
+
+#include "gs_picture_recorder.h"
 
 namespace gs::analog
 {
@@ -15,24 +15,19 @@ namespace gs::analog
 //===================================================================================
 // Ground recording of the analog mode: compresses the pictures to JPEG and gives them to
 // RecordingsStorage, which writes the same AVI files as for the ESP32 cameras. The GS record key
-// starts and stops it there as in the other modes.
+// starts and stops it there as in the other modes. Where a hardware encoder is faster than the CPU,
+// PictureMp4Recorder takes its place.
 //
-// Works on its own thread: RecordingsStorage flushes the file every half second with its lock held,
-// and the decoder must not wait for the storage, or samples get lost.
-class AnalogRecorder
+// RecordingsStorage flushes the file every half second with its lock held, which is why the decoder
+// does not call it. For missing numbers the picture before is repeated in the file.
+class AnalogRecorder final : public IPictureRecorder
 {
 public:
-    // An RGBA picture, not changed any more while the recorder has it.
-    using Pixels = std::shared_ptr<std::vector<uint8_t>>;
+    ~AnalogRecorder() override;
 
-    ~AnalogRecorder();
-
-    void start();
-    // Writes what still waits and ends a running recording.
-    void stop();
-    // The next picture. fps is the rate of the camera, number counts with this rate: the picture
-    // before is repeated in the file for missing numbers, so its time stays right.
-    void add(const Pixels& pixels, int width, int height, uint8_t fps, uint32_t number);
+    void start() override;
+    void stop() override;
+    void add(const Pixels& pixels, int width, int height, uint8_t fps, uint32_t number) override;
 
 private:
     struct Picture

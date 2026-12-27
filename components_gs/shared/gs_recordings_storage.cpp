@@ -210,10 +210,15 @@ void RecordingsStorage::toggleRecording(int width, int height, const char* reaso
 
 //===================================================================================
 //===================================================================================
-// For a recording that was started together with something else and ends with it. The user may have ended it before.
+// Ends a recording if one runs: before a playback, or together with something that was started with it.
 void RecordingsStorage::stopRecording(const char* reason)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_external_recorder != nullptr && m_external_recorder->isExternalRecording())
+    {
+        m_external_recorder->stopExternalRecording();
+        LOGI("External recording stopped ({})", reason != nullptr ? reason : "");
+    }
     if (m_is_recording)
     {
         stopRecordingLocked(reason);

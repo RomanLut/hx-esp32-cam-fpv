@@ -378,6 +378,75 @@ void convertToRgb(const Nv12Columns& picture, YuvMatrix matrix, bool full_range,
 
 //===================================================================================
 //===================================================================================
+// Two rows at a time, because they share their colour values, and in one pass: most of the time goes into reading the
+// picture. The factors are those of BT.601 in 1/256. NEON gives exactly the numbers of the plain code, which also does
+// the rest of a row.
+void convertRgbaToNv12(const uint8_t* rgba, int width, int height, uint8_t* luma, uint8_t* chroma, size_t stride)
+{
+    const size_t row_bytes = static_cast<size_t>(width) * 4;
+    for (int y = 0; y < height; y += 2)
+    {
+        const uint8_t* rows[2] = {rgba + static_cast<size_t>(y) * row_bytes, rgba + static_cast<size_t>(y + 1) * row_bytes};
+        uint8_t* luma_rows[2] = {luma + static_cast<size_t>(y) * stride, luma + static_cast<size_t>(y + 1) * stride};
+        uint8_t* chroma_row = chroma + static_cast<size_t>(y / 2) * stride;
+        int x = 0;
+#ifdef GS_NV12_NEON
+        for (; x + 16 <= width; x += 16)
+        {
+            const uint8x16x4_t pixels[2] = {vld4q_u8(rows[0] + x * 4), vld4q_u8(rows[1] + x * 4)};
+            for (int i = 0; i < 2; i++)
+            {
+                const auto toLuma = [](uint8x8_t red, uint8x8_t green, uint8x8_t blue)
+                {
+                    uint16x8_t sum = vmull_u8(red, vdup_n_u8(66));
+                    sum = vmlal_u8(sum, green, vdup_n_u8(129));
+                    sum = vmlal_u8(sum, blue, vdup_n_u8(25));
+                    return vrshrn_n_u16(sum, 8);
+                };
+                const uint8x16x4_t& row = pixels[i];
+                const uint8x16_t value = vcombine_u8(toLuma(vget_low_u8(row.val[0]), vget_low_u8(row.val[1]), vget_low_u8(row.val[2])),
+                                                     toLuma(vget_high_u8(row.val[0]), vget_high_u8(row.val[1]), vget_high_u8(row.val[2])));
+                vst1q_u8(luma_rows[i] + x, vaddq_u8(value, vdupq_n_u8(16)));
+            }
+            // Mean of 2x2 pixels.
+            const auto mean = [&pixels](int color)
+            {
+                const uint16x8_t sum = vpadalq_u8(vpaddlq_u8(pixels[0].val[color]), pixels[1].val[color]);
+                return vreinterpretq_s16_u16(vrshrq_n_u16(sum, 2));
+            };
+            const int16x8_t red = mean(0);
+            const int16x8_t green = mean(1);
+            const int16x8_t blue = mean(2);
+            const int16x8_t u = vmlsq_n_s16(vmlsq_n_s16(vmulq_n_s16(blue, 112), green, 74), red, 38);
+            const int16x8_t v = vmlsq_n_s16(vmlsq_n_s16(vmulq_n_s16(red, 112), green, 94), blue, 18);
+            uint8x8x2_t pair;
+            pair.val[0] = vqmovun_s16(vaddq_s16(vrshrq_n_s16(u, 8), vdupq_n_s16(128)));
+            pair.val[1] = vqmovun_s16(vaddq_s16(vrshrq_n_s16(v, 8), vdupq_n_s16(128)));
+            vst2_u8(chroma_row + x, pair);
+        }
+#endif
+        for (; x < width; x += 2)
+        {
+            int sum[3] = {2, 2, 2};
+            for (int i = 0; i < 4; i++)
+            {
+                const uint8_t* pixel = rows[i / 2] + (x + i % 2) * 4;
+                luma_rows[i / 2][x + i % 2] = static_cast<uint8_t>(((66 * pixel[0] + 129 * pixel[1] + 25 * pixel[2] + 128) >> 8) + 16);
+                sum[0] += pixel[0];
+                sum[1] += pixel[1];
+                sum[2] += pixel[2];
+            }
+            const int red = sum[0] >> 2;
+            const int green = sum[1] >> 2;
+            const int blue = sum[2] >> 2;
+            chroma_row[x] = static_cast<uint8_t>(((112 * blue - 74 * green - 38 * red + 128) >> 8) + 128);
+            chroma_row[x + 1] = static_cast<uint8_t>(((112 * red - 94 * green - 18 * blue + 128) >> 8) + 128);
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Builds the tables when the size or the lens changed.
 bool Nv12LensCorrector::prepare(int width, int height, int output_width, int output_height, const render::LensCorrectionParams& params, RowWorkers& workers)
 {

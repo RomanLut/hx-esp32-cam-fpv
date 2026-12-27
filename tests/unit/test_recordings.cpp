@@ -2,18 +2,27 @@
 
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "avi.h"
 #include "avi_buffers.h"
 #include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
+#include "openipc_fmp4_reader.h"
+#include "openipc_picture_recorder.h"
 
 namespace
 {
@@ -426,4 +435,298 @@ TEST(Recordings, ADamagedChunkSizeEndsTheFile)
     storage.toggleRecording(0, 0, "test");
     std::ofstream(cut, std::ios::binary | std::ios::app).write("00dc\xff\xff\xff\x7f....", 12);
     checkFrames(cut, 640, 480, 3);
+}
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// What a test sees and changes of the encoder, which belongs to the recorder.
+struct EncoderControl
+{
+    bool open_fails = false;
+    int fails_at_picture = -1;
+    int pictures = 0;
+    // The processor has no time for the encoder.
+    std::atomic<bool> stuck = {false};
+    std::vector<gs::IVideoEncoder::Format> streams;
+};
+
+//===================================================================================
+//===================================================================================
+// Makes a NAL unit of a picture with its first pixel in it. Like the real one it gives out a picture some pictures
+// later, the last ones at the end, and the parameter sets in a buffer of their own.
+class FakeEncoder final : public gs::IVideoEncoder
+{
+public:
+    explicit FakeEncoder(std::shared_ptr<EncoderControl> control) : m_control(std::move(control)) {}
+
+    bool open(const Format& format, Output output) override
+    {
+        CHECK(!m_output);
+        if (m_control->open_fails)
+        {
+            return false;
+        }
+        m_control->streams.push_back(format);
+        m_output = std::move(output);
+        const std::vector<uint8_t> sets = {0, 0, 0, 1, 0x67, 0x64, static_cast<uint8_t>(format.width >> 8), static_cast<uint8_t>(format.width),
+                                           0, 0, 0, 1, 0x68, 0xEE, 0x3C, 0x80};
+        m_output(sets.data(), sets.size(), 0);
+        m_first = true;
+        return true;
+    }
+
+    bool encode(const uint8_t* rgba, uint32_t time_90k) override
+    {
+        CHECK(m_output != nullptr);
+        while (m_control->stuck)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (m_control->pictures++ == m_control->fails_at_picture)
+        {
+            return false;
+        }
+        const uint8_t header = std::exchange(m_first, false) ? 0x65 : 0x41;
+        m_inside.push_back({{0, 0, 0, 1, header, 0x88, rgba[0]}, time_90k});
+        giveOut(2);
+        return true;
+    }
+
+    bool finish() override
+    {
+        if (m_output)
+        {
+            giveOut(0);
+        }
+        m_output = nullptr;
+        return true;
+    }
+
+private:
+    void giveOut(size_t left)
+    {
+        while (m_inside.size() > left)
+        {
+            m_output(m_inside.front().first.data(), m_inside.front().first.size(), m_inside.front().second);
+            m_inside.erase(m_inside.begin());
+        }
+    }
+
+    std::shared_ptr<EncoderControl> m_control;
+    Output m_output;
+    bool m_first = false;
+    std::vector<std::pair<std::vector<uint8_t>, uint32_t>> m_inside;
+};
+
+//===================================================================================
+//===================================================================================
+// The pictures of an MP4 file: their first pixels and times in milliseconds.
+std::vector<std::pair<int, int>> readPictures(const std::string& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    const std::vector<char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const auto read = [&data](uint64_t offset, uint8_t* buffer, size_t size)
+    {
+        const size_t count = offset < data.size() ? std::min(size, data.size() - static_cast<size_t>(offset)) : 0;
+        std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(count > 0 ? offset : 0), count, buffer);
+        return static_cast<long>(count);
+    };
+    gs::openipc::FragmentedMp4Reader reader(read, data.size());
+    std::vector<std::pair<int, int>> pictures;
+    if (!reader.open())
+    {
+        return pictures;
+    }
+    gs::openipc::FragmentedMp4Reader::Sample sample;
+    while (reader.next(sample))
+    {
+        pictures.push_back({sample.data.back(), static_cast<int>((sample.pts_us + 500) / 1000)});
+    }
+    return pictures;
+}
+
+//===================================================================================
+//===================================================================================
+// A recorder with the fake encoder in a storage, as the GS has them in the Analog mode.
+struct PictureRecording
+{
+    TempDirectory directory;
+    LimitedStorage storage{directory.path.string()};
+    std::shared_ptr<EncoderControl> encoder = std::make_shared<EncoderControl>();
+    gs::openipc::PictureMp4Recorder recorder{std::make_unique<FakeEncoder>(encoder)};
+    uint32_t number = 100;
+    uint8_t value = 1;
+
+    PictureRecording()
+    {
+        s_recordingsStorage = &storage;
+        recorder.start();
+    }
+
+    ~PictureRecording()
+    {
+        recorder.stop();
+        s_recordingsStorage = nullptr;
+    }
+
+    // Pictures with the values 1, 2, 3...
+    void add(int count, int width = 384, int height = 288, uint8_t fps = 50)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            recorder.add(std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(width) * height * 4, value++), width, height, fps, number++);
+        }
+    }
+
+    std::vector<std::string> files() const
+    {
+        std::vector<std::string> found;
+        for (const auto& entry : std::filesystem::directory_iterator(directory.path))
+        {
+            found.push_back(entry.path().string());
+        }
+        // "_2" comes after the first file.
+        std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return std::pair{a.size(), a} < std::pair{b.size(), b}; });
+        return found;
+    }
+};
+
+}
+
+// Every picture is in the file, at its time. Lost ones leave the picture before for longer, another size begins the next file.
+TEST(Recordings, PicturesFromAnEncoder)
+{
+    PictureRecording recording;
+    // Nothing is encoded without a recording.
+    recording.add(5);
+    recording.value = 1;
+    recording.storage.toggleRecording(0, 0, "test");
+    CHECK(recording.storage.isRecording());
+    recording.add(10);
+    recording.number += 3;
+    recording.add(10);
+    recording.add(10, 426, 240, 60);
+    // The key: the last pictures are still in the encoder.
+    recording.storage.toggleRecording(0, 0, "test");
+    CHECK(!recording.storage.isRecording());
+    // At once the next one, which must wait for the end of the first.
+    recording.storage.toggleRecording(0, 0, "test");
+    CHECK(recording.storage.isRecording());
+    recording.add(4);
+    recording.recorder.stop();
+    CHECK(!recording.storage.isRecording());
+    CHECK(recording.storage.recordingAlert().empty());
+
+    CHECK_EQ(recording.encoder->pictures, 34);
+    REQUIRE(recording.encoder->streams.size() == 3);
+    CHECK(recording.encoder->streams[0] == (gs::IVideoEncoder::Format{384, 288, 50}));
+    CHECK(recording.encoder->streams[1] == (gs::IVideoEncoder::Format{426, 240, 60}));
+    const std::vector<std::string> files = recording.files();
+    REQUIRE(files.size() == 3);
+    std::vector<std::vector<std::pair<int, int>>> pictures;
+    for (const std::string& file : files)
+    {
+        CHECK(std::filesystem::path(file).extension() == ".mp4");
+        pictures.push_back(readPictures(file));
+    }
+    // By the first picture of each.
+    std::sort(pictures.begin(), pictures.end());
+    REQUIRE(pictures[0].size() == 20 && pictures[1].size() == 10 && pictures[2].size() == 4);
+    for (int i = 0; i < 20; i++)
+    {
+        CHECK_EQ(pictures[0][i].first, 1 + i);
+        CHECK_EQ(pictures[0][i].second, 20 * (i < 10 ? i : i + 3));
+    }
+    for (int i = 0; i < 10; i++)
+    {
+        CHECK_EQ(pictures[1][i].first, 21 + i);
+        CHECK_EQ(pictures[1][i].second, (i * 100 + 3) / 6);
+    }
+    CHECK_EQ(pictures[2][0].first, 31);
+}
+
+// The user is told when the encoder fails, and can start again. A recording that something else started ends with it.
+TEST(Recordings, PicturesFromAnEncoderThatFails)
+{
+    PictureRecording recording;
+    const auto waitUntilOff = [&]()
+    {
+        for (int i = 0; i < 500 && recording.storage.isRecording(); i++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return !recording.storage.isRecording();
+    };
+    recording.encoder->open_fails = true;
+    recording.storage.toggleRecording(0, 0, "test");
+    recording.add(3);
+    CHECK(waitUntilOff());
+    CHECK(!recording.storage.recordingAlert().empty());
+
+    recording.encoder->open_fails = false;
+    recording.encoder->fails_at_picture = 5;
+    recording.storage.toggleRecording(0, 0, "test");
+    CHECK(recording.storage.recordingAlert().empty());
+    recording.value = 1;
+    recording.add(10);
+    CHECK(waitUntilOff());
+    CHECK(!recording.storage.recordingAlert().empty());
+    // What came before is kept.
+    size_t most = 0;
+    for (const std::string& file : recording.files())
+    {
+        most = std::max(most, readPictures(file).size());
+    }
+    CHECK_EQ(most, size_t{5});
+
+    recording.encoder->fails_at_picture = -1;
+    recording.storage.toggleRecording(0, 0, "test");
+    recording.add(3);
+    recording.storage.stopRecording("test");
+    CHECK(!recording.storage.isRecording());
+    recording.storage.stopRecording("test");
+    CHECK(recording.storage.recordingAlert().empty());
+}
+
+// A processor that is too slow: every second picture for a while, still at the right times.
+TEST(Recordings, PicturesFromAnEncoderThatIsTooSlow)
+{
+    PictureRecording recording;
+    recording.storage.toggleRecording(0, 0, "test");
+    recording.encoder->stuck = true;
+    // One is with the encoder at most, 40 wait, then every second one.
+    recording.add(61, 32, 16);
+    recording.encoder->stuck = false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // The rest of 500, then all again.
+    for (int i = 0; i < 30; i++)
+    {
+        recording.add(20, 32, 16);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    recording.recorder.stop();
+    const std::vector<std::string> files = recording.files();
+    REQUIRE(files.size() == 1);
+    const std::vector<std::pair<int, int>> pictures = readPictures(files[0]);
+    int late = 0;
+    int single = 0;
+    int twice = 0;
+    for (size_t i = 0; i < pictures.size(); i++)
+    {
+        late += pictures[i].second % 20 != 0;
+        CHECK_EQ(pictures[i].first, (1 + pictures[i].second / 20) % 256);
+        if (i > 0)
+        {
+            const int step = pictures[i].second - pictures[i - 1].second;
+            single += step == 20;
+            twice += step == 40;
+        }
+    }
+    CHECK_EQ(late, 0);
+    CHECK_EQ(single + twice, static_cast<int>(pictures.size()) - 1);
+    CHECK(twice >= 249 && twice <= 251);
+    CHECK_EQ(pictures.back().second, 660 * 20);
 }

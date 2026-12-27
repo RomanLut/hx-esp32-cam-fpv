@@ -1634,6 +1634,81 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
     checkNoViolations("analog recording");
 }
 
+// A playback ends a running recording, and the live video is not decoded meanwhile. It comes back at once.
+TEST(ModeSwitch, AnalogRestsDuringAPlayback)
+{
+    prepareAviBuffersOnce();
+    class Player final : public PlaybackManager
+    {
+    public:
+        bool startPlayback(const RecordingEntry&) override { return playing = true; }
+        void stopPlayback() override { playing = false; }
+        PlaybackStatus status() const override
+        {
+            PlaybackStatus status;
+            status.active = playing;
+            return status;
+        }
+        std::atomic<bool> playing = {false};
+
+    private:
+        void submitPlaybackFrame(const std::vector<uint8_t>&, uint32_t) override {}
+    };
+    const std::filesystem::path directory = std::filesystem::temp_directory_path() / ("gs_analog_playback_" + std::to_string(getpid()));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    FileRecordingsStorage storage(directory.string());
+    Player player;
+    s_recordingsStorage = &storage;
+    PlaybackManager* const before = std::exchange(s_playbackManager, &player);
+    {
+        RunningGs gs(TransportKind::APFPV);
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        std::atomic<int> pictures = {0};
+        gs.manager().analogTransport().setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int, int, uint32_t) { pictures += pixels ? 1 : 0; });
+        FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(true, [](float, float) { return 0.5f; }));
+        fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        const auto picturesCome = [&](int count)
+        {
+            const int start = pictures;
+            return waitUntil([&]() { return pictures >= start + count; });
+        };
+        const auto picturesStop = [&]()
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                const int start = pictures;
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                if (pictures == start)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        REQUIRE(gs.openAdapter() >= 0);
+        REQUIRE(picturesCome(3));
+        storage.toggleRecording(0, 0, "test");
+        CHECK(picturesCome(10));
+        CHECK(storage.isRecording());
+        CHECK(player.play({}));
+        CHECK(!storage.isRecording());
+        CHECK_EQ(storage.listRecordings().size(), size_t{1});
+        CHECK(picturesStop());
+        player.stopPlayback();
+        CHECK(picturesCome(10));
+        CHECK(!storage.isRecording());
+        CHECK(gs.chooseMode(TransportKind::APFPV));
+        fakeusb::setBulkSource(nullptr);
+    }
+    s_playbackManager = before;
+    s_recordingsStorage = nullptr;
+    std::filesystem::remove_all(directory);
+    checkNoViolations("analog playback");
+}
+
 // The high detail lets the adapter change to USB 3 and come back, and the picture gets twice as large. In a USB 2 port it
 // changes once and then stays with the normal detail. The adapter must not be asked again and again.
 TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)

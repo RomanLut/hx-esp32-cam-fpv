@@ -15,6 +15,7 @@
 #include "gs_analog_radio.h"
 #include "gs_analog_recorder.h"
 #include "gs_analog_statistics.h"
+#include "gs_interrupt_core.h"
 #include "gs_mean_time.h"
 #include "gs_top_overlay_shared.h"
 #include "realtek_iq_chip.h"
@@ -50,10 +51,12 @@ public:
     // To be set before the mode is entered.
     void setFrameSink(FrameSink sink) { m_frame_sink = std::move(sink); }
     void setRowSink(RowSink sink) { m_row_sink = std::move(sink); }
+    // Instead of the one that writes AVI files.
+    void setRecorder(std::unique_ptr<gs::IPictureRecorder> recorder) { m_recorder = std::move(recorder); }
 
     void activate() override;
     void deactivate() override;
-    void process() override {}
+    void process() override;
     bool receive(void* data, size_t& size, bool& restored_by_fec) override;
     std::string getTransportMessage() const override;
 
@@ -149,7 +152,9 @@ private:
     // Share of good lines that the pictures have lately.
     float m_usual_lines = 0.0f;
 
-    gs::analog::AnalogRecorder m_recorder;
+    std::unique_ptr<gs::IPictureRecorder> m_recorder = std::make_unique<gs::analog::AnalogRecorder>();
+    // The samples are received but not decoded.
+    std::atomic<bool> m_video_suspended = {false};
     // Counts pictures as if none was ever missing, by their time.
     uint32_t m_recorded_number = 0;
     double m_last_field_time = -1.0;
@@ -160,6 +165,12 @@ private:
     gs::analog::ThreadLoad m_usb_load;
     gs::analog::ThreadLoad m_decoder_load;
     std::array<gs::analog::ThreadLoad, 2> m_drawing_loads;
+#ifndef __ANDROID__
+    // Of the thread that handles the USB events.
+    gs::InterruptCoreStay m_event_core;
+#endif
+    // The decoder has a thread for every core but the first one.
+    std::atomic<bool> m_decoder_fills_cores = {false};
     // From the last sample of a picture until it is decoded.
     gs::MeanTime m_decoding_time;
     // The channel that the statistics are of, -1 for none.

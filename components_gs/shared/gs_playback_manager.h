@@ -34,6 +34,16 @@ class PlaybackManager
 public:
     virtual ~PlaybackManager() = default;
 
+    // Starts the playback for the user. A running ground recording ends first, in every mode: the GS does not have to
+    // receive, record and play at the same time. None starts later, as the record key does nothing during a playback.
+    bool play(const RecordingEntry& entry)
+    {
+        if (s_recordingsStorage != nullptr)
+        {
+            s_recordingsStorage->stopRecording("playback starts");
+        }
+        return startPlayback(entry);
+    }
     virtual bool startPlayback(const RecordingEntry& entry) = 0;
     virtual void stopPlayback() = 0;
     virtual void decreaseSpeed();

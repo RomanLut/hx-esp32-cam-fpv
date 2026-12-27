@@ -10,9 +10,9 @@
 
 #include "gs_lens_correction_shared.h"
 
-// Work of the CPU on the NV12 pictures of a hardware video decoder: a full plane of brightness (luma) and one of half
-// the width and height with pairs of colour values (chroma). For the Raspberry Pi 4, whose GPU driver cannot read the
-// buffers of the H.265 decoder.
+// Work of the CPU on the NV12 pictures of a hardware video decoder or encoder: a full plane of brightness (luma) and one
+// of half the width and height with pairs of colour values (chroma). For the Raspberry Pi 4, whose GPU driver cannot
+// read the buffers of the H.265 decoder.
 namespace gs
 {
 
@@ -81,6 +81,11 @@ void convertNv12Row(const uint8_t* luma, const uint8_t* chroma, int width, YuvMa
 
 // Converts a picture to RGB888 without gaps between the rows.
 void convertToRgb(const Nv12Columns& picture, YuvMatrix matrix, bool full_range, RowWorkers& workers, std::vector<uint8_t>& rgb);
+
+// Converts an RGBA picture for a video encoder: BT.601, limited range. Width and height are even. The planes have
+// "stride" bytes from a row to the next one; they are only written, each row from its start to its end: they may be
+// memory of the encoder.
+void convertRgbaToNv12(const uint8_t* rgba, int width, int height, uint8_t* luma, uint8_t* chroma, size_t stride);
 
 //===================================================================================
 //===================================================================================

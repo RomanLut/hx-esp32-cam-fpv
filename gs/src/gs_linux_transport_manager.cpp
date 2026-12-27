@@ -35,8 +35,10 @@
 #include "gs_test_transport.h"
 #include "ISerialTelemetry.h"
 #include "linux_apfpv_transport.h"
+#include "linux_h264_encoder.h"
 #include "Log.h"
 #include "openipc_apfpv_transport.h"
+#include "openipc_picture_recorder.h"
 #include "openipc_wfb_transport.h"
 
 using gs::core::TransportKind;
@@ -939,6 +941,11 @@ LinuxTransportManager::LinuxTransportManager() : m_impl(std::make_unique<Impl>()
             s_decoder.publishNoPicture();
         }
     });
+    // At the high detail the CPU of the Raspberry Pi 4 has no time left to compress every picture to JPEG.
+    if (std::unique_ptr<gs::IVideoEncoder> encoder = gs::createLinuxH264Encoder())
+    {
+        m_impl->analog.setRecorder(std::make_unique<gs::openipc::PictureMp4Recorder>(std::move(encoder)));
+    }
 }
 
 //===================================================================================

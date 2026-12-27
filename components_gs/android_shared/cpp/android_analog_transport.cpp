@@ -23,6 +23,7 @@
 #include "gs_interrupt_core.h"
 #include "gs_latency_trace.h"
 #include "gs_picture_rate.h"
+#include "gs_playback_manager.h"
 #include "gs_spectrum_dsp.h"
 #include "realtek_iq_capture.h"
 #include "realtek_iq_stream.h"
@@ -269,7 +270,7 @@ AndroidAnalogTransport::~AndroidAnalogTransport()
     stopUsbAdapter();
     // Before the video, which it may have started.
     gs::analog::sampleRecorder().leaveMode();
-    m_recorder.stop();
+    m_recorder->stop();
 }
 
 //===================================================================================
@@ -280,9 +281,18 @@ void AndroidAnalogTransport::activate()
     // An analog camera draws its own OSD into the picture; that of the mode before stays away.
     s_flightOSD.clear();
     gs::analog::clearStatistics();
-    m_recorder.start();
+    m_recorder->start();
     gs::analog::sampleRecorder().enterMode();
     AndroidWifiScanTransport::activate();
+}
+
+//===================================================================================
+//===================================================================================
+// Called by the main loop. A playback has the screen for itself, and on the Raspberry Pi 4 it also needs the processor:
+// beside the decoder of the high detail it ran at half its speed. No recording needs the pictures: it ends when a playback starts.
+void AndroidAnalogTransport::process()
+{
+    m_video_suspended = s_playbackManager != nullptr && s_playbackManager->status().active;
 }
 
 //===================================================================================
@@ -293,7 +303,7 @@ void AndroidAnalogTransport::deactivate()
     gs::analog::stopSearch();
     AndroidWifiScanTransport::deactivate();
     gs::analog::sampleRecorder().leaveMode();
-    m_recorder.stop();
+    m_recorder->stop();
     setReception({});
     hidePicture();
 }
@@ -394,6 +404,10 @@ devourer::DeviceConfig AndroidAnalogTransport::deviceConfig() const
 // The thread of the USB events hands the received blocks on: late, and blocks get lost.
 void AndroidAnalogTransport::prepareEventThread()
 {
+#ifndef __ANDROID__
+    // The thread is a new one for each adapter.
+    m_event_core = {};
+#endif
     m_usb_load.follow();
     raiseThreadPriority(kEventPriority);
 }
@@ -403,6 +417,9 @@ void AndroidAnalogTransport::prepareEventThread()
 // Saves processor time without a delay, see there.
 void AndroidAnalogTransport::afterEvents()
 {
+#ifndef __ANDROID__
+    m_event_core.set(m_decoder_fills_cores);
+#endif
     RealtekIqStream::restBetweenBanks();
 }
 
@@ -583,6 +600,8 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
     }
 
     const int rate = m_fine ? kFineRate : kNormalRate;
+    // Its threads leave out the core of the interrupts.
+    m_decoder_fills_cores = m_fine && std::thread::hardware_concurrency() <= AnalogDecoder::kMostThreads + 1;
     stream.prepareRadio(kFirstGainIndex, rate);
     m_antenna_choice = {};
     m_both_antennas = !m_can_choose_antennas;
@@ -880,6 +899,8 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
     uint32_t log_repaired = 0;
     std::array<float, 2> powers = {};
     std::array<uint32_t, 2> power_banks = {};
+    // Samples that were not decoded, during a playback.
+    uint64_t left_out = 0;
     SecondCounts second;
     second.start = status_time;
     second.shown = status_shown;
@@ -1020,7 +1041,20 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             second.powers[n] += power;
             second.power_banks[n]++;
         }
-        decoder.push(reinterpret_cast<const uint64_t*>(bank), RealtekIqStream::kBankSamples);
+        if (m_video_suspended)
+        {
+            left_out += RealtekIqStream::kBankSamples;
+            // Nothing is missing.
+            last_field = Clock::now();
+        }
+        else
+        {
+            if (left_out > 0)
+            {
+                decoder.skip(std::exchange(left_out, 0));
+            }
+            decoder.push(reinterpret_cast<const uint64_t*>(bank), RealtekIqStream::kBankSamples);
+        }
         const Clock::time_point now = Clock::now();
         longest_delay_ms = std::max(longest_delay_ms, std::chrono::duration<double, std::milli>(now - stream.arrival(next)).count());
         next++;
@@ -1124,7 +1158,7 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
     const long steps = m_last_field_time >= 0.0 ? std::lround((time - m_last_field_time) * fps) : 1;
     m_recorded_number += static_cast<uint32_t>(std::max(steps, 1L));
     m_last_field_time = time;
-    m_recorder.add(m_picture, m_picture_width, field.height, fps, m_recorded_number);
+    m_recorder->add(m_picture, m_picture_width, field.height, fps, m_recorded_number);
 }
 
 //===================================================================================

@@ -41,6 +41,8 @@ public:
 
     // data starts with a 3- or 4-byte start code.
     void pushNalu(const uint8_t* data, size_t size, bool h265);
+    // Several NAL units, each with its start code.
+    void pushAnnexB(const uint8_t* data, size_t size, bool h265);
     // RTP marker bit seen: the current access unit is complete.
     void endAccessUnit();
     // RTP timestamp of the packet whose NAL units are pushed next.

@@ -4646,7 +4646,7 @@ void OSDMenuController::drawPlaybackMenu(Ground2Air_Config_Packet& /*config*/)
         {
             if (s_playbackManager != nullptr)
             {
-                s_playbackManager->startPlayback(recordings[i]);
+                s_playbackManager->play(recordings[i]);
                 this->close();
             }
         }

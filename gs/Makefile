@@ -81,6 +81,7 @@ SRCS := src/main.cpp \
 	src/linux_kms_present_tracker.cpp \
 	src/linux_kms_video_layer.cpp \
 	src/linux_display_clock.cpp \
+	src/linux_h264_encoder.cpp \
 	src/gs_linux_gpu_clock.cpp \
 	../components_gs/shared/gs_latency_trace.cpp \
 	../components_gs/shared/gs_jpeg_stream_decoder.cpp \
