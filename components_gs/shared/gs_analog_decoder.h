@@ -433,6 +433,36 @@ private:
         uint64_t sample = 0;
     };
 
+    // A line of the fine rate that waits for the ones after it, see separateFine().
+    struct FineLine
+    {
+        // The samples with what lies around the frequency of the colour carrier. The first pixel of NTSC is drawn from the
+        // samples 93 on.
+        static constexpr size_t kFrom = 88;
+        static constexpr size_t kCount = 544;
+
+        std::array<int16_t, kFineSamples> fine = {};
+        // What lies there, as a complex number that turns with it. Nothing outside of the samples above.
+        std::array<int16_t, kFineSamples> re = {};
+        std::array<int16_t, kFineSamples> im = {};
+        // Mean square of the noise in that, and in the finest detail of the line.
+        float carrier_noise = 0;
+        float fine_noise = 0;
+        // As much of the carrier is taken out, and whether it can be compared with that of other lines.
+        float share = 0;
+        bool comparable = false;
+        const Standard* standard = nullptr;
+        int64_t field = -1;
+        int row = -1;
+        // As in a Drawing.
+        float first_place = 0;
+        float step = 0;
+        float scale = 0;
+        // Phase of the carrier at the first sample of the line, in turns, and its turns in a sample of 5 MS/s.
+        double carrier = 0;
+        double carrier_step = 0;
+    };
+
     // Adds samples of 5 MS/s to the phase buffers, and those between them if there are any.
     void appendPhases(const uint64_t* samples, const uint64_t* between, size_t count);
     void takePhases(const uint64_t* samples, size_t count, int16_t* out_a, int16_t* out_b, int16_t* strength_a, int16_t* strength_b) const;
@@ -488,10 +518,13 @@ private:
     void runSecondThread();
     // Called by the thread that draws. The members under "Drawn" below belong to it.
     void drawLine(Drawing& drawing);
-    static void takeFineCarrier(Drawing& drawing);
     void drawColour(Drawing& drawing);
-    // Draws the row of the fine rate.
-    void drawFine(const Drawing& drawing);
+    // For the fine rate: keeps a line, draws the ones up to a row that wait, takes the colour out of the brightness of one, and
+    // draws its row.
+    void keepFine(const Drawing& drawing);
+    void drawFineUpTo(int row);
+    void separateFine(FineLine& line) const;
+    void drawFine(const FineLine& line);
     // These work on the rows from "from" to before "to", once the two rows below them are drawn.
     void finishRows(const Drawing& drawing, int to);
     // The shown picture of the field that a line is of.
@@ -675,6 +708,10 @@ private:
     std::vector<uint8_t> m_picture;
     // The same with the fine rate, or empty.
     std::vector<uint8_t> m_fine_picture;
+    // The last lines of the fine rate, each at its row modulo their number: as many as separateFine() looks at in PAL. And the
+    // first row that is not drawn yet.
+    std::array<FineLine, 5> m_waiting_lines;
+    int m_next_fine_row = 0;
     // The last first and the last second field as decoded, and the picture made of them.
     std::array<std::vector<uint8_t>, 2> m_fields;
     std::vector<uint8_t> m_shown;

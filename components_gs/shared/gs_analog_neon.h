@@ -622,31 +622,89 @@ inline void scaled(const int16_t* from, int16_t share, int16_t* out, int count)
 
 //===================================================================================
 //===================================================================================
-// A filter that is the same to both sides, see AnalogDecoder::takeFineCarrier(). The weights are in 1/32768, that of the middle
-// first; the others are for the mean of the two samples so far away. "count" is a multiple of eight.
+// Two filters, one that is the same to both sides and one that is opposite, see AnalogDecoder::keepFine(). The weights are in
+// 1/32768, that of the middle first; the others are for the mean of the two samples so far away and for half of their difference.
+// "count" is a multiple of eight.
 template <size_t Weights>
-void filterEven(const int16_t* from, const std::array<int16_t, Weights>& weights, int16_t* out, size_t count)
+void filterBoth(const int16_t* from, const std::array<int16_t, Weights>& even, const std::array<int16_t, Weights>& odd, int16_t* re, int16_t* im, size_t count)
 {
     for (size_t n = 0; n < count; n += 8)
     {
         const int16_t* here = from + n;
-        int16x8_t sum = vqrdmulhq_n_s16(vld1q_s16(here), weights[0]);
+        int16x8_t of_even = vqrdmulhq_n_s16(vld1q_s16(here), even[0]);
+        int16x8_t of_odd = vdupq_n_s16(0);
         for (size_t k = 1; k < Weights; k++)
         {
-            sum = vqaddq_s16(sum, vqrdmulhq_n_s16(vhaddq_s16(vld1q_s16(here - k), vld1q_s16(here + k)), weights[k]));
+            const int16x8_t before = vld1q_s16(here - k);
+            const int16x8_t after = vld1q_s16(here + k);
+            of_even = vqaddq_s16(of_even, vqrdmulhq_n_s16(vhaddq_s16(before, after), even[k]));
+            of_odd = vqaddq_s16(of_odd, vqrdmulhq_n_s16(vhsubq_s16(before, after), odd[k]));
         }
-        vst1q_s16(out + n, sum);
+        vst1q_s16(re + n, of_even);
+        vst1q_s16(im + n, of_odd);
     }
 }
 
 //===================================================================================
 //===================================================================================
-// Takes numbers from others, which end at the limits of 16 bits. "count" is a multiple of eight.
-inline void takeAway(const int16_t* what, int16_t* from, size_t count)
+// Takes a share in 1/32768 of some numbers from others, which end at the limits of 16 bits. "count" is a multiple of eight.
+inline void takeShare(const int16_t* what, int16_t share, int16_t* from, size_t count)
 {
     for (size_t n = 0; n < count; n += 8)
     {
-        vst1q_s16(from + n, vqsubq_s16(vld1q_s16(from + n), vld1q_s16(what + n)));
+        vst1q_s16(from + n, vqsubq_s16(vld1q_s16(from + n), vqrdmulhq_n_s16(vld1q_s16(what + n), share)));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Takes the colour out of the brightness by comparing a line with two others, see AnalogDecoder::separateFine(). "count" is a
+// multiple of 16. The inverse is good for 16 bits, so a value can differ by one from the plain one.
+template <typename Other>
+void takeColour(const int16_t* re, const int16_t* im, const std::array<Other, 2>& others, float noise, int16_t share, int16_t* fine, size_t count)
+{
+    const auto real = [](int16x8_t x, int16x8_t y, const std::array<int16_t, 2>& by) { return vqsubq_s16(vqrdmulhq_n_s16(x, by[0]), vqrdmulhq_n_s16(y, by[1])); };
+    const auto imaginary = [](int16x8_t x, int16x8_t y, const std::array<int16_t, 2>& by) { return vqaddq_s16(vqrdmulhq_n_s16(x, by[1]), vqrdmulhq_n_s16(y, by[0])); };
+    const auto square = [](int16x4_t x, int16x4_t y)
+    {
+        return vcvtq_f32_u32(vaddq_u32(vreinterpretq_u32_s32(vmull_s16(x, x)), vreinterpretq_u32_s32(vmull_s16(y, y))));
+    };
+    // How much of the mean is brightness.
+    const auto trusted = [noise](float32x4_t differ, float32x4_t mean)
+    {
+        const float32x4_t whole = vaddq_f32(mean, vdupq_n_f32(1.0f));
+        float32x4_t inverse = vrecpeq_f32(whole);
+        inverse = vmulq_f32(inverse, vrecpsq_f32(whole, inverse));
+        const float32x4_t doubt = vminq_f32(vmulq_f32(vaddq_f32(differ, vdupq_n_f32(noise)), inverse), vdupq_n_f32(1.0f));
+        return vqrshrn_n_s32(vcvtq_n_s32_f32(vsubq_f32(vdupq_n_f32(1.0f), doubt), 16), 1);
+    };
+    for (size_t n = 0; n < count; n += 16)
+    {
+        // The even samples and the odd ones.
+        const int16x8x2_t x = vld2q_s16(re + n);
+        const int16x8x2_t y = vld2q_s16(im + n);
+        std::array<int16x8x2_t, 2> bright_x;
+        std::array<int16x8_t, 2> bright_y;
+        for (size_t k = 0; k < 2; k++)
+        {
+            const Other& other = others[k];
+            const int16x8x2_t there_x = vld2q_s16(other.re + n);
+            const int16x8x2_t there_y = vld2q_s16(other.im + n);
+            bright_x[k].val[0] = vqaddq_s16(real(x.val[0], y.val[0], other.own), real(there_x.val[0], there_y.val[0], other.there));
+            bright_x[k].val[1] = vqaddq_s16(real(x.val[1], y.val[1], other.own), real(there_x.val[1], there_y.val[1], other.there));
+            bright_y[k] = vqaddq_s16(imaginary(x.val[0], y.val[0], other.own), imaginary(there_x.val[0], there_y.val[0], other.there));
+        }
+        const int16x8_t mean_x = vhaddq_s16(bright_x[0].val[0], bright_x[1].val[0]);
+        const int16x8_t mean_odd = vhaddq_s16(bright_x[0].val[1], bright_x[1].val[1]);
+        const int16x8_t mean_y = vhaddq_s16(bright_y[0], bright_y[1]);
+        const int16x8_t differ_x = vhsubq_s16(bright_x[0].val[0], bright_x[1].val[0]);
+        const int16x8_t differ_y = vhsubq_s16(bright_y[0], bright_y[1]);
+        const int16x8_t sure = vcombine_s16(trusted(square(vget_low_s16(differ_x), vget_low_s16(differ_y)), square(vget_low_s16(mean_x), vget_low_s16(mean_y))),
+                                            trusted(square(vget_high_s16(differ_x), vget_high_s16(differ_y)), square(vget_high_s16(mean_x), vget_high_s16(mean_y))));
+        int16x8x2_t level = vld2q_s16(fine + n);
+        level.val[0] = vqsubq_s16(level.val[0], vqrdmulhq_n_s16(vqsubq_s16(x.val[0], vqrdmulhq_s16(mean_x, sure)), share));
+        level.val[1] = vqsubq_s16(level.val[1], vqrdmulhq_n_s16(vqsubq_s16(x.val[1], vqrdmulhq_s16(mean_odd, sure)), share));
+        vst2q_s16(fine + n, level);
     }
 }
 

@@ -234,6 +234,26 @@ public:
         return std::sqrt(squares / static_cast<float>(rows));
     }
 
+    // What of the brightness changes within two pixels in the middle of the picture, root mean square, as a share of white.
+    float fineBrightness() const
+    {
+        const auto brightness = [this](int row, int column)
+        {
+            const uint8_t* pixel = &m_rgba[static_cast<size_t>(4 * (row * m_width + column))];
+            return (0.299f * static_cast<float>(pixel[0]) + 0.587f * static_cast<float>(pixel[1]) + 0.114f * static_cast<float>(pixel[2])) / 255.0f;
+        };
+        float squares = 0.0f;
+        for (int row = m_height / 4; row < m_height * 3 / 4; row++)
+        {
+            for (int column = m_width / 4; column < m_width * 3 / 4; column++)
+            {
+                const float change = brightness(row, column) - 0.5f * (brightness(row, column - 2) + brightness(row, column + 2));
+                squares += change * change;
+            }
+        }
+        return std::sqrt(squares / static_cast<float>((m_height / 2) * (m_width / 2)));
+    }
+
     // Largest difference of a single green value from the mean of its bar: dots of the carrier.
     float dots() const
     {
@@ -676,6 +696,59 @@ TEST(Analog, FineLeavesEvenAreasEven)
                 // Up to 0.011 before, 0.0004 now.
                 CHECK(reception.stripes(mhz, visible_us) < 0.001f);
             }
+        }
+    }
+}
+
+// Detail with the frequency of the colour carrier is seen, also where it leans. It was all taken for colour: of the stripes of
+// 3.5 MHz nothing was left in NTSC, and of those of 4 MHz a fifth in PAL.
+TEST(Analog, FineTellsDetailFromColour)
+{
+    for (const bool pal : {false, true})
+    {
+        const float visible_us = pal ? 52.0f : 52.6f;
+        for (const float mhz : {3.0f, pal ? 4.0f : 3.5f})
+        {
+            for (const float turns : {0.0f, 8.0f})
+            {
+                AnalogSignal signal(pal, [](float, float) { return 0.5f; });
+                signal.setFine();
+                signal.setNoise(0.03f);
+                signal.setColours([=](float x, float y)
+                {
+                    const float level = 0.5f + 0.15f * std::sin(6.2831853f * (mhz * visible_us * x + turns * y));
+                    return std::array{level, level, level};
+                });
+                ColourReception reception(AnalogDecoder::Rate::Fine);
+                reception.receive(signal, 150);
+                CHECK(reception.coloured);
+                // 0.106 is all of it.
+                CHECK(reception.stripes(mhz, visible_us) > 0.6f * 0.106f);
+            }
+        }
+    }
+}
+
+// Two colours with the same brightness beside each other, above each other and leaning: at their edges the lines cannot be
+// compared, or have the carrier in another place, and it must not come back as dots.
+TEST(Analog, FineLeavesFewDotsAtTheEdgesOfColours)
+{
+    for (const bool pal : {false, true})
+    {
+        for (const auto& [across, down] : {std::pair{10.0f, 0.0f}, std::pair{0.0f, 10.0f}, std::pair{10.0f, 8.0f}})
+        {
+            AnalogSignal signal(pal, [](float, float) { return 0.5f; });
+            signal.setFine();
+            signal.setNoise(0.03f);
+            signal.setColours([across = across, down = down](float x, float y)
+            {
+                return std::fmod(x * across + y * down, 1.0f) < 0.5f ? std::array{0.8f, 0.33f, 0.5f} : std::array{0.2f, 0.604f, 0.6f};
+            });
+            ColourReception reception(AnalogDecoder::Rate::Fine);
+            reception.receive(signal, 150);
+            CHECK(reception.coloured);
+            // Up to 0.030 in NTSC and 0.049 in PAL. With a filter of 17 samples alone it was 0.045 and 0.059.
+            CHECK(reception.fineBrightness() < (pal ? 0.054f : 0.036f));
         }
     }
 }
@@ -1414,8 +1487,9 @@ TEST(Analog, SecondThreadDrawsTheSame)
 {
     // The number of a field, the sample at which it was complete, and its pixels in RGBA.
     using Drawn = std::tuple<uint32_t, uint64_t, std::vector<uint8_t>>;
-    for (const bool pal : {false, true})
+    for (const auto& [pal, fine] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
     {
+        const size_t block = fine ? 2 * kBlock : kBlock;
         std::array<std::vector<Drawn>, 2> all;
         for (const bool second_thread : {false, true})
         {
@@ -1423,6 +1497,10 @@ TEST(Analog, SecondThreadDrawsTheSame)
             AnalogSignal signal(pal, testPicture);
             signal.setColours(colourBars);
             signal.setNoise(0.05f);
+            if (fine)
+            {
+                signal.setFine();
+            }
             std::thread::id drawing_thread;
             {
                 AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
@@ -1431,15 +1509,15 @@ TEST(Analog, SecondThreadDrawsTheSame)
                     gs::analog::drawField(field, rgba.data());
                     drawn.emplace_back(field.number, field.sample, std::move(rgba));
                     drawing_thread = std::this_thread::get_id();
-                }, second_thread);
+                }, second_thread, nullptr, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
                 decoder.setColour(true);
                 for (int n = 0; n < 140; n++)
                 {
                     if (n == 70 || n == 90)
                     {
                         // Lost blocks, the second time up to the same rows of the next field.
-                        signal.skip(kBlock);
-                        decoder.skip(kBlock);
+                        signal.skip(block);
+                        decoder.skip(block);
                         continue;
                     }
                     if (n == 100)
@@ -1450,12 +1528,12 @@ TEST(Analog, SecondThreadDrawsTheSame)
                     {
                         decoder.setColour(n == 64);
                     }
-                    decoder.push(signal.read(kBlock).data(), kBlock);
+                    decoder.push(signal.read(block).data(), block);
                 }
                 decoder.finish();
                 CHECK(drawn.size() > 8);
                 // What is left in the ring is drawn when the decoder goes away.
-                decoder.push(signal.read(kBlock * 12).data(), kBlock * 12);
+                decoder.push(signal.read(block * 12).data(), block * 12);
             }
             CHECK_EQ(drawing_thread != std::this_thread::get_id(), second_thread);
         }

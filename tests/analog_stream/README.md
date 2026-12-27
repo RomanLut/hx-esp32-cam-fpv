@@ -104,7 +104,8 @@ decoder_bench fine.bin 1 field color 2 10
 - The steps between samples are 100 ns. The frequency is then known modulo 10 MHz, more than any camera uses, so these steps alone tell black from white, without the time between the antennas.
 - The finest detail has more noise. It is made stronger with a clean signal and held back with a noisy one.
 - The rows between the lines come from the four lines around them.
-- The color carrier (3.58 or 4.43 MHz) is below half the sample rate now, so a filter of 17 samples around its frequency takes it out of the brightness. The carrier that the color decoder finds is known for every fourth sample only. Subtracting that put stripes of 2.5 and 5 MHz on even areas, and its noise on top.
+- The color carrier (3.58 or 4.43 MHz) is below half the sample rate now, so a filter of 9 samples around its frequency finds it in the brightness. The carrier that the color decoder finds is known for every fourth sample only. Subtracting that put stripes of 2.5 and 5 MHz on even areas, and its noise on top.
+- Fine detail has the same frequencies as the color. The neighbouring lines tell them apart: the carrier is opposite in the line above and below (in PAL in the second ones), and detail is mostly the same there. So each line waits for the next one, in PAL for two, which takes 0.06 or 0.13 ms. The line above and the one below give two answers. Only as far as they agree, and stand out of the noise, is it detail; the rest is taken out as color. At slanted or horizontal edges, beside a gap and with a weak signal it is a plain filter again.
 
 Measured on a PC with an RTL8812BU: 395 MB/s with the test pattern and no wrong byte. The sending of a bank takes 0.26 to 0.29 ms of the 0.82 ms that there are. The receiver is flat within about 1 dB over the 10 MHz.
 
@@ -117,16 +118,29 @@ Contrast of fine vertical stripes, computed signals sent with 0.40:
 | 2.5 MHz | 0.22 | 0.37 |
 | 3.5 MHz | 0.02 | 0.28 |
 
-An NTSC camera with a strong signal (38 dB) shows the difference: at the steepest edges the brightness changes by 71 instead of 46 of 255 within 0.12 us. That was measured before the filter for the color carrier. The same recording with it, root mean square of what the picture has around each frequency, in steps of 255:
+With color, how much is left of stripes of grey, computed signals with 32 dB, upright or leaning. "Filter alone" is the version before, with 17 samples and without the other lines:
+
+| Stripes | NTSC, filter alone | NTSC, now | PAL, filter alone | PAL, now |
+| --- | --- | --- | --- | --- |
+| 3 MHz | 0.46 | 0.91 | 0.96 | 0.92 to 0.93 |
+| 3.5 MHz (NTSC), 4 MHz (PAL) | 0.00 | 0.80 to 0.82 | 0.21 | 0.66 to 0.70 |
+
+The edges between two colors have fewer dots than before: 0.030 instead of 0.045 of white in NTSC and 0.049 instead of 0.059 in PAL, root mean square where there are most.
+
+An NTSC camera with a strong signal (38 dB) shows the difference: at the steepest edges the brightness changes by 71 instead of 46 of 255 within 0.12 us. That was measured without any filter for the color carrier. The same recording, root mean square of what the picture has around each frequency, in steps of 255:
 
 | | 2 MHz | 2.5 MHz | 3 MHz | 3.58 MHz | 5 MHz |
 | --- | --- | --- | --- | --- | --- |
-| White wall, before | 0.98 | 1.81 | 0.75 | 1.40 | 0.72 |
-| White wall, now | 0.87 | 0.60 | 0.32 | 0.15 | 0.20 |
-| Box with detail, before | 4.07 | 3.17 | 1.92 | 1.56 | 0.62 |
-| Box with detail, now | 4.02 | 2.72 | 1.18 | 0.23 | 0.39 |
+| White wall, no filter | 0.98 | 1.81 | 0.75 | 1.40 | 0.72 |
+| White wall, filter alone | 0.87 | 0.60 | 0.32 | 0.15 | 0.20 |
+| White wall, now | 0.79 | 0.44 | 0.27 | 0.19 | 0.15 |
+| Box with detail, no filter | 4.07 | 3.17 | 1.92 | 1.56 | 0.62 |
+| Box with detail, filter alone | 4.02 | 2.72 | 1.18 | 0.23 | 0.39 |
+| Box with detail, now | 3.83 | 2.42 | 1.45 | 0.83 | 0.29 |
 
-With the PAL camera at hand little of all this is seen: its color carrier arrives 14 dB weaker than the standard asks for, so camera and transmitter hardly send anything above 3 MHz. The decoder takes about twice the processor time, 41 to 56 % of a core of the PC instead of 23 to 29 %.
+What came back at 3.58 MHz is detail: it is the same from line to line, where the carrier would be opposite. In the picture it is a small difference, the edges are a little crisper.
+
+With the PAL camera at hand little of all this is seen: its color carrier arrives 14 dB weaker than the standard asks for, so camera and transmitter hardly send anything above 3 MHz. The decoder takes about twice the processor time, 41 to 56 % of a core of the PC instead of 23 to 29 %. That was before the comparison of the lines, see below for the Raspberry Pi 4.
 
 ## RTL8812EU
 
@@ -286,7 +300,7 @@ The RTL8812BU does without the sleep. On a Raspberry Pi 4 its USB is only just f
 
 Raspberry Pi 4, RTL8812BU, PAL in color, 1 GHz, in percent of one core: the decoding thread takes 44 instead of 74, the drawing thread 33 instead of 40. On the same recording the decoder takes 77 % instead of 118 %, and the longest block 2.3 ms instead of 3.5 ms.
 
-At 10 MS/s most of the new loops ran one number at a time at first. Now they do eight at once too, and so does the search for the lines. `decoder_bench` on the Raspberry Pi 4 at 1.5 GHz, in color, in percent of one core:
+At 10 MS/s most of the new loops ran one number at a time at first. Now they do eight at once too, and so does the search for the lines. `decoder_bench` on the Raspberry Pi 4, in color, in percent of one core:
 
 | | Before | Now |
 | --- | --- | --- |
@@ -296,7 +310,9 @@ At 10 MS/s most of the new loops ran one number at a time at first. Now they do 
 | 5 MS/s, PAL, one thread | 84 | 82 |
 | 5 MS/s without a signal | 59 | 26 |
 
-With two threads the decoder alone now keeps up at 10 MS/s. The rest of the ground station comes on top, which is not tested there.
+Comparing the lines to tell detail from color came after that. Measured beside a running ground station, before and with it: 164 and 183 % for NTSC, 173 and 196 % for PAL. This is on the thread that draws.
+
+The ground station on the Raspberry Pi 4 keeps up at 10 MS/s with an NTSC camera: 60 fields per second received, 59 shown, no block lost. The thread that draws is the busiest one, with 88 % of a core at 1 GHz, and 78 % without the comparison of the lines. PAL is not tested there.
 
 The changed loops give the same pictures as plain C++, byte by byte on 32 and 64 bit ARM. The only one that differs is the one for the finest detail, in less than 0.01 % of the values and by 2 of 255 at most.
 

@@ -282,6 +282,14 @@ inline std::complex<double> unitVector(double turns)
 
 //===================================================================================
 //===================================================================================
+// How many lines further the colour carrier is opposite: in the next line of the field in NTSC, in the second next in PAL.
+constexpr int linesToOpposite(bool pal)
+{
+    return pal ? 2 : 1;
+}
+
+//===================================================================================
+//===================================================================================
 // Draws the pixels between samples, with a cubic curve through the four nearest. The levels are in 1/16 of a pixel value, the
 // place of the first pixel and the way from one to the next, less than 1, in 1/65536 of a sample. "count" is a multiple of
 // eight.
@@ -465,6 +473,10 @@ void AnalogDecoder::clearPicture()
 {
     finish();
     m_drawn_field = -1;
+    for (FineLine& line : m_waiting_lines)
+    {
+        line.field = -1;
+    }
     std::fill(m_picture.begin(), m_picture.end(), static_cast<uint8_t>(0));
     std::fill(m_fine_picture.begin(), m_fine_picture.end(), static_cast<uint8_t>(0));
     for (std::vector<uint8_t>& field : m_fields)
@@ -2320,10 +2332,6 @@ void AnalogDecoder::drawLine(Drawing& drawing)
     const uint32_t places_per_pixel = static_cast<uint32_t>(drawing.step * 65536.0f + 0.5f);
     const uint32_t place = static_cast<uint32_t>(drawing.first_place * 65536.0f + 0.5f);
     drawPixels(levels.data(), place, places_per_pixel, out, width);
-    if (m_fine)
-    {
-        drawFine(drawing);
-    }
 
     // The shown picture follows the lines. When it was only made after the last one, that took some 4 ms on the
     // Radxa ZERO 3, by which every picture came later.
@@ -2334,6 +2342,21 @@ void AnalogDecoder::drawLine(Drawing& drawing)
         m_finished_rows = 0;
         m_good_rows = 0;
         m_snow_rows = 0;
+        m_next_row = drawing.row;
+        m_next_fine_row = drawing.row;
+    }
+    // At the fine rate the last lines wait for the ones after them.
+    int waiting = 0;
+    if (m_fine)
+    {
+        if (drawing.row != m_next_row)
+        {
+            // Those before a gap have nothing to wait for.
+            drawFineUpTo(m_next_row - 1);
+        }
+        waiting = drawing.ends_field ? 0 : linesToOpposite(standard.pal);
+        keepFine(drawing);
+        drawFineUpTo(drawing.row - waiting);
     }
     m_good_rows += drawing.good ? 1 : 0;
     m_snow_rows += drawing.snow ? 1 : 0;
@@ -2341,9 +2364,10 @@ void AnalogDecoder::drawLine(Drawing& drawing)
     m_next_row = drawing.row + 1;
     if (!drawing.ends_field)
     {
-        if (drawing.row - 1 - m_finished_rows >= kRowsAtOnce)
+        const int ready = drawing.row - 1 - waiting;
+        if (ready - m_finished_rows >= kRowsAtOnce)
         {
-            finishRows(drawing, drawing.row - 1);
+            finishRows(drawing, ready);
         }
         return;
     }
@@ -2358,10 +2382,244 @@ void AnalogDecoder::drawLine(Drawing& drawing)
 
 //===================================================================================
 //===================================================================================
+// Keeps a line of the fine rate, and finds what lies around the frequency of the colour carrier in it. At 10 MS/s nothing else
+// looks like that frequency, so the samples themselves show it.
+//
+// The carrier that drawColour() has found must not be used here. It is known for every fourth fine sample only, and a small
+// constant error in it became a pattern of 2.5 and 5 MHz, seen as fine stripes on even areas; with its noise it was as strong as
+// the carrier that was left.
+void AnalogDecoder::keepFine(const Drawing& drawing)
+{
+    FineLine& line = m_waiting_lines[static_cast<size_t>(drawing.row) % m_waiting_lines.size()];
+    line.fine = drawing.fine;
+    line.fine_noise = drawing.fine_noise;
+    line.standard = drawing.standard;
+    line.field = drawing.field;
+    line.row = drawing.row;
+    line.first_place = drawing.first_place;
+    line.step = drawing.step;
+    line.scale = drawing.scale;
+    // As much as there is colour: without it the frequencies of the carrier are detail.
+    line.share = drawing.in_colour ? std::min(drawing.colour, 1.0f) : 0.0f;
+    line.comparable = line.share > 0.0f && drawing.good;
+    if (line.share <= 0.0f)
+    {
+        return;
+    }
+    line.carrier = static_cast<double>(drawing.carrier) - drawing.carrier_step * static_cast<double>(drawing.offset);
+    line.carrier_step = drawing.carrier_step;
+
+    // A cosine and a sine at the carrier under a wide bell. Longer ones take less of the detail beside the carrier where the lines
+    // cannot be compared, but leave more of the colour at its edges as dots: with 17 samples up to half as much again.
+    constexpr size_t kSide = 4;
+    std::array<float, kSide + 1> bell;
+    std::array<float, kSide + 1> cosine;
+    std::array<float, kSide + 1> sine;
+    float bell_sum = 0;
+    float cosine_sum = 0;
+    for (size_t k = 0; k <= kSide; k++)
+    {
+        const float sides = k == 0 ? 1.0f : 2.0f;
+        const std::complex<float> wave(unitVector(0.5 * drawing.carrier_step * static_cast<double>(k)));
+        bell[k] = 0.5f + 0.5f * std::cos(3.14159265f * static_cast<float>(k) / static_cast<float>(kSide + 1));
+        cosine[k] = wave.real();
+        sine[k] = wave.imag();
+        bell_sum += sides * bell[k];
+        cosine_sum += sides * bell[k] * cosine[k];
+    }
+    // The cosine less some of the bell, so that even areas give nothing.
+    std::array<float, kSide + 2> even = {};
+    float even_gain = 0;
+    float odd_gain = 0;
+    for (size_t k = 0; k <= kSide; k++)
+    {
+        const float sides = k == 0 ? 1.0f : 2.0f;
+        even[k] = bell[k] * (cosine[k] - cosine_sum / bell_sum);
+        even_gain += sides * even[k] * cosine[k];
+        odd_gain += sides * bell[k] * sine[k] * sine[k];
+    }
+    // The noise of the phases is even, and the brightness is made of their differences: so a filter lets as much of it through
+    // as the squares of the differences of its weights. Those of the finest detail, -1/4, 1/2 and -1/4, give 1.25.
+    float squares = 0;
+    for (size_t k = 0; k <= kSide; k++)
+    {
+        const float difference = (even[k] - even[k + 1]) / even_gain;
+        squares += 2.0f * difference * difference;
+    }
+    line.carrier_noise = 2.0f * line.fine_noise * squares / 1.25f;
+
+    // The weights are for the mean of the two samples at the same distance, or half of their difference. The one of the sample
+    // itself is what makes their sum exactly nothing.
+    std::array<int16_t, kSide + 1> even_weights;
+    std::array<int16_t, kSide + 1> odd_weights = {};
+    int32_t others = 0;
+    for (size_t k = 1; k <= kSide; k++)
+    {
+        even_weights[k] = shareOf(2.0f * even[k] / even_gain);
+        odd_weights[k] = shareOf(2.0f * bell[k] * sine[k] / odd_gain);
+        others += even_weights[k];
+    }
+    even_weights[0] = limited(-others);
+    const int16_t* __restrict here = &line.fine[FineLine::kFrom];
+    int16_t* __restrict re = &line.re[FineLine::kFrom];
+    int16_t* __restrict im = &line.im[FineLine::kFrom];
+    static_assert(FineLine::kFrom + FineLine::kCount + kSide <= kFineSamples);
+#if GS_ANALOG_NEON
+    static_assert(FineLine::kCount % 8 == 0);
+    neon::filterBoth(here, even_weights, odd_weights, re, im, FineLine::kCount);
+#else
+    for (size_t n = 0; n < FineLine::kCount; n++)
+    {
+        const int16_t* middle = here + n;
+        int32_t of_even = part(middle[0], even_weights[0]);
+        int32_t of_odd = 0;
+        for (size_t k = 1; k <= kSide; k++)
+        {
+            const int32_t before = middle[-static_cast<ptrdiff_t>(k)];
+            const int32_t after = middle[k];
+            of_even = limited(of_even + part((before + after) >> 1, even_weights[k]));
+            of_odd = limited(of_odd + part((before - after) >> 1, odd_weights[k]));
+        }
+        re[n] = static_cast<int16_t>(of_even);
+        im[n] = static_cast<int16_t>(of_odd);
+    }
+#endif
+}
+
+//===================================================================================
+//===================================================================================
+// Draws the lines of the fine rate that wait, up to a row.
+void AnalogDecoder::drawFineUpTo(int row)
+{
+    for (; m_next_fine_row <= row; m_next_fine_row++)
+    {
+        FineLine& line = m_waiting_lines[static_cast<size_t>(m_next_fine_row) % m_waiting_lines.size()];
+        // A gap may have left the row out.
+        if (line.row == m_next_fine_row && line.field == m_drawn_field)
+        {
+            separateFine(line);
+            drawFine(line);
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Takes the colour out of the brightness of the fine rate. Fine detail has the same frequencies as the colour carrier, but the
+// carrier is opposite in the line above and below, or in PAL in the second ones, and detail is mostly the same there.
+//
+// With z what lies around the carrier here, w the same at this place of the other line, and u the turn of the carrier from here
+// to there, z = b + c and w = b + u c, where b is brightness and c is colour. So b = (w - u z) / (1 - u). Each of the two lines
+// gives its own b. Where the picture changes from line to line both are wrong, but in different ways: their mean is only used as
+// far as they agree, and the rest counts as colour. So at worst this is a filter around the carrier, which leaves nothing of
+// detail of 3.5 MHz in NTSC.
+//
+// How far they agree changes slowly along the line, so it is computed for every second sample only. With all of them the pictures
+// were no better.
+void AnalogDecoder::separateFine(FineLine& line) const
+{
+    if (line.share <= 0.0f)
+    {
+        return;
+    }
+    // What b is made of, for one of the two lines: the values of that line, and the factors for z and for w.
+    struct Other
+    {
+        const int16_t* re;
+        const int16_t* im;
+        std::array<int16_t, 2> own;
+        std::array<int16_t, 2> there;
+    };
+    std::array<Other, 2> others;
+    // The largest way between the same place in two lines, in fine samples. At both ends of the line as many values are missing.
+    constexpr int kReach = 3;
+    const auto fits = [this, &line](int row, Other& other)
+    {
+        if (row < 0)
+        {
+            return false;
+        }
+        const FineLine& there = m_waiting_lines[static_cast<size_t>(row) % m_waiting_lines.size()];
+        if (there.row != row || there.field != line.field || !there.comparable)
+        {
+            return false;
+        }
+        const float way = 2.0f * (there.first_place - line.first_place);
+        const std::complex<double> turn = unitVector(there.carrier - line.carrier);
+        const std::complex<double> room = 1.0 - turn;
+        // With less than a quarter of a turn between them the lines say little.
+        if (std::fabs(way) >= static_cast<float>(kReach) || std::norm(room) < 2.0)
+        {
+            return false;
+        }
+        // The nearest value there does, turned by what is left of the way. Seen from the line above and from the one below that lies
+        // on opposite sides, so what is wrong with it cancels.
+        const float whole = std::floor(way + 0.5f);
+        const std::complex<double> inverse = std::conj(room) / std::norm(room);
+        const auto shares = [](const std::complex<double>& of) { return std::array<int16_t, 2>{shareOf(static_cast<float>(of.real())), shareOf(static_cast<float>(of.imag()))}; };
+        const size_t place = static_cast<size_t>(static_cast<int>(FineLine::kFrom) + static_cast<int>(whole));
+        other.re = &there.re[place];
+        other.im = &there.im[place];
+        other.own = shares(-times(turn, inverse));
+        other.there = shares(times(inverse, unitVector(0.5 * line.carrier_step * static_cast<double>(way - whole))));
+        return true;
+    };
+    const int distance = linesToOpposite(line.standard->pal);
+    const bool compared = line.comparable && fits(line.row - distance, others[0]) && fits(line.row + distance, others[1]);
+
+    // The mean of both b has 3/8 of the noise of z. Counted twice, noise alone hardly passes for detail.
+    const float noise = 2.0f * 0.375f * line.carrier_noise;
+    const int16_t share = shareOf(line.share);
+    const int16_t* __restrict re = &line.re[FineLine::kFrom];
+    const int16_t* __restrict im = &line.im[FineLine::kFrom];
+    int16_t* __restrict fine = &line.fine[FineLine::kFrom];
+    static_assert(FineLine::kCount % 16 == 0 && FineLine::kFrom >= kReach && FineLine::kFrom + FineLine::kCount + kReach <= kFineSamples);
+#if GS_ANALOG_NEON
+    if (compared)
+    {
+        neon::takeColour(re, im, others, noise, share, fine, FineLine::kCount);
+    }
+    else
+    {
+        neon::takeShare(re, share, fine, FineLine::kCount);
+    }
+#else
+    // The real or the imaginary part of b from one line.
+    const auto bright = [re, im](const Other& other, size_t n, bool real)
+    {
+        const auto product = [real](int32_t x, int32_t y, const std::array<int16_t, 2>& by)
+        {
+            return real ? limited(part(x, by[0]) - part(y, by[1])) : limited(part(x, by[1]) + part(y, by[0]));
+        };
+        return limited(product(re[n], im[n], other.own) + product(other.re[n], other.im[n], other.there));
+    };
+    for (size_t n = 0; n < FineLine::kCount; n += 2)
+    {
+        std::array<int32_t, 2> colour = {re[n], re[n + 1]};
+        if (compared)
+        {
+            const std::array<int32_t, 2> x = {bright(others[0], n, true), bright(others[1], n, true)};
+            const std::array<int32_t, 2> y = {bright(others[0], n, false), bright(others[1], n, false)};
+            const auto square = [](int32_t a, int32_t b) { return static_cast<float>(static_cast<uint32_t>(a * a) + static_cast<uint32_t>(b * b)); };
+            const float differ = square((x[0] - x[1]) >> 1, (y[0] - y[1]) >> 1);
+            const int32_t mean = (x[0] + x[1]) >> 1;
+            const float doubt = (differ + noise) / (square(mean, (y[0] + y[1]) >> 1) + 1.0f);
+            const int32_t sure = shareOf(1.0f - std::min(doubt, 1.0f));
+            colour[0] = limited(colour[0] - part(mean, sure));
+            colour[1] = limited(colour[1] - part((bright(others[0], n + 1, true) + bright(others[1], n + 1, true)) >> 1, sure));
+        }
+        fine[n] = limited(fine[n] - part(colour[0], share));
+        fine[n + 1] = limited(fine[n + 1] - part(colour[1], share));
+    }
+#endif
+}
+
+//===================================================================================
+//===================================================================================
 // Draws the row with twice as many pixels. The noise of a frequency modulated signal grows with the frequency, so the finest
 // detail has most of it. It is shown where it stands out from its noise, that is at edges and letters, and otherwise only as
 // much of it as the picture of the normal rate has: with all of it even parts of a picture got grainy, without any gain.
-void AnalogDecoder::drawFine(const Drawing& drawing)
+void AnalogDecoder::drawFine(const FineLine& line)
 {
     constexpr size_t kFrom = 88;
     constexpr size_t kReachOfMean = 2;
@@ -2378,10 +2636,10 @@ void AnalogDecoder::drawFine(const Drawing& drawing)
         int16_t to_level;
         int16_t largest;
     };
-    const Standard& standard = *drawing.standard;
-    const int16_t* __restrict fine = drawing.fine.data();
-    const float noise = kDetailNoise * std::max(drawing.fine_noise, 1.0f);
-    const Shown set = {0.5f * (1.0f - kMostDetail), 0.5f * kMostDetail * 5.0f * noise, 0.5f * (1.0f - kLeastDetail), shareOf(4.0f * 16.0f * drawing.scale), 16000};
+    const Standard& standard = *line.standard;
+    const int16_t* __restrict fine = line.fine.data();
+    const float noise = kDetailNoise * std::max(line.fine_noise, 1.0f);
+    const Shown set = {0.5f * (1.0f - kMostDetail), 0.5f * kMostDetail * 5.0f * noise, 0.5f * (1.0f - kLeastDetail), shareOf(4.0f * 16.0f * line.scale), 16000};
     std::array<int16_t, kFineSamples> levels;
     std::array<int16_t, kFineSamples> twice;
     std::array<int32_t, kFineSamples> squares;
@@ -2413,9 +2671,9 @@ void AnalogDecoder::drawFine(const Drawing& drawing)
 
     // Two pixels lie in the place of one of the others.
     const int32_t width = 2 * standard.width;
-    uint8_t* out = &m_fine_picture[static_cast<size_t>(drawing.row * width)];
-    const uint32_t places_per_pixel = static_cast<uint32_t>(drawing.step * 65536.0f + 0.5f);
-    const uint32_t place = static_cast<uint32_t>((2.0f * drawing.first_place - 0.5f * drawing.step + 0.5f) * 65536.0f + 0.5f);
+    uint8_t* out = &m_fine_picture[static_cast<size_t>(line.row * width)];
+    const uint32_t places_per_pixel = static_cast<uint32_t>(line.step * 65536.0f + 0.5f);
+    const uint32_t place = static_cast<uint32_t>((2.0f * line.first_place - 0.5f * line.step + 0.5f) * 65536.0f + 0.5f);
     drawPixels(levels.data(), place, places_per_pixel, out, width);
 }
 
@@ -2792,75 +3050,6 @@ std::complex<float> AnalogDecoder::carrierGain() const
 
 //===================================================================================
 //===================================================================================
-// Takes the carrier out of the brightness of the fine rate, with a filter around its frequency. At 10 MS/s nothing else looks like
-// it, so the samples themselves show it.
-//
-// The carrier that drawColour() has found must not be used here. It is known for every fourth fine sample only, and a small
-// constant error in it became a pattern of 2.5 and 5 MHz, seen as fine stripes on even areas; with its noise it was as strong as
-// the carrier that was left. In a recording of a white wall this filter leaves a third of the 2.5 MHz and a tenth of the 3.58 MHz.
-void AnalogDecoder::takeFineCarrier(Drawing& drawing)
-{
-    // Longer takes less of the detail beside the carrier, but leaves more of the colour at its edges as dots.
-    constexpr size_t kSide = 8;
-    // The first pixel of NTSC is drawn from the samples 93 on.
-    constexpr size_t kFrom = 88;
-    constexpr size_t kCount = kFineSamples - kSide - kFrom;
-    // A cosine at the carrier under a wide bell. Less some of the bell, so that even areas give nothing.
-    std::array<float, kSide + 1> bell;
-    std::array<float, kSide + 1> wave;
-    float bell_sum = 0;
-    float wave_sum = 0;
-    for (size_t k = 0; k <= kSide; k++)
-    {
-        const float sides = k == 0 ? 1.0f : 2.0f;
-        bell[k] = 0.5f + 0.5f * std::cos(3.14159265f * static_cast<float>(k) / static_cast<float>(kSide + 1));
-        wave[k] = static_cast<float>(unitVector(0.5 * drawing.carrier_step * static_cast<double>(k)).real());
-        bell_sum += sides * bell[k];
-        wave_sum += sides * bell[k] * wave[k];
-    }
-    const auto weight = [&](size_t k) { return bell[k] * (wave[k] - wave_sum / bell_sum); };
-    float of_carrier = weight(0) * wave[0];
-    for (size_t k = 1; k <= kSide; k++)
-    {
-        of_carrier += 2.0f * weight(k) * wave[k];
-    }
-    // As much as there is colour: without it the frequencies of the carrier are detail. The weights are for the mean of the two
-    // samples at the same distance. The one of the sample itself is what makes their sum exactly nothing.
-    const float share = 2.0f * std::min(drawing.colour, 1.0f) / of_carrier;
-    std::array<int16_t, kSide + 1> weights;
-    int32_t others = 0;
-    for (size_t k = 1; k <= kSide; k++)
-    {
-        weights[k] = shareOf(share * weight(k));
-        others += weights[k];
-    }
-    weights[0] = limited(-others);
-    int16_t* __restrict here = &drawing.fine[kFrom];
-    std::array<int16_t, kCount> carrier;
-#if GS_ANALOG_NEON
-    static_assert(kCount % 8 == 0);
-    neon::filterEven(here, weights, carrier.data(), kCount);
-    neon::takeAway(carrier.data(), here, kCount);
-#else
-    for (size_t n = 0; n < kCount; n++)
-    {
-        const int16_t* middle = here + n;
-        int32_t sum = part(middle[0], weights[0]);
-        for (size_t k = 1; k <= kSide; k++)
-        {
-            sum = limited(sum + part((middle[-static_cast<ptrdiff_t>(k)] + middle[k]) >> 1, weights[k]));
-        }
-        carrier[n] = static_cast<int16_t>(sum);
-    }
-    for (size_t n = 0; n < kCount; n++)
-    {
-        here[n] = limited(here[n] - carrier[n]);
-    }
-#endif
-}
-
-//===================================================================================
-//===================================================================================
 // Decodes the colour of a line and takes the carrier out of its brightness, where it would be seen
 // as dots.
 void AnalogDecoder::drawColour(Drawing& drawing)
@@ -2956,10 +3145,6 @@ void AnalogDecoder::drawColour(Drawing& drawing)
             here[1] = limited(here[1] - limited(of_last + of_next));
         }
 #endif
-        if (m_fine)
-        {
-            takeFineCarrier(drawing);
-        }
     }
 
     // Down to the colour: the carrier turns by the same angle from place to place.
