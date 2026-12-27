@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -54,6 +55,7 @@
 #include "imgui_impl_opengl3.h"
 #include "jpeg_parser.h"
 #include "Log.h"
+#include "linux_kms_video_layer.h"
 #include "main.h"
 #include "util.h"
 #include "utils/utils.h"
@@ -70,6 +72,7 @@ std::thread s_comms_thread;
 // Longest render-loop frame interval of the current second, and of the last full one
 // (for the OpenIPC Statistics overlay). Render thread only.
 Clock::duration s_frame_interval_window_max = {};
+bool s_menu_in_use = false;
 float s_last_max_frame_interval_ms = 0.0f;
 // Termination signal waiting for the main loop (0 = none); written by signalHandler().
 volatile std::sig_atomic_t s_exit_signal = 0;
@@ -803,6 +806,31 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
     s_hal->add_render_callback(render_callback);
 }
 
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// Whether somebody uses the menu or the keys, or did so a moment ago. Called after every frame.
+bool isMenuInUse(Clock::time_point now)
+{
+    // The picture after the last key has to get to the screen as well.
+    constexpr auto kInUseAfter = std::chrono::seconds(1);
+    static std::optional<Clock::time_point> s_last_use;
+    bool in_use = gs::menu::g_osdMenuController.isVisible();
+    for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END && !in_use; key++)
+    {
+        in_use = ImGui::IsKeyDown(static_cast<ImGuiKey>(key));
+    }
+    if (in_use)
+    {
+        s_last_use = now;
+    }
+    return s_last_use && now - *s_last_use < kInUseAfter;
+}
+
+} // namespace
+
 //===================================================================================
 //===================================================================================
 // Processes one frame tick: unlocks/locks decoder output, drives the HAL,
@@ -818,7 +846,9 @@ void processLinuxFrameTick(size_t& video_frame_count,
     {
         //Wait reasonably big interval to make sure we do no swap and stuck in vsynk before new frame is produced
         //50ms is still enougth to produce 20 fps for ui update
-        s_decoder.wait_for_output(std::chrono::milliseconds(50));
+        //Pictures on the video layer go to the display without this loop: analog ones never end this wait, so every step in
+        //the menu took all of it. There is no swap to get stuck in then
+        s_decoder.wait_for_output(std::chrono::milliseconds(s_menu_in_use && gs::kms::videoLayer().active() ? 15 : 50));
         count = s_decoder.lock_output();
     }
 
@@ -830,6 +860,8 @@ void processLinuxFrameTick(size_t& video_frame_count,
         s_transport->process();
     }
     s_hal->process();
+    s_menu_in_use = isMenuInUse(Clock::now());
+    gs::kms::videoLayer().setMenuInUse(s_menu_in_use);
 
     if (Clock::now() - last_stats_tp >= std::chrono::milliseconds(1000))
     {

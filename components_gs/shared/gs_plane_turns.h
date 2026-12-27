@@ -25,6 +25,9 @@ public:
     // Refreshes a new OSD waits for one without new video at most, then it takes one from the video. 50 fps video
     // on a 60 Hz display leaves every sixth refresh free, sometimes a bit later.
     static constexpr int kMaxOsdWait = 8;
+    // The same while somebody uses the menu. With 50 fps video on a 50 Hz display no refresh is free, so every step in the
+    // menu waited for all of the above, which is 160 ms. Not less than 1, or a menu that changes all the time stops the video.
+    static constexpr int kMaxMenuWait = 1;
 
     // Once per refresh. False: commit nothing, the display still has a change to carry out.
     bool startRefresh()
@@ -35,12 +38,12 @@ public:
     }
 
     // The planes for this refresh, never both. Neither, if nothing is new.
-    Planes choose(bool new_osd, bool new_video)
+    Planes choose(bool new_osd, bool new_video, bool menu_in_use = false)
     {
         if (new_osd && new_video)
         {
             m_osd_waits++;
-            if (m_osd_waits <= kMaxOsdWait)
+            if (m_osd_waits <= (menu_in_use ? kMaxMenuWait : kMaxOsdWait))
             {
                 return {false, true};
             }

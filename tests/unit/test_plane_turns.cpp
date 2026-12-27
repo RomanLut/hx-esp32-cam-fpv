@@ -43,7 +43,7 @@ struct OneChangeDisplay
 //===================================================================================
 //===================================================================================
 // Runs the turns for so many refreshes: a new picture at every video_every-th, a new OSD at every osd_every-th.
-OneChangeDisplay runTurns(int refreshes, int video_every, int osd_every, int& osds)
+OneChangeDisplay runTurns(int refreshes, int video_every, int osd_every, int& osds, bool menu_in_use = false)
 {
     gs::display::PlaneTurns turns;
     OneChangeDisplay display;
@@ -65,7 +65,7 @@ OneChangeDisplay runTurns(int refreshes, int video_every, int osd_every, int& os
             display.late = 0;  // the picture of the first commit
             continue;
         }
-        const auto planes = turns.choose(new_osd, new_video);
+        const auto planes = turns.choose(new_osd, new_video, menu_in_use);
         CHECK(!(planes.osd && planes.video));
         display.show(planes.osd, planes.video);
         if (planes.osd || planes.video)
@@ -103,6 +103,28 @@ TEST(PlaneTurns, OsdUsesFreeRefreshes)
     CHECK_EQ(display.late, 0);
     CHECK(display.pictures >= 448);
     CHECK(osds >= 440);
+}
+
+//===================================================================================
+//===================================================================================
+// While somebody uses the menu a step in it is on the screen two refreshes later, also with video at every refresh. A menu that
+// changes all the time shares the refreshes with the video.
+TEST(PlaneTurns, MenuDoesNotWaitForTheVideo)
+{
+    gs::display::PlaneTurns turns;
+    CHECK(turns.startRefresh());
+    turns.committed({true, false});
+    CHECK(turns.startRefresh());
+    CHECK(turns.choose(true, true, true).video);
+    turns.committed({false, true});
+    CHECK(turns.startRefresh());
+    CHECK(turns.choose(true, true, true).osd);
+
+    int osds = 0;
+    const OneChangeDisplay display = runTurns(900, 1, 1, osds, true);
+    CHECK_EQ(display.late, 0);
+    CHECK(osds >= 445 && osds <= 455);
+    CHECK(display.pictures >= 445);
 }
 
 //===================================================================================

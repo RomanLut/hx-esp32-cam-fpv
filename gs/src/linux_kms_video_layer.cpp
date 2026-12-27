@@ -296,6 +296,7 @@ struct VideoLayer::Impl
     int osd_screen = -1;
     uint64_t osd_content = 0;  // of the last submitted OSD, 0: not known
     TimePoint osd_submit_tp = {};
+    bool menu_in_use = false;
     std::condition_variable osd_cv;  // osd_screen changed
 
     Stats stats;
@@ -1456,7 +1457,7 @@ void VideoLayer::Impl::presenterLoop()
             takeFinishedOsdLocked();
             if (one_plane_per_refresh && !commit_all)
             {
-                planes = turns.choose(osd_pending >= 0, ready_buffer >= 0 || layout_changed || hide);
+                planes = turns.choose(osd_pending >= 0, ready_buffer >= 0 || layout_changed || hide, menu_in_use);
             }
             changed = planes.video && (layout_changed || hide);
             if (planes.video && hide)
@@ -2076,6 +2077,14 @@ bool VideoLayer::osdIsShown(uint64_t content, const VideoLayerLayout& layout) co
     const bool kept = impl.osd_screen >= 0 || impl.osd_pending >= 0 || !impl.osd_queue.empty();
     return kept && impl.screen_buffer >= 0 && impl.osd_content == content && impl.layout == layout &&
            Clock::now() - impl.osd_submit_tp < kNewOsdAfter;
+}
+
+//===================================================================================
+//===================================================================================
+void VideoLayer::setMenuInUse(bool in_use)
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    m_impl->menu_in_use = in_use;
 }
 
 //===================================================================================

@@ -94,6 +94,8 @@ public:
     void endOsd(const VideoLayerLayout& layout, uint64_t content);
     // Before beginOsd(): the last OSD had the same content and is still there, so skip this one.
     bool osdIsShown(uint64_t content, const VideoLayerLayout& layout) const;
+    // Any thread: whether somebody uses the menu, which then does not wait for the video, see PlaneTurns.
+    void setMenuInUse(bool in_use);
     // Only when presentsAll(): instead of endOsd(), for a complete picture of the GPU path,
     // drawn in GL's own orientation. Waits until it is on screen and returns when that was;
     // false when it did not appear in time.
