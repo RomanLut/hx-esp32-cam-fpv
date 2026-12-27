@@ -29,6 +29,7 @@
 #include <jpeglib.h>
 
 #include "analog_signal.h"
+#include "avatar_test_signal.h"
 #include "../analog_stream/recording_reader.h"
 #include "android_transport_manager.h"
 #include "avi_buffers.h"
@@ -825,6 +826,84 @@ TEST(ModeSwitch, SpectrumWorksWithAnRtl8812eu)
     checkNoViolations("spectrum with an RTL8812EU");
     CHECK_EQ(fakeusb::liveRadios(), 0);
     CHECK_EQ(fakeusb::liveContexts(), 0);
+}
+
+//===================================================================================
+//===================================================================================
+// A VTX on 5805 MHz, a little off, so near that the samples are cut off at the normal gain. The spectrum gives its exact
+// channel. In a third of the recordings it pauses.
+static void checkAvatarInSpectrum(fakeusb::Chip chip)
+{
+    {
+        RunningGs gs(TransportKind::APFPV);
+        s_groundstation_config.wifiBand = GS_WIFI_BAND_5_8_GHZ;
+        constexpr float kMhz = 5805.0f;
+        std::mt19937 random(5);
+        avatar_test::Content content;
+        content.video.resize(1000, 0x35);
+        avatar_test::Conditions conditions;
+        conditions.offset_mhz = 0.0;
+        conditions.carrier_error = 25000.0;
+        conditions.noise_db = 25.0;
+        const std::vector<uint64_t> signal = avatar_test::makeRecording(content, 1, 4, conditions, random);
+        std::atomic<int> recordings = {0};
+        fakeusb::setRecordingSource([&](int channel, uint64_t* samples, size_t count)
+        {
+            // The passes over the band are 40 MHz wide, with the channel at the lower half.
+            const bool look = channel == gs::spectrum::tuneChannel(kMhz);
+            const auto& steps = gs::spectrum::sweepSteps(gs::spectrum::Band::Ghz58);
+            const bool sweep = std::any_of(steps.begin(), steps.end(), [&](const gs::spectrum::SweepStep& step)
+            {
+                return step.channel == channel && kMhz >= step.from_mhz && kMhz < step.to_mhz;
+            });
+            const bool pause = !sweep && recordings++ % 3 == 0;
+            const int receiver_gain = fakeusb::gainIndex(0) - (chip == fakeusb::Chip::Rtl8822E ? 0x30 : 0x20);
+            const float gain = (look || sweep) && !pause ? 12.0f * std::pow(10.0f, -0.05f * static_cast<float>(receiver_gain)) : 0.01f;
+            for (size_t n = 0; n < count; n++)
+            {
+                const auto part = [&](int shift)
+                {
+                    const int value = static_cast<int>(static_cast<int64_t>(signal[n % signal.size()] << (52 - shift)) >> 52);
+                    return static_cast<uint64_t>(std::clamp(static_cast<int>(std::lround(gain * static_cast<float>(value))), -2048, 2047) & 0xfff);
+                };
+                samples[n] = part(0) | part(12) << 12 | part(44) << 24 | part(32) << 36;
+            }
+        });
+        fakeusb::setChip(chip);
+        REQUIRE(gs.chooseMode(TransportKind::Spectrum));
+        REQUIRE(gs.openAdapter() >= 0);
+        const auto avatar = []() -> std::optional<gs::spectrum::Signal>
+        {
+            for (const gs::spectrum::Signal& found : gs::spectrum::currentSpectrum()->signals)
+            {
+                if (found.kind == gs::spectrum::SignalKind::Avatar)
+                {
+                    return found;
+                }
+            }
+            return std::nullopt;
+        };
+        CHECK(waitUntil([&]() { return avatar().has_value(); }, std::chrono::seconds(20)));
+        const std::optional<gs::spectrum::Signal> found = avatar();
+        REQUIRE(found.has_value());
+        CHECK_EQ(found->mhz, kMhz);
+        CHECK(found->reception == gs::spectrum::Reception::Good);
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        fakeusb::setRecordingSource(nullptr);
+    }
+    checkNoViolations("Avatar in the spectrum");
+    CHECK_EQ(fakeusb::liveRadios(), 0);
+    CHECK_EQ(fakeusb::liveContexts(), 0);
+}
+
+TEST(ModeSwitch, SpectrumFindsTheChannelOfAnAvatar)
+{
+    checkAvatarInSpectrum(fakeusb::Chip::Rtl8822B);
+}
+
+TEST(ModeSwitch, SpectrumFindsTheChannelOfAnAvatarRtl8812eu)
+{
+    checkAvatarInSpectrum(fakeusb::Chip::Rtl8822E);
 }
 
 //===================================================================================

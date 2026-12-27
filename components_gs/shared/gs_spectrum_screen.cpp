@@ -539,6 +539,20 @@ private:
         return std::to_string(static_cast<int>(std::lround(value)));
     }
 
+    static std::string receptionText(const Signal& signal)
+    {
+        switch (signal.reception)
+        {
+        case gs::spectrum::Reception::Good:
+            return "good reception";
+        case gs::spectrum::Reception::Weak:
+            return "weak reception";
+        case gs::spectrum::Reception::Unknown:
+            break;
+        }
+        return {};
+    }
+
     static const char* standard(const Signal& signal)
     {
         return signal.pal ? "PAL" : "NTSC";
@@ -567,7 +581,8 @@ private:
         const std::vector<std::string> details = {m_target->channel,
                                                   whole(m_target->mhz) + " MHz",
                                                   analog ? standard(*m_target) : whole(m_target->width_mhz) + " MHz wide",
-                                                  whole(m_target->level_db) + " dB"};
+                                                  whole(m_target->level_db) + " dB",
+                                                  receptionText(*m_target)};
         for (const std::string& detail : details)
         {
             const float width = textWidth(detail, kTextSize);

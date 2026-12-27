@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "android_wifi_scan_transport.h"
+#include "avatar_finder.h"
 #include "gs_spectrum_model.h"
 #include "gs_spectrum_still.h"
 #include "gs_spectrum_sweep.h"
@@ -21,8 +22,8 @@
 // from snapshots of the receiver's samples (RealtekIqCapture; RTL8822B and RTL8822E adapters only). The
 // control thread of the adapter does everything in turn:
 //   - a pass over the band in 40 MHz wide steps, for the waterfall and the list of signals;
-//   - a closer look at one signal: analog video by its TV lines, others by the addresses of
-//     the packets they send;
+//   - a closer look at one signal: analog video by its TV lines, Avatar by the pilots of its
+//     signal, others by the length of their symbols or the addresses of the packets they send;
 //   - for an analog signal under the target, a series of captures for its picture.
 // The result goes to gs::spectrum::publishSpectrum(), the keys come from spectrumControl().
 class AndroidSpectrumTransport final : public AndroidWifiScanTransport
@@ -74,6 +75,8 @@ private:
     void settle() const;
     void tuneForLook(IRadio& radio, RealtekIqCapture& capture, int channel);
     void lookAt(IRadio& radio, RealtekIqCapture& capture, const gs::spectrum::Signal& signal);
+    // Whether an Avatar VTX is on this channel, and how well it is received.
+    std::optional<gs::avatar::Sighting> lookForAvatar(IRadio& radio, RealtekIqCapture& capture, int channel_mhz);
     // Kind of the signal by its packets and the channel they are sent on, 0 = no packets.
     std::pair<gs::spectrum::SignalKind, int> listenForPackets(IRadio& radio,
                                                               RealtekIqCapture& capture,
@@ -93,6 +96,8 @@ private:
     // Passes in a row in which a recording was not finished.
     int m_failed_passes = 0;
     std::vector<gs::spectrum::IqSample> m_samples;
+    RealtekIqCapture::BothAntennas m_both;
+    gs::avatar::SignalFinder m_avatar_finder;
 
     gs::spectrum::AnalogStill m_still;
     // The capture demodulated, with the color carrier.

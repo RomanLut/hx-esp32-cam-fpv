@@ -74,6 +74,16 @@ enum class SignalKind
 
 const char* signalKindName(SignalKind kind);
 
+//===================================================================================
+//===================================================================================
+// Whether the video of a signal could be received here, as far as it is known.
+enum class Reception
+{
+    Unknown,
+    Weak,
+    Good,
+};
+
 // Whether a signal with its middle here can be HDZero, which uses R1-R8, E1, F1, F2, F4 and L1-L8.
 bool isHdZeroChannel(float mhz);
 
@@ -90,6 +100,8 @@ struct Signal
     float level_db = 0.0f;
     SignalKind kind = SignalKind::Unknown;
     bool pal = false;
+    // Only known for Avatar.
+    Reception reception = Reception::Unknown;
     // Share of the last passes in which it was on the air. Packets come and go, video
     // transmitters send nearly all the time.
     float presence = 0.0f;
@@ -129,7 +141,7 @@ public:
     void addSweep(const std::vector<float>& levels, double now);
 
     // Result of a closer look at a signal. center_mhz is its real middle, if known.
-    void identify(float mhz, SignalKind kind, bool pal, std::optional<float> center_mhz, double now);
+    void identify(float mhz, SignalKind kind, bool pal, std::optional<float> center_mhz, double now, Reception reception = Reception::Unknown);
     // Next signal worth a closer look, if any.
     std::optional<Signal> nextToIdentify(double now) const;
 

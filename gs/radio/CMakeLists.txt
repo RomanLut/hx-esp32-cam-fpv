@@ -53,9 +53,14 @@ add_library(gs_radio STATIC
     ${USB}/cpp/android_analog_transport.cpp
     ${USB}/cpp/realtek_iq_capture.cpp
     ${USB}/cpp/realtek_iq_stream.cpp
+    ${GS}/avatar/avatar_decoder.cpp
+    ${GS}/avatar/avatar_fft.cpp
+    ${GS}/avatar/avatar_finder.cpp
+    ${GS}/avatar/avatar_ldpc.cpp
+    ${GS}/avatar/avatar_signal.cpp
     ${GS_OPENIPC_GLUE_SOURCES})
 target_include_directories(gs_radio PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR} ../src ${GS} ${GS}/shared ${GS}/utils ${GS}/imgui ${GS_COMPONENTS_COMMON_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR} ../src ${GS} ${GS}/avatar ${GS}/shared ${GS}/utils ${GS}/imgui ${GS_COMPONENTS_COMMON_DIR}
     ${USB} ${USB}/cpp ${GS_OPENIPC_INCLUDE_DIRS})
 target_compile_definitions(gs_radio PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM=1 GS_ENABLE_ANALOG=1 IMGUI_IMPL_OPENGL_ES2)
 # Rockchip boards decode OpenIPC H.265/H.264 in the MPP hardware decoder; FFmpeg's

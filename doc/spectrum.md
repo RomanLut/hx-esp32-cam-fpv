@@ -14,14 +14,16 @@ You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. RTL8812EU cards show 
 | --- | --- |
 | Analog | PAL or NTSC video. |
 | ESP32-CAM, OpenIPC | Video from these cameras. |
-| Avatar | Walksnail Avatar. Only seen when the goggles are on and linked. |
+| Avatar | Walksnail Avatar. Only seen when the goggles or the VRX are on and linked. |
 | DJI | DJI O2, O3 and O4 video. Not tested with a real drone yet, see below. |
 | HDZero | HDZero, on its own channels only. Not tested with a real transmitter yet, see below. |
 | Digital | Probably digital video, but it cannot tell which system. A weak DJI or HDZero can show up like this. |
 | Wi-Fi | Any other Wi-Fi device. |
 | Signal | Something else, or not looked at yet. |
 
-Only the names are shown: the video of DJI, HDZero and Avatar cannot be watched.
+Only the names are shown: the video of DJI and HDZero cannot be watched, and that of Avatar only with the goggles' ID, see [Walksnail Avatar](/doc/avatar.md).
+
+For Avatar on 5735, 5770, 5805 and 5839 MHz the exact channel is shown. Select the signal, and the bottom line says how well your adapter receives it: *good reception* or *weak reception*. An Avatar that is very weak or on another channel only gets its name, and its frequency is a rough one.
 
 **DJI and HDZero are new and need testers.** DJI was checked with recordings of an Air 2S, an Air 3S and a Mini 5 Pro on 2.4 GHz, HDZero only with a simulated signal. If you have one of them, please tell us whether the name is right. Some other drones with an LTE-like radio link may be shown as DJI. The first Mavic Mini and the Mini SE use Wi-Fi and are not shown as DJI.
 

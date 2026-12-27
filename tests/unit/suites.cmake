@@ -34,6 +34,7 @@ target_sources(gs_unit_tests PRIVATE
     test_analog_search.cpp
     test_iq_repair.cpp
     test_avatar.cpp
+    test_avatar_finder.cpp
     analog_signal.cpp
     avatar_test_signal.cpp
     ${CC}/avi.cpp
@@ -75,6 +76,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_ROOT}/avatar/avatar_beacon_reader.cpp
     ${GS_ROOT}/avatar/avatar_decoder.cpp
     ${GS_ROOT}/avatar/avatar_fft.cpp
+    ${GS_ROOT}/avatar/avatar_finder.cpp
     ${GS_ROOT}/avatar/avatar_ldpc.cpp
     ${GS_ROOT}/avatar/avatar_link.cpp
     ${GS_ROOT}/avatar/avatar_receiver.cpp

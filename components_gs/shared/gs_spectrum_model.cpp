@@ -579,8 +579,8 @@ void SpectrumModel::updatePresence(const std::vector<float>& levels)
 //===================================================================================
 //===================================================================================
 // One look may miss a signal that pauses, so a known kind is dropped only after the third
-// contradiction.
-void SpectrumModel::identify(float mhz, SignalKind kind, bool pal, std::optional<float> center_mhz, double now)
+// contradiction. The same goes for the channel of an Avatar.
+void SpectrumModel::identify(float mhz, SignalKind kind, bool pal, std::optional<float> center_mhz, double now, Reception reception)
 {
     Track* match = nullptr;
     for (Track& track : m_tracks)
@@ -600,7 +600,8 @@ void SpectrumModel::identify(float mhz, SignalKind kind, bool pal, std::optional
     {
         return;
     }
-    if (recognized(match->signal.kind) && !recognized(kind) && ++match->misses < 3)
+    const bool lost_channel = kind == SignalKind::Avatar && match->signal.kind == kind && match->center && !center_mhz;
+    if (((recognized(match->signal.kind) && !recognized(kind)) || lost_channel) && ++match->misses < 3)
     {
         return;
     }
@@ -608,6 +609,7 @@ void SpectrumModel::identify(float mhz, SignalKind kind, bool pal, std::optional
     match->seen = recognized(kind) ? now : match->seen;
     match->signal.kind = kind;
     match->signal.pal = pal;
+    match->signal.reception = reception;
     match->center = center_mhz;
     // Parts of it found before are no signals of their own any more.
     const Track known = *match;

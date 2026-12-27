@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 #if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -38,6 +39,19 @@ inline Four all(float value)
     return Four{value, value, value, value};
 }
 
+// Picks numbers from a and b: of four each, a has the places 0 to 3 and b 4 to 7.
+template <int... kPlaces, typename Vector>
+inline Vector picked(Vector a, Vector b)
+{
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 12
+    // The compilers of the Raspberry Pi and the Radxa do not know the function below.
+    using Places = std::conditional_t<sizeof...(kPlaces) == 4, FourInts, Bytes>;
+    return __builtin_shuffle(a, b, Places{kPlaces...});
+#else
+    return __builtin_shufflevector(a, b, kPlaces...);
+#endif
+}
+
 inline float sumOf(Four values)
 {
 #if defined(__aarch64__)
@@ -53,9 +67,9 @@ inline Four sumsOf(Four a, Four b, Four c, Four d)
 #if defined(__aarch64__)
     return vpaddq_f32(vpaddq_f32(a, b), vpaddq_f32(c, d));
 #else
-    const Four ab = __builtin_shufflevector(a, b, 0, 4, 2, 6) + __builtin_shufflevector(a, b, 1, 5, 3, 7);
-    const Four cd = __builtin_shufflevector(c, d, 0, 4, 2, 6) + __builtin_shufflevector(c, d, 1, 5, 3, 7);
-    return __builtin_shufflevector(ab, cd, 0, 1, 4, 5) + __builtin_shufflevector(ab, cd, 2, 3, 6, 7);
+    const Four ab = picked<0, 4, 2, 6>(a, b) + picked<1, 5, 3, 7>(a, b);
+    const Four cd = picked<0, 4, 2, 6>(c, d) + picked<1, 5, 3, 7>(c, d);
+    return picked<0, 1, 4, 5>(ab, cd) + picked<2, 3, 6, 7>(ab, cd);
 #endif
 }
 
@@ -145,14 +159,14 @@ inline Bytes bytesOf(FourInts a, FourInts b, FourInts c, FourInts d)
 // Rows become columns.
 inline void transpose(Four& a, Four& b, Four& c, Four& d)
 {
-    const Four ab_even = __builtin_shufflevector(a, b, 0, 4, 2, 6);
-    const Four ab_odd = __builtin_shufflevector(a, b, 1, 5, 3, 7);
-    const Four cd_even = __builtin_shufflevector(c, d, 0, 4, 2, 6);
-    const Four cd_odd = __builtin_shufflevector(c, d, 1, 5, 3, 7);
-    a = __builtin_shufflevector(ab_even, cd_even, 0, 1, 4, 5);
-    b = __builtin_shufflevector(ab_odd, cd_odd, 0, 1, 4, 5);
-    c = __builtin_shufflevector(ab_even, cd_even, 2, 3, 6, 7);
-    d = __builtin_shufflevector(ab_odd, cd_odd, 2, 3, 6, 7);
+    const Four ab_even = picked<0, 4, 2, 6>(a, b);
+    const Four ab_odd = picked<1, 5, 3, 7>(a, b);
+    const Four cd_even = picked<0, 4, 2, 6>(c, d);
+    const Four cd_odd = picked<1, 5, 3, 7>(c, d);
+    a = picked<0, 1, 4, 5>(ab_even, cd_even);
+    b = picked<0, 1, 4, 5>(ab_odd, cd_odd);
+    c = picked<2, 3, 6, 7>(ab_even, cd_even);
+    d = picked<2, 3, 6, 7>(ab_odd, cd_odd);
 }
 
 // Four samples as the RTL8822E sends them, 12 bits each: real and imaginary parts of antenna A, then those of B. The
@@ -163,8 +177,8 @@ inline std::array<FourInts, 4> samplesAt(const uint64_t* from)
     FourInts second;
     std::memcpy(&first, from, sizeof(first));
     std::memcpy(&second, from + 2, sizeof(second));
-    const FourInts low = __builtin_shufflevector(first, second, 0, 2, 4, 6);
-    const FourInts high = __builtin_shufflevector(first, second, 1, 3, 5, 7);
+    const FourInts low = picked<0, 2, 4, 6>(first, second);
+    const FourInts high = picked<1, 3, 5, 7>(first, second);
     return {(low << 20) >> 20, (low << 8) >> 20, (high << 8) >> 20, (high << 20) >> 20};
 }
 

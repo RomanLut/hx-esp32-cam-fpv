@@ -89,10 +89,10 @@ public:
         constexpr Four kZero = {};
         store(&m_values[4 * (call + kOut)], values);
         Four steps = values - load(&m_values[4 * call + 3]);
-        steps += __builtin_shufflevector(kZero, steps, 0, 4, 5, 6);
-        steps += __builtin_shufflevector(kZero, steps, 0, 1, 4, 5);
+        steps += picked<0, 4, 5, 6>(kZero, steps);
+        steps += picked<0, 1, 4, 5>(kZero, steps);
         const Four sums = m_last + steps;
-        m_last = __builtin_shufflevector(sums, sums, 3, 3, 3, 3);
+        m_last = picked<3, 3, 3, 3>(sums, sums);
         return sums;
     }
 
@@ -1392,8 +1392,8 @@ inline void transposeBytes(const int8_t* from, size_t from_step, int8_t* to, siz
         std::array<Bytes, 16> mixed;
         for (size_t n = 0; n < rows.size() / 2; n++)
         {
-            mixed[2 * n] = __builtin_shufflevector(rows[n], rows[n + 8], 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
-            mixed[2 * n + 1] = __builtin_shufflevector(rows[n], rows[n + 8], 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31);
+            mixed[2 * n] = picked<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(rows[n], rows[n + 8]);
+            mixed[2 * n + 1] = picked<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(rows[n], rows[n + 8]);
         }
         rows = mixed;
     }
@@ -1461,7 +1461,7 @@ void RecordingDecoder::takeBits(size_t symbols)
                 bytes = bytes < -kMost ? -kMost : bytes;
                 // The mask of the comparison is -1.
                 bytes -= reinterpret_cast<Bytes>(bytes == 0);
-                bytes = __builtin_shufflevector(bytes, bytes, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+                bytes = picked<15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0>(bytes, bytes);
                 std::memcpy(to + bit * kGroups + kDataCarriers - 16 - d, &bytes, sizeof(bytes));
             }
         }

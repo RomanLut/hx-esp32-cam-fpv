@@ -241,6 +241,18 @@ function(gs_add_android_native_library)
         ${GS_APP_DEFINITIONS}
     )
 
+    # The Spectrum mode finds Walksnail Avatar with the decoder of the Avatar mode.
+    set(avatar_decoder
+        ${CG}/avatar/avatar_decoder.cpp
+        ${CG}/avatar/avatar_fft.cpp
+        ${CG}/avatar/avatar_finder.cpp
+        ${CG}/avatar/avatar_ldpc.cpp
+        ${CG}/avatar/avatar_signal.cpp
+    )
+    target_sources(android_gs_core PRIVATE ${avatar_decoder})
+    target_include_directories(android_gs_core PRIVATE ${CG}/avatar)
+    set_source_files_properties(${avatar_decoder} PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math")
+
     if(GS_ENABLE_OPENIPC)
         find_library(mediandk-lib mediandk)
         target_sources(android_gs_core PRIVATE ${GS_OPENIPC_GLUE_SOURCES})
@@ -253,24 +265,15 @@ function(gs_add_android_native_library)
             ${AS}/android_avatar_transport.cpp
             ${CG}/avatar/avatar_beacon.cpp
             ${CG}/avatar/avatar_beacon_reader.cpp
-            ${CG}/avatar/avatar_decoder.cpp
-            ${CG}/avatar/avatar_fft.cpp
-            ${CG}/avatar/avatar_ldpc.cpp
             ${CG}/avatar/avatar_link.cpp
             ${CG}/avatar/avatar_receiver.cpp
-            ${CG}/avatar/avatar_signal.cpp
             ${CG}/avatar/avatar_stream.cpp
         )
-        target_include_directories(android_gs_core PRIVATE ${CG}/avatar)
         target_compile_definitions(android_gs_core PRIVATE GS_ENABLE_AVATAR=1)
         # Decodes 20 MS/s in real time.
         set_source_files_properties(
             ${CG}/avatar/avatar_beacon.cpp
             ${CG}/avatar/avatar_beacon_reader.cpp
-            ${CG}/avatar/avatar_decoder.cpp
-            ${CG}/avatar/avatar_fft.cpp
-            ${CG}/avatar/avatar_ldpc.cpp
-            ${CG}/avatar/avatar_signal.cpp
             PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math"
         )
     endif()

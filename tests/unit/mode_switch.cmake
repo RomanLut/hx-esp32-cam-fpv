@@ -36,6 +36,7 @@ add_executable(gs_mode_switch_tests
     test_recordings.cpp
     fake_usb_radio.cpp
     analog_signal.cpp
+    avatar_test_signal.cpp
     mode_switch_platform.cpp
     ${ANDROID_SHARED}/cpp/android_transport_manager.cpp
     ${ANDROID_SHARED}/cpp/android_apfpv_transport.cpp
@@ -50,6 +51,7 @@ add_executable(gs_mode_switch_tests
     ${GS_ROOT}/avatar/avatar_beacon_reader.cpp
     ${GS_ROOT}/avatar/avatar_decoder.cpp
     ${GS_ROOT}/avatar/avatar_fft.cpp
+    ${GS_ROOT}/avatar/avatar_finder.cpp
     ${GS_ROOT}/avatar/avatar_ldpc.cpp
     ${GS_ROOT}/avatar/avatar_link.cpp
     ${GS_ROOT}/avatar/avatar_receiver.cpp
@@ -128,7 +130,7 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS -O1)
 # The camera of the tests only calculates, but 80 million steps for a second of video. With the sanitizers it
 # is slower than the tests wait for pictures.
-set_source_files_properties(analog_signal.cpp PROPERTIES COMPILE_OPTIONS "-O2;-fno-sanitize=address,undefined")
+set_source_files_properties(analog_signal.cpp avatar_test_signal.cpp PROPERTIES COMPILE_OPTIONS "-O2;-fno-sanitize=address,undefined")
 target_link_options(gs_mode_switch_tests PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
 # The chip's start-up code for the sample stream is part of its firmware file.
 target_include_directories(gs_mode_switch_tests SYSTEM PRIVATE ${ANDROID_SHARED}/devourer/hal)

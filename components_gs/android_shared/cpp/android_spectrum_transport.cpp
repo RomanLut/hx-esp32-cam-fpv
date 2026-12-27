@@ -57,6 +57,10 @@ constexpr uint32_t kMaxTimeSpanUs = 64;
 constexpr float kMinVideoWidthMhz = 8.0f;
 constexpr float kMinVideoPresence = 0.6f;
 constexpr int kDigitalCaptures = 4;
+// Avatar pauses between its bursts, but all of so many recordings miss them only once in 200 times.
+constexpr int kAvatarCaptures = 4;
+// More of them, for a VTX in the same room that first needs a lower gain.
+constexpr int kMostAvatarCaptures = 7;
 // Measured width of a signal that uses a single Wi-Fi channel.
 constexpr float kMaxChannelWidthMhz = 25.0f;
 
@@ -79,6 +83,23 @@ float rootMeanSquare(const std::vector<gs::spectrum::IqSample>& samples)
         sum += static_cast<double>(sample.i) * sample.i + static_cast<double>(sample.q) * sample.q;
     }
     return samples.empty() ? 0.0f : static_cast<float>(std::sqrt(sum / (2.0 * static_cast<double>(samples.size()))));
+}
+
+//===================================================================================
+//===================================================================================
+// Both antennas in the format of the Avatar decoder.
+std::vector<uint64_t> packed(const RealtekIqCapture::BothAntennas& samples)
+{
+    std::vector<uint64_t> result(std::min(samples[0].size(), samples[1].size()));
+    std::transform(samples[0].begin(),
+                   samples[0].begin() + static_cast<std::ptrdiff_t>(result.size()),
+                   samples[1].begin(),
+                   result.begin(),
+                   [](const gs::spectrum::IqSample& a, const gs::spectrum::IqSample& b)
+                   {
+                       return gs::avatar::packSample(a.i, a.q, b.i, b.q);
+                   });
+    return result;
 }
 
 //===================================================================================
@@ -429,7 +450,8 @@ void AndroidSpectrumTransport::settle() const
 
 //===================================================================================
 //===================================================================================
-// Makes the receiver 20 MHz wide and tunes it to a channel.
+// Makes the receiver 20 MHz wide and tunes it to a channel. Antenna B is recorded too, for Avatar;
+// the others only read antenna A.
 void AndroidSpectrumTransport::tuneForLook(IRadio& radio, RealtekIqCapture& capture, int channel)
 {
     if (m_tuning == Tuning::Look && m_tuned_band == m_state->band)
@@ -444,7 +466,7 @@ void AndroidSpectrumTransport::tuneForLook(IRadio& radio, RealtekIqCapture& capt
     radio.SetMonitorChannel(selected);
     m_hop_channel = channel;
     m_hop_time = Clock::now();
-    capture.arm(RealtekIqCapture::Rate::Mhz20);
+    capture.armBoth(RealtekIqCapture::Rate::Mhz20);
     capture.setGain(RealtekIqCapture::Gain::Normal);
     m_tuning = Tuning::Look;
     m_tuned_band = m_state->band;
@@ -463,21 +485,49 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
     gs::spectrum::AnalogVideo video;
     gs::spectrum::AvatarRhythm avatar;
     gs::spectrum::SymbolRhythm rhythm;
+    std::optional<gs::avatar::Sighting> avatar_found;
     settle();
     if (capture.record())
     {
-        capture.readAll(m_samples);
+        capture.readAll(m_both);
+        m_samples = m_both[0];
         video = gs::spectrum::detectAnalogVideo(gs::spectrum::demodulateFm(m_samples, kLookRateMhz), kLookRateMhz);
         video.found = video.found && std::abs(video.center_mhz) <= kMaxVideoOffsetMhz;
         if (!video.found && couldBeDigitalVideo(signal))
         {
             avatar.add(m_samples, kLookRateMhz);
             rhythm.add(m_samples, kLookRateMhz);
-            for (int n = 1; n < kDigitalCaptures && stillWanted() && capture.record(); n++)
+            // Whether it may be Avatar shows without tuning to its channel.
+            const std::optional<int> channel = gs::avatar::channelNear(signal.mhz);
+            const auto has_symbols = [&]()
             {
-                capture.readAll(m_samples);
+                const int tuned = static_cast<int>(gs::spectrum::tunedMhz(gs::spectrum::tuneChannel(signal.mhz)));
+                return channel && m_avatar_finder.look(packed(m_both), *channel - tuned).symbols;
+            };
+            bool symbols = has_symbols();
+            bool looked = false;
+            for (int n = 1; n < kDigitalCaptures && stillWanted(); n++)
+            {
+                if (symbols && !looked)
+                {
+                    looked = true;
+                    avatar_found = lookForAvatar(radio, capture, *channel);
+                    if (avatar_found || !stillWanted())
+                    {
+                        break;
+                    }
+                    tuneForLook(radio, capture, gs::spectrum::tuneChannel(signal.mhz));
+                    settle();
+                }
+                if (!capture.record())
+                {
+                    break;
+                }
+                capture.readAll(m_both);
+                m_samples = m_both[0];
                 avatar.add(m_samples, kLookRateMhz);
                 rhythm.add(m_samples, kLookRateMhz);
+                symbols = symbols || has_symbols();
             }
         }
     }
@@ -485,10 +535,18 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
 
     SignalKind kind = SignalKind::Analog;
     std::optional<float> center;
+    gs::spectrum::Reception reception = gs::spectrum::Reception::Unknown;
     if (video.found)
     {
         center = gs::spectrum::tunedMhz(gs::spectrum::tuneChannel(signal.mhz)) + video.center_mhz;
     }
+    else if (avatar_found)
+    {
+        kind = SignalKind::Avatar;
+        center = static_cast<float>(*gs::avatar::channelNear(signal.mhz));
+        reception = avatar_found->clear() ? gs::spectrum::Reception::Good : gs::spectrum::Reception::Weak;
+    }
+    // Too weak for the pilots, or on another channel than those known.
     else if (avatar.found())
     {
         kind = SignalKind::Avatar;
@@ -511,9 +569,9 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
             center = gs::spectrum::tunedMhz(channel);
         }
     }
-    m_state->model.identify(signal.mhz, kind, video.pal, center, seconds());
+    m_state->model.identify(signal.mhz, kind, video.pal, center, seconds(), reception);
     LOGI("Spectrum: {:.1f} MHz, {:.0f} MHz wide, {:.0f} dB, on air {:.0f}% is {} (line similarity {:.2f} at {:.1f} MHz, "
-         "Avatar {:.3f} beside {:.3f}, DJI {:.2f} beside {:.2f} and {:.2f} beside {:.2f}, "
+         "Avatar {:.3f} beside {:.3f}, pilots {:.2f}, DJI {:.2f} beside {:.2f} and {:.2f} beside {:.2f}, "
          "HDZero {:.2f} beside {:.2f} and {:.2f} beside {:.2f}, packets esp32 {} openipc {} other {})",
          signal.mhz,
          signal.width_mhz,
@@ -524,6 +582,7 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
          video.center_mhz,
          avatar.strength(),
          avatar.other(),
+         avatar_found ? avatar_found->pilots : 0.0f,
          rhythm.strength(0),
          rhythm.other(0),
          rhythm.strength(1),
@@ -535,6 +594,47 @@ void AndroidSpectrumTransport::lookAt(IRadio& radio, RealtekIqCapture& capture, 
          m_esp32_frames.load(),
          m_openipc_frames.load(),
          m_other_frames.load());
+}
+
+//===================================================================================
+//===================================================================================
+// Tunes to an Avatar channel and compares the pilots. That tells the VTX from the power that it
+// spreads to other channels, which has the same symbols.
+std::optional<gs::avatar::Sighting> AndroidSpectrumTransport::lookForAvatar(IRadio& radio, RealtekIqCapture& capture, int channel_mhz)
+{
+    const int tuned = gs::spectrum::tuneChannel(static_cast<float>(channel_mhz));
+    const int offset = channel_mhz - static_cast<int>(gs::spectrum::tunedMhz(tuned));
+    tuneForLook(radio, capture, tuned);
+    settle();
+    int gain = capture.gainIndex(RealtekIqCapture::Gain::Normal);
+    gs::avatar::Sighting best;
+    int heard = 0;
+    for (int n = 0; n < kMostAvatarCaptures && heard < kAvatarCaptures && !best.clear() && stillWanted(); n++)
+    {
+        if (!capture.record())
+        {
+            continue;
+        }
+        capture.readAll(m_both);
+        // The gain only goes down: in the pauses of the VTX there is nothing to measure.
+        const float level = std::max(rootMeanSquare(m_both[0]), rootMeanSquare(m_both[1]));
+        const int lower = std::max(gain, gs::analog::nextGainIndex(gain, level));
+        const bool distorted = level > kDistortedLevel && lower != gain;
+        if (distorted)
+        {
+            gain = lower;
+            capture.setGainIndex(gain);
+        }
+        const gs::avatar::Sighting sighting = m_avatar_finder.look(packed(m_both), offset);
+        if (sighting.pilots > best.pilots)
+        {
+            best = sighting;
+        }
+        heard += distorted ? 0 : 1;
+    }
+    capture.setGain(RealtekIqCapture::Gain::Normal);
+    LOGD("Spectrum: Avatar at {} MHz, pilots {:.2f} after {} recordings, gain index 0x{:02x}", channel_mhz, best.pilots, heard, gain);
+    return best.found() ? std::optional(best) : std::nullopt;
 }
 
 //===================================================================================
