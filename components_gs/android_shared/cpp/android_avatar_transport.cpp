@@ -345,7 +345,7 @@ std::string AndroidAvatarTransport::getTransportMessage() const
 {
     if (m_unsuitable_adapter)
     {
-        return "Walksnail Avatar needs an RTL8812EU adapter";
+        return "Walksnail Avatar needs an RTL8812BU, RTL8822BU or RTL8812EU adapter";
     }
     if (const std::string message = AndroidWifiScanTransport::getTransportMessage(); !message.empty())
     {
@@ -509,7 +509,8 @@ void AndroidAvatarTransport::controlLoop()
     {
         return;
     }
-    m_unsuitable_adapter = realtekIqChipNamed(radio->GetAdapterCaps().chip_name) != RealtekIqChip::Rtl8822E;
+    const std::optional<RealtekIqChip> chip = realtekIqChipNamed(radio->GetAdapterCaps().chip_name);
+    m_unsuitable_adapter = !chip;
     if (m_unsuitable_adapter)
     {
         // Stays open: the controller takes a suitable one when it is plugged in.
@@ -528,7 +529,7 @@ void AndroidAvatarTransport::controlLoop()
         m_full_power = std::max<int>(0, radio->GetTxPowerState().ofdm_index);
         // Nothing is sent before the goggles are known to be off, but the driver could do it by itself.
         radio->SetTxPower(0);
-        RealtekIqStream stream(usbContext(), usbHandle(), RealtekIqChip::Rtl8822E, kBanks);
+        RealtekIqStream stream(usbContext(), usbHandle(), *chip, kBanks);
         while (!controlStopRequested())
         {
             if (gs::avatar::pairingWanted())
@@ -685,8 +686,9 @@ void AndroidAvatarTransport::listen(RealtekIqStream& stream, const gs::avatar::C
 bool AndroidAvatarTransport::isWanted(const gs::avatar::Settings& settings) const
 {
     gs::avatar::Settings now = gs::avatar::settings();
-    // It can change at any time.
+    // These can change at any time.
     now.power = settings.power;
+    now.rotation = settings.rotation;
     return now == settings && !controlStopRequested() && !gs::avatar::pairingWanted();
 }
 
@@ -823,6 +825,8 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             power = now;
             setPower(radio, power);
         }
+        const std::optional<int> rotation = gs::avatar::settings().rotation;
+        receiver.setRotation(rotation ? std::optional(static_cast<uint32_t>(*rotation)) : std::nullopt);
 
         const Clock::time_point now = Clock::now();
         if (now - published < kStatusPeriod)
@@ -838,6 +842,14 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         rates.megabits = static_cast<float>(status.video_bytes - before.video_bytes) * 8e-6f / seconds;
         const auto lost = static_cast<float>(status.blocks_lost - before.blocks_lost);
         rates.lost = lost / std::max(1.0f, lost + static_cast<float>(status.blocks - before.blocks));
+        if (status.rotation && status.rotation != before.rotation)
+        {
+            LOGI("Avatar: the VTX turns its picture by {} degrees now", *status.rotation);
+        }
+        if (status.rotation_failed && !before.rotation_failed)
+        {
+            LOGW("Avatar: the VTX did not take the rotation of its picture");
+        }
         before = status;
         pictures = pictures_now;
         {

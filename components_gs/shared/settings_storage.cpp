@@ -335,6 +335,8 @@ void SettingsStorage::loadGroundStationConfig()
         const std::string& power = (*this)["gs"]["avatar_power"];
         avatar.power = power.empty() ? avatar.power : static_cast<gs::avatar::Settings::Power>(std::clamp(std::atoi(power.c_str()), 0, 2));
         avatar.more_video = (*this)["gs"]["avatar_more_video"] == "1";
+        const std::string& rotation = (*this)["gs"]["avatar_rotation"];
+        avatar.rotation = rotation == "0" ? std::optional(0) : rotation == "180" ? std::optional(180) : std::nullopt;
         gs::avatar::setSettings(avatar);
     }
 
@@ -548,6 +550,7 @@ void SettingsStorage::saveGroundStationConfig()
         (*this)["gs"]["avatar_vtx"] = hex(avatar.vtx);
         (*this)["gs"]["avatar_power"] = std::to_string(static_cast<int>(avatar.power));
         (*this)["gs"]["avatar_more_video"] = avatar.more_video ? "1" : "0";
+        (*this)["gs"]["avatar_rotation"] = avatar.rotation ? std::to_string(*avatar.rotation) : "";
     }
     (*this)["gs"]["apfpv_camera_id"] = std::to_string(s_groundstation_config.apfpvPreferredCameraId);
     (*this)["gs"]["gpio_keys_layout"] = std::to_string((int)s_groundstation_config.GPIOKeysLayout);

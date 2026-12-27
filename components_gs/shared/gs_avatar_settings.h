@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 
 // Settings of the Walksnail Avatar mode.
 namespace gs::avatar
@@ -29,11 +30,15 @@ struct Settings
     Power power = Power::Medium;
     // Asks the VTX for more video than it sends otherwise, for good reception.
     bool more_video = false;
+    // By how much the VTX turns the picture of its camera, 0 or 180 degrees. Nothing: it is not told, and does what it was
+    // set to with its goggles.
+    std::optional<int> rotation;
 
     bool isPaired() const { return goggles != 0 && vtx != 0; }
     bool operator==(const Settings& other) const
     {
-        return channel_mhz == other.channel_mhz && goggles == other.goggles && vtx == other.vtx && power == other.power && more_video == other.more_video;
+        return channel_mhz == other.channel_mhz && goggles == other.goggles && vtx == other.vtx && power == other.power && more_video == other.more_video &&
+               rotation == other.rotation;
     }
     bool operator!=(const Settings& other) const { return !(*this == other); }
 };

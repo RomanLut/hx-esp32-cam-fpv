@@ -1,10 +1,14 @@
-# Takes recordings with the logic analyzer of an RTL8822E at set times, sends them over USB 2, and opens
-# the chip's transmitter at other set times, for a link where both sides have their turns.
+# Takes recordings with the logic analyzer of an RTL8822B or, with RTL8822E defined, an RTL8822E at set times,
+# sends them over USB 2, and opens the chip's transmitter at other set times, for a link where both sides have
+# their turns.
 #
 # Runs on the chip's embedded processor like realtek_stream.S, which explains the memory, the layout of
 # the USB packets and the limits of the processor. A recording is both banks once, 819 us at 20 MS/s. It is sent
 # half by half from when the first one is complete, which takes about 3.3 ms. The next recording may start
 # as soon as most of the second half is gone, as it needs that half again only 410 us later.
+#
+# Both chips get whole headers here, unlike in realtek_stream.S, as there is time for them. Only the places of
+# the packets differ: the RTL8822B sends a bank from its first byte on.
 #
 # The transmitter holds a packet of the host back while register 0x522 is 0x10. So the host may queue it
 # at any time while the gate is closed, and it goes out when the gate opens.
@@ -224,6 +228,7 @@ bank:
     addu    $6, $6, $3
     sw      $6, S_BUFFER($sp)
 
+.ifdef RTL8822E
     addiu   $17, 28640
     addiu   $17, 28640
     PREPARE
@@ -235,6 +240,16 @@ bank:
     addiu   $17, 40928-24576
     PREPARE
     .equ    TAIL, 0x6000-104-40928
+.else
+    PREPARE
+    addiu   $17, 16352
+    PREPARE
+    addiu   $17, 16352
+    PREPARE
+    addiu   $17, 16352
+    PREPARE
+    .equ    TAIL, 0x10000-104-3*16352
+.endif
 
     SEND
     SEND

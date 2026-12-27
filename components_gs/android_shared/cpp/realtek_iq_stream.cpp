@@ -23,6 +23,9 @@ constexpr uint8_t kProgram8822b[] = {
 constexpr uint8_t kProgram8822e[] = {
 #include "realtek_stream_8822e.inc"
 };
+constexpr uint8_t kScheduleProgram8822b[] = {
+#include "realtek_schedule_8822b.inc"
+};
 constexpr uint8_t kScheduleProgram8822e[] = {
 #include "realtek_schedule_8822e.inc"
 };
@@ -107,7 +110,7 @@ void checkUsb(int result, int expected, const char* what)
 
 //===================================================================================
 //===================================================================================
-// What realtek_stream.S was assembled with for a chip, and where the chip has its program and data.
+// What realtek_stream.S or realtek_schedule.S was assembled with for a chip, and where the chip has its program and data.
 struct RealtekIqStream::Layout
 {
     // The byte of a bank that the USB side sees first. Behind the last byte of the bank it goes on with
@@ -148,11 +151,17 @@ struct RealtekIqStream::Layout
 //===================================================================================
 // The same addresses on the USB side give another part of the bank on the RTL8822E: its USB side has the
 // first 0x6000 bytes of a bank behind the rest.
-const RealtekIqStream::Layout& RealtekIqStream::layoutOf(RealtekIqChip chip)
+const RealtekIqStream::Layout& RealtekIqStream::layoutOf(RealtekIqChip chip, bool scheduled)
 {
     static const Layout s_8822b = {0, 0, kProgram8822b, sizeof(kProgram8822b), array_mp_8822b_fw_nic, 0x230, 0, true, kHeaderSize + kPacketSize, 4};
     static const Layout s_8822e = {0x6000, 2, kProgram8822e, sizeof(kProgram8822e), array_mp_8822e_fw_nic, 0x3c, 0x30000, false, kPacketSize, kHeaderSize};
-    return chip == RealtekIqChip::Rtl8822E ? s_8822e : s_8822b;
+    static const Layout s_schedule_8822b = {0, 0, kScheduleProgram8822b, sizeof(kScheduleProgram8822b), array_mp_8822b_fw_nic, 0x230, 0, true, kPacketSize, kHeaderSize};
+    static const Layout s_schedule_8822e = {0x6000, 2, kScheduleProgram8822e, sizeof(kScheduleProgram8822e), array_mp_8822e_fw_nic, 0x3c, 0x30000, false, kPacketSize, kHeaderSize};
+    if (chip == RealtekIqChip::Rtl8822E)
+    {
+        return scheduled ? s_schedule_8822e : s_8822e;
+    }
+    return scheduled ? s_schedule_8822b : s_8822b;
 }
 
 //===================================================================================
@@ -174,7 +183,7 @@ void RealtekIqStream::Layout::fillRequests(uint32_t (&requests)[2][kPackets]) co
 //===================================================================================
 // Reserves the memory.
 RealtekIqStream::RealtekIqStream(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, uint32_t slots)
-    : m_context(context), m_handle(handle), m_chip(chip), m_layout(layoutOf(chip)), m_slots(slots), m_data(static_cast<size_t>(slots) * kBankSize), m_reports(slots), m_arrivals(slots),
+    : m_context(context), m_handle(handle), m_chip(chip), m_layout(&layoutOf(chip, false)), m_slots(slots), m_data(static_cast<size_t>(slots) * kBankSize), m_reports(slots), m_arrivals(slots),
       m_buffers(static_cast<size_t>(kTransfers) * kTransferSize)
 {
 }
@@ -192,8 +201,8 @@ RealtekIqStream::~RealtekIqStream()
 // Tells the places of the USB headers.
 bool RealtekIqStream::isOverwritten(uint32_t byte) const
 {
-    const uint32_t usb_offset = (byte + kBankSize - m_layout.usb_start) % kBankSize;
-    return usb_offset < kLargePackets * m_layout.pitch && usb_offset % m_layout.pitch < m_layout.kept;
+    const uint32_t usb_offset = (byte + kBankSize - m_layout->usb_start) % kBankSize;
+    return usb_offset < kLargePackets * m_layout->pitch && usb_offset % m_layout->pitch < m_layout->kept;
 }
 
 //===================================================================================
@@ -284,13 +293,13 @@ void RealtekIqStream::haltProcessor()
 //===================================================================================
 //===================================================================================
 // Loads the vendor's start-up code and a program of ours, and compares them in the chip.
-void RealtekIqStream::loadProgram(const uint8_t* program, size_t program_size)
+void RealtekIqStream::loadProgram()
 {
     uint32_t dmem_size = 0;
-    std::memcpy(&dmem_size, m_layout.firmware + 0x24, 4);
-    const uint8_t* startup = m_layout.firmware + kFirmwareHeaderSize + dmem_size + kFirmwareSectionTrailer;
-    std::vector<uint8_t> image(startup, startup + m_layout.startup_size);
-    image.insert(image.end(), program, program + program_size);
+    std::memcpy(&dmem_size, m_layout->firmware + 0x24, 4);
+    const uint8_t* startup = m_layout->firmware + kFirmwareHeaderSize + dmem_size + kFirmwareSectionTrailer;
+    std::vector<uint8_t> image(startup, startup + m_layout->startup_size);
+    image.insert(image.end(), m_layout->program, m_layout->program + m_layout->program_size);
     image.resize((image.size() + 7) / 8 * 8);
     const uint32_t size = static_cast<uint32_t>(image.size());
 
@@ -309,15 +318,15 @@ void RealtekIqStream::loadProgram(const uint8_t* program, size_t program_size)
     set<uint16_t>(0x0080, static_cast<uint16_t>((get<uint16_t>(0x0080) & 0x3800) | 1));
 
     writeMemory(kStaging, image.data(), size);
-    copyInChip(kProcessorView + kStaging, m_layout.code_address, size);
+    copyInChip(kProcessorView + kStaging, m_layout->code_address, size);
     std::vector<uint8_t> loaded(size);
     // The RTL8822E gives something else when its code is read: only the way to the packet memory is
     // compared there.
-    if (m_layout.code_readable)
+    if (m_layout->code_readable)
     {
-        copyInChip(m_layout.code_address, kProcessorView + kReadback, size);
+        copyInChip(m_layout->code_address, kProcessorView + kReadback, size);
     }
-    readMemory(m_layout.code_readable ? kReadback : kStaging, loaded.data(), size);
+    readMemory(m_layout->code_readable ? kReadback : kStaging, loaded.data(), size);
     if (loaded != image)
     {
         throw std::runtime_error("IQ stream: the program in the adapter differs from what was loaded");
@@ -370,7 +379,16 @@ void RealtekIqStream::prepareRadio(int gain_index, int rate, int source)
     update<uint32_t>(0x095c, 0x80000fff, static_cast<uint32_t>(source << 8 | rate << 5 | 3));
     set<uint32_t>(0x08fc, 0x880);
     update<uint32_t>(0x198c, 7, 7);
-    if (source == 4)
+    if (source == 4 && rate <= 2)
+    {
+        // Both through the wide filter of a 40 MHz channel. The narrow one would cut a signal off that is beside the
+        // centre.
+        update<uint32_t>(0x0c20, 0x80000000, 0);
+        update<uint32_t>(0x0e20, 0x80000000, 0);
+        update<uint32_t>(0x0948, 0x30000000, 0x10000000);
+        update<uint32_t>(0x094c, 0x30000000, 0);
+    }
+    else if (source == 4)
     {
         // Antenna A through the narrow receive filter, B through the wide one. The narrow filter
         // delays the signal 175 ns more. With equal filters both antennas are sampled at the same
@@ -417,7 +435,7 @@ void RealtekIqStream::prepareStart()
     m_stray_packets = 0;
     m_packet = 0;
     m_transfer_error = 0;
-    m_convert = false;
+    m_convert = Convert::No;
     m_last_b = 0;
     m_repair = false;
     m_repaired = 0;
@@ -443,11 +461,49 @@ void RealtekIqStream::runProgram()
 
 //===================================================================================
 //===================================================================================
+// RTL8822B: stopping the processor also resets the part of the chip that decides between Wi-Fi and Bluetooth, and then
+// Bluetooth has the radio. The adapter goes on taking packets and receives as before, but no packet ever leaves. So
+// Wi-Fi gets the radio back here, as the driver does it at its start. The register is behind a window that works only
+// while the processor runs.
+void RealtekIqStream::takeRadioFromBluetooth()
+{
+    if (m_chip != RealtekIqChip::Rtl8822B)
+    {
+        return;
+    }
+    constexpr uint32_t kWriteGrant = 0xc00f0038;
+    constexpr uint32_t kReadGrant = 0x800f0038;
+    // Software decides, for the baseband and the RF part: Wi-Fi yes, Bluetooth no.
+    constexpr uint32_t kWifiOnly = 0x7700;
+    const auto waitForWindow = [this]
+    {
+        for (int n = 0; (get<uint8_t>(0x1703) & 0x20) == 0; n++)
+        {
+            if (n == 1000)
+            {
+                throw std::runtime_error("IQ stream: the adapter does not let Wi-Fi have the radio");
+            }
+        }
+    };
+    waitForWindow();
+    set<uint32_t>(0x1704, kWifiOnly);
+    set<uint32_t>(0x1700, kWriteGrant);
+    waitForWindow();
+    set<uint32_t>(0x1700, kReadGrant);
+    if ((get<uint32_t>(0x1708) & 0xffff) != kWifiOnly)
+    {
+        throw std::runtime_error("IQ stream: the adapter keeps the radio from Wi-Fi");
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Loads the program into the chip, starts it and begins to receive.
 void RealtekIqStream::start(const Settings& settings)
 {
     prepareStart();
-    m_convert = m_chip == RealtekIqChip::Rtl8822E && !settings.raw;
+    m_layout = &layoutOf(m_chip, false);
+    m_convert = m_chip == RealtekIqChip::Rtl8822E && !settings.raw ? Convert::From8822E : Convert::No;
     m_repair = m_chip == RealtekIqChip::Rtl8822B && !settings.raw;
     m_period_us = static_cast<int32_t>(settings.period_us);
     m_period = std::chrono::nanoseconds(settings.period_us * 1000 + settings.period_fifths * 200);
@@ -458,8 +514,8 @@ void RealtekIqStream::start(const Settings& settings)
     parameters.banks = settings.banks;
     parameters.arm = settings.arm;
     parameters.latest_us = settings.latest_us;
-    m_layout.fillRequests(parameters.requests);
-    loadProgram(m_layout.program, m_layout.program_size);
+    m_layout->fillRequests(parameters.requests);
+    loadProgram();
     writeMemory(kParameters, &parameters, sizeof(parameters));
     submitTransfers();
     runProgram();
@@ -503,12 +559,10 @@ void RealtekIqStream::dividePacketMemory()
 //===================================================================================
 void RealtekIqStream::startSchedule(const Schedule& schedule)
 {
-    if (m_chip != RealtekIqChip::Rtl8822E)
-    {
-        throw std::runtime_error("IQ stream: this adapter cannot keep a schedule");
-    }
     prepareStart();
     m_scheduled = true;
+    m_layout = &layoutOf(m_chip, true);
+    m_convert = m_chip == RealtekIqChip::Rtl8822B ? Convert::From8822B : Convert::No;
 
     set<uint8_t>(kSendingRegister, kSendingClosed);
     dividePacketMemory();
@@ -516,6 +570,12 @@ void RealtekIqStream::startSchedule(const Schedule& schedule)
     for (const uint16_t reg : {0x0500, 0x0504, 0x0508, 0x050c})
     {
         update<uint32_t>(reg, 0xff00, 0);
+    }
+    if (m_chip == RealtekIqChip::Rtl8822B)
+    {
+        // Or the chip keeps free the time around the beacons of an access point, which it takes to come every 102.4 ms:
+        // a packet that is due then leaves 1 ms late. Not tried with the RTL8822E.
+        update<uint8_t>(0x0550, 0x08, 0);
     }
 
     ScheduleParameters parameters = {};
@@ -529,12 +589,13 @@ void RealtekIqStream::startSchedule(const Schedule& schedule)
     parameters.gate_first = schedule.gate_first;
     parameters.gate_open = schedule.gate_open;
     parameters.gate_shut = schedule.gate_period - schedule.gate_open;
-    m_layout.fillRequests(parameters.requests);
-    loadProgram(kScheduleProgram8822e, sizeof(kScheduleProgram8822e));
+    m_layout->fillRequests(parameters.requests);
+    loadProgram();
     writeMemory(kParameters, &parameters, sizeof(parameters));
     set<uint32_t>(kSteeringRegister, kNoSteering);
     submitTransfers();
     runProgram();
+    takeRadioFromBluetooth();
 }
 
 //===================================================================================
@@ -705,13 +766,13 @@ void RealtekIqStream::onTransfer(libusb_transfer* transfer)
 
 //===================================================================================
 //===================================================================================
-// Puts bytes from the USB side to their place in a bank, and changes samples of the RTL8822E to the format of the
-// RTL8822B on the way: they are read from the packet only once, which is not in the cache.
+// Puts bytes from the USB side to their place in a bank, and changes their format on the way: they are read from the
+// packet only once, which is not in the cache.
 void RealtekIqStream::put(uint8_t* bank, uint32_t usb_offset, const uint8_t* bytes, uint32_t size)
 {
-    const uint32_t to = m_layout.place(usb_offset);
+    const uint32_t to = m_layout->place(usb_offset);
     const uint32_t until_end = std::min(size, kBankSize - to);
-    if (!m_convert)
+    if (m_convert == Convert::No)
     {
         std::memcpy(bank + to, bytes, until_end);
         std::memcpy(bank, bytes + until_end, size - until_end);
@@ -720,6 +781,12 @@ void RealtekIqStream::put(uint8_t* bank, uint32_t usb_offset, const uint8_t* byt
     const uint64_t* in = reinterpret_cast<const uint64_t*>(bytes);
     uint64_t* out = reinterpret_cast<uint64_t*>(bank);
     const size_t first = until_end / sizeof(uint64_t);
+    if (m_convert == Convert::From8822B)
+    {
+        gs::iq::convert8822b(in, out + to / sizeof(uint64_t), first);
+        gs::iq::convert8822b(in + first, out, (size - until_end) / sizeof(uint64_t));
+        return;
+    }
     if (to + until_end == kBankSize)
     {
         // Antenna B of the last sample belongs into the next bank.
@@ -742,7 +809,7 @@ void RealtekIqStream::put(uint8_t* bank, uint32_t usb_offset, const uint8_t* byt
 void RealtekIqStream::onPacket(const uint8_t* data, int size)
 {
     const uint32_t length = size >= static_cast<int>(kHeaderSize) ? data[0] | (data[1] & 0x3fu) << 8 : 0;
-    const bool whole = (length == kPacketSize || length == m_layout.lastSize()) && size == static_cast<int>(length + kHeaderSize);
+    const bool whole = (length == kPacketSize || length == m_layout->lastSize()) && size == static_cast<int>(length + kHeaderSize);
     if (!whole)
     {
         // The first packet of the program is a short one that is there to get lost.
@@ -763,7 +830,7 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
         }
         if (m_packet < kLargePackets)
         {
-            put(bank, m_layout.usbOffset(m_packet) + m_layout.kept, data + m_layout.kept, kHeaderSize - m_layout.kept + kPacketSize);
+            put(bank, m_layout->usbOffset(m_packet) + m_layout->kept, data + m_layout->kept, kHeaderSize - m_layout->kept + kPacketSize);
             m_packet++;
         }
         return;
@@ -777,10 +844,10 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
     }
     for (int n = 0; n < kLargePackets; n++)
     {
-        put(bank, m_layout.usbOffset(n), payload + kReportSize + static_cast<uint32_t>(n) * m_layout.kept, m_layout.kept);
+        put(bank, m_layout->usbOffset(n), payload + kReportSize + static_cast<uint32_t>(n) * m_layout->kept, m_layout->kept);
     }
-    put(bank, kBankSize - m_layout.tail(), payload + kReportSize + kLargePackets * m_layout.kept, m_layout.tail());
-    if (m_convert)
+    put(bank, kBankSize - m_layout->tail(), payload + kReportSize + kLargePackets * m_layout->kept, m_layout->tail());
+    if (m_convert == Convert::From8822E)
     {
         uint64_t& first = *reinterpret_cast<uint64_t*>(bank);
         first = (first & gs::iq::kAntennaA) | m_last_b;

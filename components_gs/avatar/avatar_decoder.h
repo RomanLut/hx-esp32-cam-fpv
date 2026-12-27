@@ -95,9 +95,9 @@ struct Reception
 
 //===================================================================================
 //===================================================================================
-// Finds the signal of an Avatar VTX in a recording of 16384 samples (819 us) of an RTL8812EU and gives the blocks that
-// it holds. That is at most one: a block takes 1234 us. Its code still corrects what is missing when 8 of its 12 symbols
-// are there.
+// Finds the signal of an Avatar VTX in a recording of 16384 samples (819 us) in the format of an RTL8822E, and gives
+// the blocks that it holds. That is at most one: a block takes 1234 us. Its code still corrects what is missing when 8
+// of its 12 symbols are there.
 //
 // Keeps what it learned about the modulation from one recording to the next. One object for each thread.
 class RecordingDecoder

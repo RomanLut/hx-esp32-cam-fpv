@@ -32,7 +32,8 @@ class RealtekIqStream;
 
 //===================================================================================
 //===================================================================================
-// Walksnail Avatar mode: shows the picture of an Avatar VTX, received with an RTL8812EU adapter instead of the goggles.
+// Walksnail Avatar mode: shows the picture of an Avatar VTX, received with an RTL8812BU, RTL8822BU or
+// RTL8812EU adapter instead of the goggles.
 //
 // The adapter knows neither the signal of the VTX nor that of the goggles. RealtekIqStream records pieces of the first
 // one at set times, gs::avatar::Receiver decodes them, and in between the adapter sends WiFi packets that look like the

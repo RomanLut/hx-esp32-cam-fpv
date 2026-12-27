@@ -17,6 +17,15 @@ constexpr uint8_t kFrameStart[] = {0xff, 0x5a, 0x0f};
 constexpr size_t kFrameHeader = 6;
 constexpr size_t kFrameSum = 2;
 
+// Settings of the camera are in a second frame within the message: 0x20, this kind of message, ff 5a 00, the setting,
+// two bytes with the number of the message, four of length, one with the sum of those ten, two with the sum of the
+// value, the value. The answer of the VTX is the same.
+constexpr uint8_t kCameraMessage = 0x1c;
+constexpr uint8_t kRotationSetting = 6;
+constexpr size_t kSettingAt = 5;
+constexpr size_t kValueAt = 15;
+constexpr size_t kValueSize = 4;
+
 //===================================================================================
 //===================================================================================
 unsigned sumOf(const uint8_t* data, size_t size)
@@ -36,6 +45,28 @@ uint32_t low32(const uint8_t* p)
 uint32_t high32(const uint8_t* p)
 {
     return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1] << 16 | p[2] << 8 | p[3]);
+}
+
+//===================================================================================
+//===================================================================================
+void appendSum(std::vector<uint8_t>& to, unsigned sum)
+{
+    to.push_back(static_cast<uint8_t>(sum));
+    to.push_back(static_cast<uint8_t>(sum >> 8));
+}
+
+//===================================================================================
+//===================================================================================
+// Puts a message for the VTX into its frame.
+std::vector<uint8_t> frameWith(const std::vector<uint8_t>& content)
+{
+    std::vector<uint8_t> frame(std::begin(kFrameStart), std::end(kFrameStart));
+    frame.push_back(static_cast<uint8_t>(content.size()));
+    frame.push_back(static_cast<uint8_t>(content.size() >> 8));
+    frame.push_back(static_cast<uint8_t>(sumOf(frame.data(), frame.size())));
+    frame.insert(frame.end(), content.begin(), content.end());
+    appendSum(frame, sumOf(content.data(), content.size()));
+    return frame;
 }
 
 } // namespace
@@ -208,6 +239,14 @@ void MessageReader::readOne(const uint8_t* data, size_t size)
         }
         return;
     }
+    if (size >= kValueAt + kValueSize && data[0] == 0x20 && data[1] == kCameraMessage && data[kSettingAt] == kRotationSetting)
+    {
+        if (on_rotation)
+        {
+            on_rotation(low32(data + kValueAt));
+        }
+        return;
+    }
     if (size == 29 && data[0] == 0x01)
     {
         if (on_identity)
@@ -227,16 +266,26 @@ void MessageReader::readOne(const uint8_t* data, size_t size)
             return;
         }
         // The answer has the number of the message, its last four bytes.
-        std::vector<uint8_t> answer = {kFrameStart[0], kFrameStart[1], kFrameStart[2], 5, 0};
-        answer.push_back(static_cast<uint8_t>(sumOf(answer.data(), answer.size())));
-        const size_t content = answer.size();
-        answer.push_back(0x08);
+        std::vector<uint8_t> answer = {0x08};
         answer.insert(answer.end(), data + size - 4, data + size);
-        const unsigned sum = sumOf(&answer[content], answer.size() - content);
-        answer.push_back(static_cast<uint8_t>(sum));
-        answer.push_back(static_cast<uint8_t>(sum >> 8));
-        on_picture_size(static_cast<int>(width), static_cast<int>(height), answer);
+        on_picture_size(static_cast<int>(width), static_cast<int>(height), frameWith(answer));
     }
+}
+
+//===================================================================================
+//===================================================================================
+std::vector<uint8_t> rotationCommand(uint32_t degrees, uint16_t number)
+{
+    const std::vector<uint8_t> value = {static_cast<uint8_t>(degrees), static_cast<uint8_t>(degrees >> 8), static_cast<uint8_t>(degrees >> 16),
+                                        static_cast<uint8_t>(degrees >> 24)};
+    std::vector<uint8_t> inner = {0xff, 0x5a, 0x00, kRotationSetting, static_cast<uint8_t>(number), static_cast<uint8_t>(number >> 8),
+                                  static_cast<uint8_t>(value.size()), 0, 0, 0};
+    inner.push_back(static_cast<uint8_t>(sumOf(inner.data(), inner.size())));
+    appendSum(inner, sumOf(value.data(), value.size()));
+    inner.insert(inner.end(), value.begin(), value.end());
+    std::vector<uint8_t> content = {0x20, kCameraMessage};
+    content.insert(content.end(), inner.begin(), inner.end());
+    return frameWith(content);
 }
 
 //===================================================================================

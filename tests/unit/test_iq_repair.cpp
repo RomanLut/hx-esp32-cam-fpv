@@ -137,3 +137,26 @@ TEST(IqFormat, PartsOfABankInAnyOrder)
         }
     }
 }
+
+// The Avatar decoder gets the same samples from both chips. Any count, as a packet can end anywhere.
+TEST(IqFormat, Rtl8822bAsRtl8822e)
+{
+    std::mt19937_64 random(9);
+    for (const size_t count : {size_t{0}, size_t{1}, size_t{2}, size_t{7}, size_t{2047}})
+    {
+        std::vector<uint64_t> from(count);
+        for (uint64_t& sample : from)
+        {
+            sample = random();
+        }
+        std::vector<uint64_t> to(count + 1, 0x1234);
+        gs::iq::convert8822b(from.data(), to.data(), count);
+        for (size_t n = 0; n < count; n++)
+        {
+            const uint64_t i = from[n] >> 24 & 0xfff;
+            const uint64_t q = from[n] >> 36 & 0xfff;
+            CHECK(to[n] == ((from[n] & 0xffffff) | q << 32 | i << 44));
+        }
+        CHECK(to[count] == 0x1234);
+    }
+}

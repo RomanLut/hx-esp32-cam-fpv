@@ -9,7 +9,7 @@
 #include <vector>
 
 // The beacon of Avatar goggles, which a video transmitter (VTX) needs in every frame to send its picture, and a WiFi
-// packet that contains it. An RTL8812EU cannot send any signal, only WiFi packets. But the content of a packet decides
+// packet that contains it. The adapters cannot send any signal, only WiFi packets. But the content of a packet decides
 // its signal, and the beacon is so slow (4.7 MHz wide) that a packet of 40 MHz can follow it with 25 of its carriers.
 namespace gs::avatar
 {
@@ -83,7 +83,7 @@ BeaconCarrier beaconCarrier(size_t symbol, size_t carrier);
 class BeaconPacketMaker
 {
 public:
-    // So the RTL8812EU starts its scrambler when nothing else is asked for.
+    // So the RTL8812BU and the RTL8812EU start their scrambler when nothing else is asked for.
     static constexpr int kScramblerStart = 71;
 
     // Centre of the beacon against the centre of the packet. The carriers of the beacon must not touch the packet's

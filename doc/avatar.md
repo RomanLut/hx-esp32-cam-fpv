@@ -4,7 +4,7 @@ Watch the picture of a Walksnail Avatar video transmitter (VTX) on the ground st
 
 Select it in *Search & Connect -> Mode -> Walksnail Avatar*, then [pair](#pairing) the ground station with your VTX once.
 
-You need an **RTL8812EU** adapter. The mode is in the Android, Oculus Go and Oculus Quest ground stations, not in the Linux ones (Radxa, Raspberry Pi). So far it has been tested on the Oculus Go only, with one VTX at 1080p, 60 frames per second, on 5735 MHz.
+You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. The mode is in the Android, Oculus Go and Oculus Quest ground stations, not in the Linux ones (Radxa, Raspberry Pi). So far it has been tested on the Oculus Go only, with an RTL8812EU and an RTL8812BU adapter and one VTX at 1080p, 60 frames per second, on 5735 MHz.
 
 The mode exists thanks to **[AVATAR-OPENRF](https://github.com/Fire18Parrot/AVATAR-OPENRF)** by Fire18Parrot. That project worked out how the Avatar radio link works and showed that an RTL8812EU can receive it. It also has its own Android app and Linux program, which can do more, for example change the settings of the VTX, and send video to the goggles.
 
@@ -16,7 +16,7 @@ The mode exists thanks to **[AVATAR-OPENRF](https://github.com/Fire18Parrot/AVAT
 - About 2 Mbit/s of video, or 3–5 Mbit/s with [Video Quality: High](#settings). Goggles receive much more, so the picture is coarser than in the goggles, mostly in movement.
 - The OSD of the flight controller is shown. The VTX loses about a quarter of its data in this mode, which the ground station repairs. A text that changes can be incomplete for a second.
 - When the signal is lost, the last picture stays on the screen, and the ground station connects again by itself. When you switch the VTX off and on, the picture comes back 10 to 20 seconds later.
-- There is no sound, and the settings of the VTX cannot be changed.
+- There is no sound. Of the settings of the VTX, only the [rotation](#settings) of the camera can be changed.
 
 ## Pairing
 
@@ -35,6 +35,7 @@ The IDs are saved and shown below *Pair...*. To use another VTX, pair again.
 * *Search & Connect -> Channel*: 5735, 5770, 5805 or 5839 MHz. Choose the channel that the goggles and the VTX are set to.
 * *Uplink Power: Low / Medium / High*: how strongly the ground station transmits. It does not change the power of the VTX. When the VTX is far away, too little power ends the video although its own signal would still be good.
 * *Video Quality: Standard / High*. *High* asks the VTX for about three times as much video. It is experimental: now and then the VTX stops for about 10 seconds. Use *Standard* when you fly.
+* *Camera Rotation: Unchanged / 180 / 0*: choose 180 when the camera is mounted upside down. The VTX turns the picture itself, so recordings are right as well. The ground station sends the setting each time it connects, and the picture turns a few seconds later. *Unchanged* sends nothing, and the VTX keeps what it was set to.
 
 Lens correction, image stabilization and the other display settings are in *Ground Station Settings*, as in every mode.
 
@@ -51,7 +52,7 @@ Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/d
 * ```2.0 Mbit/s``` Video received
 * ```VTX 49 C``` Temperature of the VTX
 
-A message below the status line shows what the ground station is waiting for, for example ```Pairing: switch on the goggles and the VTX``` or ```Walksnail Avatar needs an RTL8812EU adapter```.
+A message below the status line shows what the ground station is waiting for, for example ```Pairing: switch on the goggles and the VTX``` or ```Walksnail Avatar needs an RTL8812BU, RTL8822BU or RTL8812EU adapter```.
 
 The bar in the bottom left corner shows how clear the signal is, and gets shorter when parts of the video are lost.
 

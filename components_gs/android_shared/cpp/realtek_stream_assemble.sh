@@ -1,6 +1,6 @@
 #!/bin/sh
 # Assembles realtek_stream.S into realtek_stream_8822b.inc and realtek_stream_8822e.inc, and
-# realtek_schedule.S into realtek_schedule_8822e.inc. Needs the package binutils-mipsel-linux-gnu. With -l it
+# realtek_schedule.S into realtek_schedule_8822b.inc and realtek_schedule_8822e.inc. Needs the package binutils-mipsel-linux-gnu. With -l it
 # lists the code.
 set -e
 cd "$(dirname "$0")"
@@ -18,5 +18,6 @@ assemble()
 list=$1
 assemble realtek_stream 8822b 0x80000230
 assemble realtek_stream 8822e 0x8003003c "--defsym RTL8822E=1"
-assemble realtek_schedule 8822e 0x8003003c
+assemble realtek_schedule 8822b 0x80000230
+assemble realtek_schedule 8822e 0x8003003c "--defsym RTL8822E=1"
 rm -r "$T"

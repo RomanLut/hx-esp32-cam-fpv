@@ -59,7 +59,25 @@ Receiver::Receiver(const LinkSettings& settings, int threads, Output output)
         const std::lock_guard<std::mutex> lock(m_link_mutex);
         m_status.width = width;
         m_status.height = height;
-        m_link.send(answer);
+        // Without this answer there is no video, so it must not get lost behind a rotation.
+        if (m_link.isSending() && m_sending_rotation)
+        {
+            m_size_answer = answer;
+        }
+        else
+        {
+            m_link.send(answer);
+            m_sending_rotation = false;
+        }
+    };
+    m_messages.on_rotation = [this](uint32_t degrees)
+    {
+        const std::lock_guard<std::mutex> lock(m_link_mutex);
+        if (degrees == m_rotation)
+        {
+            m_status.rotation = degrees;
+            m_status.rotation_failed = false;
+        }
     };
     for (int n = 0; n < threads; n++)
     {
@@ -236,6 +254,60 @@ void Receiver::deliver(const Job& job)
     const std::lock_guard<std::mutex> lock(m_link_mutex);
     m_status.blocks = m_joiner.received();
     m_status.blocks_lost = m_joiner.lost();
+    sendMessages(call_frame);
+}
+
+//===================================================================================
+//===================================================================================
+// The next message for the VTX when the one before is out. It hears the beacons worse than it is heard, so a rotation is
+// sent until it is confirmed.
+void Receiver::sendMessages(int64_t call_frame)
+{
+    // Each of them is sent twice by the link.
+    constexpr int kTries = 10;
+    if (call_frame != m_told_call)
+    {
+        m_told_call = call_frame;
+        m_rotation_tries = 0;
+        m_status.rotation.reset();
+        m_status.rotation_failed = false;
+        m_size_answer.reset();
+    }
+    if (m_link.isSending() || !m_link.isReceiving())
+    {
+        return;
+    }
+    if (m_size_answer)
+    {
+        m_link.send(*m_size_answer);
+        m_sending_rotation = false;
+        m_size_answer.reset();
+    }
+    else if (m_rotation && !m_status.rotation && !m_status.rotation_failed)
+    {
+        if (m_rotation_tries == kTries)
+        {
+            m_status.rotation_failed = true;
+            return;
+        }
+        m_rotation_tries++;
+        m_link.send(rotationCommand(*m_rotation, ++m_rotation_number));
+        m_sending_rotation = true;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+void Receiver::setRotation(std::optional<uint32_t> degrees)
+{
+    const std::lock_guard<std::mutex> lock(m_link_mutex);
+    if (degrees != m_rotation)
+    {
+        m_rotation = degrees;
+        m_rotation_tries = 0;
+        m_status.rotation.reset();
+        m_status.rotation_failed = false;
+    }
 }
 
 //===================================================================================

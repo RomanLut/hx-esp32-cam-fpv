@@ -55,6 +55,9 @@ struct libusb_device_handle
     uint32_t copy_target = 0;
     // The processor with the streaming program (realtek_iq_stream.cpp).
     std::atomic<bool> program_runs = {false};
+    // Of the RTL8822B: the register that decides between Wi-Fi and Bluetooth, and the value for it.
+    uint32_t radio_grant = 0x7700;
+    uint32_t radio_grant_next = 0;
 };
 
 namespace
@@ -81,6 +84,7 @@ std::atomic<bool> s_receive_loops_end = {false};
 int s_analyzer_source = 0;
 int s_program_starts = 0;
 int s_program_ends = 0;
+bool s_program_can_send = false;
 
 //===================================================================================
 //===================================================================================
@@ -314,6 +318,7 @@ void reset()
     s_recording_source = nullptr;
     s_program_starts = 0;
     s_program_ends = 0;
+    s_program_can_send = false;
     s_gain_index[0] = 0;
     s_gain_index[1] = 0;
     s_debug_port = 0;
@@ -438,6 +443,15 @@ int programEnds()
 {
     std::lock_guard<std::mutex> lock(s_mutex);
     return s_program_ends;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether packets could leave the adapter while the program ran last.
+bool programCanSend()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_program_can_send;
 }
 
 //===================================================================================
@@ -611,10 +625,30 @@ static void accessMemories(libusb_device_handle* handle, bool read, uint16_t reg
     {
         handle->program_runs = true;
         s_program_starts++;
+        s_program_can_send = s_chip != fakeusb::Chip::Rtl8822B;
     }
     else if (!read && reg == 0x0003)
     {
         handle->program_runs = false;
+        handle->radio_grant = 0xdd03;
+    }
+    // The window to the register for Wi-Fi and Bluetooth works only while the processor runs.
+    else if (read && reg == 0x1703)
+    {
+        data[0] = handle->program_runs ? 0x20 : 0;
+    }
+    else if (read && reg == 0x1708)
+    {
+        std::memcpy(data, &handle->radio_grant, std::min<size_t>(length, sizeof(handle->radio_grant)));
+    }
+    else if (!read && reg == 0x1704)
+    {
+        handle->radio_grant_next = value;
+    }
+    else if (!read && reg == 0x1700 && value == 0xc00f0038 && handle->program_runs)
+    {
+        handle->radio_grant = handle->radio_grant_next;
+        s_program_can_send = handle->radio_grant == 0x7700;
     }
 }
 

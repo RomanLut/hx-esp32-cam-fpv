@@ -5031,7 +5031,7 @@ void OSDMenuController::drawAnalogChannelMenu()
 
 //===================================================================================
 //===================================================================================
-// Top-level menu of the Walksnail Avatar mode. The VTX is set up with its own goggles.
+// Top-level menu of the Walksnail Avatar mode. But for the rotation, the VTX is set up with its own goggles.
 void OSDMenuController::drawAvatarMainMenu()
 {
     char buf[128];
@@ -5060,13 +5060,20 @@ void OSDMenuController::drawAvatarMainMenu()
     {
         settings.more_video = !settings.more_video;
     }
+
+    const std::string rotation = settings.rotation ? std::to_string(*settings.rotation) : "Unchanged";
+    snprintf(buf, sizeof(buf), "Camera Rotation: %s##avatar_rotation", rotation.c_str());
+    if (this->drawMenuItem(buf, 3))
+    {
+        settings.rotation = !settings.rotation ? std::optional(180) : *settings.rotation == 180 ? std::optional(0) : std::nullopt;
+    }
     if (settings != before)
     {
         gs::avatar::setSettings(settings);
         s_settingsStorage.saveGroundStationConfig();
     }
 
-    if (this->drawMenuItem("Ground Station Settings...##avatar_gs", 3))
+    if (this->drawMenuItem("Ground Station Settings...##avatar_gs", 4))
     {
         this->goForward(OSDMenuId::GSSettings, 0);
         return;

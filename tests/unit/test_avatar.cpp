@@ -452,6 +452,25 @@ TEST(Avatar, ReadsMessages)
 
 //===================================================================================
 //===================================================================================
+// Byte for byte, and read back as the VTX confirms it.
+TEST(Avatar, TurnsPicture)
+{
+    const std::vector<uint8_t> command = rotationCommand(180, 0x0102);
+    CHECK(command == frameOf({0x20, 0x1c, 0xff, 0x5a, 0x00, 0x06, 0x02, 0x01, 0x04, 0x00, 0x00, 0x00, 0x66, 0xb4, 0x00, 0xb4, 0x00, 0x00, 0x00}));
+    MessageReader reader;
+    std::vector<uint32_t> confirmed;
+    reader.on_rotation = [&confirmed](uint32_t degrees) { confirmed.push_back(degrees); };
+    for (const std::vector<uint8_t>& frame : {command, rotationCommand(0, 3)})
+    {
+        std::vector<uint8_t> messages(4);
+        messages.insert(messages.end(), frame.begin(), frame.end());
+        reader.read(messages);
+    }
+    CHECK(confirmed == std::vector<uint32_t>({180, 0}));
+}
+
+//===================================================================================
+//===================================================================================
 // The packet, sent as WiFi, looks like the beacon at its place in the channel.
 TEST(Avatar, PacketContainsBeacon)
 {
@@ -808,6 +827,85 @@ TEST(Avatar, ReceivesOnSeveralThreads)
     // The end of the last unit is not known yet.
     REQUIRE(received.size() == units.size() - 1);
     CHECK(std::equal(received.begin(), received.end(), units.begin()));
+}
+
+//===================================================================================
+//===================================================================================
+// The rotation is sent again and again, each time with another number, until the VTX confirms it.
+TEST(Avatar, SendsRotationUntilConfirmed)
+{
+    std::mt19937 random(10);
+    const auto recordingWith = [&random](uint8_t number, int place, const std::vector<uint8_t>& messages)
+    {
+        avatar_test::Content content;
+        content.number = number;
+        content.messages = messages;
+        return avatar_test::makeRecording(content, place, 2, {}, random);
+    };
+    std::vector<std::vector<uint64_t>> usual;
+    for (size_t n = 0; n < kRecordingSlots.size(); n++)
+    {
+        usual.push_back(recordingWith(static_cast<uint8_t>(n), kRecordingSlots[n].block, {}));
+    }
+    std::vector<uint8_t> confirmation(4);
+    const std::vector<uint8_t> copy = rotationCommand(180, 2);
+    confirmation.insert(confirmation.end(), copy.begin(), copy.end());
+    const std::vector<uint64_t> confirming = recordingWith(4, kRecordingSlots[0].block, confirmation);
+
+    Receiver receiver(kSettings, 3, {});
+    receiver.setRotation(180);
+    uint32_t start = 0;
+    uint32_t number = 0;
+    std::vector<uint8_t> sent;
+    // Goes on for so many rounds of four recordings in three frames.
+    const auto run = [&](int rounds, const std::vector<uint64_t>* first)
+    {
+        for (int n = 0; n < rounds * 4; n++)
+        {
+            const std::vector<uint64_t>& samples = n == 0 && first != nullptr ? *first : usual[number % 4];
+            receiver.add({number, start, 1}, samples.data(), samples.data() + 8192, 8192, 16320);
+            start += recordingIntervals()[number % 4];
+            number++;
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (receiver.status().with_signal < number && std::chrono::steady_clock::now() < end)
+            {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            }
+            if (number % 4 != 0)
+            {
+                continue;
+            }
+            for (int64_t frame = number / 4 * 3 - 3; frame < number / 4 * 3; frame++)
+            {
+                const std::optional<BeaconMessage> beacon = receiver.beaconFor(frame);
+                if (beacon && (*beacon)[0] == 0 && frame >= 256 && (*beacon)[25] != 0)
+                {
+                    sent.insert(sent.end(), beacon->begin() + 26, beacon->begin() + 26 + ((*beacon)[25] >> 2));
+                }
+            }
+        }
+    };
+    run(260, nullptr);
+    std::vector<uint8_t> expected;
+    for (const uint16_t count : {1, 1, 2, 2})
+    {
+        const std::vector<uint8_t> command = rotationCommand(180, count);
+        expected.insert(expected.end(), command.begin(), command.end());
+    }
+    REQUIRE(sent.size() >= expected.size());
+    CHECK(std::equal(expected.begin(), expected.end(), sent.begin()));
+    CHECK(!receiver.status().rotation.has_value());
+
+    run(80, &confirming);
+    CHECK(receiver.status().rotation == std::optional<uint32_t>(180));
+    sent.clear();
+    run(80, nullptr);
+    CHECK(sent.empty());
+    // Another wish is sent again.
+    receiver.setRotation(0);
+    CHECK(!receiver.status().rotation.has_value());
+    run(80, nullptr);
+    CHECK(!sent.empty());
 }
 
 //===================================================================================

@@ -78,6 +78,9 @@ void setBulkSubmitTime(int ms);
 // Times that the chip's program was started and ended.
 int programStarts();
 int programEnds();
+// Whether the program was started and packets could leave the adapter then. On the RTL8822B, Bluetooth has the radio
+// after each stop of the processor, until Wi-Fi gets it back.
+bool programCanSend();
 // The adapter behind fd disappears: its register I/O throws from now on, as Devourer's
 // does, and its RX loop ends with an exception.
 void unplug(int fd);

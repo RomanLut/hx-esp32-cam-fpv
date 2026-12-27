@@ -92,6 +92,7 @@ public:
     std::optional<BeaconMessage> beaconFor(int64_t frame);
     // A message for the VTX, sent twice when the link stands. Nothing when another one is under way.
     void send(const std::vector<uint8_t>& message);
+    bool isSending() const { return !m_command.empty(); }
 
     // Where and when a recording was made: its number, counted by the program in the adapter, its start on the
     // adapter's clock, and the number of the last change of the schedule before it.

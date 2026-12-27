@@ -55,6 +55,10 @@ public:
     std::optional<BeaconMessage> beaconFor(int64_t frame);
     std::vector<BeaconMessage> beacons() const;
 
+    // How the VTX shall turn the picture of its camera, 0 or 180 degrees; nothing leaves it as it is. It is told after
+    // each call, as it may have been switched off or set up by others in between.
+    void setRotation(std::optional<uint32_t> degrees);
+
     struct Status
     {
         // Counted from the start.
@@ -79,6 +83,9 @@ public:
         std::optional<VtxStatus> vtx;
         int width = 0;
         int height = 0;
+        // The rotation that the VTX confirmed since the last call or setRotation(), or that it never did.
+        std::optional<uint32_t> rotation;
+        bool rotation_failed = false;
     };
     Status status() const;
 
@@ -97,6 +104,7 @@ private:
     void work();
     void finish(JobPointer job);
     void deliver(const Job& job);
+    void sendMessages(int64_t call_frame);
 
     const int m_video_offset_mhz;
     const int m_thread_count;
@@ -107,6 +115,16 @@ private:
     GainControl m_gain;
     std::optional<int> m_new_gain;
     Status m_status;
+
+    // Messages for the VTX, also under m_link_mutex.
+    std::optional<uint32_t> m_rotation;
+    int m_rotation_tries = 0;
+    uint16_t m_rotation_number = 0;
+    // The message that the link sends is a rotation.
+    bool m_sending_rotation = false;
+    // Waits until that is out.
+    std::optional<std::vector<uint8_t>> m_size_answer;
+    int64_t m_told_call = 0;
 
     std::mutex m_jobs_mutex;
     std::condition_variable m_more;

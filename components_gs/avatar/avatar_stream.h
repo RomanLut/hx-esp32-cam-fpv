@@ -85,12 +85,18 @@ public:
     // The VTX changed the size of its picture. It sends the new one only after an answer: this message, given to
     // BeaconContent::command piece by piece, see commandPieces().
     std::function<void(int width, int height, const std::vector<uint8_t>& answer)> on_picture_size;
+    // The VTX took a rotation from rotationCommand().
+    std::function<void(uint32_t degrees)> on_rotation;
 
     void read(const std::vector<uint8_t>& messages);
 
 private:
     void readOne(const uint8_t* data, size_t size);
 };
+
+// Tells the VTX to turn the picture of its camera: by 0 or 180 degrees, it does not check for others. Each message has
+// the next number. The VTX may miss it, and sends it back when it did not.
+std::vector<uint8_t> rotationCommand(uint32_t degrees, uint16_t number);
 
 // Cuts a message for the VTX into pieces that fit into beacons.
 std::vector<std::vector<uint8_t>> commandPieces(const std::vector<uint8_t>& message);

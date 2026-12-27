@@ -775,6 +775,26 @@ TEST(ModeSwitch, SpectrumMeasuresOnlyWithASuitableAdapter)
     CHECK_EQ(fakeusb::liveContexts(), 0);
 }
 
+// Both kinds of adapters record the VTX, and can send its beacons meanwhile. An RTL8812BU took them, but none ever left:
+// stopping its processor had given the radio to Bluetooth.
+TEST(ModeSwitch, AvatarCanSendWhileItRecords)
+{
+    for (const fakeusb::Chip chip : {fakeusb::Chip::Rtl8822B, fakeusb::Chip::Rtl8822E})
+    {
+        {
+            RunningGs gs(TransportKind::APFPV);
+            REQUIRE(gs.chooseMode(TransportKind::Avatar));
+            fakeusb::setChip(chip);
+            REQUIRE(gs.openAdapter() >= 0);
+            CHECK(waitUntil([]() { return fakeusb::programStarts() > 0 && fakeusb::programCanSend(); }));
+            CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        }
+        checkNoViolations("Avatar");
+        CHECK_EQ(fakeusb::liveRadios(), 0);
+        CHECK_EQ(fakeusb::liveContexts(), 0);
+    }
+}
+
 // An RTL8812EU has other registers and no 2.4 GHz receiver.
 TEST(ModeSwitch, SpectrumWorksWithAnRtl8812eu)
 {

@@ -27,8 +27,8 @@ struct libusb_transfer;
 // not read from the USB endpoint of the packets beside the stream: for the RTL8822E that needs
 // tuning.j3_runtime_thread = false.
 //
-// The RTL8822E can also take recordings at set times, faster than USB could follow all the time, and send packets
-// at others in between: startSchedule().
+// Both chips can also take recordings at set times, faster than USB could follow all the time, and send packets at
+// others in between: startSchedule().
 //
 // Use it on the thread that tunes the radio. Every method that talks to the chip throws
 // std::runtime_error when it does not answer. The samples arrive on whichever thread handles the
@@ -67,8 +67,8 @@ public:
         bool raw = false;
     };
 
-    // Recordings at set times, with another program (realtek_schedule.S). Each is two banks long and always raw. All
-    // times are in fifths of a microsecond.
+    // Recordings at set times, with another program (realtek_schedule.S). Each is two banks long, and with both chips in
+    // the format of the RTL8822E. All times are in fifths of a microsecond.
     struct Schedule
     {
         // From each recording to the next one, then again from the first one on.
@@ -108,6 +108,7 @@ public:
     // Fixes the gain, keeps packets away from USB and selects the samples. Needed before each
     // start(), as tuning resets the logic analyzer. `rate` divides 80 MS/s by its power of two;
     // source 4 are both antennas, 0 only the first; the RTL8822E then gives that one twice.
+    // With 20 MS/s or more from both antennas, a channel of 40 MHz comes through whole.
     void prepareRadio(int gain_index, int rate = 4, int source = 4);
     // Gain of antenna A (0) or B (1): 1 dB less per step.
     void setGain(int antenna, int index);
@@ -117,7 +118,7 @@ public:
 
     // Loads the program and starts it. The banks count from 0 again.
     void start(const Settings& settings);
-    // The same with a schedule, only for the RTL8822E. Afterwards the driver can send packets, but it receives none.
+    // The same with a schedule. Afterwards the driver can send packets, but it receives none.
     void startSchedule(const Schedule& schedule);
     // Moves the recordings after the next one, by a time in fifths of a microsecond of 23 bits at most. `tag`, 1 to 255,
     // must differ from the one before; ScheduleReport::steering has it in its upper byte. The first value is kNoSteering.
@@ -171,7 +172,7 @@ public:
 private:
     // What differs in the chip's program between the chips.
     struct Layout;
-    static const Layout& layoutOf(RealtekIqChip chip);
+    static const Layout& layoutOf(RealtekIqChip chip, bool scheduled);
 
     static void onTransfer(libusb_transfer* transfer);
     void onPacket(const uint8_t* data, int size);
@@ -184,8 +185,9 @@ private:
     void copyInChip(uint32_t source, uint32_t target, uint32_t size);
     void prepareStart();
     void dividePacketMemory();
-    void loadProgram(const uint8_t* program, size_t size);
+    void loadProgram();
     void runProgram();
+    void takeRadioFromBluetooth();
     void haltProcessor();
     void submitTransfers();
     void cancelTransfers();
@@ -193,7 +195,8 @@ private:
     libusb_context* m_context;
     libusb_device_handle* m_handle;
     const RealtekIqChip m_chip;
-    const Layout& m_layout;
+    // Of the program that was started last.
+    const Layout* m_layout;
     const uint32_t m_slots;
 
     std::vector<uint8_t> m_data;
@@ -214,9 +217,15 @@ private:
     std::atomic<uint32_t> m_stray_packets = {0};
     // Large packets of the current bank so far; more than a bank has: wait for its end.
     int m_packet = 0;
-    // For the format of the RTL8822E: whether to change it, and the last sample of antenna B of the bank before
-    // and of the one being received.
-    bool m_convert = false;
+    // Whether the samples get the format of the other chip. From that of the RTL8822E it also takes the last sample of
+    // antenna B of the bank before and of the one being received.
+    enum class Convert
+    {
+        No,
+        From8822B,
+        From8822E,
+    };
+    Convert m_convert = Convert::No;
     uint64_t m_last_b = 0;
     uint64_t m_next_b = 0;
     bool m_repair = false;
