@@ -104,3 +104,19 @@ void switchRealtekUsb(libusb_device_handle* handle, bool usb3)
         // Seen every time on Windows, and the adapter came back as it should: it is on its way off the bus already.
     }
 }
+
+//===================================================================================
+//===================================================================================
+// Reads a register that every chip has.
+bool realtekAnswers(libusb_device_handle* handle)
+{
+    try
+    {
+        get<uint8_t>(handle, kChipId);
+        return true;
+    }
+    catch (const std::runtime_error&)
+    {
+        return false;
+    }
+}

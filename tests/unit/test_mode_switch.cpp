@@ -1686,6 +1686,7 @@ TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)
         CHECK(std::abs(middle - 128) < 12);
         CHECK_EQ(fakeusb::analyzerRate(), usb3 ? 3 : 4);
         CHECK(gs::analog::highDetailState() == (usb3 ? HighDetailState::On : HighDetailState::NoUsb3));
+        CHECK_EQ(analog.getTransportMessage(), usb3 ? "" : "Can not set USB3.0 mode, change Detail to Normal");
         CHECK(analog.isUsbAdapterRunning());
 
         if (usb3)
@@ -1703,8 +1704,11 @@ TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)
         gs::analog::setHighDetail(false);
         CHECK(waitForPictures(384));
         CHECK(gs::analog::highDetailState() == HighDetailState::Unknown);
+        CHECK_EQ(analog.getTransportMessage(), "");
         CHECK(waitUntil([]() { return !gs::analog::sampleRecorder().isRecording(); }));
         CHECK(gs.chooseMode(TransportKind::APFPV));
+        // Each one has ended by itself: with USB 3 the chip takes the data of the access before for a write.
+        CHECK_EQ(fakeusb::programEnds(), fakeusb::programStarts());
         fakeusb::setBulkSource(nullptr);
     }
     s_recordingsStorage = nullptr;
@@ -1719,6 +1723,67 @@ TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)
     }
     std::filesystem::remove_all(directory);
     checkNoViolations("analog high detail");
+}
+
+// When the high detail does not work, the normal picture comes and a hint says so.
+TEST(ModeSwitch, AnalogWithoutHighDetailThatDoesNotWork)
+{
+    // Only the high rate does not work, or nothing at all with USB 3.
+    for (const bool only_high : {true, false})
+    {
+        constexpr std::chrono::seconds kLong(10);
+        const std::string hint = "Can not set USB3.0 mode, change Detail to Normal";
+        RunningGs gs(TransportKind::APFPV);
+        AndroidAnalogTransport& analog = gs.manager().analogTransport();
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        std::atomic<int> pictures = {0};
+        std::atomic<int> width = {0};
+        analog.setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int picture_width, int, uint32_t)
+        {
+            width = picture_width;
+            pictures += pixels ? 1 : 0;
+        });
+        const auto picturesCome = [&]
+        {
+            const int before = pictures;
+            return waitUntil([&]() { return pictures >= before + 5 && width == 384; }, kLong);
+        };
+        FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(true, [](float, float) { return 0.5f; }));
+        fakeusb::setBulkSource([&camera, only_high](int channel, uint8_t* buffer, int)
+        {
+            const bool works = only_high ? fakeusb::analyzerRate() != 3 : !fakeusb::isUsb3();
+            return works ? camera.nextPacket(channel, buffer) : 0;
+        });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        fakeusb::setUsb3Port(true);
+        gs::analog::setHighDetail(true);
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(waitUntil([&]() { return !analog.isUsbAdapterRunning(); }));
+        CHECK(fakeusb::isUsb3());
+        REQUIRE(gs.openAdapter() >= 0);
+        if (!only_high)
+        {
+            CHECK(waitUntil([&]() { return !analog.isUsbAdapterRunning(); }, kLong));
+            CHECK(!fakeusb::isUsb3());
+            REQUIRE(gs.openAdapter() >= 0);
+        }
+        CHECK(picturesCome());
+        CHECK(analog.isUsbAdapterRunning());
+        CHECK_EQ(fakeusb::isUsb3(), only_high);
+        CHECK_EQ(analog.getTransportMessage(), hint);
+        // It is tried again only when it is chosen again.
+        gs::analog::selectChannel(gs::analog::channelIndex("A4"));
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        CHECK(picturesCome());
+        CHECK_EQ(analog.getTransportMessage(), hint);
+        gs::analog::setHighDetail(false);
+        CHECK(waitUntil([&]() { return analog.getTransportMessage().empty(); }));
+        CHECK(picturesCome());
+        CHECK(gs.chooseMode(TransportKind::APFPV));
+        fakeusb::setBulkSource(nullptr);
+    }
+    checkNoViolations("analog high detail that does not work");
 }
 
 // The channel, the aspect and how the picture is drawn are settings.

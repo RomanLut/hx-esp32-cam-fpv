@@ -50,6 +50,7 @@ enum class HighDetailState
     // Not wanted, or no adapter so far.
     Unknown,
     On,
+    // Wanted, but it is received with the normal one: the adapter or its port has no USB 3, or it did not work.
     NoUsb3,
 };
 bool highDetail();

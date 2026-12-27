@@ -25,3 +25,6 @@ RealtekUsbSpeed realtekUsbSpeed(libusb_device_handle* handle);
 // Lets the adapter leave the bus and come back with USB 3, or with USB 2 where there is no USB 3. The handle is of
 // no more use then. Only for RealtekUsbSpeed::CanSwitch. The way back to USB 2 is for tests.
 void switchRealtekUsb(libusb_device_handle* handle, bool usb3 = true);
+
+// Whether the adapter still answers. One that was unplugged does not.
+bool realtekAnswers(libusb_device_handle* handle);

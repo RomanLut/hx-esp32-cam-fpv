@@ -95,6 +95,8 @@ private:
     void search(IRadio& radio, RealtekIqChip chip, RealtekIqStream& stream);
     // Lets an adapter that can do it change to USB 3 if the high detail is wanted. True if it does: then it is gone.
     bool changeToUsb3(IRadio& radio, RealtekIqChip chip);
+    // The way back when the high detail is wanted but nothing works with USB 3. True if the adapter does that.
+    bool returnToUsb2(RealtekIqChip chip);
     // Whether to receive 10 MS/s, and what the menu says about it.
     bool chooseRate(RealtekIqChip chip);
     void receiveChannel(RealtekIqStream& stream, int channel);
@@ -127,6 +129,10 @@ private:
     std::vector<uint8_t> m_narrow_picture;
     std::atomic<uint32_t> m_picture_number = {0};
     std::atomic<bool> m_picture_shown = {false};
+    // The high detail did not work with this adapter, and is not tried again before it is chosen again.
+    bool m_high_detail_failed = false;
+    // The adapter that comes next is the same one, on its way back to USB 2.
+    bool m_returned_to_usb2 = false;
 
     // The last good picture stays on the screen without a reception. What the decoder makes while a camera goes
     // away is mostly snow.

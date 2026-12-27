@@ -55,6 +55,9 @@ struct libusb_device_handle
     uint32_t copy_target = 0;
     // The processor with the streaming program (realtek_iq_stream.cpp).
     std::atomic<bool> program_runs = {false};
+    // The data of the last register access, in the chip.
+    std::mutex control_mutex;
+    std::array<unsigned char, 4> control_buffer = {};
     // Of the RTL8822B: the register that decides between Wi-Fi and Bluetooth, and the value for it.
     uint32_t radio_grant = 0x7700;
     uint32_t radio_grant_next = 0;
@@ -696,8 +699,7 @@ static void accessMemories(libusb_device_handle* handle, bool read, uint16_t reg
 
 // Register access of the sample capture. The capture is always finished with a full ring;
 // everything but the memories reads as zero.
-int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t request_type, uint8_t, uint16_t value,
-                                        uint16_t, unsigned char* data, uint16_t length, unsigned int)
+static int accessRegister(libusb_device_handle* handle, uint8_t request_type, uint16_t value, unsigned char* data, uint16_t length)
 {
     if (handle->context->exited.load())
     {
@@ -833,6 +835,24 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t re
         }
     }
     return length;
+}
+
+// With USB 3 a chip that sends samples may do a write before its data has come: it takes what the access before has left in
+// its buffer. The real one does that only now and then, this one always.
+int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t request_type, uint8_t, uint16_t value,
+                                        uint16_t, unsigned char* data, uint16_t length, unsigned int)
+{
+    const bool read = (request_type & 0x80) != 0;
+    const size_t kept = std::min<size_t>(length, handle->control_buffer.size());
+    const std::lock_guard<std::mutex> lock(handle->control_mutex);
+    std::vector<unsigned char> written(data, data + (read ? 0 : length));
+    if (!read && fakeusb::isUsb3() && handle->program_runs)
+    {
+        std::copy_n(handle->control_buffer.begin(), kept, written.begin());
+    }
+    const int result = accessRegister(handle, request_type, value, read ? data : written.data(), length);
+    std::copy_n(data, kept, handle->control_buffer.begin());
+    return result;
 }
 
 struct libusb_transfer* LIBUSB_CALL libusb_alloc_transfer(int)

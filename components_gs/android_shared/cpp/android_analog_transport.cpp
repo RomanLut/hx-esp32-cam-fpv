@@ -314,7 +314,12 @@ std::string AndroidAnalogTransport::getTransportMessage() const
     {
         return "Analog needs an RTL8812BU, RTL8822BU or RTL8812EU adapter";
     }
-    return AndroidWifiScanTransport::getTransportMessage();
+    const std::string message = AndroidWifiScanTransport::getTransportMessage();
+    if (message.empty() && gs::analog::highDetail() && gs::analog::highDetailState() == gs::analog::HighDetailState::NoUsb3)
+    {
+        return "Can not set USB3.0 mode, change Detail to Normal";
+    }
+    return message;
 }
 
 //===================================================================================
@@ -426,14 +431,23 @@ void AndroidAnalogTransport::controlLoop()
     m_can_choose_antennas = chip == RealtekIqChip::Rtl8822E;
     m_gain_index[0] = kFirstGainIndex;
     m_gain_index[1] = kFirstGainIndex;
+    m_high_detail_failed = std::exchange(m_returned_to_usb2, false);
     try
     {
         int tuned = gs::analog::selectedChannel();
         radio->InitWrite(receiverChannel(tuned));
         RealtekIqStream stream(usbContext(), usbHandle(), *chip, kBanks);
         // Nothing streams here, so this thread has the chip for itself.
-        while (!controlStopRequested() && !changeToUsb3(*radio, *chip))
+        while (!controlStopRequested())
         {
+            if (!gs::analog::highDetail())
+            {
+                m_high_detail_failed = false;
+            }
+            if (changeToUsb3(*radio, *chip))
+            {
+                break;
+            }
             if (gs::analog::searchWanted())
             {
                 search(*radio, *chip, stream);
@@ -448,11 +462,25 @@ void AndroidAnalogTransport::controlLoop()
                 tuned = channel;
             }
             m_fine = chooseRate(*chip);
-            receiveChannel(stream, channel);
+            try
+            {
+                receiveChannel(stream, channel);
+            }
+            catch (const std::exception& ex)
+            {
+                if (!m_fine || !realtekAnswers(usbHandle()))
+                {
+                    throw;
+                }
+                // Better the normal picture than none.
+                LOGW("Analog: the high detail does not work, going on with the normal one: {}", ex.what());
+                m_high_detail_failed = true;
+            }
         }
     }
     catch (const std::exception& ex)
     {
+        m_returned_to_usb2 = returnToUsb2(*chip);
         abandonRadio(*radio, ex.what());
     }
     setReception({});
@@ -465,7 +493,7 @@ void AndroidAnalogTransport::controlLoop()
 // that was just plugged in, which the controllers of both platforms open again.
 bool AndroidAnalogTransport::changeToUsb3(IRadio& radio, RealtekIqChip chip)
 {
-    if (!gs::analog::highDetail() || chip != RealtekIqChip::Rtl8822B || realtekUsbSpeed(usbHandle()) != RealtekUsbSpeed::CanSwitch)
+    if (!gs::analog::highDetail() || m_high_detail_failed || chip != RealtekIqChip::Rtl8822B || realtekUsbSpeed(usbHandle()) != RealtekUsbSpeed::CanSwitch)
     {
         return false;
     }
@@ -477,11 +505,37 @@ bool AndroidAnalogTransport::changeToUsb3(IRadio& radio, RealtekIqChip chip)
 
 //===================================================================================
 //===================================================================================
+// Only for the high detail: without it nobody has asked for USB 3 now, and the adapter may be in use with it since long.
+bool AndroidAnalogTransport::returnToUsb2(RealtekIqChip chip)
+{
+    if (!gs::analog::highDetail() || chip != RealtekIqChip::Rtl8822B)
+    {
+        return false;
+    }
+    try
+    {
+        if (!realtekAnswers(usbHandle()) || realtekUsbSpeed(usbHandle()) != RealtekUsbSpeed::Super)
+        {
+            return false;
+        }
+        LOGW("Analog: the adapter does not work with USB 3 and goes back to USB 2");
+        switchRealtekUsb(usbHandle(), false);
+        return true;
+    }
+    catch (const std::exception& ex)
+    {
+        LOGW("Analog: the adapter does not go back to USB 2: {}", ex.what());
+        return false;
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // 10 MS/s are 80 MB/s, twice of what USB 2 can carry.
 bool AndroidAnalogTransport::chooseRate(RealtekIqChip chip)
 {
     const bool wanted = gs::analog::highDetail();
-    const bool possible = wanted && chip == RealtekIqChip::Rtl8822B && realtekUsbSpeed(usbHandle()) == RealtekUsbSpeed::Super;
+    const bool possible = wanted && !m_high_detail_failed && chip == RealtekIqChip::Rtl8822B && realtekUsbSpeed(usbHandle()) == RealtekUsbSpeed::Super;
     gs::analog::setHighDetailState(!wanted ? gs::analog::HighDetailState::Unknown : possible ? gs::analog::HighDetailState::On : gs::analog::HighDetailState::NoUsb3);
     return possible;
 }

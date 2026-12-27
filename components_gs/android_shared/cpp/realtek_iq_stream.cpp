@@ -61,6 +61,8 @@ constexpr uint32_t kProgramEnded = 0xd04e;
 
 // Steers the program with the schedule, see realtek_schedule.S. The vendor's firmware uses it, which does not run then.
 constexpr uint16_t kSteeringRegister = 0x01f0;
+// The next one of the same kind. Nobody reads it.
+constexpr uint16_t kSpareRegister = 0x01f4;
 // Holds packets back that are to be sent, while bit 4 is set.
 constexpr uint16_t kSendingRegister = 0x0522;
 constexpr uint8_t kSendingClosed = 0x10;
@@ -210,6 +212,7 @@ bool RealtekIqStream::isOverwritten(uint32_t byte) const
 // Reads registers of the chip; throws when the adapter does not answer.
 void RealtekIqStream::read(uint16_t reg, void* data, int size)
 {
+    const std::lock_guard<std::mutex> lock(m_register_mutex);
     checkUsb(libusb_control_transfer(m_handle, 0xC0, kRegisterRequest, reg, 0, static_cast<uint8_t*>(data), static_cast<uint16_t>(size), kTransferTimeoutMs), size,
              "register read");
 }
@@ -217,11 +220,27 @@ void RealtekIqStream::read(uint16_t reg, void* data, int size)
 //===================================================================================
 //===================================================================================
 // Writes registers of the chip; throws when the adapter does not answer.
+//
+// While the chip sends samples it may do a write before its data has come, and without an error it takes what is left in
+// its buffer of the register access before. With USB 3 that was every fifth write at 10 MS/s and every tenth at 5 MS/s:
+// all those in the 170 us that a bank is sent in. A lost gain is corrected some time later, but the end of the program
+// was asked for only once, and it then went on. So the value goes to a spare register first: what is left in the buffer
+// is the right value then, too.
 void RealtekIqStream::write(uint16_t reg, const void* data, int size)
 {
-    checkUsb(libusb_control_transfer(m_handle, 0x40, kRegisterRequest, reg, 0, static_cast<uint8_t*>(const_cast<void*>(data)), static_cast<uint16_t>(size),
-                                     kTransferTimeoutMs),
-             size, "register write");
+    const std::lock_guard<std::mutex> lock(m_register_mutex);
+    const auto send = [&](uint16_t to)
+    {
+        checkUsb(libusb_control_transfer(m_handle, 0x40, kRegisterRequest, to, 0, static_cast<uint8_t*>(const_cast<void*>(data)), static_cast<uint16_t>(size),
+                                         kTransferTimeoutMs),
+                 size, "register write");
+    };
+    // Nothing longer is written while the transfers run.
+    if (!m_transfers.empty() && size <= static_cast<int>(sizeof(uint32_t)))
+    {
+        send(kSpareRegister);
+    }
+    send(reg);
 }
 
 //===================================================================================

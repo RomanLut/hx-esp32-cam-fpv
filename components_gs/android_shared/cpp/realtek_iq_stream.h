@@ -222,6 +222,8 @@ private:
     std::atomic<bool> m_cancelling = {false};
     // Held while a transfer is submitted again, and to set m_cancelling.
     std::mutex m_submit_mutex;
+    // Held for each access to a register, and for both writes of one: the second may use what the first has left.
+    std::mutex m_register_mutex;
     // First error of a transfer, 0 = none.
     std::atomic<int> m_transfer_error = {0};
 
