@@ -1,6 +1,8 @@
 #include "openipc_sps.h"
 
 #include <algorithm>
+#include <array>
+#include <utility>
 
 #include "openipc_access_unit.h"
 #include "openipc_bit_reader.h"
@@ -13,6 +15,10 @@ namespace
 
 // Larger than any H.264/H.265 level allows: such a size means a damaged SPS.
 constexpr int64_t kMaxDimension = 16384;
+
+// aspect_ratio_idc of H.264 (table E-1): 4:3, and that the numbers follow.
+constexpr uint32_t kPixels4To3 = 14;
+constexpr uint32_t kPixelsAsWritten = 255;
 
 //===================================================================================
 //===================================================================================
@@ -139,6 +145,74 @@ bool readH264(BitReader& reader, SpsPictureSize& out)
 
 //===================================================================================
 //===================================================================================
+// Reads on after readH264(): the pixel shape in the VUI parameters (E.1.1).
+void readPixelShape(BitReader& reader, SpsPictureSize& out)
+{
+    static constexpr std::array<std::pair<int, int>, 17> kShapes = {{{1, 1}, {1, 1}, {12, 11}, {10, 11}, {16, 11}, {40, 33},
+                                                                     {24, 11}, {20, 11}, {32, 11}, {80, 33}, {18, 11}, {15, 11},
+                                                                     {64, 33}, {160, 99}, {4, 3}, {3, 2}, {2, 1}}};
+    out.pixel_width = 1;
+    out.pixel_height = 1;
+    // vui_parameters_present_flag, aspect_ratio_info_present_flag
+    if (!reader.flag() || !reader.flag())
+    {
+        return;
+    }
+    const uint32_t shape = reader.bits(8);
+    std::pair<int, int> pixel = shape < kShapes.size() ? kShapes[shape] : std::pair{1, 1};
+    if (shape == kPixelsAsWritten)
+    {
+        pixel.first = static_cast<int>(reader.bits(16));
+        pixel.second = static_cast<int>(reader.bits(16));
+    }
+    if (reader.ok() && pixel.first > 0 && pixel.second > 0)
+    {
+        out.pixel_width = pixel.first;
+        out.pixel_height = pixel.second;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Puts bits together to the payload of a NAL unit.
+class BitWriter
+{
+public:
+    void bits(uint32_t value, int count)
+    {
+        for (int i = count - 1; i >= 0; i--)
+        {
+            if (m_count++ % 8 == 0)
+            {
+                m_data.push_back(0);
+            }
+            m_data.back() = static_cast<uint8_t>(m_data.back() | (((value >> i) & 1) << (7 - (m_count - 1) % 8)));
+        }
+    }
+
+    // Appends the payload with the emulation prevention bytes (00 00 -> 00 00 03).
+    void append(std::vector<uint8_t>& out) const
+    {
+        int zeros = 0;
+        for (const uint8_t byte : m_data)
+        {
+            if (zeros >= 2 && byte <= 3)
+            {
+                out.push_back(3);
+                zeros = 0;
+            }
+            zeros = byte == 0 ? zeros + 1 : 0;
+            out.push_back(byte);
+        }
+    }
+
+private:
+    std::vector<uint8_t> m_data;
+    size_t m_count = 0;
+};
+
+//===================================================================================
+//===================================================================================
 // H.265 seq_parameter_set_rbsp (7.3.2.2.1) up to the conformance window. coded gets the size before cropping.
 bool readH265(BitReader& reader, SpsPictureSize& out, SpsPictureSize& coded, bool& separate_planes)
 {
@@ -200,11 +274,78 @@ bool readSpsPictureSize(const uint8_t* data, size_t size, bool h265, SpsPictureS
     BitReader reader(data + header, size - header);
     if (!h265)
     {
-        return readH264(reader, out);
+        if (!readH264(reader, out))
+        {
+            return false;
+        }
+        readPixelShape(reader, out);
+        return true;
     }
     SpsPictureSize coded;
     bool separate_planes = false;
     return readH265(reader, out, coded, separate_planes);
+}
+
+//===================================================================================
+//===================================================================================
+// Everything else stays as it is. The start of the VUI parameters is only added if they are missing.
+std::vector<uint8_t> withWidePixels(const uint8_t* data, size_t size)
+{
+    const size_t header = AccessUnitAssembler::startCodeSize(data, size) + 1;
+    if (size <= header)
+    {
+        return {};
+    }
+    BitReader reader(data + header, size - header);
+    SpsPictureSize picture;
+    if (!readH264(reader, picture))
+    {
+        return {};
+    }
+    const size_t before = reader.position();
+    const bool has_vui = reader.flag();
+    if (has_vui && reader.flag() && reader.bits(8) == kPixelsAsWritten)
+    {
+        reader.skip(32);
+    }
+    const size_t after = reader.position();
+    if (!reader.ok())
+    {
+        return {};
+    }
+    // The last bit that is set ends the payload.
+    size_t end = after;
+    for (size_t at = after; at < reader.bitCount(); at++)
+    {
+        end = reader.flag() ? at : end;
+    }
+
+    BitWriter writer;
+    BitReader copy(data + header, size - header);
+    for (size_t at = 0; at < before; at++)
+    {
+        writer.bits(copy.bits(1), 1);
+    }
+    writer.bits(1, 1);  // vui_parameters_present_flag
+    writer.bits(1, 1);  // aspect_ratio_info_present_flag
+    writer.bits(kPixels4To3, 8);
+    if (has_vui)
+    {
+        copy.skip(static_cast<int>(after - before));
+        for (size_t at = after; at < end; at++)
+        {
+            writer.bits(copy.bits(1), 1);
+        }
+    }
+    else
+    {
+        // No overscan, signal type, chroma location, timing, NAL HRD, VCL HRD, picture structure and restrictions.
+        writer.bits(0, 8);
+    }
+    writer.bits(1, 1);  // rbsp_stop_one_bit
+    std::vector<uint8_t> out(data, data + header);
+    writer.append(out);
+    return out;
 }
 
 //===================================================================================

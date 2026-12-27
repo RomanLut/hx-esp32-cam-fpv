@@ -393,7 +393,7 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
                 gs::stabilization::resetRenderTrajectoryState();
             }
             gs::latency::markDecodeEnd(frame_id, Clock::now());
-            s_decoder.publishRgb(m_rgb, w, h, frame_id, transform);
+            s_decoder.publishRgb(m_rgb, w, h, m_squeezed, frame_id, transform);
             if (analysed)
             {
                 prepareNextStabilization(m_analysis, analysis_width, analysis_height);
@@ -413,6 +413,7 @@ void OpenIpcVideoDecoder::publishHardwarePicture(uint32_t frame_id)
     {
         return;
     }
+    picture->squeezed = m_squeezed;
     const int width = picture->width;
     const int height = picture->height;
     {
@@ -674,6 +675,7 @@ void OpenIpcVideoDecoder::runMppOutput(MppBackend& mpp)
             picture->drm_format = kDrmFormatNv12;
             picture->width = width;
             picture->height = height;
+            picture->squeezed = m_squeezed;
             picture->plane_offsets[0] = 0;
             picture->plane_pitches[0] = static_cast<uint32_t>(hor_stride);
             picture->plane_offsets[1] = static_cast<uint32_t>(hor_stride) * static_cast<uint32_t>(ver_stride);

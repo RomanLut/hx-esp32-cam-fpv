@@ -3822,8 +3822,8 @@ std::vector<WideFour> wideFours(int width, int wide_width)
 
 //===================================================================================
 //===================================================================================
-// Mixes the two nearest pixels of the row for each new one. The picture gets its real shape here and
-// not on the screen, so that the OSD, the recordings and other video players have it too.
+// Mixes the two nearest pixels of the row for each new one. For AVI files and where the screen cannot do it: every later
+// step has a third more pixels to handle then.
 void widenPicture(const uint8_t* rgba, int width, int height, uint8_t* wide, int from_row, int to_row)
 {
     // This is called for a few rows at a time. There are only four sizes.

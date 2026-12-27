@@ -36,6 +36,17 @@ public:
         return m_ok;
     }
 
+    // In bits, without the emulation prevention bytes.
+    size_t position() const
+    {
+        return m_position;
+    }
+
+    size_t bitCount() const
+    {
+        return m_data.size() * 8;
+    }
+
     uint32_t bits(int count)
     {
         uint32_t value = 0;

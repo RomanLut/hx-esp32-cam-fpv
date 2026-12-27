@@ -119,6 +119,8 @@ struct VideoBuffer
 
     // Analog video: the display can keep in step with it.
     bool analog = false;
+    // The pixels are 4:3 and the picture is to be shown as 16:9.
+    bool squeezed = false;
     // The picture is written turned by 180 degrees.
     bool turned = false;
     // The plane turns it by 180 degrees.
@@ -893,6 +895,7 @@ bool VideoLayer::Impl::takeVideoBuffer(int& holder, int width, int height, bool 
     buffer.dmabuf_fb = 0;
     buffer.frame_id = frame_id;
     buffer.analog = false;
+    buffer.squeezed = false;
     // For the whole picture, also when the setting changes in the middle of it.
     buffer.turned = image_flip.load();
     buffer.rotated = false;
@@ -1043,7 +1046,7 @@ Placement VideoLayer::Impl::place(const VideoBuffer& buffer) const
     const int frame_width = buffer.dmabuf ? buffer.dmabuf->width : buffer.width;
     const int frame_height = buffer.dmabuf ? buffer.dmabuf->height : buffer.height;
     const float frame_aspect = static_cast<float>(frame_width) / static_cast<float>(frame_height);
-    const float video_aspect = frame_aspect > 1.4f ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const float video_aspect = frame_aspect > 1.4f || buffer.squeezed ? 16.0f / 9.0f : 4.0f / 3.0f;
     const gs::render::RectI rect = gs::render::buildLetterboxedRect(
         0, 0, display_width, display_height, video_aspect, layout.screen_aspect);
     const float center_x = static_cast<float>(rect.x1 + rect.x2) * 0.5f;
@@ -2238,7 +2241,7 @@ void VideoLayer::abortFrame()
 //===================================================================================
 //===================================================================================
 // Analog video has a scanout buffer of its own, not the one of the JPEG decoder.
-bool VideoLayer::beginAnalog(int width, int height)
+bool VideoLayer::beginAnalog(int width, int height, bool squeezed)
 {
     Impl& impl = *m_impl;
     impl.analog_rows = 0;
@@ -2248,6 +2251,7 @@ bool VideoLayer::beginAnalog(int width, int height)
         return false;
     }
     impl.video[static_cast<size_t>(impl.analog_buffer)].analog = true;
+    impl.video[static_cast<size_t>(impl.analog_buffer)].squeezed = squeezed;
     return true;
 }
 
@@ -2357,6 +2361,7 @@ bool VideoLayer::showDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame, uint3
     buffer.rotated = impl.image_flip.load();
     buffer.color_space = frame->color_space;
     buffer.full_range = frame->full_range;
+    buffer.squeezed = frame->squeezed;
     buffer.dmabuf = std::move(frame);
     buffer.dmabuf_fb = fb;
     buffer.frame_id = frame_id;

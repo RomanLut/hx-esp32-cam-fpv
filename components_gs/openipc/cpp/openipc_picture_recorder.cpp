@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "Log.h"
+#include "openipc_sps.h"
 
 namespace gs::openipc
 {
@@ -104,7 +105,7 @@ void PictureMp4Recorder::stop()
 //===================================================================================
 //===================================================================================
 // Called by the decoding thread. Pictures only wait here while a recording runs.
-void PictureMp4Recorder::add(const Pixels& pixels, int width, int height, uint8_t fps, uint32_t number)
+void PictureMp4Recorder::add(const Pixels& pixels, int width, int height, bool squeezed, uint8_t fps, uint32_t number)
 {
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
@@ -122,7 +123,7 @@ void PictureMp4Recorder::add(const Pixels& pixels, int width, int height, uint8_
             m_waiting.pop_front();
             m_dropped++;
         }
-        m_waiting.push_back({pixels, {width, height, fps}, number});
+        m_waiting.push_back({pixels, {width, height, fps, squeezed}, number});
     }
     m_more.notify_one();
 }
@@ -239,7 +240,7 @@ void PictureMp4Recorder::run()
 
 //===================================================================================
 //===================================================================================
-// Encodes a picture. Another size or rate is another stream; the file recorder goes on in a new file then.
+// Encodes a picture. Another size, shape or rate is another stream; the file recorder goes on in a new file then.
 void PictureMp4Recorder::write(const Picture& picture)
 {
     if (!m_mp4.isRecording())
@@ -314,11 +315,25 @@ void PictureMp4Recorder::finish()
 
 //===================================================================================
 //===================================================================================
-// Output of the encoder. A buffer is complete, so nothing waits for the next one.
+// Output of the encoder. A buffer is complete, so nothing waits for the next one. The encoder cannot be told the shape of
+// the pixels, so it is written into its stream here.
 void PictureMp4Recorder::addEncoded(const uint8_t* data, size_t size, uint32_t time_90k)
 {
     m_assembler.setRtpTimestamp(time_90k);
-    m_assembler.pushAnnexB(data, size, false);
+    splitAnnexB(data, size, [this](const uint8_t* nalu, size_t nalu_size)
+    {
+        constexpr int kSps = 7;
+        if (m_format.squeezed && AccessUnitAssembler::nalType(nalu, nalu_size, false) == kSps)
+        {
+            if (const std::vector<uint8_t> sps = withWidePixels(nalu, nalu_size); !sps.empty())
+            {
+                m_assembler.pushNalu(sps.data(), sps.size(), false);
+                return;
+            }
+            LOGW("The recording will be shown as 4:3: unknown stream parameters");
+        }
+        m_assembler.pushNalu(nalu, nalu_size, false);
+    });
     m_assembler.endAccessUnit();
 }
 

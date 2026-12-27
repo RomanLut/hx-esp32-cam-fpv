@@ -30,9 +30,11 @@ public:
     bool decode_data(gs::core::VideoFrameAssembler::FrameBufferPtr jpeg_buffer, uint32_t frame_id);
     void append_stream_part(uint32_t frame_id, uint8_t part_index, const uint8_t* data, size_t size, bool last_part);
     void accumulate_stats();
+    // squeezed: the pixels are 4:3 and the picture is to be shown as 16:9.
     void publishRgb(std::vector<uint8_t>& pixels,
                     int width,
                     int height,
+                    bool squeezed,
                     uint32_t frame_id,
                     const gs::stabilization::StabilizationTransform& stabilization_transform);
     void publishDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame,
@@ -69,6 +71,7 @@ public:
     bool showKeptPicture();
     void forgetKeptPicture();
 
+    // Whether the current picture is shown as 16:9 and not as 4:3.
     bool isAspect16x9();
     bool isExternalFrame() const
     {
@@ -120,6 +123,7 @@ private:
 
     bool m_external = false;
     bool m_analog = false;
+    bool m_squeezed = false;
     gs::render::PictureAdjustment m_adjustment = {};
     bool m_texture_external = false;
     bool m_video_layer_frame = true;

@@ -1576,10 +1576,14 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
             RunningGs gs(TransportKind::APFPV);
             gs::analog::selectChannel(gs::analog::channelIndex("A3"));
             gs::analog::setWidePicture(wide);
+            // Of the 16:9 pictures the display stretches those of PAL. In the file they are stretched all the same.
+            gs.manager().analogTransport().setStretchedByDisplay([pal = pal]() { return pal; });
             std::atomic<int> pictures = {0};
-            gs.manager().analogTransport().setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int, int, uint32_t)
+            std::atomic<int> picture_width = {0};
+            gs.manager().analogTransport().setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int width, int, uint32_t)
             {
                 pictures += pixels ? 1 : 0;
+                picture_width = pixels ? width : picture_width.load();
             });
             AnalogSignal signal(pal, [](float x, float) { return x < 0.5f ? 0.3f : 0.7f; });
             signal.setColours([](float x, float) { return x < 0.5f ? std::array{0.3f, 0.5f, 0.7f} : std::array{0.7f, 0.5f, 0.3f}; });
@@ -1595,6 +1599,7 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
             REQUIRE(gs.chooseMode(TransportKind::Analog));
             REQUIRE(gs.openAdapter() >= 0);
             REQUIRE(waitForPictures(3));
+            CHECK_EQ(picture_width.load(), pal ? 384 : wide ? 426 : 320);
             CHECK(storage.listRecordings().empty());
             storage.toggleRecording(0, 0, "test");
             CHECK(storage.isRecording());

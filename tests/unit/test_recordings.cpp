@@ -23,6 +23,7 @@
 #include "gs_recordings_storage.h"
 #include "openipc_fmp4_reader.h"
 #include "openipc_picture_recorder.h"
+#include "openipc_sps.h"
 
 namespace
 {
@@ -473,7 +474,11 @@ public:
         m_output = std::move(output);
         const std::vector<uint8_t> sets = {0, 0, 0, 1, 0x67, 0x64, static_cast<uint8_t>(format.width >> 8), static_cast<uint8_t>(format.width),
                                            0, 0, 0, 1, 0x68, 0xEE, 0x3C, 0x80};
-        m_output(sets.data(), sets.size(), 0);
+        // A real SPS for the pictures whose pixels are not square.
+        const std::vector<uint8_t> sets_768 = {0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0xf4, 0x06, 0x00, 0x93, 0x20,
+                                               0, 0, 0, 1, 0x68, 0xEE, 0x3C, 0x80};
+        const std::vector<uint8_t>& used = format.width == 768 ? sets_768 : sets;
+        m_output(used.data(), used.size(), 0);
         m_first = true;
         return true;
     }
@@ -523,8 +528,8 @@ private:
 
 //===================================================================================
 //===================================================================================
-// The pictures of an MP4 file: their first pixels and times in milliseconds.
-std::vector<std::pair<int, int>> readPictures(const std::string& path)
+// The pictures of an MP4 file: their first pixels and times in milliseconds. "sets" gets its parameter sets.
+std::vector<std::pair<int, int>> readPictures(const std::string& path, std::vector<uint8_t>* sets = nullptr)
 {
     std::ifstream file(path, std::ios::binary);
     const std::vector<char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -539,6 +544,10 @@ std::vector<std::pair<int, int>> readPictures(const std::string& path)
     if (!reader.open())
     {
         return pictures;
+    }
+    if (sets != nullptr)
+    {
+        *sets = reader.parameterSets();
     }
     gs::openipc::FragmentedMp4Reader::Sample sample;
     while (reader.next(sample))
@@ -573,11 +582,11 @@ struct PictureRecording
     }
 
     // Pictures with the values 1, 2, 3...
-    void add(int count, int width = 384, int height = 288, uint8_t fps = 50)
+    void add(int count, int width = 384, int height = 288, uint8_t fps = 50, bool squeezed = false)
     {
         for (int i = 0; i < count; i++)
         {
-            recorder.add(std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(width) * height * 4, value++), width, height, fps, number++);
+            recorder.add(std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(width) * height * 4, value++), width, height, squeezed, fps, number++);
         }
     }
 
@@ -646,6 +655,34 @@ TEST(Recordings, PicturesFromAnEncoder)
         CHECK_EQ(pictures[1][i].second, (i * 100 + 3) / 6);
     }
     CHECK_EQ(pictures[2][0].first, 31);
+}
+
+// 16:9 pictures that nobody stretched: the file says it, and another aspect begins the next file.
+TEST(Recordings, SqueezedPicturesFromAnEncoder)
+{
+    PictureRecording recording;
+    recording.storage.toggleRecording(0, 0, "test");
+    recording.add(5, 768, 576);
+    recording.add(5, 768, 576, 50, true);
+    recording.recorder.stop();
+    REQUIRE(recording.encoder->streams.size() == 2);
+    CHECK(!recording.encoder->streams[0].squeezed);
+    CHECK(recording.encoder->streams[1].squeezed);
+    const std::vector<std::string> files = recording.files();
+    REQUIRE(files.size() == 2);
+    for (const std::string& file : files)
+    {
+        std::vector<uint8_t> found;
+        const std::vector<std::pair<int, int>> pictures = readPictures(file, &found);
+        REQUIRE(pictures.size() == 5);
+        gs::openipc::AccessUnitAssembler sets;
+        sets.pushAnnexB(found.data(), found.size(), false);
+        gs::openipc::SpsPictureSize size;
+        REQUIRE(gs::openipc::readSpsPictureSize(sets.sps().data(), sets.sps().size(), false, size));
+        CHECK_EQ(size.width, 768);
+        CHECK_EQ(size.height, 576);
+        CHECK_EQ(size.isSqueezed(), pictures[0].first == 6);
+    }
 }
 
 // The user is told when the encoder fails, and can start again. A recording that something else started ends with it.

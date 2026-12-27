@@ -17,6 +17,7 @@
 #include "openipc_fmp4_reader.h"
 #include "openipc_mp4_recorder.h"
 #include "openipc_playback_gate.h"
+#include "openipc_sps.h"
 #include "openipc_video_decoder.h"
 
 namespace gs::openipc
@@ -145,13 +146,6 @@ std::string OpenIpcMp4Playback::playMp4(const std::string& path, const Mp4Playba
         }
         std::this_thread::sleep_for(kPollSlice);
     }
-    if (!decoder.configureFromFormat(res.format))
-    {
-        decoder.detach();
-        return "decoder_failed";
-    }
-    LOGI("MP4 playback started: {} ({} ms)", path, total_ms);
-
     // The recorder's fragmented files are read with FragmentedMp4Reader: Android 7's
     // extractor needs ~70 ms per one-frame fragment on the sdcard. Other files go
     // through the extractor (fast for files with a sample table).
@@ -161,6 +155,21 @@ std::string OpenIpcMp4Playback::playMp4(const std::string& path, const Mp4Playba
         return static_cast<long>(pread(fd, buffer, size, static_cast<off_t>(offset)));
     }, static_cast<uint64_t>(file_size));
     const bool use_reader = reader.open() && reader.isFragmented();
+    if (use_reader)
+    {
+        SpsPictureSize picture;
+        AccessUnitAssembler parameters;
+        parameters.pushAnnexB(reader.parameterSets().data(), reader.parameterSets().size(), reader.isH265());
+        decoder.setSqueezed(readSpsPictureSize(parameters.sps().data(), parameters.sps().size(), reader.isH265(), picture) &&
+                            picture.isSqueezed());
+    }
+
+    if (!decoder.configureFromFormat(res.format))
+    {
+        decoder.detach();
+        return "decoder_failed";
+    }
+    LOGI("MP4 playback started: {} ({} ms)", path, total_ms);
 
     std::vector<uint8_t> sample(AccessUnitAssembler::kMaxAccessUnitBytes);
     FragmentedMp4Reader::Sample fragment_sample;

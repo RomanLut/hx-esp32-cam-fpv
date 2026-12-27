@@ -1092,7 +1092,9 @@ void AndroidAnalogTransport::beginPicture(const AnalogDecoder::Field& field)
         m_picture = std::make_shared<std::vector<uint8_t>>();
         m_pictures.push_back(m_picture);
     }
-    m_picture_width = gs::analog::widePicture() ? gs::analog::wideWidth(field.height) : field.width;
+    const bool wide = gs::analog::widePicture();
+    m_picture_squeezed = wide && m_stretched_by_display && m_stretched_by_display();
+    m_picture_width = wide && !m_picture_squeezed ? gs::analog::wideWidth(field.height) : field.width;
     m_picture->resize(static_cast<size_t>(4 * m_picture_width * field.height));
     m_narrow_picture.resize(static_cast<size_t>(4 * field.width * field.height));
 }
@@ -1158,7 +1160,7 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
     const long steps = m_last_field_time >= 0.0 ? std::lround((time - m_last_field_time) * fps) : 1;
     m_recorded_number += static_cast<uint32_t>(std::max(steps, 1L));
     m_last_field_time = time;
-    m_recorder->add(m_picture, m_picture_width, field.height, fps, m_recorded_number);
+    m_recorder->add(m_picture, m_picture_width, field.height, m_picture_squeezed, fps, m_recorded_number);
 }
 
 //===================================================================================

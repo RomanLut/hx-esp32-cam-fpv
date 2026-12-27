@@ -73,6 +73,8 @@ struct Output
     uint32_t texture_height = 0;
     uint32_t width = 0;
     uint32_t height = 0;
+    // The pixels are 4:3 and the picture is to be shown as 16:9.
+    bool squeezed = false;
     uint32_t frame_id = 0;
     std::vector<uint8_t> rgb_data;
     // Holds the decoder's buffer while the output is queued or on screen; released when
@@ -170,6 +172,7 @@ struct gs_linux_video_decoder::Impl
         std::vector<uint8_t> rgb;
         int width = 0;
         int height = 0;
+        bool squeezed = false;
         uint32_t frame_id = 0;
         gs::stabilization::StabilizationTransform stabilization_transform = {};
     };
@@ -524,6 +527,7 @@ gs::jpeg::PostprocessLocation gs_linux_video_decoder::postprocessLocation()
 void gs_linux_video_decoder::publishRgb(std::vector<uint8_t>& pixels,
                                         int width,
                                         int height,
+                                        bool squeezed,
                                         uint32_t frame_id,
                                         const gs::stabilization::StabilizationTransform& stabilization_transform)
 {
@@ -532,6 +536,7 @@ void gs_linux_video_decoder::publishRgb(std::vector<uint8_t>& pixels,
     output->analog = false;
     output->adjustment = {};
     output->rgb_data.swap(pixels);
+    output->squeezed = squeezed;
     output->width = width;
     output->height = height;
     output->frame_id = frame_id;
@@ -561,6 +566,7 @@ void gs_linux_video_decoder::publishDmabuf(std::shared_ptr<const LinuxDmabufFram
     output->rgb_data.clear();
     output->width = static_cast<uint32_t>(frame->width);
     output->height = static_cast<uint32_t>(frame->height);
+    output->squeezed = frame->squeezed;
     output->frame_id = frame_id;
     output->postprocessing_params = {};
     output->stabilization_transform = stabilization_transform;
@@ -626,9 +632,11 @@ uint8_t* gs_linux_video_decoder::Impl::AnalogTarget::beginPicture(int width, int
     m_output->height = static_cast<uint32_t>(height);
     m_output->postprocessing_params = {};
     m_output->stabilization_transform = {};
+    // Pictures that the transport stretched are recognized by their size.
+    m_output->squeezed = gs::analog::widePicture();
     if (!m_left.changesPicture())
     {
-        gs::kms::videoLayer().beginAnalog(width, height);
+        gs::kms::videoLayer().beginAnalog(width, height, m_output->squeezed);
     }
     return m_output->rgb_data.data();
 }
@@ -701,6 +709,7 @@ uint8_t* gs_linux_video_decoder::beginFrame(uint32_t frame_id, int width, int he
     output->rgb_data.resize(static_cast<size_t>(stride) * static_cast<size_t>(height));
     output->width = static_cast<uint32_t>(width);
     output->height = static_cast<uint32_t>(height);
+    output->squeezed = false;
     output->frame_id = frame_id;
     m_impl->decoding_output = std::move(output);
 
@@ -940,6 +949,7 @@ size_t gs_linux_video_decoder::lock_output()
     m_uploaded_frame_id = output.frame_id;
     m_has_uploaded_frame = true;
     m_resolution = ImVec2((float)output.width, (float)output.height);
+    m_squeezed = output.squeezed;
     m_impl->current_postprocessing_params = output.postprocessing_params;
     m_impl->current_stabilization_transform = output.stabilization_transform;
 
@@ -1226,6 +1236,7 @@ void gs_linux_video_decoder::keepExternalPicture()
     }
     kept.width = static_cast<int>(output.width);
     kept.height = static_cast<int>(output.height);
+    kept.squeezed = output.squeezed;
     kept.frame_id = output.frame_id;
     kept.stabilization_transform = output.stabilization_transform;
     m_impl->kept_picture = std::move(kept);
@@ -1248,7 +1259,7 @@ bool gs_linux_video_decoder::showKeptPicture()
     }
     else
     {
-        publishRgb(kept.rgb, kept.width, kept.height, kept.frame_id, kept.stabilization_transform);
+        publishRgb(kept.rgb, kept.width, kept.height, kept.squeezed, kept.frame_id, kept.stabilization_transform);
     }
     return true;
 }
@@ -1294,7 +1305,7 @@ bool gs_linux_video_decoder::isAspect16x9()
 {
    if ( m_resolution.y == 0 ) return false;
    float aspect =  m_resolution.x / m_resolution.y;
-   return aspect > 1.4f;
+   return aspect > 1.4f || m_squeezed;
 }
 
 //===================================================================================

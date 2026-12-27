@@ -17,6 +17,7 @@
 #include "openipc_fmp4_reader.h"
 #include "openipc_mp4_recorder.h"
 #include "openipc_playback_gate.h"
+#include "openipc_sps.h"
 
 namespace gs::openipc
 {
@@ -95,6 +96,8 @@ std::string LinuxMp4Playback::playMp4(const std::string& path, const Mp4Playback
         }
     };
     assembler.pushAnnexB(reader.parameterSets().data(), reader.parameterSets().size(), reader.isH265());
+    SpsPictureSize picture;
+    decoder.setSqueezed(readSpsPictureSize(assembler.sps().data(), assembler.sps().size(), reader.isH265(), picture) && picture.isSqueezed());
     LOGI("MP4 playback started: {} ({} ms, {})", path, total_ms, reader.isH265() ? "H.265" : "H.264");
 
     // A picture is decoded when its time has come, so the one on the screen in a pause is the last one given

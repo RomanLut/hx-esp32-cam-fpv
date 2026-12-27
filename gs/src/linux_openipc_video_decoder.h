@@ -44,6 +44,8 @@ public:
     void attach();
     void detach();
     Stats stats() const;
+    // Whether the pictures to come have 4:3 pixels and are to be shown as 16:9, as in recordings of the Analog mode.
+    void setSqueezed(bool squeezed) { m_squeezed = squeezed; }
     void submitAccessUnit(const AccessUnit& unit, const AccessUnitAssembler& assembler);
 
 private:
@@ -62,6 +64,7 @@ private:
     std::mutex m_mutex;
     mutable std::mutex m_stats_mutex;
     std::atomic<bool> m_attached = {false};
+    std::atomic<bool> m_squeezed = {false};
     Stats m_stats;
     std::vector<uint8_t> m_parameters;
     bool m_mpp_unavailable = false;

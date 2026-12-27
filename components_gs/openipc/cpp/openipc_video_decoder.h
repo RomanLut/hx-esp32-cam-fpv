@@ -91,6 +91,9 @@ public:
     }
     bool hasWindow() const;
     void setRenderGate(RenderGate gate);
+    // Whether the pictures to come have 4:3 pixels and are to be shown as 16:9, as in recordings of the Analog mode. Before
+    // the codec is configured.
+    void setSqueezed(bool squeezed) { m_squeezed = squeezed; }
     // Only MP4 playback installs a render gate.
     bool isLiveVideo() const override
     {
@@ -126,6 +129,7 @@ private:
     int64_t m_retry_after_us = 0;
     RenderGate m_render_gate;
     std::atomic<bool> m_has_render_gate = {false};
+    std::atomic<bool> m_squeezed = {false};
 
     std::atomic<uint64_t> m_access_units = {0};
     std::atomic<uint64_t> m_decoded_frames = {0};

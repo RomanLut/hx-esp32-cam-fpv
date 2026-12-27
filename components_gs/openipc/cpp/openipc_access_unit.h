@@ -25,6 +25,9 @@ struct AccessUnit
     bool has_rtp_timestamp = false;
 };
 
+// Calls "take" for each of several NAL units, with its start code.
+void splitAnnexB(const uint8_t* data, size_t size, const std::function<void(const uint8_t* nalu, size_t size)>& take);
+
 //===================================================================================
 //===================================================================================
 // Groups the NAL units of an RTP H.264/H.265 stream into access units, the unit

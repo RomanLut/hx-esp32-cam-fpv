@@ -113,7 +113,7 @@ public:
 
     // The same for analog video, on another thread than the decoder worker: RGB888 without gaps between
     // the rows. The picture is shown at the next vblank after showAnalog(), never a part of it.
-    bool beginAnalog(int width, int height);
+    bool beginAnalog(int width, int height, bool squeezed);
     void analogRowsReady(const uint8_t* pixels, int rows);
     void showAnalog(uint32_t frame_id);
     void abortAnalog();

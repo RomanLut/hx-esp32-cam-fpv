@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace gs::openipc
 {
@@ -14,11 +15,27 @@ struct SpsPictureSize
 {
     int width = 0;
     int height = 0;
+    // The shape of a pixel, width to height. Only read from H.264; square otherwise, and when the stream does not tell.
+    int pixel_width = 1;
+    int pixel_height = 1;
+
+    // The picture has 4:3 of the pixels or fewer, and is to be shown wider than that.
+    bool isSqueezed() const
+    {
+        // The numbers of a damaged SPS can be large.
+        const int64_t across = int64_t{10} * width;
+        const int64_t down = int64_t{14} * height;
+        return across <= down && across * pixel_width > down * pixel_height;
+    }
 };
 
 // Reads the picture size from an H.264 or H.265 SPS NAL unit (with or without its start
 // code). Returns false when the SPS is damaged or uses a layout this reader does not know.
 bool readSpsPictureSize(const uint8_t* data, size_t size, bool h265, SpsPictureSize& out);
+
+// A copy of an H.264 SPS NAL unit (with or without its start code) that says that the pixels are 4:3, so that players
+// show a picture of 4:3 pixels as 16:9. Empty when the SPS is damaged.
+std::vector<uint8_t> withWidePixels(const uint8_t* data, size_t size);
 
 //===================================================================================
 //===================================================================================

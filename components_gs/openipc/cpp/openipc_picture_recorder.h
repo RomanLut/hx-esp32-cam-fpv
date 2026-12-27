@@ -32,7 +32,7 @@ public:
 
     void start() override;
     void stop() override;
-    void add(const Pixels& pixels, int width, int height, uint8_t fps, uint32_t number) override;
+    void add(const Pixels& pixels, int width, int height, bool squeezed, uint8_t fps, uint32_t number) override;
 
     const char* recordingExtension() const override { return "mp4"; }
     bool startExternalRecording(const std::string& path) override;

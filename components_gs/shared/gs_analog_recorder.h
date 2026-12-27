@@ -5,6 +5,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "gs_picture_recorder.h"
 
@@ -19,7 +20,8 @@ namespace gs::analog
 // PictureMp4Recorder takes its place.
 //
 // RecordingsStorage flushes the file every half second with its lock held, which is why the decoder
-// does not call it. For missing numbers the picture before is repeated in the file.
+// does not call it. Many players do not know pixels in AVI files that are not square, so squeezed pictures are stretched
+// here. For missing numbers the picture before is repeated in the file.
 class AnalogRecorder final : public IPictureRecorder
 {
 public:
@@ -27,7 +29,7 @@ public:
 
     void start() override;
     void stop() override;
-    void add(const Pixels& pixels, int width, int height, uint8_t fps, uint32_t number) override;
+    void add(const Pixels& pixels, int width, int height, bool squeezed, uint8_t fps, uint32_t number) override;
 
 private:
     struct Picture
@@ -35,6 +37,7 @@ private:
         Pixels pixels;
         int width = 0;
         int height = 0;
+        bool squeezed = false;
         uint8_t fps = 0;
         uint32_t number = 0;
     };
@@ -47,6 +50,8 @@ private:
     std::deque<Picture> m_waiting;
     bool m_running = false;
     uint32_t m_dropped = 0;
+    // Of the thread: the last stretched picture.
+    std::vector<uint8_t> m_wide_picture;
 };
 
 } // namespace gs::analog

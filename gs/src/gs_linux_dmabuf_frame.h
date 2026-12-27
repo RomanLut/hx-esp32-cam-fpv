@@ -38,6 +38,8 @@ struct LinuxDmabufFrame
     uint32_t drm_format = kDrmFormatNv12;
     int width = 0;
     int height = 0;
+    // The pixels are 4:3 and the picture is to be shown as 16:9.
+    bool squeezed = false;
     uint32_t plane_offsets[2] = {};
     uint32_t plane_pitches[2] = {};
     // 0 for rows with the pitch above. Otherwise the picture is in columns 128 bytes wide and this many rows high, luma

@@ -24,6 +24,7 @@
 #include "android_analog_transport.h"
 #include "android_spectrum_transport.h"
 #include "android_wifi_scan_transport.h"
+#include "gs_camera_calibration_shared.h"
 #include "gs_linux_radio_slots.h"
 #include "gs_linux_runtime.h"
 #include "gs_linux_startup.h"
@@ -33,6 +34,7 @@
 #include "gs_runtime_state.h"
 #include "gs_shared_runtime.h"
 #include "gs_test_transport.h"
+#include "gs_video_stabilization_shared.h"
 #include "ISerialTelemetry.h"
 #include "linux_apfpv_transport.h"
 #include "linux_h264_encoder.h"
@@ -941,6 +943,8 @@ LinuxTransportManager::LinuxTransportManager() : m_impl(std::make_unique<Impl>()
             s_decoder.publishNoPicture();
         }
     });
+    // The stabilization and the calibration of a lens calculate with square pixels.
+    m_impl->analog.setStretchedByDisplay([]() { return !gs::stabilization::isEnabled() && !gs::calibration::isActive(); });
     // At the high detail the CPU of the Raspberry Pi 4 has no time left to compress every picture to JPEG.
     if (std::unique_ptr<gs::IVideoEncoder> encoder = gs::createLinuxH264Encoder())
     {

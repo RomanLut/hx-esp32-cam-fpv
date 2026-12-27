@@ -19,10 +19,12 @@ public:
         int width = 0;
         int height = 0;
         int fps = 0;
+        // A picture of 4:3 pixels that is to be shown as 16:9. The encoder does not care, but it is another stream.
+        bool squeezed = false;
 
         bool operator==(const Format& other) const
         {
-            return width == other.width && height == other.height && fps == other.fps;
+            return width == other.width && height == other.height && fps == other.fps && squeezed == other.squeezed;
         }
     };
     // NAL units with start codes: a picture, parameter sets, or both. time_90k is that of the picture.

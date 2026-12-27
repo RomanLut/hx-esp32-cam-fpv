@@ -469,7 +469,9 @@ void OpenIpcVideoDecoder::runOutput(AMediaCodec* codec, RenderGate gate)
             int32_t height = 0;
             AMediaFormat_getInt32(format, AMEDIAFORMAT_KEY_WIDTH, &width);
             AMediaFormat_getInt32(format, AMEDIAFORMAT_KEY_HEIGHT, &height);
-            gs::video::setExternalVideoBufferSize(width, height);
+            // These sizes give the picture its shape on the screen, so the width is the one with square pixels.
+            const auto shown_width = [this](int32_t pixels) { return m_squeezed ? pixels * 4 / 3 : pixels; };
+            gs::video::setExternalVideoBufferSize(shown_width(width), height);
             int32_t crop_left = 0;
             int32_t crop_top = 0;
             int32_t crop_right = 0;
@@ -489,7 +491,7 @@ void OpenIpcVideoDecoder::runOutput(AMediaCodec* codec, RenderGate gate)
             {
                 m_width.store(width);
                 m_height.store(height);
-                gs::video::setExternalVideoFrameSize(width, height);
+                gs::video::setExternalVideoFrameSize(shown_width(width), height);
                 LOGI("Decoder output {}x{}", width, height);
             }
         }

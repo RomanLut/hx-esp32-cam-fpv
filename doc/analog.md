@@ -10,7 +10,7 @@ You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. USB 2 is enough. The 
 
 - 60 (NTSC) or 50 (PAL) pictures per second. The ground station finds out by itself whether the camera sends NTSC or PAL.
 - The picture is in color. With a weak signal the colors get coarser and paler and follow movements later. When the signal is too weak for color, the picture goes on in black and white.
-- The resolution is 320x240 for NTSC and 384x288 for PAL. A 16:9 picture is stretched to 426x240 or 512x288, see [Aspect](#aspect). With USB 3 there is a mode with finer detail, see [High detail](#high-detail).
+- The resolution is 320x240 for NTSC and 384x288 for PAL. A 16:9 picture has as many pixels and is stretched, see [Aspect](#aspect). With USB 3 there is a mode with finer detail, see [High detail](#high-detail).
 - All 48 channels of the bands A, B, E, F, R and L are available.
 - There is no sound.
 
@@ -73,7 +73,7 @@ It is off by default, and it is new: so far it is tested on a PC with one PAL an
 
 *Picture... -> Aspect: 4:3 / 16:9*, 4:3 by default. Set it to what the camera sends. Many cameras can send a 16:9 picture (on the Caddx Turtle V2 it is *TV Ratio* in the camera's own menu), but they squeeze it into the same 4:3 signal, so the ground station cannot find out by itself. When round things look tall and narrow, choose 16:9.
 
-The aspect also applies to recordings.
+The aspect also applies to recordings. MP4 files keep the 4:3 picture and tell the player to show it as 16:9.
 
 ## Recording
 

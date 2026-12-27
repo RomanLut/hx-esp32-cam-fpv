@@ -51,6 +51,10 @@ public:
     // To be set before the mode is entered.
     void setFrameSink(FrameSink sink) { m_frame_sink = std::move(sink); }
     void setRowSink(RowSink sink) { m_row_sink = std::move(sink); }
+    // Whether the display stretches pictures by itself while widePicture() is set. The sinks get them as the decoder makes
+    // them then, 4:3, which saves a quarter of the pixels in every later step. Asked for every picture, on the decoding
+    // thread. Without it they are always stretched before.
+    void setStretchedByDisplay(std::function<bool()> stretched) { m_stretched_by_display = std::move(stretched); }
     // Instead of the one that writes AVI files.
     void setRecorder(std::unique_ptr<gs::IPictureRecorder> recorder) { m_recorder = std::move(recorder); }
 
@@ -128,6 +132,9 @@ private:
     // The picture in work and its width, which is that of the field or wider.
     Pixels m_picture;
     int m_picture_width = 0;
+    // It is 16:9 but not stretched.
+    bool m_picture_squeezed = false;
+    std::function<bool()> m_stretched_by_display;
     // The picture as decoded, while it is stretched to 16:9.
     std::vector<uint8_t> m_narrow_picture;
     std::atomic<uint32_t> m_picture_number = {0};

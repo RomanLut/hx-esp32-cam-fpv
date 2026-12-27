@@ -23,9 +23,9 @@ public:
     virtual void start() = 0;
     // It ends: writes what still waits and ends a running recording.
     virtual void stop() = 0;
-    // The next picture. fps is the rate of the camera, number counts with this rate: the picture before stays longer in
+    // The next picture. squeezed: its pixels are 4:3 and it is to be shown as 16:9. fps is the rate of the camera, number counts with this rate: the picture before stays longer in
     // the file for missing numbers, so its time stays right.
-    virtual void add(const Pixels& pixels, int width, int height, uint8_t fps, uint32_t number) = 0;
+    virtual void add(const Pixels& pixels, int width, int height, bool squeezed, uint8_t fps, uint32_t number) = 0;
 };
 
 }

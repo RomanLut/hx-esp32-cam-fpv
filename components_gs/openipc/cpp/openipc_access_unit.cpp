@@ -36,7 +36,7 @@ int AccessUnitAssembler::nalType(const uint8_t* data, size_t size, bool h265)
 //===================================================================================
 //===================================================================================
 // Adds the NAL units of a buffer. Each start code of three bytes begins one; a zero before it belongs to it.
-void AccessUnitAssembler::pushAnnexB(const uint8_t* data, size_t size, bool h265)
+void splitAnnexB(const uint8_t* data, size_t size, const std::function<void(const uint8_t* nalu, size_t size)>& take)
 {
     size_t begin = size;
     for (size_t at = 0; at + 3 <= size; at++)
@@ -48,15 +48,23 @@ void AccessUnitAssembler::pushAnnexB(const uint8_t* data, size_t size, bool h265
         const size_t start = at > 0 && data[at - 1] == 0 ? at - 1 : at;
         if (begin < start)
         {
-            pushNalu(data + begin, start - begin, h265);
+            take(data + begin, start - begin);
         }
         begin = start;
         at += 2;
     }
     if (begin < size)
     {
-        pushNalu(data + begin, size - begin, h265);
+        take(data + begin, size - begin);
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Adds the output of an encoder or a sample of a file.
+void AccessUnitAssembler::pushAnnexB(const uint8_t* data, size_t size, bool h265)
+{
+    splitAnnexB(data, size, [this, h265](const uint8_t* nalu, size_t nalu_size) { pushNalu(nalu, nalu_size, h265); });
 }
 
 //===================================================================================

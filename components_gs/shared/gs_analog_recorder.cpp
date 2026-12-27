@@ -6,6 +6,7 @@
 
 #include "gs_jpeg_writer.h"
 #include "Log.h"
+#include "gs_analog_decoder.h"
 #include "gs_recordings_storage.h"
 
 namespace gs::analog
@@ -63,7 +64,7 @@ void AnalogRecorder::stop()
 //===================================================================================
 // Called by the decoding thread, so it does not even ask the storage whether it records: that would
 // wait for its lock.
-void AnalogRecorder::add(const Pixels& pixels, int width, int height, uint8_t fps, uint32_t number)
+void AnalogRecorder::add(const Pixels& pixels, int width, int height, bool squeezed, uint8_t fps, uint32_t number)
 {
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
@@ -76,7 +77,7 @@ void AnalogRecorder::add(const Pixels& pixels, int width, int height, uint8_t fp
             m_waiting.pop_front();
             m_dropped++;
         }
-        m_waiting.push_back({pixels, width, height, fps, number});
+        m_waiting.push_back({pixels, width, height, squeezed, fps, number});
     }
     m_more.notify_one();
 }
@@ -113,7 +114,16 @@ void AnalogRecorder::run()
         {
             LOGW("Analog: the storage is too slow, {} pictures are missing in the recording", dropped);
         }
-        if (!jpeg.compress(picture.pixels->data(), picture.width, picture.height, kQuality))
+        const uint8_t* pixels = picture.pixels->data();
+        if (picture.squeezed)
+        {
+            const int wide_width = wideWidth(picture.height);
+            m_wide_picture.resize(static_cast<size_t>(4 * wide_width * picture.height));
+            widenPicture(pixels, picture.width, picture.height, m_wide_picture.data());
+            pixels = m_wide_picture.data();
+            picture.width = wide_width;
+        }
+        if (!jpeg.compress(pixels, picture.width, picture.height, kQuality))
         {
             LOGW("Analog: a picture cannot be compressed");
             continue;

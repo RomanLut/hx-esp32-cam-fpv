@@ -6,10 +6,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "openipc_access_unit.h"
@@ -790,6 +792,53 @@ TEST(OpenIpcMp4, ReadsThePictureSizeFromTheSps)
     for (size_t length = 0; length < 8; length++)
     {
         CHECK(!readSpsPictureSize(h264_720.data(), length, false, size));
+    }
+}
+
+// A recording of the Analog mode tells the players that its pixels are 4:3. The other parameters stay.
+TEST(OpenIpcMp4, WritesThePixelShapeIntoTheSps)
+{
+    // 1280x720 with other VUI parameters and emulation prevention bytes, and 768x576 without VUI parameters.
+    const std::vector<uint8_t> with_vui = {0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50, 0x05, 0xbb, 0x01, 0x10,
+                                           0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0xc0, 0xf1, 0x83,
+                                           0x19, 0x60};
+    const std::vector<uint8_t> without_vui = {0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1e, 0xf4, 0x06, 0x00, 0x93, 0x20};
+    for (const auto& [sps, width, height] : {std::tuple{with_vui, 1280, 720}, std::tuple{without_vui, 768, 576}})
+    {
+        SpsPictureSize size;
+        REQUIRE(readSpsPictureSize(sps.data(), sps.size(), false, size));
+        CHECK_EQ(size.pixel_width, size.pixel_height);
+        CHECK(!size.isSqueezed());
+        const std::vector<uint8_t> wide = withWidePixels(sps.data(), sps.size());
+        REQUIRE(readSpsPictureSize(wide.data(), wide.size(), false, size));
+        CHECK_EQ(size.width, width);
+        CHECK_EQ(size.height, height);
+        CHECK_EQ(size.pixel_width, 4);
+        CHECK_EQ(size.pixel_height, 3);
+        CHECK_EQ(size.isSqueezed(), width == 768);
+        CHECK(wide.back() != 0);
+        // A second time changes nothing.
+        CHECK(withWidePixels(wide.data(), wide.size()) == wide);
+        // No start code within the NAL unit.
+        for (size_t i = 4; i + 2 < wide.size(); i++)
+        {
+            CHECK(!(wide[i] == 0 && wide[i + 1] == 0 && wide[i + 2] < 3));
+        }
+    }
+    // The timing of the picture is behind the pixel shape. It moves by no bit, as this SPS has a shape already.
+    const std::vector<uint8_t> wide = withWidePixels(with_vui.data(), with_vui.size());
+    CHECK_EQ(wide.size(), with_vui.size());
+    CHECK(std::equal(wide.end() - 8, wide.end(), with_vui.end() - 8));
+
+    SpsPictureSize largest;
+    largest.width = 12288;
+    largest.height = 16384;
+    largest.pixel_width = 65535;
+    CHECK(largest.isSqueezed());
+
+    for (size_t length = 0; length < 12; length++)
+    {
+        CHECK(withWidePixels(without_vui.data(), length).empty());
     }
 }
 
