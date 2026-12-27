@@ -32,6 +32,7 @@ target_sources(gs_unit_tests PRIVATE
     test_spectrum.cpp
     test_analog.cpp
     test_analog_search.cpp
+    test_analog_statistics.cpp
     test_iq_repair.cpp
     test_avatar.cpp
     test_avatar_finder.cpp
@@ -55,6 +56,8 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/gs_analog_painter.cpp
     ${GS_SHARED}/gs_analog_radio.cpp
     ${GS_SHARED}/gs_analog_search.cpp
+    ${GS_SHARED}/gs_analog_statistics.cpp
+    ${GS_SHARED}/gs_latency_trace.cpp
     ${GS_SHARED}/gs_avatar_settings.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
     ${GS_SHARED}/gs_spectrum_model.cpp

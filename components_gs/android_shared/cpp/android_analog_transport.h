@@ -14,6 +14,8 @@
 #include "gs_analog_decoder.h"
 #include "gs_analog_radio.h"
 #include "gs_analog_recorder.h"
+#include "gs_analog_statistics.h"
+#include "gs_mean_time.h"
 #include "gs_top_overlay_shared.h"
 #include "realtek_iq_chip.h"
 
@@ -97,6 +99,9 @@ private:
     bool chooseRate(RealtekIqChip chip);
     void receiveChannel(RealtekIqStream& stream, int channel);
     void decode(RealtekIqStream& stream, int channel, const std::atomic<bool>& ended);
+    // What the decoding thread counts for the Statistics overlay in a second.
+    struct SecondCounts;
+    void addStatistics(SecondCounts& counts, const RealtekIqStream& stream, const gs::analog::AnalogDecoder& decoder, uint32_t fields, Clock::time_point now);
     void followLevels(RealtekIqStream& stream);
     void followAntennaChoice(RealtekIqStream& stream, float level);
     void setGain(RealtekIqStream& stream, size_t antenna, int index);
@@ -105,8 +110,8 @@ private:
     std::optional<float> measuredLevel(size_t antenna) const;
     void beginPicture(const gs::analog::AnalogDecoder::Field& field);
     void showRows(const gs::analog::AnalogDecoder::Field& field, int from, int to);
-    // time is that of the field in the sample stream, in seconds.
-    void showField(const gs::analog::AnalogDecoder::Field& field, double time);
+    // time is that of the field in the sample stream, in seconds, and received when its last sample came.
+    void showField(const gs::analog::AnalogDecoder::Field& field, double time, Clock::time_point received);
     void showGoodPicture();
     void hidePicture();
     void setReception(const Reception& reception);
@@ -144,6 +149,15 @@ private:
     double m_last_field_time = -1.0;
     // Counts the starts of the sample stream, for a recording of the samples.
     uint32_t m_stream_run = 0;
+
+    // For the Statistics overlay. The threads that handle the USB events, decode and draw; the last two may be one.
+    gs::analog::ThreadLoad m_usb_load;
+    gs::analog::ThreadLoad m_decoder_load;
+    gs::analog::ThreadLoad m_drawing_load;
+    // From the last sample of a picture until it is decoded.
+    gs::MeanTime m_decoding_time;
+    // The channel that the statistics are of, -1 for none.
+    int m_statistics_channel = -1;
 
     // Root mean square of the samples of an antenna, measured from a bank on.
     struct Level

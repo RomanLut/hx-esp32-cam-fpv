@@ -100,6 +100,42 @@ Only on the Oculus Go. It keeps what the adapter received before it becomes a pi
 
 The bar in the bottom left corner shows the strength of the signal at the better antenna (RTL8812EU: at the first antenna while only that one is used). It is full with the camera in the same room and gets shorter with the distance. When it is nearly empty, the picture is about to break up. It is empty without video.
 
+## Statistics
+
+When the picture is bad or late, *Menu -> Debugging -> Toggle Statistics* shows why. The lines follow the way of the signal: adapter, reception, color, ground station. Look for the first bad one from the top. They change once a second. A ```-``` means that there is nothing to measure.
+
+| Line | Example | Meaning | When it is bad |
+| --- | --- | --- | --- |
+| Samples | ```5.00 of 5 MS/s``` | Samples received and needed. 10 are needed with [High detail](#high-detail) | Less than needed: the USB is too slow. Unplug other USB devices, use another port or cable, or *Detail: Normal* |
+| USB busy | ```91 %, max 96 %``` | Part of its time that the adapter needs to send the samples: mean and longest. With USB 2 it is always near the limit | More than 100 %: samples are lost, seen as short dashed lines. Same as above |
+| Lost blocks | ```USB 0, GS 0``` | Blocks of samples lost in the last minute. USB: they never arrived. GS: they arrived, but the ground station was too slow to use them | USB: same as above. GS: see *CPU load* |
+| Gain A/B | ```38/40 of 66 dB``` | Gain of the receiver for antenna A and B | 66: nothing or only a weak signal. 0: the camera is too close |
+| Level A/B | ```34/39 dB``` | Strength of everything on the channel, above the noise of the receiver | Below about 8 the picture breaks up: too far, or a bad antenna. High without a video: something else sends on this channel |
+| SNR A/B | ```31/33, both 35 dB``` | Quality of the video from each antenna, and of both together | One much lower than the other: check this antenna. Low with a high *Level*: another transmitter or reflections disturb it |
+| Sync | ```99 %, 0 relocks``` | Lines received well, and how often the video had to be found again in the last minute. ```lost, snow```: gone for less than three seconds. ```no video```: no analog camera found | Many relocks with a good *SNR*: the camera or its transmitter breaks off, for example because of its power supply |
+| Sync/burst MHz | ```2.12/0.20``` | Size of the sync pulse and of the color burst in the signal. The tested cameras have a sync pulse of 1.8 to 2.1 | Another size of the sync pulse: brightness and noise are not as usual, because of the video transmitter. Almost no burst: the camera sends black and white |
+| Color | ```100 %, burst 13 dB``` | How much of the color is shown, and how clear its signal is | Color gets paler below −7 dB and is off below −11 dB. With a burst as usual the signal is too weak |
+| Pictures/s | ```PAL 50, shown 49``` | Pictures received and shown per second | Fewer received than 50 (PAL) or 60 (NTSC): see the lines above. Fewer shown than received: see *CPU load* and the refresh rate of the display |
+| CPU load % | ```dec 62+30, USB 14``` | Processor time of the decoder and of the USB, in percent of one core. The decoder has one or two threads | One of them near 100: the ground station is too slow. Use *Detail: Normal* and *Upscaling: Smooth* |
+| Delay ms | ```3, screen 21``` | Time from the last sample of a picture until it is decoded, and until it is on the display. Camera and transmitter are not included. ```screen -```: this display does not tell the time, as on the Oculus Go when the video goes to the screen directly | The first one high: see *CPU load*. Only the second one high: the display, see [Latency](#latency) |
+| GS Temperature | ```58C``` | Temperature of the processor | Above 80 it may get slower |
+
+With an RTL8812EU, the second number of *Gain*, *Level* and *SNR* is ```-``` while only antenna A is used.
+
+The graphs on the left show the last minute, one bar per second, so you can look at them after the flight or after a bad moment:
+
+| Graph | Shows |
+| --- | --- |
+| SNR A, SNR B | Quality of the video from each antenna, in dB |
+| Lines | Lines received well, in percent |
+| FPS | Pictures received |
+| Shown | Pictures shown |
+| Lost | Samples lost, in percent, for all reasons |
+
+A dip in *SNR* and *Lines* without *Lost* is the radio. A bar in *Lost* is the USB or a ground station that is too slow. A dip in *Shown* alone is the display or the ground station.
+
+They start again when you change the channel.
+
 ## Latency
 
 On a Radxa ZERO 3 with an NTSC camera, half of the measured pictures were on the screen within 61 ms, see [Latency](/doc/latency.md#radxa-zero-3w-gs-analog-monitor). With 50 Hz it takes about 10 ms longer, and one of six pictures is not shown.

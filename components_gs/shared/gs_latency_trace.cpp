@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Log.h"
+#include "gs_mean_time.h"
 
 namespace gs::latency
 {
@@ -77,6 +78,11 @@ std::atomic<uint32_t> g_rendered_frame_id{0};
 std::atomic<int64_t> g_last_shown{-1};
 std::atomic<uint32_t> g_shown_frames{0};
 
+// When the last frames were received, for the modes without a trace: the frame in the upper half, the time in microseconds in
+// the lower one. Zero is a free place. The time wraps, but no frame is that old.
+std::array<std::atomic<uint64_t>, kSlotCount> g_received{};
+gs::MeanTime g_received_to_display;
+
 //===================================================================================
 //===================================================================================
 // Returns the slot of frame_id if it currently tracks that frame, otherwise nullptr.
@@ -96,6 +102,14 @@ FrameSlot* findSlotLocked(uint32_t frame_id)
 float msBetween(TimePoint from, TimePoint to)
 {
     return std::chrono::duration<float, std::milli>(to - from).count();
+}
+
+//===================================================================================
+//===================================================================================
+// The lower half of an entry of g_received.
+uint32_t microseconds(TimePoint tp)
+{
+    return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(tp.time_since_epoch()).count());
 }
 
 //===================================================================================
@@ -289,12 +303,37 @@ uint32_t shownFrames()
 
 //===================================================================================
 //===================================================================================
+// Notes when the last data of a frame came. For the modes without a trace, and without a lock: the Analog mode calls it
+// on the thread that must not be late.
+void markReceived(uint32_t frame_id, TimePoint tp)
+{
+    g_received[frame_id % kSlotCount] = (static_cast<uint64_t>(frame_id) << 32) | microseconds(tp);
+}
+
+//===================================================================================
+//===================================================================================
+// Mean time in milliseconds from markReceived() to the display, of the frames shown since the last call. Empty when
+// there was none, or when the way to the display does not tell its time (markShown() only).
+std::optional<float> takeReceivedToDisplay()
+{
+    return g_received_to_display.take();
+}
+
+//===================================================================================
+//===================================================================================
 // Records the first time the frame was sampled for display (later samples of the same
 // frame are ignored), adds its stage durations to the window and logs the summary once
 // per kSummaryPeriod. Only frames that went through every stage are counted.
 void markDisplayed(uint32_t frame_id, TimePoint blit_tp, TimePoint display_tp)
 {
     markShown(frame_id);
+    uint64_t received = g_received[frame_id % kSlotCount];
+    // Only the first time counts, a frame may be on the display for several refreshes.
+    if (received != 0 && received >> 32 == frame_id && g_received[frame_id % kSlotCount].compare_exchange_strong(received, 0))
+    {
+        const auto passed = static_cast<int32_t>(microseconds(display_tp) - static_cast<uint32_t>(received));
+        g_received_to_display.add(std::chrono::microseconds(passed));
+    }
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_window_started)
     {

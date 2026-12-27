@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -39,6 +40,7 @@
 #include "gs_analog_radio.h"
 #include "gs_analog_sample_recorder.h"
 #include "gs_analog_search.h"
+#include "gs_analog_statistics.h"
 #include "gs_latency_trace.h"
 #include "gs_openipc_config.h"
 #include "gs_playback_manager.h"
@@ -910,6 +912,19 @@ TEST(ModeSwitch, SpectrumFindsTheChannelOfAnAvatarRtl8812eu)
 
 //===================================================================================
 //===================================================================================
+// The rows of the Statistics overlay in the Analog mode.
+static std::map<std::string, std::string> analogStatistics()
+{
+    std::map<std::string, std::string> rows;
+    for (const OpenIpcStatsRow& row : gs::analog::statistics().rows)
+    {
+        rows[row.name] = row.value;
+    }
+    return rows;
+}
+
+//===================================================================================
+//===================================================================================
 // The whole way of the picture, from the chip's packets to the renderer.
 static void checkAnalogPicture(fakeusb::Chip chip)
 {
@@ -971,6 +986,24 @@ static void checkAnalogPicture(fakeusb::Chip chip)
                    std::sscanf(chips[2].text.c_str(), "%d", &shown) == 1 && chips[2].text == std::to_string(shown) && shown > 0 && std::abs(2 * shown - received) <= 8;
         };
         CHECK(waitUntil(numbers_are_right, std::chrono::seconds(4)));
+        // The Statistics overlay follows once a second. Decoding and drawing have one or two threads.
+        CHECK(waitUntil([]()
+        {
+            const std::map<std::string, std::string> rows = analogStatistics();
+            float samples = 0.0f;
+            int lines = 0;
+            int received = 0;
+            int shown = 0;
+            int load = 0;
+            int delay = 0;
+            return std::sscanf(rows.at("Samples").c_str(), "%f of 5 MS/s", &samples) == 1 && samples > 1.0f && std::sscanf(rows.at("Sync").c_str(), "%d %%, 0 relocks", &lines) == 1 &&
+                   lines > 95 && std::sscanf(rows.at("Pictures/s").c_str(), "PAL %d, shown %d", &received, &shown) == 2 && std::abs(2 * shown - received) <= 8 &&
+                   std::sscanf(rows.at("CPU load %").c_str(), "dec %d", &load) == 1 && load > 0 && std::sscanf(rows.at("Delay ms").c_str(), "%d, screen -", &delay) == 1 && delay < 500;
+        }, std::chrono::seconds(6)));
+        for (const auto& [name, text] : analogStatistics())
+        {
+            LOGI("Statistics: {}: {}", name, text);
+        }
         if (chip == fakeusb::Chip::Rtl8822E)
         {
             // This camera is near: antenna A twice, and the gain of antenna B goes with it.
@@ -984,6 +1017,7 @@ static void checkAnalogPicture(fakeusb::Chip chip)
         std::this_thread::sleep_for(std::chrono::milliseconds(700));
         CHECK(analog.isPictureShown());
         CHECK(std::abs(middle - 128) < 12);
+        CHECK(waitUntil([]() { return analogStatistics().at("Sync") == "no video"; }));
         gs::analog::selectChannel(gs::analog::channelIndex("A3"));
         const int before = pictures;
         CHECK(waitUntil([&]() { return pictures > before; }));

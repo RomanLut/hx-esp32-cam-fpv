@@ -156,7 +156,8 @@ struct OpenIpcStatsGraph
 //===================================================================================
 // OpenIPC statistics for the Statistics overlay (Debugging menu) and the MCP snapshot:
 // link, video and counter rows (counters since the session started) and the graphs.
-// Each mode chooses its own rows and graphs (APFPV has no FEC, WFB-ng no station).
+// Each mode chooses its own rows and graphs (APFPV has no FEC, WFB-ng no station). The
+// Analog mode uses the same overlay (gs_analog_statistics.h).
 struct OpenIpcStats
 {
     std::vector<OpenIpcStatsRow> rows;

@@ -14,6 +14,7 @@
 
 #include "gs_analog_search.h"
 #include "gs_analog_search_screen.h"
+#include "gs_analog_statistics.h"
 #include "gs_linux_log_limit.h"
 #include "gs_linux_transport_manager.h"
 #include "PI_HAL.h"
@@ -578,11 +579,16 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             overlay_stats_snapshot.frame_quality_stats = frame_stats.frame_quality_stats;
             overlay_stats_snapshot.data_size_stats = s_dataSize_stats;
             overlay_stats_snapshot.queue_usage_stats = frame_stats.queue_usage_stats;
-            // The OpenIPC modes have their own statistics (the esp32 values stay unset).
+            // The OpenIPC and Analog modes have their own statistics (the esp32 values stay unset).
             if (gs::core::isOpenIpcTransportKind(currentTransportKind()) && s_openipcControl != nullptr)
             {
-                overlay_stats_snapshot.openipc = true;
-                overlay_stats_snapshot.openipc_stats = s_openipcControl->openIpcStats();
+                overlay_stats_snapshot.has_mode_stats = true;
+                overlay_stats_snapshot.mode_stats = s_openipcControl->openIpcStats();
+            }
+            else if (currentTransportKind() == gs::core::TransportKind::Analog)
+            {
+                overlay_stats_snapshot.has_mode_stats = true;
+                overlay_stats_snapshot.mode_stats = gs::analog::statistics();
             }
         }
         frame_ui.menu_footer.clear();

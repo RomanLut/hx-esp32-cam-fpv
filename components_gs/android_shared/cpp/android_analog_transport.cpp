@@ -59,6 +59,7 @@ constexpr float kGoodLines = 0.03f;
 constexpr float kUsualLinesFall = 0.002f;
 constexpr auto kStatusPeriod = std::chrono::milliseconds(500);
 constexpr auto kLogPeriod = std::chrono::seconds(10);
+constexpr auto kStatisticsPeriod = std::chrono::seconds(1);
 // The numbers on the screen hold still while nothing changes. A display that shows as many pictures as the camera
 // sends has no refresh to spare: on a Raspberry Pi 4 each change of the OSD costs a picture of the camera.
 constexpr float kStrengthStep = 0.04f;               // of the full bar
@@ -277,6 +278,7 @@ void AndroidAnalogTransport::activate()
 {
     // An analog camera draws its own OSD into the picture; that of the mode before stays away.
     s_flightOSD.clear();
+    gs::analog::clearStatistics();
     m_recorder.start();
     gs::analog::sampleRecorder().enterMode();
     AndroidWifiScanTransport::activate();
@@ -386,6 +388,7 @@ devourer::DeviceConfig AndroidAnalogTransport::deviceConfig() const
 // The thread of the USB events hands the received blocks on: late, and blocks get lost.
 void AndroidAnalogTransport::prepareEventThread()
 {
+    m_usb_load.follow();
     raiseThreadPriority(kEventPriority);
 }
 
@@ -517,6 +520,12 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
         m_measure_from[n] = 0;
     }
     m_first_snr_db = 0.0f;
+    // They go on when only the detail has changed or the adapter was unplugged for a moment: that is what they are to show.
+    if (channel != m_statistics_channel)
+    {
+        m_statistics_channel = channel;
+        gs::analog::clearStatistics();
+    }
 
     const int rate = m_fine ? kFineRate : kNormalRate;
     stream.prepareRadio(kFirstGainIndex, rate);
@@ -676,6 +685,100 @@ std::optional<float> AndroidAnalogTransport::measuredLevel(size_t antenna) const
 
 //===================================================================================
 //===================================================================================
+// All but the first part are the values of the counters when the second began.
+struct AndroidAnalogTransport::SecondCounts
+{
+    uint32_t lost = 0;
+    uint32_t skipped = 0;
+    // Time that the adapter needed to send the banks, in microseconds.
+    int64_t sending_us = 0;
+    int32_t longest_sending_us = 0;
+    uint32_t decoded_banks = 0;
+    std::array<float, 2> powers = {};
+    std::array<uint32_t, 2> power_banks = {};
+
+    Clock::time_point start;
+    uint32_t banks = 0;
+    uint32_t repaired = 0;
+    uint32_t fields = 0;
+    uint32_t shown = 0;
+    AnalogDecoder::Stats decoder;
+};
+
+//===================================================================================
+//===================================================================================
+// Ends a second for the Statistics overlay and begins the next one. On the decoding thread.
+void AndroidAnalogTransport::addStatistics(SecondCounts& counts, const RealtekIqStream& stream, const AnalogDecoder& decoder, uint32_t fields, Clock::time_point now)
+{
+    const auto seconds = static_cast<float>(std::chrono::duration<double>(now - counts.start).count());
+    const AnalogDecoder::Stats stats = decoder.stats();
+    SecondCounts next;
+    next.start = now;
+    next.banks = stream.banks();
+    next.repaired = stream.repairedSamples();
+    next.fields = fields;
+    next.shown = gs::latency::shownFrames();
+    next.decoder = stats;
+
+    gs::analog::StatisticsSecond second;
+    second.measured = true;
+    second.samples_needed = m_fine ? 10.0f : 5.0f;
+    second.samples_received = static_cast<float>(next.banks - counts.banks) * RealtekIqStream::kBankSamples / seconds * 1e-6f;
+    const float bank_us = RealtekIqStream::kBankSamples / second.samples_needed;
+    second.usb_busy = static_cast<float>(counts.sending_us) / (bank_us * static_cast<float>(std::max(counts.decoded_banks, 1u)));
+    second.usb_busy_longest = static_cast<float>(counts.longest_sending_us) / bank_us;
+    second.lost_blocks = counts.lost;
+    second.skipped_blocks = counts.skipped;
+    const float lost_samples = static_cast<float>(counts.lost + counts.skipped) * RealtekIqStream::kBankSamples + static_cast<float>(next.repaired - counts.repaired);
+    second.lost_share = std::min(lost_samples / (second.samples_needed * 1e6f * seconds), 1.0f);
+
+    // Both are exactly zero without a signal.
+    const bool video = stats.snr_db != 0.0f;
+    // With antenna A only, the values of the other one are of antenna A too.
+    for (size_t antenna = 0; antenna < (m_both_antennas ? 2u : 1u); antenna++)
+    {
+        second.gain_db[antenna] = gs::analog::kMaxGainIndex - m_gain_index[antenna];
+        if (counts.power_banks[antenna] > 0)
+        {
+            const float power = counts.powers[antenna] / static_cast<float>(counts.power_banks[antenna]);
+            second.level_db[antenna] = 10.0f * std::log10(std::max(power, 1.0f));
+        }
+        if (video)
+        {
+            second.antenna_snr_db[antenna] = stats.antenna_snr_db[antenna];
+        }
+    }
+    second.locked = stats.locked;
+    second.snow = stats.snow;
+    if (video)
+    {
+        second.snr_db = stats.snr_db;
+    }
+    second.good_lines = static_cast<float>(stats.good_lines - counts.decoder.good_lines) / static_cast<float>(std::max(stats.lines - counts.decoder.lines, 1u));
+    // The first time is no loss.
+    second.relocks = stats.acquisitions - std::max(counts.decoder.acquisitions, std::min(stats.acquisitions, 1u));
+    second.sync_mhz = stats.sync_depth_mhz;
+    second.burst_mhz = stats.burst_mhz;
+    second.burst_snr = stats.burst_snr;
+    second.colour = stats.colour;
+
+    second.pal = stats.pal;
+    second.fields = static_cast<float>(next.fields - counts.fields) / seconds;
+    second.shown = static_cast<float>(next.shown - counts.shown) / seconds;
+    second.usb_load = m_usb_load.take(now);
+    second.decoder_load = m_decoder_load.take(now);
+    if (!m_drawing_load.isSameThread(m_decoder_load))
+    {
+        second.drawing_load = m_drawing_load.take(now);
+    }
+    second.decoded_ms = m_decoding_time.take();
+    second.displayed_ms = gs::latency::takeReceivedToDisplay();
+    gs::analog::addStatistics(second);
+    counts = next;
+}
+
+//===================================================================================
+//===================================================================================
 // Decodes the samples as they come, on its own thread. The decoder may have a second one, which then shows the
 // fields.
 void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const std::atomic<bool>& ended)
@@ -687,13 +790,17 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
     m_last_field_time = -1.0;
     m_usual_lines = 0.0f;
     uint32_t expected_sequence = 0;
+    // When the banks came, by their sequence number. The thread that draws reads those of the last few milliseconds only.
+    std::array<Clock::time_point, kBanks> arrivals = {};
+    const uint32_t bank_time = RealtekIqStream::kBankSamples / (m_fine ? 2 : 1);
     AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
     {
         // Snow is shown, but it is nothing received.
         fields += field.snow ? 0 : 1;
         snow = field.snow;
         last_field = Clock::now();
-        showField(field, static_cast<double>(field.sample) / 5e6);
+        m_drawing_load.follow();
+        showField(field, static_cast<double>(field.sample) / 5e6, arrivals[field.sample / bank_time % kBanks]);
     }, kSecondThread || m_fine, [this](const AnalogDecoder::Field& field, int from, int to) { showRows(field, from, to); },
     m_fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
     decoder.setColour(true);
@@ -718,6 +825,16 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
     uint32_t log_repaired = 0;
     std::array<float, 2> powers = {};
     std::array<uint32_t, 2> power_banks = {};
+    SecondCounts second;
+    second.start = status_time;
+    second.shown = status_shown;
+    m_decoder_load.follow();
+    for (gs::analog::ThreadLoad* load : {&m_usb_load, &m_decoder_load})
+    {
+        load->take(second.start);
+    }
+    m_decoding_time.take();
+    gs::latency::takeReceivedToDisplay();
     while (!ended)
     {
         // Also while no samples come: a stream that stands still must not leave the last numbers on the screen.
@@ -760,6 +877,10 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             status_shown = shown_now;
             status_time = loop_time;
         }
+        if (loop_time - second.start >= kStatisticsPeriod)
+        {
+            addStatistics(second, stream, decoder, fields, loop_time);
+        }
         if (loop_time - log_time >= kLogPeriod)
         {
             const double seconds = std::chrono::duration<double>(loop_time - log_time).count();
@@ -790,16 +911,26 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             stream.waitForMore(next);
             continue;
         }
+        uint32_t skipped = 0;
         if (have - next >= (m_fine ? kMostBehindFine : kMostBehind))
         {
             // Too far behind: the oldest banks are being overwritten soon. The packets go straight into them, so there has to
             // be time left to finish the one that is read: 50 ms.
+            skipped = have - 1 - next;
             next = have - 1;
         }
-        const uint32_t sequence = stream.report(next).sequence;
+        const RealtekIqStream::Report& report = stream.report(next);
+        const uint32_t sequence = report.sequence;
+        arrivals[sequence % kBanks] = stream.arrival(next);
+        const auto sending_us = std::max(static_cast<int32_t>(report.last_packet_us - report.due_us), 0);
+        second.sending_us += sending_us;
+        second.longest_sending_us = std::max(second.longest_sending_us, sending_us);
+        second.decoded_banks++;
         if (sequence != expected_sequence)
         {
             lost += sequence - expected_sequence;
+            second.lost += sequence - expected_sequence - skipped;
+            second.skipped += skipped;
             decoder.skip(static_cast<uint64_t>(sequence - expected_sequence) * RealtekIqStream::kBankSamples);
         }
         expected_sequence = sequence + 1;
@@ -818,8 +949,11 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             }
             const Level before = m_levels[n];
             m_levels[n] = Level{before.from == from ? before.level + (levels[n] - before.level) * 0.1f : levels[n], from};
-            powers[n] += gs::analog::signalPower(m_gain_index[n], levels[n], m_noise_level);
+            const float power = gs::analog::signalPower(m_gain_index[n], levels[n], m_noise_level);
+            powers[n] += power;
             power_banks[n]++;
+            second.powers[n] += power;
+            second.power_banks[n]++;
         }
         decoder.push(reinterpret_cast<const uint64_t*>(bank), RealtekIqStream::kBankSamples);
         const Clock::time_point now = Clock::now();
@@ -895,7 +1029,7 @@ void AndroidAnalogTransport::showRows(const AnalogDecoder::Field& field, int fro
 //===================================================================================
 //===================================================================================
 // Passes a complete picture on. All its rows are drawn.
-void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double time)
+void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double time, Clock::time_point received)
 {
     if (!m_frame_sink)
     {
@@ -915,7 +1049,10 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
         }
     }
     m_picture_shown = true;
-    m_frame_sink(m_picture, m_picture_width, field.height, ++m_picture_number);
+    const uint32_t number = ++m_picture_number;
+    m_decoding_time.add(Clock::now() - received);
+    gs::latency::markReceived(number, received);
+    m_frame_sink(m_picture, m_picture_width, field.height, number);
 
     const uint8_t fps = field.pal ? 50 : 60;
     const long steps = m_last_field_time >= 0.0 ? std::lround((time - m_last_field_time) * fps) : 1;

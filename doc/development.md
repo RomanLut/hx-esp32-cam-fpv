@@ -9,6 +9,8 @@
 
  Statistic can be enabled in [OSD menu](/doc/osd_menu.md).
 
+ The graphs below are those of the ESP32 modes. The Analog mode has its own, see [Analog video](/doc/analog.md#statistics).
+
 ![alt text](images/stats.jpg "stats.jpg")
 
 Graph               | Description

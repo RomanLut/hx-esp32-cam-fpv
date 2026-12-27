@@ -24,9 +24,11 @@
 // were displayed (decoder or renderer keeps only the latest frame) count as dropped.
 //
 // shownFrames() counts the frames that reached the display, also in the modes without a trace.
-// The status line of the Analog mode shows their rate.
+// The status line of the Analog mode shows their rate, and its statistics how long the pictures needed to the display:
+// markReceived() before a frame is given away, takeReceivedToDisplay() for the mean.
 
 #include <cstdint>
+#include <optional>
 
 #include "../../components/common/Clock.h"
 
@@ -44,5 +46,7 @@ bool renderedFrameId(uint32_t& frame_id);
 void markDisplayed(uint32_t frame_id, TimePoint blit_tp, TimePoint display_tp);
 void markShown(uint32_t frame_id);
 uint32_t shownFrames();
+void markReceived(uint32_t frame_id, TimePoint tp);
+std::optional<float> takeReceivedToDisplay();
 
 }

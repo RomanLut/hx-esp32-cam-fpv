@@ -24,9 +24,9 @@ struct FullscreenStatsSnapshot
     Stats frame_quality_stats;
     Stats data_size_stats;
     Stats queue_usage_stats;
-    // OpenIPC modes: the panel shows openipc_stats instead of the esp32 values.
-    bool openipc = false;
-    OpenIpcStats openipc_stats;
+    // OpenIPC and Analog modes: the panel shows mode_stats instead of the esp32 values.
+    bool has_mode_stats = false;
+    OpenIpcStats mode_stats;
 };
 
 void drawFullscreenStatsPanel(const FullscreenStatsSnapshot& snapshot);

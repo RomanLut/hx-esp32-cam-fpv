@@ -151,6 +151,7 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_analog_sample_recorder.cpp
         ${CG}/shared/gs_analog_search.cpp
         ${CG}/shared/gs_analog_search_screen.cpp
+        ${CG}/shared/gs_analog_statistics.cpp
         ${CG}/shared/gs_avatar_settings.cpp
         ${CG}/shared/gs_spectrum_dsp.cpp
         ${CG}/shared/gs_spectrum_model.cpp

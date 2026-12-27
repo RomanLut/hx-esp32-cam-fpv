@@ -57,11 +57,11 @@ void textAirValue(bool valid, const char* format, double value)
 
 //===================================================================================
 //===================================================================================
-// The OpenIPC panel: the mode's per-second graphs on the left, its name/value rows on
+// The panel of the OpenIPC and Analog modes: the mode's per-second graphs on the left, its name/value rows on
 // the right, at the places of the esp32 panel.
-void drawOpenIpcStatsPanel(const FullscreenStatsSnapshot& snapshot)
+void drawModeStatsPanel(const FullscreenStatsSnapshot& snapshot)
 {
-    const OpenIpcStats& stats = snapshot.openipc_stats;
+    const OpenIpcStats& stats = snapshot.mode_stats;
     const float osd_scale = gs::menu::imgui::calcOsdScale(ImGui::GetIO().DisplaySize.y);
     const float top_overlay_one_line_height = std::max(20.0f, ImGui::GetIO().DisplaySize.y * 0.04f);
     // Graphs and table start below one row of top-overlay chips.
@@ -91,7 +91,7 @@ void drawOpenIpcStatsPanel(const FullscreenStatsSnapshot& snapshot)
     const float table_width = 420.0f * osd_scale + ImGui::CalcTextSize("00000").x;
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - table_width);
     ImGui::SetCursorPosY(start_y);
-    if (ImGui::BeginTable("openipc_stats", 2, 0, ImVec2(table_width, 24.0f * osd_scale)))
+    if (ImGui::BeginTable("mode_stats", 2, 0, ImVec2(table_width, 24.0f * osd_scale)))
     {
         const ImU32 background = ImGui::ColorConvertFloat4ToU32(ImGui::GetStyle().Colors[ImGuiCol_FrameBg]);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 200.0f * osd_scale);
@@ -123,13 +123,13 @@ void drawOpenIpcStatsPanel(const FullscreenStatsSnapshot& snapshot)
 
 //===================================================================================
 //===================================================================================
-// Draws the fullscreen stats graphs and tables over the video frame (the OpenIPC panel
-// in the OpenIPC modes).
+// Draws the fullscreen stats graphs and tables over the video frame (the panel of the mode
+// in the OpenIPC and Analog modes).
 void drawFullscreenStatsPanel(const FullscreenStatsSnapshot& snapshot)
 {
-    if (snapshot.openipc)
+    if (snapshot.has_mode_stats)
     {
-        drawOpenIpcStatsPanel(snapshot);
+        drawModeStatsPanel(snapshot);
         return;
     }
 
