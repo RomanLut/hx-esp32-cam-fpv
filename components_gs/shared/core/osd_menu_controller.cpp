@@ -4975,7 +4975,16 @@ void OSDMenuController::drawAnalogPictureMenu()
         s_settingsStorage.saveGroundStationConfig();
     }
 
-    int item = 2;
+    const bool high_detail = gs::analog::highDetail();
+    const bool no_usb3 = gs::analog::highDetailState() == gs::analog::HighDetailState::NoUsb3;
+    snprintf(buf, sizeof(buf), "Detail: %s##analog_detail", !high_detail ? "Normal" : no_usb3 ? "High (needs USB 3)" : "High");
+    if (this->drawMenuItem(buf, 2))
+    {
+        gs::analog::setHighDetail(!high_detail);
+        s_settingsStorage.saveGroundStationConfig();
+    }
+
+    int item = 3;
     // Left on a value lowers it and does not leave the page.
     bool adjusted = false;
     for (const auto& [name, value] : {std::pair{"Sharpness", &picture.sharpness},

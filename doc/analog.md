@@ -10,7 +10,7 @@ You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. USB 2 is enough. The 
 
 - 60 (NTSC) or 50 (PAL) pictures per second. The ground station finds out by itself whether the camera sends NTSC or PAL.
 - The picture is in color. With a weak signal the colors get coarser and paler and follow movements later. When the signal is too weak for color, the picture goes on in black and white.
-- The resolution is 320x240 for NTSC and 384x288 for PAL. A 16:9 picture is stretched to 426x240 or 512x288, see [Aspect](#aspect).
+- The resolution is 320x240 for NTSC and 384x288 for PAL. A 16:9 picture is stretched to 426x240 or 512x288, see [Aspect](#aspect). With USB 3 there is a mode with finer detail, see [High detail](#high-detail).
 - All 48 channels of the bands A, B, E, F, R and L are available.
 - There is no sound.
 
@@ -46,6 +46,7 @@ The [Spectrum](/doc/spectrum.md) mode shows all analog and digital signals of th
 
 * *Aspect: 4:3 / 16:9*: the shape of the picture, see [Aspect](#aspect).
 * *Upscaling: Smooth / Sharp*: how the small picture is enlarged to the screen. *Sharp* follows the edges, so letters and outlines are clearer. It is the default on Android, the headsets and the Radxa ZERO 3. On other Linux boards it is *Smooth*, which needs less processor time.
+* *Detail: Normal / High*: finer detail with a USB 3 port, see [High detail](#high-detail).
 * *Sharpness*, −2 to +2: more or less fine detail. The noisier the signal, the less is sharpened, so that the snow does not get stronger. −2 makes a noisy picture calmer, but blurred.
 * *Brightness*, *Contrast*, −2 to +2.
 * *Saturation*, −2 to +2: strength of the colors. −2 is black and white.
@@ -53,6 +54,20 @@ The [Spectrum](/doc/spectrum.md) mode shows all analog and digital signals of th
 Change values with Left and Right. No setting adds detail that the camera did not send.
 
 These settings do not apply to recordings, except the aspect. Fine details are always black and white, and colors are smoother than the picture, as on every analog screen.
+
+## High detail
+
+*Picture... -> Detail: High* receives twice as many samples. The picture then has twice as many columns, 640x480 for NTSC and 768x576 for PAL, and shows fine detail that is a flat grey otherwise. The number of lines that the camera sends stays the same, and so do the colors.
+
+It is off by default, and it is new: so far it is tested on a PC with one PAL camera, not on a ground station.
+
+- It needs an **RTL8812BU or RTL8822BU** in a **USB 3** port, with a USB 3 cable. The menu shows *High (needs USB 3)* when the adapter has only USB 2, and the picture stays as it was. The RTL8812EU and the Oculus Go have USB 2 only.
+- It only helps with a camera and a video transmitter that send such fine detail. With the tested camera letters became slightly crisper, and nothing else changed.
+- It needs about twice the processor time. A Raspberry Pi 4 or a Radxa ZERO 3 may be too slow for it.
+- On Linux boards *Upscaling: Sharp* and *Sharpness* have no effect with it.
+- The adapter always starts with USB 2. It disconnects once and comes back with USB 3, which takes a few seconds, and Android may ask for the USB permission again. It keeps USB 3 until it is unplugged, also in the other modes.
+- On the PC a few lines of the picture were lost about every 10 seconds, because USB 3 pauses for a moment now and then.
+- USB 3 can disturb 2.4 GHz radios nearby, such as a remote control.
 
 ## Aspect
 

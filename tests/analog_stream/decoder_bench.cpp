@@ -36,12 +36,12 @@ double processorSeconds([[maybe_unused]] bool all_threads)
 
 //===================================================================================
 //===================================================================================
-// Usage: decoder_bench <recording> [rounds] [picture prefix] [color] [threads]
+// Usage: decoder_bench <recording> [rounds] [picture prefix] [color] [threads] [rate]
 int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        printf("decoder_bench <recording> [rounds] [picture prefix or -] [color or -] [threads, 1 or 2]\n");
+        printf("decoder_bench <recording> [rounds] [picture prefix or -] [color or -] [threads, 1 or 2] [10 for 10 MS/s, which a recording of the ground station says itself]\n");
         return 2;
     }
     // Block by block, as a recording of the ground station has up to 3.6 GB.
@@ -55,6 +55,7 @@ int main(int argc, char** argv)
     const bool pictures = argc > 3 && std::string(argv[3]) != "-";
     const bool colour = argc > 4 && std::string(argv[4]) == "color";
     const bool second_thread = argc > 5 && atoi(argv[5]) == 2;
+    const bool fine = (argc > 6 && atoi(argv[6]) == 10) || recording.samplesPerSecond() == 10000000;
     constexpr size_t kBank = RecordingReader::kBlock;
     size_t blocks = 0;
     uint32_t lost = 0;
@@ -69,7 +70,7 @@ int main(int argc, char** argv)
     double drawing = 0;
     const double before = processorSeconds(true);
     const auto clock_before = std::chrono::steady_clock::now();
-    std::vector<uint8_t> rgba(4 * AnalogDecoder::kMaxWidth * AnalogDecoder::kMaxHeight);
+    std::vector<uint8_t> rgba(16 * AnalogDecoder::kMaxWidth * AnalogDecoder::kMaxHeight);
     uint32_t fields = 0;
     AnalogDecoder::Stats stats;
     for (int round = 0; round < rounds; round++)
@@ -89,7 +90,7 @@ int main(int argc, char** argv)
                     out.write(reinterpret_cast<const char*>(&rgba[4 * n]), 3);
                 }
             }
-        }, second_thread);
+        }, second_thread, nullptr, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
         decoder.setColour(colour);
         recording.rewind();
         while (recording.next())
@@ -125,7 +126,7 @@ int main(int argc, char** argv)
     }
     const double all = processorSeconds(true) - before;
     const double clock = std::chrono::duration<double>(std::chrono::steady_clock::now() - clock_before).count();
-    const double signal = static_cast<double>(blocks * kBank) / 5e6;
+    const double signal = static_cast<double>(blocks * kBank) / (fine ? 10e6 : 5e6);
     if (recording.hasHeaders())
     {
         printf("recorded by a ground station with an RTL88%s on %d MHz: %u blocks lost, %u restarts, both antennas in %.0f %% of the blocks, gain index of antenna A %#x to %#x\n",
@@ -139,8 +140,8 @@ int main(int argc, char** argv)
         printf("burst %.2f MHz, %.1f times the power of the noise, %.0f %% of the colour shown\n", static_cast<double>(stats.burst_mhz), static_cast<double>(stats.burst_snr), static_cast<double>(100 * stats.colour));
     }
     printf("drawing the pictures %.1f %% of one core, included below unless pictures are written\n", 100 * drawing / signal);
-    printf("processor time %.1f %% of one core, longest block %.2f ms, %.2f ms while searching (a block lasts 1.64 ms)\n",
-           100 * total / signal, 1000 * worst, 1000 * worst_search);
+    printf("processor time %.1f %% of one core, longest block %.2f ms, %.2f ms while searching (a block lasts %.2f ms)\n",
+           100 * total / signal, 1000 * worst, 1000 * worst_search, fine ? 0.82 : 1.64);
     if (second_thread)
     {
         // The first thread waits when the second one is behind, so the clock shows whether both keep up.

@@ -24,6 +24,7 @@
 
 #include "gs_analog_decoder.h"
 #include "realtek_iq_stream.h"
+#include "realtek_usb_speed.h"
 #include "UsbOpen.h"
 #include "WiFiDriver.h"
 
@@ -211,9 +212,7 @@ bool record(libusb_context* context, libusb_device_handle* handle, RealtekIqChip
         stream.update<uint32_t>(static_cast<uint16_t>(reg), mask, value);
         printf("register %04x: %08x -> %08x\n", reg, before, stream.get<uint32_t>(static_cast<uint16_t>(reg)));
     }
-    RealtekIqStream::Settings settings;
-    settings.period_us = period_fifths / 5;
-    settings.period_fifths = period_fifths % 5;
+    RealtekIqStream::Settings settings = RealtekIqStream::Settings::forRate(rate);
     settings.banks = banks;
     stream.start(settings);
     waitForBanks(stream, banks);
@@ -259,20 +258,21 @@ double processorSeconds([[maybe_unused]] bool whole_program)
 //===================================================================================
 // Receives and decodes at the same time. Prints a line every 10 seconds and keeps one picture of
 // each, written at the end so that the storage does not disturb the test.
-bool live(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, double seconds, int gain_index, const std::string& prefix, int source)
+bool live(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, double seconds, int gain_index, const std::string& prefix, int source, bool fine)
 {
-    constexpr uint32_t kSlots = 128;                  // 210 ms
-    constexpr uint32_t kBanksPerSecond = 610;
-    constexpr uint32_t kInterval = 10 * kBanksPerSecond;
-    constexpr double kBankMs = 1.6384;
+    const int rate = fine ? 3 : 4;
+    const uint32_t kSlots = fine ? 256 : 128;         // 210 ms
+    const uint32_t kInterval = fine ? 12200 : 6100;   // 10 s
+    const double kBankMs = fine ? 0.8192 : 1.6384;
     const uint32_t banks = static_cast<uint32_t>(seconds * 1000 / kBankMs);
     RealtekIqStream stream(context, handle, chip, kSlots);
-    stream.prepareRadio(gain_index, 4, source);
+    stream.prepareRadio(gain_index, rate, source);
     printf("%s\n", source == 4 ? "both antennas" : chip == RealtekIqChip::Rtl8822E ? "antenna A twice" : "antenna A only");
 
     std::atomic<bool> ended = {false};
     uint32_t skipped = 0;
     uint32_t stale = 0;
+    uint32_t lost = 0;
     uint32_t fields = 0;
     double longest_delay = 0;
     uint32_t most_waiting = 0;
@@ -290,13 +290,16 @@ bool live(libusb_context* context, libusb_device_handle* handle, RealtekIqChip c
             fields++;
             if (want_picture)
             {
-                pictures.emplace_back(field.pixels, field.pixels + field.width * field.height);
+                std::vector<uint8_t>& picture = pictures.emplace_back(static_cast<size_t>(4 * field.width * field.height));
+                gs::analog::drawField(field, picture.data());
                 picture_width = field.width;
                 picture_height = field.height;
                 want_picture = false;
             }
-        });
+        }, false, nullptr, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
+        decoder.setColour(true);
         uint32_t next = 0;
+        uint32_t expected_sequence = 0;
         uint32_t interval_fields = 0;
         uint32_t interval_waiting = 0;
         double interval_delay = 0;
@@ -324,6 +327,14 @@ bool live(libusb_context* context, libusb_device_handle* handle, RealtekIqChip c
             interval_waiting = std::max(interval_waiting, have - next);
             const uint8_t* bank = stream.bank(next);
             reports.push_back(stream.report(next));
+            const uint32_t sequence = reports.back().sequence;
+            if (sequence != expected_sequence)
+            {
+                // Banks that never came: USB paused for longer than the chip can wait.
+                lost += sequence - expected_sequence;
+                decoder.skip(static_cast<uint64_t>(sequence - expected_sequence) * (kBankSize / 8));
+            }
+            expected_sequence = sequence + 1;
             if (next >= 2)
             {
                 // A stopped analyzer would send the same ring again and again.
@@ -345,7 +356,7 @@ bool live(libusb_context* context, libusb_device_handle* handle, RealtekIqChip c
                 const double thread_now = processorSeconds(false);
                 const double program_now = processorSeconds(true);
                 stats = decoder.stats();
-                constexpr double kSpan = kInterval * kBankMs / 1000;
+                const double kSpan = kInterval * kBankMs / 1000;
                 printf("%4.0f s: %.1f fields/s, %u of %u lines bad, locked %u times, delay %.1f ms, longest %.1f, waiting blocks up to %u, decoder %.1f %%, program %.1f %% of a core\n",
                        next * kBankMs / 1000, (fields - interval_fields) / kSpan, stats.lines - stats.good_lines, stats.lines, stats.acquisitions, delay_sum / kInterval,
                        interval_delay, interval_waiting, 100 * (thread_now - thread_before) / kSpan, 100 * (program_now - program_before) / kSpan);
@@ -366,7 +377,7 @@ bool live(libusb_context* context, libusb_device_handle* handle, RealtekIqChip c
     });
     try
     {
-        RealtekIqStream::Settings settings;
+        RealtekIqStream::Settings settings = RealtekIqStream::Settings::forRate(rate);
         settings.banks = banks;
         stream.start(settings);
         waitForBanks(stream, banks);
@@ -381,23 +392,26 @@ bool live(libusb_context* context, libusb_device_handle* handle, RealtekIqChip c
     decoding.join();
     const bool in_time = printTiming(reports, kBankMs * 1000);
     const double span = stream.banks() * kBankMs / 1000;
-    printf("%.1f s, %u fields (%.2f per second), %u of %u lines bad, locked %u times, longest delay %.1f ms, up to %u blocks waiting, %u skipped, %u stale\n", span, fields,
-           fields / span, stats.lines - stats.good_lines, stats.lines, stats.acquisitions, longest_delay, most_waiting, skipped, stale);
+    printf("%.1f s, %u fields (%.2f per second), %u of %u lines bad, locked %u times, longest delay %.1f ms, up to %u blocks waiting, %u skipped, %u lost, %u stale\n", span, fields,
+           fields / span, stats.lines - stats.good_lines, stats.lines, stats.acquisitions, longest_delay, most_waiting, skipped, lost, stale);
     for (size_t n = 0; !prefix.empty() && n < pictures.size(); n++)
     {
-        std::ofstream out(prefix + "_" + std::to_string(n) + ".pgm", std::ios::binary);
-        out << "P5\n" << picture_width << " " << picture_height << "\n255\n";
-        out.write(reinterpret_cast<const char*>(pictures[n].data()), static_cast<std::streamsize>(pictures[n].size()));
+        std::ofstream out(prefix + "_" + std::to_string(n) + ".ppm", std::ios::binary);
+        out << "P6\n" << picture_width << " " << picture_height << "\n255\n";
+        for (size_t pixel = 0; pixel < pictures[n].size(); pixel += 4)
+        {
+            out.write(reinterpret_cast<const char*>(&pictures[n][pixel]), 3);
+        }
     }
-    return in_time && stream.banks() == banks && skipped == 0 && stale == 0 && stream.strayPackets() <= 1;
+    return in_time && stream.banks() == banks && skipped == 0 && lost == 0 && stale == 0 && stream.strayPackets() <= 1;
 }
 
 } // namespace
 
 //===================================================================================
 //===================================================================================
-// Usage: analog_stream test [blocks] | record <channel> <seconds> <file> [gain index] [rate] [source]
-//        | live <channel> <seconds> [picture prefix] [gain index] [source]
+// Usage: analog_stream usb <2 or 3> | test [blocks] | record <channel> <seconds> <file> [gain index] [rate] [source]
+//        | live <channel> <seconds> [picture prefix] [gain index] [source] [rate]
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -405,9 +419,9 @@ int main(int argc, char** argv)
     timeBeginPeriod(1);                               // or the start of the radio takes 46 s
 #endif
     const std::string mode = argc > 1 ? argv[1] : "";
-    if (mode != "test" && !(mode == "record" && argc > 4) && !(mode == "live" && argc > 3))
+    if (mode != "test" && !(mode == "usb" && argc > 2) && !(mode == "record" && argc > 4) && !(mode == "live" && argc > 3))
     {
-        printf("analog_stream test [blocks of 64 KB, all kept in memory: 6000]\nanalog_stream record <channel> <seconds> <file> [gain index, 0x38] [rate: 5 = 2.5, 4 = 5 MS/s] [source: 0 = antenna A, on the RTL8812EU twice, 4 = both] [register=value/mask ...]\nanalog_stream live <channel> <seconds> [picture prefix] [gain index, 0x38] [source: 4 = both, 0 = RTL8812EU: antenna A twice, as the ground station with a strong signal]\n");
+        printf("analog_stream usb <2 or 3>\nanalog_stream test [blocks of 64 KB, all kept in memory: 6000]\nanalog_stream record <channel> <seconds> <file> [gain index, 0x38] [rate: 5 = 2.5, 4 = 5, 3 = 10 MS/s] [source: 0 = antenna A, on the RTL8812EU twice, 4 = both] [register=value/mask ...]\nanalog_stream live <channel> <seconds> [picture prefix] [gain index, 0x38] [source: 4 = both, 0 = RTL8812EU: antenna A twice, as the ground station with a strong signal] [rate: 4, or 3 with USB 3]\n");
         return 2;
     }
     libusb_context* context = nullptr;
@@ -458,14 +472,30 @@ int main(int argc, char** argv)
         channel.ChannelWidth = CHANNEL_WIDTH_20;
         radio->InitWrite(channel);
         const EventThread events(context);
-        if (mode == "test")
+        if (mode == "usb")
+        {
+            // As the ground station does it: with the adapter in use so far.
+            const bool usb3 = atoi(argv[2]) == 3;
+            const RealtekUsbSpeed speed = realtekUsbSpeed(handle);
+            if (speed == (usb3 ? RealtekUsbSpeed::CanSwitch : RealtekUsbSpeed::Super))
+            {
+                switchRealtekUsb(handle, usb3);
+                printf("the adapter leaves the bus and comes back\n");
+            }
+            else
+            {
+                printf("%s\n", usb3 && speed == RealtekUsbSpeed::High ? "USB 3 is not possible here" : "nothing to do");
+            }
+            result = 0;
+        }
+        else if (mode == "test")
         {
             result = testTransport(context, handle, *chip, argc > 2 ? static_cast<uint32_t>(atoi(argv[2])) : 6000) ? 0 : 1;
         }
         else if (mode == "live")
         {
             result = live(context, handle, *chip, atof(argv[3]), argc > 5 ? static_cast<int>(strtol(argv[5], nullptr, 0)) : 0x38, argc > 4 ? argv[4] : "",
-                          argc > 6 ? atoi(argv[6]) : 4) ? 0 : 1;
+                          argc > 6 ? atoi(argv[6]) : 4, argc > 7 && atoi(argv[7]) == 3) ? 0 : 1;
         }
         else
         {

@@ -25,7 +25,8 @@ class RealtekIqStream;
 // RTL8822BU or RTL8812EU adapter.
 //
 // The adapter does not know analog video. RealtekIqStream turns it into a plain receiver that
-// sends its samples, and AnalogDecoder makes the picture from them. Two threads: the control
+// sends its samples, and AnalogDecoder makes the picture from them. With the high detail and USB 3 it sends twice as many,
+// for a picture with twice as many columns. Two threads: the control
 // thread of the adapter tunes it and sets its gain, a second one decodes.
 //
 // There is no esp32 session here. The pictures go to the frame sink and the recorder, not through
@@ -90,6 +91,10 @@ private:
     };
 
     void search(IRadio& radio, RealtekIqChip chip, RealtekIqStream& stream);
+    // Lets an adapter that can do it change to USB 3 if the high detail is wanted. True if it does: then it is gone.
+    bool changeToUsb3(IRadio& radio, RealtekIqChip chip);
+    // Whether to receive 10 MS/s, and what the menu says about it.
+    bool chooseRate(RealtekIqChip chip);
     void receiveChannel(RealtekIqStream& stream, int channel);
     void decode(RealtekIqStream& stream, int channel, const std::atomic<bool>& ended);
     void followLevels(RealtekIqStream& stream);
@@ -155,6 +160,8 @@ private:
     // was measured from another bank on says nothing about them.
     std::array<std::atomic<uint32_t>, 2> m_measure_from = {};
     std::array<std::atomic<int>, 2> m_gain_index = {};
+    // Whether the samples come with 10 MS/s. Set by the control thread before the decoding one starts.
+    bool m_fine = false;
     // The receiver's own noise at the highest gain; depends on the chip.
     float m_noise_level = 1.0f;
     // The RTL8822E can deliver antenna A twice; the RTL8822B always gives both antennas.

@@ -46,6 +46,7 @@ add_executable(gs_mode_switch_tests
     ${ANDROID_SHARED}/cpp/realtek_iq_capture.cpp
     ${ANDROID_SHARED}/cpp/android_analog_transport.cpp
     ${ANDROID_SHARED}/cpp/realtek_iq_stream.cpp
+    ${ANDROID_SHARED}/cpp/realtek_usb_speed.cpp
     ${ANDROID_SHARED}/cpp/android_avatar_transport.cpp
     ${GS_ROOT}/avatar/avatar_beacon.cpp
     ${GS_ROOT}/avatar/avatar_beacon_reader.cpp

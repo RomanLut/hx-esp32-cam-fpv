@@ -81,6 +81,12 @@ int programEnds();
 // Whether the program was started and packets could leave the adapter then. On the RTL8822B, Bluetooth has the radio
 // after each stop of the processor, until Wi-Fi gets it back.
 bool programCanSend();
+// Whether the adapters are in a USB 3 port, not after reset(). The RTL8822B starts with USB 2 there too; when it is told to
+// change, it disappears like an unplugged one, and the next one that is opened is connected with USB 3.
+void setUsb3Port(bool usb3);
+bool isUsb3();
+// Rate of the logic analyzer of the RTL8822B: 80 MS/s are divided by its power of two.
+int analyzerRate();
 // The adapter behind fd disappears: its register I/O throws from now on, as Devourer's
 // does, and its RX loop ends with an exception.
 void unplug(int fd);

@@ -122,7 +122,7 @@ void AnalogSignal::read(uint64_t* samples, size_t count)
     };
     for (size_t n = 0; n < count; n++)
     {
-        for (int k = 0; k < kSteps; k++)
+        for (int k = 0; k < m_steps_per_sample; k++)
         {
             step();
         }
@@ -147,7 +147,7 @@ std::vector<uint64_t> AnalogSignal::read(size_t count)
 // Lets time pass without samples, as when blocks are lost.
 void AnalogSignal::skip(size_t count)
 {
-    for (size_t n = 0; n < count * kSteps; n++)
+    for (size_t n = 0; n < count * static_cast<size_t>(m_steps_per_sample); n++)
     {
         step();
     }

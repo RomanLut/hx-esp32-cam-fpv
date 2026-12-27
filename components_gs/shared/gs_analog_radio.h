@@ -43,6 +43,20 @@ void selectChannel(int index);
 bool widePicture();
 void setWidePicture(bool wide);
 
+// Whether to receive twice as many samples for a sharper picture, set in the menu. That needs an RTL8812BU or RTL8822BU
+// with USB 3, and about twice the processor time. The receiver looks at it on its own, and says what became of it.
+enum class HighDetailState
+{
+    // Not wanted, or no adapter so far.
+    Unknown,
+    On,
+    NoUsb3,
+};
+bool highDetail();
+void setHighDetail(bool high);
+HighDetailState highDetailState();
+void setHighDetailState(HighDetailState state);
+
 //===================================================================================
 //===================================================================================
 // How the picture is drawn, set in the menu. It is done on the way to the screen, so recordings are without it:

@@ -73,12 +73,12 @@ struct Picture
 class Reception
 {
 public:
-    Reception()
+    explicit Reception(AnalogDecoder::Rate rate = AnalogDecoder::Rate::Normal)
         : m_decoder([this](const AnalogDecoder::Field& field)
           {
-              fields.push_back({field.width, field.height, field.pal, field.second,
-                                std::vector<uint8_t>(field.pixels, field.pixels + field.width * field.height)});
-          })
+              fields.push_back({field.width, field.lines, field.pal, field.second,
+                                std::vector<uint8_t>(field.pixels, field.pixels + field.width * field.lines)});
+          }, false, nullptr, rate)
     {
     }
 
@@ -134,7 +134,7 @@ std::array<float, 3> colourBars(float x, float)
 class ColourReception
 {
 public:
-    ColourReception()
+    explicit ColourReception(AnalogDecoder::Rate rate = AnalogDecoder::Rate::Normal)
         : m_decoder([this](const AnalogDecoder::Field& field)
           {
               fields++;
@@ -143,7 +143,7 @@ public:
               m_height = field.height;
               m_rgba.resize(static_cast<size_t>(4 * field.width * field.height));
               gs::analog::drawField(field, m_rgba.data());
-          })
+          }, false, nullptr, rate)
     {
         m_decoder.setColour(true);
     }
@@ -474,6 +474,169 @@ TEST(Analog, DecodesAtEveryOffset)
         REQUIRE(reception.fields.size() >= 2);
         CHECK(pictureError(reception.fields.back()).first < 0.08f);
     }
+}
+
+// With 10 MS/s the samples show the frequency only up to a multiple of 10 MHz.
+TEST(Analog, FineDecodesAtEveryOffset)
+{
+    for (const bool pal : {false, true})
+    {
+        for (const double offset : {-4.6, -2.0, -0.6, 0.0, 1.0, 2.4, 3.6, 5.7, 8.0})
+        {
+            AnalogSignal signal(pal, testPicture);
+            signal.setFine();
+            signal.setOffset(offset);
+            Reception reception(AnalogDecoder::Rate::Fine);
+            reception.receive(signal, 110);
+            CHECK_EQ(reception.decoder().stats().pal, pal);
+            CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+            REQUIRE(reception.fields.size() >= 2);
+            CHECK_EQ(reception.fields.back().width, pal ? 768 : 640);
+            CHECK(pictureError(reception.fields.back()).first < 0.08f);
+        }
+    }
+}
+
+// Stripes of 3.5 MHz, as wide as the finest strokes of an OSD: grey with the normal rate, clear with the fine one.
+TEST(Analog, FineShowsWhatTheNormalRateCannot)
+{
+    const auto stripes = [](float x, float) { return 0.5f + 0.4f * std::sin(6.2831853f * 3.5f * 52.0f * x); };
+    std::array<float, 2> contrast = {};
+    for (const bool fine : {false, true})
+    {
+        AnalogSignal signal(true, stripes);
+        if (fine)
+        {
+            signal.setFine();
+        }
+        signal.setOffset(1.3);
+        signal.setNoise(0.03f);                       // 30 dB
+        Reception reception(fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
+        reception.receive(signal, fine ? 184 : 92);
+        REQUIRE(!reception.fields.empty());
+        // The part of the brightness that goes with the stripes.
+        const Picture& picture = reception.fields.back();
+        float along = 0.0f;
+        float across = 0.0f;
+        constexpr int kPoints = 4000;
+        for (int n = 0; n < kPoints; n++)
+        {
+            const float x = 0.1f + 0.8f * static_cast<float>(n) / kPoints;
+            const float place = (std::floor(x * static_cast<float>(picture.width)) + 0.5f) / static_cast<float>(picture.width);
+            const float angle = 6.2831853f * 3.5f * 52.0f * place;
+            along += 2.0f * picture.at(x, 0.5f) * std::sin(angle) / kPoints;
+            across += 2.0f * picture.at(x, 0.5f) * std::cos(angle) / kPoints;
+        }
+        contrast[fine ? 1 : 0] = std::hypot(along, across);
+    }
+    CHECK(contrast[0] < 0.1f);
+    CHECK(contrast[1] > 0.25f);
+}
+
+// Each antenna alone is enough, also with much noise.
+TEST(Analog, FineNeedsOnlyOneAntenna)
+{
+    for (const auto& [dead, noise] : {std::pair{0, 0.05f}, std::pair{1, 0.05f}, std::pair{0, 0.2f}, std::pair{-1, 0.25f}})
+    {
+        AnalogSignal signal(true, testPicture);
+        signal.setFine();
+        signal.setOffset(0.4);
+        signal.setNoise(noise);
+        signal.setDead(dead);
+        Reception reception(AnalogDecoder::Rate::Fine);
+        reception.receive(signal, 184);
+        CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+        REQUIRE(reception.fields.size() >= 5);
+        CHECK(pictureError(reception.fields.back()).second < (noise > 0.1f ? 0.08f : 0.04f));
+    }
+}
+
+// The samples may come in pieces of any size, and any number of them may be missing: then a sample between two others can
+// be the first one after the gap.
+TEST(Analog, FinePiecesAndGapsOfAnySize)
+{
+    std::vector<uint64_t> samples;
+    {
+        AnalogSignal signal(true, testPicture);
+        signal.setFine();
+        samples = signal.read(150 * kBlock);
+    }
+    const auto decode = [&samples](const std::vector<size_t>& pieces, size_t gap)
+    {
+        Reception reception(AnalogDecoder::Rate::Fine);
+        size_t place = 0;
+        for (size_t n = 0; place < samples.size(); n++)
+        {
+            const size_t count = std::min(pieces[n % pieces.size()], samples.size() - place);
+            reception.decoder().push(&samples[place], count);
+            place += count;
+            if (gap > 0 && place < samples.size() / 2 && place + count >= samples.size() / 2)
+            {
+                reception.decoder().skip(gap);
+                place += gap;
+            }
+        }
+        CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+        return std::move(reception.fields);
+    };
+    const std::vector<Picture> whole = decode({kBlock}, 0);
+    REQUIRE(whole.size() >= 5);
+    for (const size_t gap : {size_t{0}, size_t{1}, size_t{8191}, size_t{8192}, size_t{20001}})
+    {
+        const std::vector<Picture> fields = decode({4097, 1, 2, 777, 8192}, gap);
+        CHECK_EQ(fields.size(), whole.size());
+        CHECK(pictureError(fields.back()).first < 0.08f);
+        // Only the size of the pieces for the balance of the receiver differs.
+        float difference = 0.0f;
+        for (size_t n = 0; n < whole.back().pixels.size(); n++)
+        {
+            difference = std::max(difference, std::fabs(static_cast<float>(fields.back().pixels[n]) - static_cast<float>(whole.back().pixels[n])));
+        }
+        CHECK(difference <= 12.0f);
+    }
+}
+
+// The colours are right, and the carrier leaves no dots in the brightness.
+TEST(Analog, FineDecodesColour)
+{
+    for (const bool pal : {false, true})
+    {
+        std::array<float, 2> dots = {};
+        for (const bool fine : {false, true})
+        {
+            AnalogSignal signal(pal, testPicture);
+            signal.setColours(colourBars);
+            if (fine)
+            {
+                signal.setFine();
+            }
+            ColourReception reception(fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
+            reception.receive(signal, fine ? 368 : 184);
+            CHECK(reception.coloured);
+            CHECK(reception.worstError(colourBars) < 0.06f);
+            dots[fine ? 1 : 0] = reception.dots();
+        }
+        CHECK(dots[1] < std::max(1.5f * dots[0], 0.04f));
+    }
+}
+
+// Somebody covers the antenna of the transmitter, and its frequency runs away: black and white stay.
+TEST(Analog, FineFollowsAFrequencyThatRunsAway)
+{
+    AnalogSignal signal(true, testPicture);
+    signal.setFine();
+    signal.setNoise(0.05f);
+    Reception reception(AnalogDecoder::Rate::Fine);
+    reception.receive(signal, 110);
+    for (int n = 0; n < 60; n++)
+    {
+        signal.setOffset(0.1 * n);
+        reception.receive(signal, 1);
+    }
+    signal.setOffset(2.0);                            // all at once
+    reception.receive(signal, 110);
+    CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+    CHECK(pictureError(reception.fields.back()).first < 0.10f);
 }
 
 TEST(Analog, WeakSignalKeepsItsPicture)
@@ -1531,7 +1694,7 @@ TEST(Analog, PainterLeavesOutPictures)
 // The rows of a field that are ready early are those of the complete field, also after a gap and in colour.
 TEST(Analog, RowsComeBeforeTheField)
 {
-    for (const bool pal : {false, true})
+    for (const auto& [pal, fine] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
     {
         for (const bool second_thread : {false, true})
         {
@@ -1560,11 +1723,15 @@ TEST(Analog, RowsComeBeforeTheField)
                 gs::analog::drawField(field, rows.data(), from, to);
                 next = to;
                 parts++;
-            });
+            }, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
             decoder.setColour(true);
             AnalogSignal signal(pal, testPicture);
             signal.setColours(colourBars);
-            for (int n = 0; n < 160; n++)
+            if (fine)
+            {
+                signal.setFine();
+            }
+            for (int n = 0; n < (fine ? 320 : 160); n++)
             {
                 if (n == 100)
                 {
@@ -1756,7 +1923,9 @@ TEST(Analog, WidensThePicture)
 {
     CHECK_EQ(gs::analog::wideWidth(240), 426);
     CHECK_EQ(gs::analog::wideWidth(288), 512);
-    for (const auto& [width, height] : {std::pair{320, 240}, std::pair{384, 288}})
+    CHECK_EQ(gs::analog::wideWidth(480), 852);
+    CHECK_EQ(gs::analog::wideWidth(576), 1024);
+    for (const auto& [width, height] : {std::pair{320, 240}, std::pair{384, 288}, std::pair{640, 480}, std::pair{768, 576}})
     {
         // Brighter from left to right, green from top to bottom, blue full.
         std::vector<uint8_t> narrow;

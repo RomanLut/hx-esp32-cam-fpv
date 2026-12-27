@@ -19,7 +19,7 @@ namespace gs::analog
 //===================================================================================
 //===================================================================================
 // Paints the pictures of an analog camera for the screen without the GPU: their colours, and with "Sharp" upscaling
-// or changed sharpness twice as large, see PictureEnlarger.
+// or changed sharpness twice as large, see PictureEnlarger. Pictures of the high detail stay as large as they are.
 //
 // It has a thread of its own, as enlarging a picture full of detail takes most of the time until the next one. The
 // thread starts with the first rows of a picture, while the others are still being received, so the last ones are
@@ -28,6 +28,10 @@ class PicturePainter
 {
 public:
     using Pixels = std::shared_ptr<std::vector<uint8_t>>;
+
+    // Pictures with more rows, those of the high detail, are as large already as the others get. Four times the work would
+    // take longer than there is time for.
+    static constexpr int kMostRowsToEnlarge = 288;
 
     // How a picture shall look.
     struct Look

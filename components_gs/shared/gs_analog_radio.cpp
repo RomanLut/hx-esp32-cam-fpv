@@ -14,6 +14,8 @@ namespace
 
 std::atomic<int> s_selected_channel = {0};
 std::atomic<bool> s_wide_picture = {false};
+std::atomic<bool> s_high_detail = {false};
+std::atomic<HighDetailState> s_high_detail_state = {HighDetailState::Unknown};
 std::atomic<float> s_picture_noise = {0.0f};
 // Guards the settings of the picture: they are too large for an atomic.
 std::mutex s_picture_settings_mutex;
@@ -107,6 +109,38 @@ bool widePicture()
 void setWidePicture(bool wide)
 {
     s_wide_picture = wide;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the user wants the sharper picture.
+bool highDetail()
+{
+    return s_high_detail;
+}
+
+//===================================================================================
+//===================================================================================
+// Chooses it. The receiver starts again with the other rate, and the adapter may have to change to USB 3 first.
+void setHighDetail(bool high)
+{
+    s_high_detail = high;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether there is one, for the menu.
+HighDetailState highDetailState()
+{
+    return s_high_detail_state;
+}
+
+//===================================================================================
+//===================================================================================
+// Set by the receiver.
+void setHighDetailState(HighDetailState state)
+{
+    s_high_detail_state = state;
 }
 
 //===================================================================================

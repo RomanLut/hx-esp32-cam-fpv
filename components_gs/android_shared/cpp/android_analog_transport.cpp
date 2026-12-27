@@ -25,15 +25,21 @@
 #include "gs_spectrum_dsp.h"
 #include "realtek_iq_capture.h"
 #include "realtek_iq_stream.h"
+#include "realtek_usb_speed.h"
 
 namespace
 {
 
 using gs::analog::AnalogDecoder;
 
-// 210 ms of samples, for a thread that is late.
-constexpr uint32_t kBanks = 128;
-constexpr double kBankSeconds = RealtekIqStream::kBankSamples / 5e6;
+// 420 ms of samples, or 210 ms with 10 MS/s, for a thread that is late.
+constexpr uint32_t kBanks = 256;
+// Banks that the decoder may be behind, about 160 ms.
+constexpr uint32_t kMostBehind = 96;
+constexpr uint32_t kMostBehindFine = 192;
+// Of prepareRadio(): 5 and 10 MS/s.
+constexpr int kNormalRate = 4;
+constexpr int kFineRate = 3;
 // Gain that suits a camera in the same room; the levels correct it within half a second.
 constexpr int kFirstGainIndex = 0x38;
 // Level without a signal at the highest gain, measured at 5.6 and 5.8 GHz.
@@ -41,8 +47,9 @@ constexpr float kNoiseLevel8822b = 48.0f;
 constexpr float kNoiseLevel8822e = 88.0f;
 constexpr auto kGainPeriod = std::chrono::milliseconds(100);
 // Banks that may still be on their way when a setting is changed: one is being recorded, one sent, and the
-// USB thread may be a little late.
+// USB thread may be a little late. With 10 MS/s that is twice as many.
 constexpr uint32_t kBanksUnderWay = 4;
+constexpr uint32_t kBanksUnderWayFine = 6;
 // Without a field for so long, the last good picture is shown.
 constexpr auto kPictureTimeout = std::chrono::milliseconds(500);
 // A good picture has at most so much less good lines than the best ones lately. What counts as that falls by the
@@ -421,7 +428,8 @@ void AndroidAnalogTransport::controlLoop()
         int tuned = gs::analog::selectedChannel();
         radio->InitWrite(receiverChannel(tuned));
         RealtekIqStream stream(usbContext(), usbHandle(), *chip, kBanks);
-        while (!controlStopRequested())
+        // Nothing streams here, so this thread has the chip for itself.
+        while (!controlStopRequested() && !changeToUsb3(*radio, *chip))
         {
             if (gs::analog::searchWanted())
             {
@@ -436,6 +444,7 @@ void AndroidAnalogTransport::controlLoop()
                 radio->SetMonitorChannel(receiverChannel(channel));
                 tuned = channel;
             }
+            m_fine = chooseRate(*chip);
             receiveChannel(stream, channel);
         }
     }
@@ -444,6 +453,34 @@ void AndroidAnalogTransport::controlLoop()
         abandonRadio(*radio, ex.what());
     }
     setReception({});
+    gs::analog::setHighDetailState(gs::analog::HighDetailState::Unknown);
+}
+
+//===================================================================================
+//===================================================================================
+// The adapter connects as USB 2 whenever it gets power, also in a USB 3 port. It leaves the bus here and comes back like one
+// that was just plugged in, which the controllers of both platforms open again.
+bool AndroidAnalogTransport::changeToUsb3(IRadio& radio, RealtekIqChip chip)
+{
+    if (!gs::analog::highDetail() || chip != RealtekIqChip::Rtl8822B || realtekUsbSpeed(usbHandle()) != RealtekUsbSpeed::CanSwitch)
+    {
+        return false;
+    }
+    LOGI("Analog: the adapter changes to USB 3");
+    switchRealtekUsb(usbHandle());
+    abandonRadio(radio, "it comes back with another USB speed");
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// 10 MS/s are 80 MB/s, twice of what USB 2 can carry.
+bool AndroidAnalogTransport::chooseRate(RealtekIqChip chip)
+{
+    const bool wanted = gs::analog::highDetail();
+    const bool possible = wanted && chip == RealtekIqChip::Rtl8822B && realtekUsbSpeed(usbHandle()) == RealtekUsbSpeed::Super;
+    gs::analog::setHighDetailState(!wanted ? gs::analog::HighDetailState::Unknown : possible ? gs::analog::HighDetailState::On : gs::analog::HighDetailState::NoUsb3);
+    return possible;
 }
 
 //===================================================================================
@@ -466,12 +503,13 @@ void AndroidAnalogTransport::search(IRadio& radio, RealtekIqChip chip, RealtekIq
 
 //===================================================================================
 //===================================================================================
-// Receives one channel until another one is chosen, a search is started or the adapter is to be
+// Receives one channel until another one or another detail is chosen, a search is started or the adapter is to be
 // stopped.
 void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel)
 {
     const gs::analog::Channel& info = gs::analog::channels()[static_cast<size_t>(channel)];
-    LOGI("Analog: receiving {} {} MHz", info.name, info.mhz);
+    const bool high_detail = gs::analog::highDetail();
+    LOGI("Analog: receiving {} {} MHz with {} MS/s", info.name, info.mhz, m_fine ? 10 : 5);
     setReception({});
     for (size_t n = 0; n < m_levels.size(); n++)
     {
@@ -480,7 +518,8 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
     }
     m_first_snr_db = 0.0f;
 
-    stream.prepareRadio(kFirstGainIndex);
+    const int rate = m_fine ? kFineRate : kNormalRate;
+    stream.prepareRadio(kFirstGainIndex, rate);
     m_antenna_choice = {};
     m_both_antennas = !m_can_choose_antennas;
     if (m_can_choose_antennas)
@@ -506,7 +545,7 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
     };
     try
     {
-        stream.start({});
+        stream.start(RealtekIqStream::Settings::forRate(rate));
         const Joined decoding = {ended, std::thread([&]
                                                     {
                                                         raiseThreadPriority(kDecodePriority);
@@ -521,7 +560,7 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
         Clock::time_point next_gain = Clock::now() + kGainPeriod;
         uint32_t seen = 0;
         Clock::time_point seen_time = Clock::now();
-        while (!controlStopRequested() && !gs::analog::searchWanted() && gs::analog::selectedChannel() == channel)
+        while (!controlStopRequested() && !gs::analog::searchWanted() && gs::analog::selectedChannel() == channel && gs::analog::highDetail() == high_detail)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             stream.check();
@@ -623,7 +662,7 @@ void AndroidAnalogTransport::setGain(RealtekIqStream& stream, size_t antenna, in
 // Lets the level of an antenna be measured from the first bank on that has its new settings.
 void AndroidAnalogTransport::measureAgain(const RealtekIqStream& stream, size_t antenna)
 {
-    m_measure_from[antenna] = stream.banks() + kBanksUnderWay;
+    m_measure_from[antenna] = stream.banks() + (m_fine ? kBanksUnderWayFine : kBanksUnderWay);
 }
 
 //===================================================================================
@@ -654,8 +693,9 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
         fields += field.snow ? 0 : 1;
         snow = field.snow;
         last_field = Clock::now();
-        showField(field, static_cast<double>(field.sample) * kBankSeconds / RealtekIqStream::kBankSamples);
-    }, kSecondThread, [this](const AnalogDecoder::Field& field, int from, int to) { showRows(field, from, to); });
+        showField(field, static_cast<double>(field.sample) / 5e6);
+    }, kSecondThread || m_fine, [this](const AnalogDecoder::Field& field, int from, int to) { showRows(field, from, to); },
+    m_fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
     decoder.setColour(true);
 
     uint32_t next = 0;
@@ -750,7 +790,7 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             stream.waitForMore(next);
             continue;
         }
-        if (have - next >= kBanks * 3 / 4)
+        if (have - next >= (m_fine ? kMostBehindFine : kMostBehind))
         {
             // Too far behind: the oldest banks are being overwritten soon. The packets go straight into them, so there has to
             // be time left to finish the one that is read: 50 ms.
@@ -766,7 +806,7 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
 
         const uint8_t* bank = stream.bank(next);
         gs::analog::sampleRecorder().add({bank, stream.arrival(next), m_stream_run, sequence, gs::analog::channels()[static_cast<size_t>(channel)].mhz,
-                                          {m_gain_index[0], m_gain_index[1]}, m_both_antennas, m_can_choose_antennas});
+                                          {m_gain_index[0], m_gain_index[1]}, m_both_antennas, m_can_choose_antennas, m_fine ? 10000000u : 5000000u});
         const std::array<float, 2> levels = measureLevels(bank);
         for (size_t n = 0; n < levels.size(); n++)
         {

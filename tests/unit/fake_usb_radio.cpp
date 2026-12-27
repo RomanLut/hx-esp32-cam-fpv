@@ -78,6 +78,12 @@ std::atomic<int> s_bulk_submit_ms = {0};
 fakeusb::RecordingSource s_recording_source;
 std::array<std::atomic<int>, 2> s_gain_index = {};
 std::atomic<int> s_debug_port = {0};
+std::atomic<int> s_analyzer_rate = {0};
+std::atomic<bool> s_usb3_port = {false};
+std::atomic<bool> s_usb3 = {false};
+// Register 0xc4 as after the start: the speed can be changed.
+constexpr uint32_t kFirstPadControl = 1u << 20;
+uint32_t s_pad_control = kFirstPadControl;
 std::vector<fakeusb::ReceiverState> s_receiver_states;
 std::atomic<bool> s_fail_gain_write = {false};
 std::atomic<bool> s_receive_loops_end = {false};
@@ -322,6 +328,10 @@ void reset()
     s_gain_index[0] = 0;
     s_gain_index[1] = 0;
     s_debug_port = 0;
+    s_analyzer_rate = 0;
+    s_usb3_port = false;
+    s_usb3 = false;
+    s_pad_control = kFirstPadControl;
     s_receiver_states.clear();
     s_fail_gain_write = false;
 }
@@ -501,6 +511,33 @@ void unplug(int fd)
 
 //===================================================================================
 //===================================================================================
+// Puts the adapters into another port, where they start again.
+void setUsb3Port(bool usb3)
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    s_usb3_port = usb3;
+    s_usb3 = false;
+    s_pad_control = kFirstPadControl;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the adapter has changed to USB 3.
+bool isUsb3()
+{
+    return s_usb3;
+}
+
+//===================================================================================
+//===================================================================================
+// The rate set last.
+int analyzerRate()
+{
+    return s_analyzer_rate;
+}
+
+//===================================================================================
+//===================================================================================
 // Makes the RX loops return without an exception.
 void endReceiveLoops()
 {
@@ -552,6 +589,11 @@ libusb_device* LIBUSB_CALL libusb_get_device(libusb_device_handle* handle)
 {
     // The fake device is its handle.
     return reinterpret_cast<libusb_device*>(handle);
+}
+
+int LIBUSB_CALL libusb_get_device_speed(libusb_device*)
+{
+    return s_usb3 ? LIBUSB_SPEED_SUPER : LIBUSB_SPEED_HIGH;
 }
 
 int LIBUSB_CALL libusb_get_device_descriptor(libusb_device* device, struct libusb_device_descriptor* descriptor)
@@ -723,10 +765,33 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t re
     if (!read && length == 4 && value == 0x095c)
     {
         s_analyzer_source = data[1] & 0xf;
+        s_analyzer_rate = data[0] >> 5;
+    }
+    if (s_chip == fakeusb::Chip::Rtl8822B && value == 0x00c4 && length == 4)
+    {
+        if (read)
+        {
+            std::memcpy(data, &s_pad_control, sizeof(s_pad_control));
+        }
+        else
+        {
+            std::memcpy(&s_pad_control, data, sizeof(s_pad_control));
+        }
+    }
+    if (!read && value == 0x0004 && length == 2 && (data[1] & 2) != 0)
+    {
+        // The Wi-Fi part is turned off: it leaves the bus with the speed that was asked for.
+        s_usb3 = s_usb3_port && (s_pad_control >> 18 & 3) == 2;
+        s_unplugged.insert(handle->fd);
+        return length;
     }
     accessMemories(handle, read, value, data, length);
     if (read)
     {
+        if (value == 0x00fc && s_chip == fakeusb::Chip::Rtl8822B)
+        {
+            data[0] = 0x0a;
+        }
         if (value == 0x07c0)
         {
             handle->recorded_channel = handle->channel.load();

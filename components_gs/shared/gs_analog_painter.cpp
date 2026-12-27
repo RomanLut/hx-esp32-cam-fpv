@@ -199,6 +199,7 @@ void PicturePainter::run()
         if (begins)
         {
             m_look = m_target.look();
+            m_look.enlarge = m_look.enlarge && job.height <= kMostRowsToEnlarge;
             const int scale = m_look.enlarge ? 2 : 1;
             m_out = m_target.beginPicture(scale * job.width, scale * job.height);
             if (m_look.enlarge)

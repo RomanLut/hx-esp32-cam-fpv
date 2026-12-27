@@ -1,4 +1,4 @@
-# Analog video over USB 2: PC test
+# Analog video over USB: PC test
 
 Streams the receiver's samples of an RTL8812BU, RTL8822BU or RTL8812EU without gaps at 5 MS/s, which fits into USB 2, and decodes analog video from them. It runs the streaming and the decoder of the ground station's [Analog](/doc/analog.md) mode without the ground station.
 
@@ -49,11 +49,13 @@ python decode.py camera.bin camera
 analog_stream live 164 300 field
 ```
 
-`live` receives and decodes at the same time for 300 seconds, prints a line every 10 seconds and at the end writes one picture of each as `field_<n>.pgm`.
+`live` receives and decodes at the same time for 300 seconds, prints a line every 10 seconds and at the end writes one picture of each as `field_<n>.ppm`.
 
 `test` needs no camera. It sends a known pattern as fast as possible, compares every byte and prints the speed: 5 MS/s needs 40.0 MB/s. A Raspberry Pi 4 reaches 40.5.
 
 `record` also prints how long the sending of a bank takes. It has to be over within the bank time of 1638 us, or samples get lost: "banks not sent in time" should be few.
+
+`live` can take two more arguments after the gain index: the source (4 for both antennas) and the rate, 4 for 5 MS/s or 3 for 10 MS/s: `analog_stream live 164 20 field 0x38 4 3`. 10 MS/s need USB 3, see [below](#10-mss-over-usb-3).
 
 `record` takes a Wi-Fi channel number. Tune 5 MHz beside the camera, 164 for A3 (5825 MHz): the receiver is blind at the exact centre, which shows as speckles at one brightness. The fifth argument is the gain index, a higher number is a lower gain. Too much gain shows as a fine ripple.
 
@@ -85,6 +87,36 @@ It also takes the `.iq` files of the ground station's [test recording](/doc/anal
 - The bursts of both antennas have to be measured at the same time: with the samples of antenna B that come 175 ns later the end of the burst was in one window only, and equal antennas looked 0.7 to 0.95 times different.
 - The real-time decoder takes the carrier out of the brightness again and averages the color with the neighbouring rows and, where nothing moves, over the fields. It computes the noise of the color from the noise of the antennas: with little noise the mean goes over about five fields, with much noise over about 33, and the color gets coarser. A single field whose burst is lost in the noise does not end the color: the mean of the fields before stays, and the color fades out only when the burst stays away. Color that is not stronger than the noise left in the mean is held back, so grey areas stay grey; where something moves the color is pale for a moment.
 - Antenna B has a constant offset, about 14 of 2048. On a signal of 120 to 170 it turns the phase by 5 to 7 degrees, more than the whole color carrier of a weak camera (3.5 degrees): evenly bright areas get colored rings. The decoder measures the offset and removes it, which also makes the black and white picture about 2 dB cleaner. It leaves out overloaded samples and never takes an offset as large as the signal: seen from outside the circle of the samples its middle looks right too, and the picture stayed away after an overload.
+
+## 10 MS/s over USB 3
+
+For *High detail* of the ground station the RTL8812BU sends every 8th sample instead of every 16th, 80 MB/s.
+
+```
+analog_stream usb 3
+analog_stream record 164 5 fine.bin 0x38 3
+decoder_bench fine.bin 1 field color 2 10
+```
+
+`usb 3` lets the adapter change to USB 3, `usb 2` back. It leaves the bus and comes back, and stays like that until it loses its power. The last register access while it leaves fails with a pipe error every time. `decoder_bench` needs the `10` for a recording of `analog_stream`; an `.iq` file says it itself.
+
+- The even samples are the 5 MS/s signal, and the decoder works with them as before: sync, color, the learning of the echoes. Only the picture itself is read again from all samples.
+- The steps between samples are 100 ns. The frequency is then known modulo 10 MHz, more than any camera uses, so these steps alone tell black from white, without the time between the antennas.
+- The finest detail has more noise. It is made stronger with a clean signal and held back with a noisy one.
+- The rows between the lines come from the four lines around them.
+
+Measured on a PC with an RTL8812BU: 395 MB/s with the test pattern and no wrong byte. The sending of a bank takes 0.26 to 0.29 ms of the 0.82 ms that there are. The receiver is flat within about 1 dB over the 10 MHz.
+
+USB 3 pauses for 1 to 4 ms now and then, on this PC 7 to 23 times in 100 seconds. With 10 MS/s the chip can only wait for about 1 ms: then the analyzer records over the bank and the headers in it, and one to four banks are lost. The decoder is told how many, so its line clock goes on. Live, three times 100 s with a PAL camera: 11 to 65 of 122 000 banks lost, 20 to 49 bad lines of 1.56 million, 49.98 to 50.01 fields per second, never locked again. The reason for the pauses is not known. It is not the power saving of the USB link (U1 and U2): turned on and off every 2 seconds, there were 26 pauses with it and 20 without. Tests of a few seconds do not show them.
+
+Contrast of fine vertical stripes, computed signals sent with 0.40:
+
+| Stripes | 5 MS/s | 10 MS/s |
+| --- | --- | --- |
+| 2.5 MHz | 0.22 | 0.37 |
+| 3.5 MHz | 0.02 | 0.28 |
+
+With the PAL camera at hand little of this is seen: its color carrier arrives 14 dB weaker than the standard asks for, so camera and transmitter hardly send anything above 3 MHz. The decoder takes about twice the processor time, 45 to 56 % of a core of the PC instead of 23 to 29 %.
 
 ## RTL8812EU
 

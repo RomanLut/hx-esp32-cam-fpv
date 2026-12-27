@@ -118,6 +118,7 @@ function(gs_add_android_native_library)
         ${AS}/realtek_iq_capture.cpp
         ${AS}/android_analog_transport.cpp
         ${AS}/realtek_iq_stream.cpp
+        ${AS}/realtek_usb_speed.cpp
         ${AS}/android_gs_native_bridge.cpp
         ${AS}/android_external_video.cpp
         ${CG}/shared/gs_oes_blit.cpp

@@ -21,6 +21,7 @@ struct FileHeader
 {
     char magic[8];
     uint32_t block_samples;
+    // 5 or 10 million. 0 if the file was cut off: then 5 million if two blocks of a run are 1.64 ms apart.
     uint32_t samples_per_second;
     // Start of the recording, seconds since 1970 on the clock of the ground station.
     int64_t unix_time;

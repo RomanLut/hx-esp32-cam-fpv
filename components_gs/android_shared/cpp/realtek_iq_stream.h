@@ -18,7 +18,8 @@ struct libusb_transfer;
 //===================================================================================
 //===================================================================================
 // Streams the baseband samples of an RTL8822B (RTL8812BU, RTL8822BU) or an RTL8822E (RTL8812EU,
-// RTL8822EU) without gaps, 5 MS/s from both antennas, over USB 2.
+// RTL8822EU) without gaps, 5 MS/s from both antennas over USB 2. Over USB 3, which only the RTL8822B has, also 10 MS/s: a
+// bank is sent in 0.29 of the 0.82 ms that it lasts. See realtek_usb_speed.h.
 //
 // The chip's logic analyzer records into 128 KB of its packet memory. A program of our own
 // (realtek_stream.S), loaded into the RAM of the chip's processor in place of the vendor
@@ -65,6 +66,19 @@ public:
         uint32_t arm = 0xcb;
         // The bytes as the chip sends them, for tests. The RTL8822E has another format.
         bool raw = false;
+
+        // For the samples that prepareRadio() was given this rate for.
+        // USB 3 pauses for 1 to 4 ms now and then, on a PC every 5 to 15 s and not because of its power saving. With 10 MS/s
+        // the analyzer then records over a bank that is being sent, also over the headers in it, and up to four banks are lost.
+        static Settings forRate(int rate)
+        {
+            const uint32_t fifths = (kBankSamples / 16) << rate;  // at 80 MS/s a sample is 1/16 of a fifth
+            Settings settings;
+            settings.period_us = fifths / 5;
+            settings.period_fifths = fifths % 5;
+            settings.latest_us = settings.period_us - 138;
+            return settings;
+        }
     };
 
     // Recordings at set times, with another program (realtek_schedule.S). Each is two banks long, and with both chips in

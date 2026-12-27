@@ -53,6 +53,7 @@ add_library(gs_radio STATIC
     ${USB}/cpp/android_analog_transport.cpp
     ${USB}/cpp/realtek_iq_capture.cpp
     ${USB}/cpp/realtek_iq_stream.cpp
+    ${USB}/cpp/realtek_usb_speed.cpp
     ${GS}/avatar/avatar_decoder.cpp
     ${GS}/avatar/avatar_fft.cpp
     ${GS}/avatar/avatar_finder.cpp

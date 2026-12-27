@@ -21,9 +21,12 @@ public:
         gs::analog::samplefile::FileHeader header = {};
         m_file.read(reinterpret_cast<char*>(&header), sizeof(header));
         m_packed = m_file && std::memcmp(header.magic, gs::analog::samplefile::kMagic, sizeof(header.magic)) == 0 && header.block_samples == kBlock;
+        m_samples_per_second = m_packed ? header.samples_per_second : 0;
         rewind();
     }
 
+    // What the file says about it, 0 for nothing.
+    uint32_t samplesPerSecond() const { return m_samples_per_second; }
     // Whether the file says how the samples were received: header() is valid then.
     bool hasHeaders() const { return m_packed; }
 
@@ -68,6 +71,7 @@ public:
 private:
     std::ifstream m_file;
     bool m_packed = false;
+    uint32_t m_samples_per_second = 0;
     bool m_any = false;
     bool m_new_run = false;
     uint32_t m_lost = 0;

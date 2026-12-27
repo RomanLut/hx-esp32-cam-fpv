@@ -150,6 +150,16 @@ void SampleRecorder::add(const Block& block)
         {
             return;
         }
+        if (m_samples_per_second == 0)
+        {
+            m_samples_per_second = block.samples_per_second;
+        }
+        else if (m_samples_per_second != block.samples_per_second)
+        {
+            State recording = State::Recording;
+            m_state.compare_exchange_strong(recording, State::Ending);
+            return;
+        }
         if (m_added - m_written >= kSlots)
         {
             m_dropped++;
@@ -218,7 +228,7 @@ std::string SampleRecorder::record(const std::string& path)
     samplefile::FileHeader header = {};
     std::memcpy(header.magic, samplefile::kMagic, sizeof(header.magic));
     header.block_samples = samplefile::kBlockSamples;
-    header.samples_per_second = 5000000;
+    // The rate is known with the first block, and is written at the end. A file that was cut off has a zero there.
     header.unix_time = static_cast<int64_t>(std::time(nullptr));
     std::string failure;
     const auto check = [&failure](bool done)
@@ -240,6 +250,7 @@ std::string SampleRecorder::record(const std::string& path)
         m_added = 0;
         m_written = 0;
         m_dropped = 0;
+        m_samples_per_second = 0;
         m_start = Clock::now();
     }
     LOGI("Analog: recording samples to {}", path);
@@ -301,7 +312,9 @@ std::string SampleRecorder::record(const std::string& path)
         m_ring.swap(ring);
         written = m_written;
         dropped = m_dropped;
+        header.samples_per_second = m_samples_per_second;
     }
+    good = check(::pwrite(file, &header, sizeof(header), 0) == static_cast<ssize_t>(sizeof(header))) && good;
     good = check(::fsync(file) == 0) && good;
     good = check(::close(file) == 0) && good;
     if (written == 0)
@@ -311,7 +324,7 @@ std::string SampleRecorder::record(const std::string& path)
         good = false;
     }
     LOGI("Analog: {:.1f} s of samples recorded, {} blocks left out, up to {} of {} waited, end: {}",
-         static_cast<double>(written) * samplefile::kBlockSamples / 5e6, dropped, most_waiting, kSlots, failure.empty() ? reason : failure.c_str());
+         static_cast<double>(written) * samplefile::kBlockSamples / std::max(header.samples_per_second, 1u), dropped, most_waiting, kSlots, failure.empty() ? reason : failure.c_str());
     return full ? kFull : good ? "" : kFailed;
 }
 

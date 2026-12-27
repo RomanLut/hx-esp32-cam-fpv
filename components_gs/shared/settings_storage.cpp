@@ -312,6 +312,7 @@ void SettingsStorage::loadGroundStationConfig()
 
     gs::analog::selectChannel(std::max(gs::analog::channelIndex((*this)["gs"]["analog_channel"]), 0));
     gs::analog::setWidePicture((*this)["gs"]["analog_wide"] == "1");
+    gs::analog::setHighDetail((*this)["gs"]["analog_high_detail"] == "1");
     {
         // An empty value was never saved: the default stays.
         gs::analog::PictureSettings picture;
@@ -529,6 +530,7 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["transport_kind"] = std::to_string(gs::core::transportKindToInt(s_groundstation_config.transportKind));
     (*this)["gs"]["analog_channel"] = gs::analog::channels()[static_cast<size_t>(gs::analog::selectedChannel())].name;
     (*this)["gs"]["analog_wide"] = gs::analog::widePicture() ? "1" : "0";
+    (*this)["gs"]["analog_high_detail"] = gs::analog::highDetail() ? "1" : "0";
     {
         const gs::analog::PictureSettings picture = gs::analog::pictureSettings();
         (*this)["gs"]["analog_sharp_scaling"] = picture.sharp_scaling ? "1" : "0";

@@ -22,6 +22,8 @@ public:
     using Colours = std::function<std::array<float, 3>(float x, float y)>;
 
     AnalogSignal(bool pal, Picture picture) : m_pal(pal), m_picture(std::move(picture)) {}
+    // Gives 10 samples a microsecond instead of 5.
+    void setFine(bool fine = true) { m_steps_per_sample = fine ? kSteps / 2 : kSteps; }
 
     // Share of the noise in the signal of each antenna, as an amplitude.
     void setNoise(float noise) { m_noise = {noise, noise}; }
@@ -53,7 +55,7 @@ public:
         m_error = {offset_i, offset_q, gain_q};
     }
 
-    // The next samples, 5 a microsecond: antenna A in bits 0-23, B, 177 ns later in the signal, in
+    // The next samples, 5 a microsecond unless setFine() was called: antenna A in bits 0-23, B, 177 ns later in the signal, in
     // bits 24-47.
     void read(uint64_t* samples, size_t count);
     std::vector<uint64_t> read(size_t count);
@@ -64,8 +66,9 @@ public:
     double level(double us) const;
 
 private:
-    // Steps per sample in which the frequency is summed up.
+    // Steps per sample of 200 ns in which the frequency is summed up.
     static constexpr int kSteps = 16;
+    int m_steps_per_sample = kSteps;
 
     void step();
 

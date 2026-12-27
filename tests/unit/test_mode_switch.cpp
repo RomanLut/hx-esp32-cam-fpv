@@ -491,6 +491,8 @@ private:
         {
             antennas = {AnalogReceiver::Antenna{0.0f}, AnalogReceiver::Antenna{0.0f}};
         }
+        // 10 MS/s only come through with USB 3.
+        m_signal.setFine(fakeusb::isUsb3() && fakeusb::analyzerRate() == 3);
         m_signal.read(samples, count);
         (is_8822e ? m_receiver_8822e : m_receiver_8822b).receive(samples, count, antennas, gains);
     }
@@ -1594,16 +1596,109 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
     checkNoViolations("analog recording");
 }
 
+// The high detail lets the adapter change to USB 3 and come back, and the picture gets twice as large. In a USB 2 port it
+// changes once and then stays with the normal detail. The adapter must not be asked again and again.
+TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)
+{
+    prepareAviBuffersOnce();
+    const std::filesystem::path directory = std::filesystem::temp_directory_path() / ("gs_analog_detail_" + std::to_string(getpid()));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    FileRecordingsStorage storage(directory.string());
+    s_recordingsStorage = &storage;
+    using gs::analog::HighDetailState;
+    for (const bool usb3 : {true, false})
+    {
+        RunningGs gs(TransportKind::APFPV);
+        AndroidAnalogTransport& analog = gs.manager().analogTransport();
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        std::atomic<int> pictures = {0};
+        std::atomic<int> width = {0};
+        std::atomic<int> height = {0};
+        std::atomic<int> middle = {0};
+        analog.setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int picture_width, int picture_height, uint32_t)
+        {
+            if (pixels)
+            {
+                CHECK_EQ(pixels->size(), static_cast<size_t>(4 * picture_width * picture_height));
+                middle = (*pixels)[static_cast<size_t>(4 * (picture_height / 2 * picture_width + picture_width / 2))];
+                width = picture_width;
+                height = picture_height;
+                pictures++;
+            }
+        });
+        FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(true, [](float, float) { return 0.5f; }));
+        fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        fakeusb::setUsb3Port(usb3);
+        const auto waitForPictures = [&](int wanted_width)
+        {
+            const int before = pictures;
+            return waitUntil([&]() { return pictures >= before + 5 && width == wanted_width; });
+        };
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(waitForPictures(384));
+        CHECK_EQ(fakeusb::analyzerRate(), 4);
+        CHECK(gs::analog::highDetailState() == HighDetailState::Unknown);
+
+        gs::analog::setHighDetail(true);
+        CHECK(waitUntil([&]() { return !analog.isUsbAdapterRunning(); }));
+        CHECK_EQ(fakeusb::isUsb3(), usb3);
+        CHECK(gs::analog::highDetailState() == HighDetailState::Unknown);
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(waitForPictures(usb3 ? 768 : 384));
+        CHECK_EQ(height.load(), usb3 ? 576 : 288);
+        CHECK(std::abs(middle - 128) < 12);
+        CHECK_EQ(fakeusb::analyzerRate(), usb3 ? 3 : 4);
+        CHECK(gs::analog::highDetailState() == (usb3 ? HighDetailState::On : HighDetailState::NoUsb3));
+        CHECK(analog.isUsbAdapterRunning());
+
+        if (usb3)
+        {
+            gs::analog::setWidePicture(true);
+            CHECK(waitForPictures(1024));
+            gs::analog::setWidePicture(false);
+            CHECK(waitForPictures(768));
+            // A recording of samples ends with the change of the rate.
+            gs::analog::sampleRecorder().toggle();
+            CHECK(waitUntil([&]() { return storage.isRecording(); }));
+            CHECK(waitForPictures(768));
+            CHECK(gs::analog::sampleRecorder().isRecording());
+        }
+        gs::analog::setHighDetail(false);
+        CHECK(waitForPictures(384));
+        CHECK(gs::analog::highDetailState() == HighDetailState::Unknown);
+        CHECK(waitUntil([]() { return !gs::analog::sampleRecorder().isRecording(); }));
+        CHECK(gs.chooseMode(TransportKind::APFPV));
+        fakeusb::setBulkSource(nullptr);
+    }
+    s_recordingsStorage = nullptr;
+    for (const auto& entry : std::filesystem::directory_iterator(directory))
+    {
+        if (entry.path().extension() == ".iq")
+        {
+            RecordingReader reader(entry.path().string());
+            CHECK_EQ(reader.samplesPerSecond(), 10000000u);
+            CHECK(reader.next());
+        }
+    }
+    std::filesystem::remove_all(directory);
+    checkNoViolations("analog high detail");
+}
+
 // The channel, the aspect and how the picture is drawn are settings.
 TEST(ModeSwitch, AnalogSettingsAreSaved)
 {
     RunningGs gs(TransportKind::APFPV);
     CHECK(!gs::analog::widePicture());
+    CHECK(!gs::analog::highDetail());
     const gs::analog::PictureSettings defaults;
     CHECK_EQ(gs::analog::pictureSettings().sharp_scaling, defaults.sharp_scaling);
     CHECK_EQ(gs::analog::pictureSettings().sharpness, 0);
     gs::analog::selectChannel(gs::analog::channelIndex("R7"));
     gs::analog::setWidePicture(true);
+    gs::analog::setHighDetail(true);
     gs::analog::PictureSettings picture;
     picture.sharp_scaling = !defaults.sharp_scaling;
     picture.sharpness = 2;
@@ -1615,11 +1710,13 @@ TEST(ModeSwitch, AnalogSettingsAreSaved)
     s_settingsStorage.saveGroundStationConfig();
     gs::analog::selectChannel(0);
     gs::analog::setWidePicture(false);
+    gs::analog::setHighDetail(false);
     gs::analog::setPictureSettings(defaults);
     s_settingsStorage.read();
     s_settingsStorage.loadGroundStationConfig();
     CHECK_EQ(gs::analog::selectedChannel(), gs::analog::channelIndex("R7"));
     CHECK(gs::analog::widePicture());
+    CHECK(gs::analog::highDetail());
     CHECK_EQ(gs::analog::pictureSettings().sharp_scaling, !defaults.sharp_scaling);
     CHECK_EQ(gs::analog::pictureSettings().sharpness, 2);
     CHECK_EQ(gs::analog::pictureSettings().brightness, -1);
@@ -1627,6 +1724,7 @@ TEST(ModeSwitch, AnalogSettingsAreSaved)
     CHECK_EQ(gs::analog::pictureSettings().saturation, -gs::analog::PictureSettings::kSteps);
     gs::analog::selectChannel(0);
     gs::analog::setWidePicture(false);
+    gs::analog::setHighDetail(false);
     gs::analog::setPictureSettings(defaults);
     s_settingsStorage.saveGroundStationConfig();
 }

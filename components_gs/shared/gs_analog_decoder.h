@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -17,7 +18,7 @@ namespace gs::analog
 
 //===================================================================================
 //===================================================================================
-// Decodes NTSC and PAL video from the 5 MS/s two-antenna sample stream of an RTL8822B or
+// Decodes NTSC and PAL video from the 5 or 10 MS/s two-antenna sample stream of an RTL8822B or
 // RTL8822E (realtek_iq_stream.h) in real time. Finds out itself which of the two it is. The picture is black
 // and white, or in colour if wanted and if the signal is good enough for it.
 //
@@ -35,6 +36,10 @@ namespace gs::analog
 // is done in order. Its colour and its pixels nothing waits for before the next field: a second thread can
 // draw them, for processors whose cores are too slow to do both. The pictures are the same.
 //
+// With 10 MS/s, which need USB 3, there is a sample more between each two of the others. Those of before still do all the
+// work above, as they do without them. The steps over 100 ns tell on their own whether a frequency is 5 MHz higher than it
+// looks, and they show the brightness up to 5 MHz instead of 2.5: the picture has twice as many columns.
+//
 // When the signal gets lost, the lines go on for three seconds where the next ones of the camera are expected, as snow,
 // like in an analog receiver. Meanwhile the lines are searched for: a signal that comes back is in its place at once.
 class AnalogDecoder
@@ -43,24 +48,34 @@ public:
     // Size of a field with square pixels when each row counts twice: 320 x 240 or 384 x 288.
     static constexpr int kMaxWidth = 384;
     static constexpr int kMaxHeight = 288;
+    // The rate of the samples that it takes, in MS/s. The fine one makes pictures of 640 x 480 or 768 x 576.
+    enum class Rate
+    {
+        Normal,
+        Fine,
+    };
     // Parts of the colour carrier are given in this fraction of white.
     static constexpr int kColourUnit = 4096;
 
     struct Field
     {
-        // width x height, 0 = black.
+        // width x lines, 0 = black.
         const uint8_t* pixels = nullptr;
-        // Parts of the colour in the directions of blue (U) and red (V), width / 2 x height, or null
+        // Parts of the colour in the directions of blue (U) and red (V), colour_width x lines, or null
         // when the picture is black and white.
         const int16_t* colour_u = nullptr;
         const int16_t* colour_v = nullptr;
+        // Size of the picture that drawField() makes. Its pixels are square.
         int width = 0;
         int height = 0;
+        // Rows of the numbers above: as many as the picture has, or half as many with the fine rate.
+        int lines = 0;
+        int colour_width = 0;
         bool pal = false;
         // The second field of a frame. The picture is drawn at the same height for both.
         bool second = false;
         uint32_t number = 0;
-        // When it was complete: samples since the start of the decoder, with the missing ones.
+        // When it was complete: time since the start of the decoder in 1/5 us, with the missing samples.
         uint64_t sample = 0;
         // Share of the lines with a sync pulse where it belongs. Below a fifth in noise alone.
         float good_lines = 0;
@@ -94,14 +109,14 @@ public:
     };
 
     using FieldCallback = std::function<void(const Field&)>;
-    // Rows of a field from "from" to before "to" are ready, while the ones below them still arrive. Number and sample
+    // Rows of the picture of a field from "from" to before "to" are ready, while the ones below them still arrive. Number and sample
     // of the field are not known yet. The rows come in their order, but a field that breaks off is followed by row 0
     // of the next one without having been complete.
     using RowsCallback = std::function<void(const Field&, int from, int to)>;
 
     // With a second thread the callbacks run on that one, otherwise within push(). The field has the same pixels as
     // the rows before it.
-    explicit AnalogDecoder(FieldCallback on_field, bool second_thread = false, RowsCallback on_rows = nullptr);
+    explicit AnalogDecoder(FieldCallback on_field, bool second_thread = false, RowsCallback on_rows = nullptr, Rate rate = Rate::Normal);
     // Draws what is left first.
     ~AnalogDecoder();
     AnalogDecoder(const AnalogDecoder&) = delete;
@@ -124,6 +139,8 @@ public:
 private:
     // Samples of a line that are worked on, from the start of its sync pulse on.
     static constexpr int kLineSamples = 320;
+    // The same with the fine rate.
+    static constexpr int kFineSamples = 2 * kLineSamples;
 
     struct Line
     {
@@ -150,6 +167,9 @@ private:
         // Phase step of the last part of each sample, from antenna B to the next A, above black. It is
         // so short that it is never 5 MHz off.
         std::array<int16_t, kLineSamples> short_step;
+        // With the fine rate: frequency above black over each 100 ns, the mean of both antennas, in the unit of "value".
+        // Two of them are a step of the others.
+        std::array<int16_t, kFineSamples> fine;
         // Phase of the colour carrier at the first sample, in turns.
         float carrier = 0;
         // Direction of the red part, which PAL turns round from line to line: 1 or -1.
@@ -369,6 +389,9 @@ private:
     {
         // Frequency above black, with 5 MHz added where they belong, in the unit of the values of a line.
         std::array<int16_t, kLineSamples> brightness;
+        // The same with the fine rate, and the mean square of the noise in its finest detail.
+        std::array<int16_t, kFineSamples> fine;
+        float fine_noise = 0;
         const Standard* standard = nullptr;
         int row = 0;
         bool good = false;
@@ -410,7 +433,11 @@ private:
         uint64_t sample = 0;
     };
 
-    void appendPhases(const uint64_t* samples, size_t count);
+    // Adds samples of 5 MS/s to the phase buffers, and those between them if there are any.
+    void appendPhases(const uint64_t* samples, const uint64_t* between, size_t count);
+    void takePhases(const uint64_t* samples, size_t count, int16_t* out_a, int16_t* out_b, int16_t* strength_a, int16_t* strength_b) const;
+    // Parts samples of 10 MS/s into those.
+    void appendFine(const uint64_t* samples, size_t count);
     void drop(size_t count);
     void clearLines();
     void clearPicture();
@@ -438,6 +465,9 @@ private:
     // Teaches the curve of the echoes the levels that are known in every line, and what the picture shows.
     void learnFromSync(int first, const Line& line);
     void learnFromPicture(const Line& line, const std::array<int16_t, kLineSamples>& brightness);
+    // For the fine rate: its black level, and its frequencies with what they tell about those of the others.
+    void trackFineBlack(int first, const Line& line);
+    void readFine(int first, Line& line);
     void decideLine(const Line& above, const Line& line, const Line& below, Drawing& drawing);
     void designColourFilter();
     void designBurstFilter();
@@ -459,6 +489,8 @@ private:
     // Called by the thread that draws. The members under "Drawn" below belong to it.
     void drawLine(Drawing& drawing);
     void drawColour(Drawing& drawing);
+    // Draws the row of the fine rate.
+    void drawFine(const Drawing& drawing);
     // These work on the rows from "from" to before "to", once the two rows below them are drawn.
     void finishRows(const Drawing& drawing, int to);
     // The shown picture of the field that a line is of.
@@ -475,6 +507,23 @@ private:
     // Strength of the samples: nearly their length, in 1/8 of a step of the receiver.
     std::vector<int16_t> m_strength_a;
     std::vector<int16_t> m_strength_b;
+    // With the fine rate: the phases 100 ns after those, the samples of a push() parted, room for strengths that nobody
+    // needs, and a sample that still waits for the one after it.
+    const bool m_fine;
+    std::vector<int16_t> m_between_a;
+    std::vector<int16_t> m_between_b;
+    std::array<std::vector<uint64_t>, 2> m_parted;
+    std::vector<int16_t> m_unused;
+    std::optional<uint64_t> m_waiting;
+    // Whether the next sample belongs to one that was lost.
+    bool m_without_first = false;
+    // Black level of the fine steps, 65536 for 10 MHz, how surely it is not 5 MHz off, from 1 to -1, and the lines that
+    // this is from.
+    float m_fine_black = 0;
+    float m_fine_sure = 0;
+    int m_fine_lines = 0;
+    // Mean square of the noise in their finest detail.
+    float m_fine_noise = 0;
     // Of the antennas A and B.
     std::array<Balance, 2> m_balance;
 
@@ -624,6 +673,8 @@ private:
     std::array<std::vector<uint8_t>, 2> m_before;
 
     std::vector<uint8_t> m_picture;
+    // The same with the fine rate, or empty.
+    std::vector<uint8_t> m_fine_picture;
     // The last first and the last second field as decoded, and the picture made of them.
     std::array<std::vector<uint8_t>, 2> m_fields;
     std::vector<uint8_t> m_shown;
@@ -655,21 +706,21 @@ private:
     std::thread m_second_thread;
 };
 
-// Turns a field of the decoder into an RGBA picture of the same size, or only the rows from "from" to before "to" of it.
-// The width has to be a multiple of 16.
+// Turns a field of the decoder into an RGBA picture, or only the rows from "from" to before "to" of it, which are those that
+// a RowsCallback gets. The width has to be a multiple of 16.
 void drawField(const AnalogDecoder::Field& field, uint8_t* rgba, int from, int to);
 inline void drawField(const AnalogDecoder::Field& field, uint8_t* rgba)
 {
     drawField(field, rgba, 0, field.height);
 }
 
-// Width of a 16:9 picture with square pixels, always even: 426 for 240 rows, 512 for 288.
+// Width of a 16:9 picture with square pixels, always even: 426 for 240 rows, 512 for 288, 852 for 480, 1024 for 576.
 constexpr int wideWidth(int height)
 {
     return height * 16 / 9 / 2 * 2;
 }
 // Stretches an RGBA picture to wideWidth(height), or only the rows from "from" to before "to" of it. "wide" must not
-// overlap "rgba". Only for the two sizes that the decoder gives, 320 x 240 and 384 x 288.
+// overlap "rgba". Only for the sizes that the decoder gives: 320 x 240, 384 x 288, and twice as much both ways.
 void widenPicture(const uint8_t* rgba, int width, int height, uint8_t* wide, int from, int to);
 inline void widenPicture(const uint8_t* rgba, int width, int height, uint8_t* wide)
 {

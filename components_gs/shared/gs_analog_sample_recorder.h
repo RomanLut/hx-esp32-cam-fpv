@@ -17,7 +17,8 @@ namespace gs::analog
 
 //===================================================================================
 //===================================================================================
-// Records the raw samples of the analog mode, to improve the decoder with them later: 30 MB per second, see
+// Records the raw samples of the analog mode, to improve the decoder with them later: 30 MB per second, twice as much with the
+// high detail, see
 // gs_analog_sample_file.h. The ground recording runs along, to see what the user saw.
 //
 // Works on its own thread. When the storage is too slow, samples are left out, and the decoder never waits.
@@ -35,6 +36,7 @@ public:
         int gain[2] = {};
         bool both_antennas = false;
         bool rtl8822e = false;
+        uint32_t samples_per_second = 5000000;
     };
 
     ~SampleRecorder();
@@ -50,7 +52,7 @@ public:
     // The analog mode begins or ends, which ends a recording.
     void enterMode();
     void leaveMode();
-    // The next block, on the decoding thread.
+    // The next block, on the decoding thread. A file has one rate: with another one the recording ends.
     void add(const Block& block);
 
 private:
@@ -79,6 +81,8 @@ private:
     uint64_t m_added = 0;
     uint64_t m_written = 0;
     uint32_t m_dropped = 0;
+    // Of the first block, 0 before it.
+    uint32_t m_samples_per_second = 0;
     std::chrono::steady_clock::time_point m_start;
 
     mutable std::mutex m_alert_mutex;
