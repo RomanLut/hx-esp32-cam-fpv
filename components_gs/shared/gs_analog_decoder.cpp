@@ -410,6 +410,7 @@ void AnalogDecoder::reset()
 {
     m_locked = false;
     m_held = false;
+    m_kept = {};
     drop(m_samples);
     clearPicture();
 }
@@ -431,6 +432,8 @@ void AnalogDecoder::clearPicture()
     {
         std::fill(before.begin(), before.end(), static_cast<uint8_t>(0));
     }
+    m_row_snow = {};
+    m_field_snow = {};
 }
 
 //===================================================================================
@@ -853,7 +856,8 @@ bool AnalogDecoder::acquire()
 void AnalogDecoder::begin(const Standard& standard, const FoundLines& found)
 {
     m_stats.acquisitions++;
-    if (m_standard != &standard)
+    const bool same_standard = m_standard == &standard;
+    if (!same_standard)
     {
         // Its rows have another length.
         m_standard = &standard;
@@ -885,7 +889,23 @@ void AnalogDecoder::begin(const Standard& standard, const FoundLines& found)
     m_quality = 1.0f;
     m_usual_quality = 1.0f;
     m_last_quality = 1.0f;
-    m_clock = {};
+    // The clock of the lines that went on until now stays, until the new ones are as sure: they may be gone again in a
+    // moment. Both count the lines alike. After the end of the snow it stays when the lines are where it expects them:
+    // it is the same camera. While its signal keeps breaking off, a new clock never got sure, and every short loss
+    // stopped the picture.
+    m_moved = {};
+    bool same_lines = false;
+    if (same_standard && m_kept.clock.sure())
+    {
+        const double line_start = static_cast<double>(m_dropped) + m_start;
+        const int64_t line = nearestLine(line_start);
+        same_lines = m_held || std::fabs(line_start - m_kept.clock.predict(line)) <= kNear;
+        m_half_line = same_lines ? line : m_half_line;
+    }
+    if (!same_lines)
+    {
+        m_kept = {};
+    }
     m_held = false;
     m_noise = {};
     m_antenna_noise = {};
@@ -910,14 +930,14 @@ void AnalogDecoder::begin(const Standard& standard, const FoundLines& found)
 // the weights that give the straight line with the least square error.
 void AnalogDecoder::LineClock::learn(double line_start, int64_t line, double line_period)
 {
-    const double lines = 0.5 * static_cast<double>(line - half_line);
-    const double error = line_start - predict(line);
     // Not the line that it expects: another signal, or the clock was wrong.
-    if (count == 0 || std::fabs(error) > 4.0)
+    if (!expects(line_start, line))
     {
         *this = {1, line_start, line, line_period};
         return;
     }
+    const double lines = 0.5 * static_cast<double>(line - half_line);
+    const double error = line_start - predict(line);
     count = std::min(count + 1, kLongest);
     const double k = count;
     start = predict(line) + 2.0 * (2.0 * k - 1.0) / (k * (k + 1.0)) * error;
@@ -928,6 +948,10 @@ void AnalogDecoder::LineClock::learn(double line_start, int64_t line, double lin
 //===================================================================================
 //===================================================================================
 // Remembers the place of the line that was just followed, and all levels, as long as the signal is not getting worse.
+//
+// A strong echo moves the lines by some samples for a moment. A clock that had learned for seconds must not be given up
+// for that: without one the next bad moment stops the picture instead of going on as snow, and it takes several fields
+// until there is one again.
 void AnalogDecoder::keepLevels()
 {
     m_usual_quality += (m_quality - m_usual_quality) * 0.0005f;
@@ -936,20 +960,51 @@ void AnalogDecoder::keepLevels()
         return;
     }
     // trackVertical() has counted this line already.
-    m_clock.learn(static_cast<double>(m_dropped) + m_start, m_half_line - 2, m_period);
-    const Levels before = m_kept;
-    m_kept = {m_noise, m_antenna_noise, m_step_noise, m_black, m_black_ab, m_depth, m_split, m_curve, m_misfit, m_burst_state};
-    if (m_clock.count > 1)
+    const int64_t line = m_half_line - 2;
+    const double line_start = static_cast<double>(m_dropped) + m_start;
+    if (!m_kept.clock.sure() || m_kept.clock.expects(line_start, line))
+    {
+        keepLevels(m_kept, line_start, line);
+        m_moved.clock = {};
+        return;
+    }
+    keepLevels(m_moved, line_start, line);
+    if (m_moved.clock.sure())
+    {
+        m_kept = m_moved;
+        m_moved.clock = {};
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Adds the line that was just followed to what is remembered.
+void AnalogDecoder::keepLevels(Kept& kept, double line_start, int64_t line) const
+{
+    kept.clock.learn(line_start, line, m_period);
+    kept.field_start = m_field_start;
+    const Levels before = kept.levels;
+    kept.levels = {m_noise, m_antenna_noise, m_step_noise, m_black, m_black_ab, m_depth, m_split, m_curve, m_misfit, m_burst_state, m_usual_quality};
+    if (kept.clock.count > 1)
     {
         // With much noise the levels of a single line are up to a MHz off.
         const auto mean = [](float last, float now)
         {
             return static_cast<float>(wrap(static_cast<int32_t>(std::lrint(last + 0.1f * static_cast<float>(wrap(static_cast<int32_t>(now - last)))))));
         };
-        m_kept.black = mean(before.black, m_black);
-        m_kept.black_ab = mean(before.black_ab, m_black_ab);
-        m_kept.depth = before.depth + 0.1f * (m_depth - before.depth);
+        kept.levels.black = mean(before.black, m_black);
+        kept.levels.black_ab = mean(before.black_ab, m_black_ab);
+        kept.levels.depth = before.depth + 0.1f * (m_depth - before.depth);
     }
+}
+
+//===================================================================================
+//===================================================================================
+// The number, in half lines, of the line that the clock expects nearest to a place.
+int64_t AnalogDecoder::nearestLine(double line_start) const
+{
+    const LineClock& clock = m_kept.clock;
+    return clock.half_line + 2 * static_cast<int64_t>(std::llround((line_start - clock.start) / clock.period));
 }
 
 //===================================================================================
@@ -958,18 +1013,26 @@ void AnalogDecoder::keepLevels()
 void AnalogDecoder::hold()
 {
     m_held = true;
-    m_start = m_clock.predict(m_half_line) - static_cast<double>(m_dropped);
-    m_period = m_clock.period;
-    m_noise = m_kept.noise;
-    m_antenna_noise = m_kept.antenna_noise;
-    m_step_noise = m_kept.step_noise;
-    m_black = m_kept.black;
-    m_black_ab = m_kept.black_ab;
-    m_depth = m_kept.depth;
-    m_split = m_kept.split;
-    m_curve = m_kept.curve;
-    m_misfit = m_kept.misfit;
-    m_burst_state = m_kept.burst_state;
+    // The lines followed last may have been others, at most half a line beside these.
+    m_half_line = nearestLine(static_cast<double>(m_dropped) + m_start);
+    m_start = m_kept.clock.predict(m_half_line) - static_cast<double>(m_dropped);
+    m_period = m_kept.clock.period;
+    // Then the fields go on where these had them.
+    const int64_t field_length = m_standard->half_lines_per_field;
+    m_field_start = m_kept.field_start + (m_half_line - m_kept.field_start - 9) / field_length * field_length;
+    m_moved.clock = {};
+    const Levels& levels = m_kept.levels;
+    m_noise = levels.noise;
+    m_antenna_noise = levels.antenna_noise;
+    m_step_noise = levels.step_noise;
+    m_black = levels.black;
+    m_black_ab = levels.black_ab;
+    m_depth = levels.depth;
+    m_split = levels.split;
+    m_curve = levels.curve;
+    m_misfit = levels.misfit;
+    m_burst_state = levels.burst_state;
+    m_usual_quality = levels.usual_quality;
     m_last_signal = m_dropped + static_cast<int64_t>(m_start);
     m_search_from = std::max<int64_t>(static_cast<int64_t>(m_start) - kBefore, 0);
     m_searches = 0;
@@ -994,21 +1057,27 @@ void AnalogDecoder::searchWhileHeld()
         const size_t from = static_cast<size_t>(m_search_from);
         FoundLines near;
         const FoundLines found = findLines(*m_standard, from, m_start, &near);
-        if (near.quality >= kFoundAgain)
+        // When the lines have moved, an edge in the picture may lie where they were. It looks like lines too, with up to
+        // 1.6 where the real ones have 2, and the snow went on beside a good signal. So of clear lines the best count.
+        const bool elsewhere = found.quality >= kFound && found.quality > near.quality;
+        // While the frequency of the transmitter moves, the mean of many lines shows nothing, but each of them is good.
+        const bool good_lines = m_last_quality >= std::max(kLinesBack, 0.6f * m_usual_quality);
+        if (!elsewhere && (near.quality >= kFoundAgain || good_lines))
         {
+            m_last_signal = m_dropped + m_search_from + static_cast<int64_t>(kAcquireSamples);
+            if (good_lines)
+            {
+                // Their levels are newer than the mean.
+                m_held = false;
+                m_quality = std::max(m_quality, m_last_quality);
+                return;
+            }
             // Rounded to samples, so the clock knows it better unless it is far off.
             const double off = std::remainder(near.start - m_start, m_standard->period);
             m_start += std::fabs(off) > 2.5 ? off : 0.1 * off;
             // The level is the more exact the clearer the lines are.
             const float black_off = static_cast<float>(wrap(static_cast<int32_t>(near.black - m_black)));
             m_black = static_cast<float>(wrap(static_cast<int32_t>(std::lrint(m_black + std::clamp(near.quality, 0.25f, 1.0f) * black_off))));
-            m_last_signal = m_dropped + m_search_from + static_cast<int64_t>(kAcquireSamples);
-            if (m_last_quality >= std::max(kLinesBack, 0.6f * m_usual_quality))
-            {
-                m_held = false;
-                m_quality = std::max(m_quality, m_last_quality);
-                return;
-            }
         }
         else if (found.quality >= kFound)
         {
@@ -1092,6 +1161,70 @@ void AnalogDecoder::mixAntennas(int first, Line& line)
 
 //===================================================================================
 //===================================================================================
+// Takes the black level from the sync pulse of a line itself, for a line whose pulse is not at the expected level, or, if
+// it was seen there, while the lines go on by the clock: then nothing else follows it. Returns whether the level is new.
+//
+// Whoever covers the antenna of the transmitter pulls its frequency away by some MHz, within a few lines. The lines are
+// still where they were, and the picture is sharp, but with the old level white and black were all over it, and the
+// lines counted as lost. Noise has no even level, and picture has not just this step at this place, in lines that agree.
+bool AnalogDecoder::findLevel(int first, bool seen)
+{
+    constexpr int kAgreeing = 3;
+    constexpr float kEven = 0.8f;
+    struct Level
+    {
+        float phase;
+        // 1 where all samples agree.
+        float even;
+    };
+    const auto level = [](int from, int to, auto phase) -> Level
+    {
+        float x = 0;
+        float y = 0;
+        for (int n = from; n < to; n++)
+        {
+            const auto& unit = circle()[static_cast<uint16_t>(phase(n)) >> 8];
+            x += unit[0];
+            y += unit[1];
+        }
+        return {std::atan2(y, x) * 10430.378f, std::hypot(x, y) / static_cast<float>(to - from)};
+    };
+    const int16_t* steps = m_steps.data() + kLeading;
+    const auto step = [steps](int n) { return static_cast<int32_t>(steps[n]); };
+    const Level tip = level(at(1.0f), at(4.0f), step);
+    const Level black = level(at(7.9f), at(9.2f), step);
+    const auto apart = [](float one, float other) { return static_cast<float>(wrap(static_cast<int32_t>(one - other))); };
+    if (tip.even < kEven || black.even < kEven || std::fabs(apart(black.phase, tip.phase) - m_depth) > 0.35f * kMhz)
+    {
+        m_own_lines = 0;
+        return false;
+    }
+    const int16_t* a = m_phase_a.data() + first;
+    const int16_t* b = m_phase_b.data() + first;
+    // The part of the step between the antennas moves too, and tells white from black.
+    const auto black_ab = [&level, a, b] { return level(at(7.9f), at(9.2f), [a, b](int n) { return static_cast<int32_t>(b[n] - a[n]); }).phase; };
+    if (seen)
+    {
+        // As slowly as with a good signal.
+        m_own_lines = 0;
+        m_black = static_cast<float>(wrap(static_cast<int32_t>(std::lrint(m_black + 0.15f * apart(black.phase, m_black)))));
+        m_black_ab = static_cast<float>(wrap(static_cast<int32_t>(std::lrint(m_black_ab + 0.15f * apart(black_ab(), m_black_ab)))));
+        return true;
+    }
+    m_own_lines = m_own_lines > 0 && std::fabs(apart(black.phase, m_own_black)) < 0.4f * kMhz ? m_own_lines + 1 : 1;
+    m_own_black = black.phase;
+    if (m_own_lines < kAgreeing)
+    {
+        return false;
+    }
+    m_black = black.phase;
+    m_black_ab = black_ab();
+    m_own_lines = 0;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
 // Follows the start of the lines and the levels with the line whose first sample is given.
 void AnalogDecoder::trackSync(int first, Line& line)
 {
@@ -1100,8 +1233,17 @@ void AnalogDecoder::trackSync(int first, Line& line)
     const int16_t* steps = m_steps.data() + kLeading;
     const auto step = [steps](int n) { return static_cast<int32_t>(steps[n]); };
 
-    const float tip = meanPhase(at(1.0f), at(2.0f), m_black - m_depth, step);
-    const bool tip_seen = std::fabs(m_black - m_depth - tip) < 0.5f * kMhz;
+    float tip = meanPhase(at(1.0f), at(2.0f), m_black - m_depth, step);
+    bool tip_seen = std::fabs(m_black - m_depth - tip) < 0.5f * kMhz;
+    if (tip_seen && !m_held)
+    {
+        m_own_lines = 0;
+    }
+    else if (findLevel(first, tip_seen))
+    {
+        tip = meanPhase(at(1.0f), at(2.0f), m_black - m_depth, step);
+        tip_seen = std::fabs(m_black - m_depth - tip) < 0.5f * kMhz;
+    }
 
     // The pulse begins in the middle of this window and lasts beyond its end, also the short
     // ones of the vertical interval: the time at the low level tells where. It is counted from inside the pulse
@@ -1231,8 +1373,23 @@ void AnalogDecoder::EchoCurve::reset()
 //===================================================================================
 //===================================================================================
 // What was not seen for a while goes back to the start, over about 500 lines.
+//
+// Whole turns of the constant part mean nothing, but they pile up: the phase between the antennas turns round and round
+// when somebody moves, and the curve follows. They have to come off first. Five of them were pulled back to zero so
+// strongly that the rest of the curve bent, until black and white looked alike, and it never came back.
+//
+// The sync teaches the curve at its own level and at black, but a whole turn between the two looks right as well. A curve
+// that got there confirms itself. Echoes make some hundredths of a turn, so with more than half a one it starts again.
 void AnalogDecoder::EchoCurve::age(float lines)
 {
+    parts[0] -= std::round(parts[0]);
+    // About the sync level, in units of 5 MHz.
+    constexpr float kSyncLevel = -0.4f;
+    if (std::fabs(kSyncLevel * (parts[1] + kSyncLevel * parts[2])) > 0.5f)
+    {
+        reset();
+        return;
+    }
     // This is done for every line, and seldom for more than one at once.
     const float kept = lines == 1.0f ? 0.9980020f : std::exp(-0.002f * lines);
     for (size_t n = 0; n < kParts; n++)
@@ -1591,7 +1748,7 @@ void AnalogDecoder::processLine()
     m_stats.lines++;
     m_start += m_period;
     // Lines that were only there for a moment were none of a camera.
-    if (!m_held && m_clock.sure() && (m_quality < kLinesLost || m_last_quality < kLinesFewer * m_usual_quality))
+    if (!m_held && m_kept.clock.sure() && (m_quality < kLinesLost || m_last_quality < kLinesFewer * m_usual_quality))
     {
         hold();
     }
@@ -1892,6 +2049,7 @@ void AnalogDecoder::drawLine(Drawing& drawing)
     }
     m_good_rows += drawing.good ? 1 : 0;
     m_snow_rows += drawing.snow ? 1 : 0;
+    m_row_snow[static_cast<size_t>(drawing.row)] = drawing.snow;
     m_next_row = drawing.row + 1;
     if (!drawing.ends_field)
     {
@@ -2467,6 +2625,9 @@ float AnalogDecoder::colourNoise() const
 // or to the one before. But the OSD of a camera writes the same rows into both fields, and then just this
 // makes its letters nod, 25 times a second. The mean of the last two fields stands still in both cases, so it
 // is shown wherever nothing moves. Where something moves only the new field is shown, without any delay.
+//
+// Snow has the brightness of the picture here and there by chance, which looks as if nothing moved. In the first field
+// after it that left grey dots, so a row is never mixed with snow.
 void AnalogDecoder::steadyPicture(const Standard& standard, bool second, int from, int to)
 {
     const int width = standard.width;
@@ -2482,6 +2643,16 @@ void AnalogDecoder::steadyPicture(const Standard& standard, bool second, int fro
         const uint8_t* __restrict before = other.data() + row * width;
         uint8_t* __restrict old = last.data() + row * width;
         uint8_t* __restrict out = m_shown.data() + row * width;
+        const size_t place = static_cast<size_t>(row);
+        if (m_field_snow[second ? 0 : 1][place] && !m_row_snow[place])
+        {
+            // Half of the range away from the new row: everything moves.
+            for (int x = 0; x < width; x++)
+            {
+                old[x] = here[x] ^ 128;
+            }
+        }
+        m_field_snow[second ? 1 : 0][place] = m_row_snow[place];
 #if GS_ANALOG_NEON
         neon::steadyRow(here, beside, before, old, change.data() + 2, out, width);
 #else

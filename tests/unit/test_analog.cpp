@@ -4,9 +4,11 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <complex>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
@@ -826,6 +828,50 @@ TEST(Analog, SnowHasFewGoodLines)
     }
 }
 
+// When somebody moves, the phase between the antennas turns round and round, and one of them fades again and again. The
+// decoder follows, and must not count the turns: after three of them black and white were taken for each other, for good.
+TEST(Analog, MovingKeepsBlackAndWhite)
+{
+    for (const double turns_per_second : {-60.0, 60.0})
+    {
+        // Two fields on grey, a black and a white one. They change places after the movement, so that the last picture tells
+        // nothing.
+        bool changed = false;
+        AnalogSignal signal(true, [&changed](float x, float y)
+        {
+            const bool left = x > 0.1f && x < 0.4f;
+            const bool right = x > 0.6f && x < 0.9f;
+            return y < 0.3f || y > 0.7f || (!left && !right) ? 0.5f : left != changed ? 0.0f : 1.0f;
+        });
+        signal.setNoise(0.0f);
+        Reception reception;
+        std::mt19937 random(5);
+        // The noise of the receiver, which does not fade with the signal.
+        std::normal_distribution<float> noise(0.0f, 7.0f);
+        double turns = 0.0;
+        for (int block = 0; block < 1300; block++)
+        {
+            const bool moving = block >= 100 && block < 1200;
+            changed = block >= 1220;
+            // 40 ms each.
+            const double strength = moving && block % 48 < 24 ? 0.05 : 1.0;
+            std::vector<uint64_t> samples = signal.read(kBlock);
+            for (uint64_t& sample : samples)
+            {
+                turns += moving ? turns_per_second / 5e6 : 0.0;
+                const auto part = [sample](int shift) { return static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(sample >> shift & 0xfff) << 20) >> 20); };
+                const auto bits = [&](double value) { return static_cast<uint64_t>(static_cast<uint32_t>(std::lround(value + noise(random))) & 0xfffu); };
+                const std::complex<double> b = std::complex<double>(part(24), part(36)) * std::polar(strength, 6.283185307179586 * turns);
+                sample = bits(part(0)) | bits(part(12)) << 12 | bits(b.real()) << 24 | bits(b.imag()) << 36;
+            }
+            reception.decoder().push(samples.data(), samples.size());
+        }
+        REQUIRE(!reception.fields.empty());
+        CHECK(reception.fields.back().at(0.25f, 0.5f) > 0.9f);
+        CHECK(reception.fields.back().at(0.75f, 0.5f) < 0.1f);
+    }
+}
+
 // Without a signal the lines go on as snow, and when it comes back the picture is in its place at once.
 TEST(Analog, SnowUntilTheSignalIsBack)
 {
@@ -868,10 +914,161 @@ TEST(Analog, SnowUntilTheSignalIsBack)
             receive(30);
             CHECK(!snow.back());
             CHECK(!decoder.stats().snow);
-            CHECK(pictureError(fields.back()).first < 0.08f);
+            // With this much noise a single field is up to 0.1 off at some place, also without a loss before it.
+            CHECK(pictureError(fields.back()).first < 0.12f);
             receive(150);
         }
         CHECK_EQ(decoder.stats().acquisitions, 1u);
+    }
+}
+
+// Snow has the brightness of the picture here and there by chance. Nothing of it may be left in the first whole field
+// after it.
+TEST(Analog, NoSnowInTheFirstPictureAfterIt)
+{
+    for (const bool pal : {false, true})
+    {
+        AnalogSignal signal(pal, testPicture);
+        signal.setNoise(0.05f);
+        std::vector<float> errors;
+        bool lost = false;
+        AnalogDecoder decoder([&](const AnalogDecoder::Field& field)
+        {
+            if (!lost && !field.snow && field.good_lines > 0.99f)
+            {
+                errors.push_back(pictureError({field.width, field.height, field.pal, field.second,
+                                               std::vector<uint8_t>(field.pixels, field.pixels + field.width * field.height)}).first);
+            }
+        });
+        const auto receive = [&](int blocks)
+        {
+            for (int n = 0; n < blocks; n++)
+            {
+                decoder.push(signal.read(kBlock).data(), kBlock);
+            }
+        };
+        receive(160);
+        for (int round = 0; round < 16; round++)
+        {
+            lost = true;
+            signal.setNoise(100.0f);
+            // The signal is back at another place of the field every time.
+            receive(25 + round % 12);
+            CHECK(decoder.stats().snow);
+            lost = false;
+            signal.setNoise(0.05f);
+            errors.clear();
+            receive(32);
+            REQUIRE(!errors.empty());
+            CHECK(errors.front() < 0.04f);
+        }
+    }
+}
+
+// A strong echo moves the lines a little, and then the signal is gone. Lines that were somewhere else for a moment only
+// must not end the snow: the picture stopped for some fields.
+TEST(Analog, SnowAlsoAfterTheLinesMoved)
+{
+    for (const bool pal : {false, true})
+    {
+        // In samples: an echo, and a camera that starts again.
+        for (const uint64_t moved : {5, 1000})
+        {
+            AnalogSignal signal(pal, testPicture);
+            Reception reception;
+            reception.receive(signal, 250);
+            for (int round = 0; round < 3; round++)
+            {
+                const size_t before = reception.fields.size();
+                signal.skip(moved);
+                reception.receive(signal, 20);
+                CHECK(!reception.decoder().stats().snow);
+                signal.setNoise(100.0f);
+                reception.receive(signal, 100);
+                CHECK(reception.decoder().stats().locked);
+                CHECK(reception.decoder().stats().snow);
+                // 10 or 12 blocks a field, and one that is not complete where the lines are found anew.
+                CHECK(reception.fields.size() >= before + static_cast<size_t>(120 / (pal ? 12.3 : 10.3)) - 1);
+                signal.setNoise(0.0f);
+                // Also with an edge of the picture where the lines were before.
+                reception.receive(signal, 60);
+                CHECK(!reception.decoder().stats().snow);
+                CHECK(pictureError(reception.fields.back()).first < 0.08f);
+            }
+        }
+    }
+}
+
+// After the end of the snow the same camera is known again at once. Its signal may go on breaking off, so that it is
+// never there long enough to learn where the lines are, and every short loss stopped the picture.
+TEST(Analog, SameCameraIsKnownAfterTheSnow)
+{
+    for (const bool pal : {false, true})
+    {
+        AnalogSignal signal(pal, testPicture);
+        Reception reception;
+        reception.receive(signal, 250);
+        signal.setNoise(100.0f);
+        reception.receive(signal, 1950);
+        CHECK(!reception.decoder().stats().locked);
+        const uint32_t before = reception.decoder().stats().acquisitions;
+        signal.setNoise(0.0f);
+        reception.receive(signal, 25);
+        const size_t fields = reception.fields.size();
+        for (int round = 0; round < 8; round++)
+        {
+            signal.setNoise(100.0f);
+            reception.receive(signal, 40);
+            CHECK(reception.decoder().stats().locked);
+            signal.setNoise(0.0f);
+            reception.receive(signal, 25);
+        }
+        CHECK_EQ(reception.decoder().stats().acquisitions, before + 1);
+        // 520 blocks, 10 or 12 a field.
+        CHECK(reception.fields.size() >= fields + (pal ? 41u : 49u));
+        // Another channel may have another camera, whose lines are there for a moment only.
+        reception.decoder().reset();
+        reception.receive(signal, 40);
+        signal.setNoise(100.0f);
+        reception.receive(signal, 40);
+        CHECK(!reception.decoder().stats().locked);
+    }
+}
+
+// A hand on the antenna of the transmitter pulls its frequency away by some MHz, also while the signal breaks off. The
+// lines stay where they are, and the brightness has to be right at once, not after the next search.
+TEST(Analog, FollowsAFrequencyThatRunsAway)
+{
+    for (const bool pal : {false, true})
+    {
+        for (const bool breaks_off : {false, true})
+        {
+            AnalogSignal signal(pal, testPicture);
+            signal.setNoise(0.1f);
+            Reception reception;
+            reception.receive(signal, 250);
+            const uint32_t good_before = reception.decoder().stats().good_lines;
+            const uint32_t lines_before = reception.decoder().stats().lines;
+            // It moves by up to 10 kHz with every line, over all levels, and jumps every 25 ms.
+            constexpr int kSteps = 960;
+            double offset = 0.0;
+            for (int n = 0; n < kSteps; n++)
+            {
+                const int block = n / 8;
+                offset += n % 128 == 0 ? 1.9 : 0.03 * std::sin(0.02 * n);
+                signal.setOffset(offset);
+                signal.setNoise(breaks_off && block % 40 < 10 ? 100.0f : 0.1f);
+                reception.decoder().push(signal.read(kBlock / 8).data(), kBlock / 8);
+            }
+            const AnalogDecoder::Stats stats = reception.decoder().stats();
+            CHECK_EQ(stats.acquisitions, 1u);
+            const float good = static_cast<float>(stats.good_lines - good_before) / static_cast<float>(stats.lines - lines_before);
+            // A quarter of the time there is no signal.
+            CHECK(good > (breaks_off ? 0.72f : 0.95f));
+            signal.setNoise(0.1f);
+            reception.receive(signal, 30);
+            CHECK(pictureError(reception.fields.back()).first < 0.08f);
+        }
     }
 }
 

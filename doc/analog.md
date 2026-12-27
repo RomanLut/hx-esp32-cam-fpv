@@ -78,7 +78,7 @@ Only on the Oculus Go. It keeps what the adapter received before it becomes a pi
 
 * ```A3 5825 MHz``` Channel
 * ```Searching``` The [search](#search) is running. The channel is the one it is at
-* ```NTSC 60 FPS``` Type of the video and pictures received per second. It falls when the signal is lost for a moment or the adapter loses samples. A red ```No video``` means that there is no analog camera on this channel. The last good picture then stays on the screen, also on another channel and during a search, until a camera is received again or the mode is changed
+* ```NTSC 60 FPS``` Type of the video and pictures received per second. It falls when the signal is lost for a moment or the adapter loses samples. A red ```No video``` means that there is no analog camera on this channel. When the signal is lost, the picture goes on for three seconds as snow, like in analog goggles, and is back at once if the signal returns. After that the last good picture stays on the screen, also on another channel and during a search, until a camera is received again or the mode is changed
 * ```60``` Pictures per second that reached the display. When it is lower than the number before it, pictures were received but not shown: the ground station is too slow, or the display has a lower refresh rate than the camera. It turns red after a second below the rate of the camera, 60 for NTSC and 50 for PAL. 59 and 49 are not red, because the count can be one short
 * ```GS REC``` The ground station is recording
 * ```TEST REC``` A [test recording](#test-recording) is running. ```TEST NOT RECORDING!```: it could not be written, or there was no adapter

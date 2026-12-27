@@ -1067,14 +1067,16 @@ TEST(ModeSwitch, AnalogKeepsTheLastGoodPicture)
         {
             const int before = pictures;
             camera.setAntennas(near, near);
-            // The status line follows after half a second.
-            REQUIRE(waitUntil([&]() { return pictures > before + 10 && analog.overlayChips().back().text != "No video"; }));
+            // The status line follows after half a second. A camera that was there for less than 0.2 s leaves no snow.
+            // The camera of the test may need several times as long as a real one to compute its samples.
+            constexpr std::chrono::seconds kLong(20);
+            REQUIRE(waitUntil([&]() { return pictures > before + 30 && analog.overlayChips().back().text != "No video"; }, kLong));
             std::this_thread::sleep_for(std::chrono::milliseconds(3 * round));
             camera.setAntennas(gone, gone);
             CHECK(waitUntil([&]() { return analog.overlayChips().back().text == "No video"; }));
             // Like an analog receiver it goes on with snow for three seconds, and then the good picture is back.
             CHECK(snow() > 0.2);
-            CHECK(waitUntil([&]() { return snow() < 0.05; }, std::chrono::seconds(5)));
+            CHECK(waitUntil([&]() { return snow() < 0.05; }, kLong));
             const int last = pictures;
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             CHECK_EQ(pictures.load(), last);

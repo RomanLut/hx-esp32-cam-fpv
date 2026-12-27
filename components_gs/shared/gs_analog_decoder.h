@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <complex>
 #include <condition_variable>
 #include <cstddef>
@@ -187,6 +188,8 @@ private:
         double period = 0;
 
         void learn(double line_start, int64_t line, double line_period);
+        // Whether a line starts where it should.
+        bool expects(double line_start, int64_t line) const { return count > 0 && std::fabs(line_start - predict(line)) <= 4.0; }
         double predict(int64_t line) const { return start + 0.5 * static_cast<double>(line - half_line) * period; }
         bool sure() const { return count >= kSure; }
     };
@@ -420,13 +423,17 @@ private:
     void begin(const Standard& standard, const FoundLines& found);
     void processLine();
     // For the time without a signal: keeps what is known while there is one, goes on without it, looks for it.
+    struct Kept;
     void keepLevels();
+    void keepLevels(Kept& kept, double line_start, int64_t line) const;
+    int64_t nearestLine(double line_start) const;
     void hold();
     void searchWhileHeld();
     bool isSnow() const;
     // Mean of the phase steps of both antennas, for the line whose first sample is given.
     void mixAntennas(int first, Line& line);
     void trackSync(int first, Line& line);
+    bool findLevel(int first, bool seen);
     void trackVertical(const Line& line);
     // Teaches the curve of the echoes the levels that are known in every line, and what the picture shows.
     void learnFromSync(int first, const Line& line);
@@ -493,6 +500,10 @@ private:
     float m_black = 0;
     float m_black_ab = 0;
     float m_depth = 0;
+    // The black levels of the last lines by their own sync pulses, while the level above is not theirs, and how many of
+    // them agree.
+    float m_own_black = 0;
+    int m_own_lines = 0;
     // Difference between the two parts of a step, as a share of it: (short - long) / (short + long).
     float m_split = 0;
     EchoCurve m_curve;
@@ -538,9 +549,19 @@ private:
         EchoCurve curve;
         float misfit = 0;
         BurstState burst_state;
+        float usual_quality = 0;
     };
-    Levels m_kept;
-    LineClock m_clock;
+    // All that the lines need to go on without a signal: their clock, the levels, and the start of a field.
+    struct Kept
+    {
+        LineClock clock;
+        Levels levels;
+        int64_t field_start = 0;
+    };
+    // What the lines go on with, and what is being learned while they are at another place than that expects. An echo, or
+    // a signal that is there for a moment only, moves them too. So the new place counts only once it is as sure.
+    Kept m_kept;
+    Kept m_moved;
     // Mean of the quality over about 2000 lines.
     float m_usual_quality = 0;
     // The same over about 30 lines.
@@ -606,6 +627,9 @@ private:
     // The last first and the last second field as decoded, and the picture made of them.
     std::array<std::vector<uint8_t>, 2> m_fields;
     std::vector<uint8_t> m_shown;
+    // Which rows of the picture and of the last two fields are snow.
+    std::array<bool, kMaxHeight> m_row_snow = {};
+    std::array<std::array<bool, kMaxHeight>, 2> m_field_snow = {};
     // The field in work, the row after the last one drawn, how many rows of the shown picture are finished, and
     // how many good lines the field has.
     int64_t m_drawn_field = -1;
