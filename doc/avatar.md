@@ -13,7 +13,8 @@ The mode exists thanks to **[AVATAR-OPENRF](https://github.com/Fire18Parrot/AVAT
 ## What to expect
 
 - 1080p video at 60 frames per second, in H.265, as the VTX sends it.
-- About 2 Mbit/s of video, or 3–5 Mbit/s with [Video Quality: High](#settings). Goggles receive much more, so the picture is coarser than in the goggles, mostly in movement.
+- About 2 Mbit/s of video. Goggles receive much more, so the picture is coarser than in the goggles, mostly in movement.
+- With [Video Quality: High](#settings), an RTL8812BU or RTL8822BU receives everything that the VTX sends: 24 Mbit/s with a good signal, and 16 or 8 Mbit/s when the signal is weaker or the processor is too busy. The ground station chooses that by itself. An RTL8812EU receives 3 to 5 Mbit/s.
 - The OSD of the flight controller is shown. The VTX loses about a quarter of its data in this mode, which the ground station repairs. A text that changes can be incomplete for a second.
 - When the signal is lost, the last picture stays on the screen, and the ground station connects again by itself. When you switch the VTX off and on, the picture comes back 10 to 20 seconds later.
 - There is no sound. Of the settings of the VTX, only the [rotation](#settings) of the camera can be changed.
@@ -34,14 +35,16 @@ The IDs are saved and shown below *Pair...*. To use another VTX, pair again.
 
 * *Search & Connect -> Channel*: 5735, 5770, 5805 or 5839 MHz. Choose the channel that the goggles and the VTX are set to.
 * *Uplink Power: Low / Medium / High*: how strongly the ground station transmits. It does not change the power of the VTX. When the VTX is far away, too little power ends the video although its own signal would still be good.
-* *Video Quality: Standard / High*. *High* asks the VTX for about three times as much video. It is experimental: now and then the VTX stops for about 10 seconds. Use *Standard* when you fly.
+* *Video Quality: Standard / High*. *High* is experimental. Use *Standard* when you fly.
+  * With an RTL8812BU or RTL8822BU, *High* receives the whole video. The VTX then sends each part of it only once, while with *Standard* it repeats them, so a weak signal disturbs the picture earlier. The ground station then asks the VTX for less video, but it does not change to *Standard* by itself.
+  * With an RTL8812EU, *High* asks the VTX for about three times as much video. Now and then the VTX stops for about 10 seconds.
 * *Camera Rotation: Unchanged / 180 / 0*: choose 180 when the camera is mounted upside down. The VTX turns the picture itself, so recordings are right as well. The ground station sends the setting each time it connects, and the picture turns a few seconds later. *Unchanged* sends nothing, and the VTX keeps what it was set to.
 
 Lens correction, image stabilization and the other display settings are in *Ground Station Settings*, as in every mode.
 
 ## Recording
 
-The ground station records the video as it was received to an MP4 file, 10 to 35 MB per minute. The OSD is not in it. Start and stop it with GS REC or G, on the Oculus Go by holding Volume − for 5 seconds.
+The ground station records the video as it was received to an MP4 file, 10 to 35 MB per minute, or up to 190 MB with *Video Quality: High* and an RTL8812BU or RTL8822BU. The OSD is not in it. Start and stop it with GS REC or G, on the Oculus Go by holding Volume − for 5 seconds.
 
 Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/doc/playback.md).
 
@@ -60,6 +63,7 @@ The bar in the bottom left corner shows how clear the signal is, and gets shorte
 
 - The VTX gets hot without a propeller's wind. Point a fan at it on the bench, and watch its temperature in the status line.
 - The mode needs almost all of what USB 2 can carry. Do not connect other devices that send much data to the same hub.
+- An RTL8822BU also has Bluetooth. When a computer uses it, the video is disturbed. An RTL8812BU has none.
 - The range is not known, neither that of the video nor that of the uplink. Check it on the ground, and do not fly farther than you can without video.
 - On the Oculus Go, a transmitting VTX and the adapter close to the headset slow down its own Wi-Fi.
 - The mode replaces the program inside the adapter while it runs. It is held in memory only: choosing another mode or unplugging the adapter restores the normal one.

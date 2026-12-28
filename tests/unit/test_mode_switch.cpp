@@ -33,6 +33,7 @@
 #include "avatar_test_signal.h"
 #include "../analog_stream/recording_reader.h"
 #include "android_transport_manager.h"
+#include "avatar_link.h"
 #include "avi_buffers.h"
 #include "fake_usb_radio.h"
 #include "fec.h"
@@ -41,6 +42,7 @@
 #include "gs_analog_sample_recorder.h"
 #include "gs_analog_search.h"
 #include "gs_analog_statistics.h"
+#include "gs_avatar_settings.h"
 #include "gs_latency_trace.h"
 #include "gs_openipc_config.h"
 #include "gs_playback_manager.h"
@@ -798,6 +800,137 @@ TEST(ModeSwitch, AvatarCanSendWhileItRecords)
         CHECK_EQ(fakeusb::liveRadios(), 0);
         CHECK_EQ(fakeusb::liveContexts(), 0);
     }
+}
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// An RTL8812BU in the Avatar mode, with a VTX that is always there and no goggles: first the recordings that listen for
+// those, with nothing in them, then the pieces of the VTX. Packs the banks as realtek_schedule.S and realtek_pieces.S do.
+class FakeAvatarReceiver
+{
+public:
+    FakeAvatarReceiver()
+    {
+        std::mt19937 random(31);
+        avatar_test::Conditions conditions;
+        conditions.level = 300.0f;
+        for (int n = 0; n < 8; n++)
+        {
+            avatar_test::Content content;
+            content.number = static_cast<uint8_t>(n);
+            content.video.assign(500, static_cast<uint8_t>(n + 1));
+            conditions.late_us = 6.5 + (n % 4 >= 2 ? 4 * gs::avatar::kSymbolUs : 0.0);
+            m_pieces.push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random));
+        }
+    }
+
+    int nextPacket(uint8_t* buffer)
+    {
+        if (const int starts = fakeusb::programStarts(); starts != m_starts)
+        {
+            m_starts = starts;
+            // Of the pieces, this is when the transmitter opens first, and in the other program something else.
+            m_sends_pieces = fakeusb::programParameter(80) == static_cast<uint32_t>(gs::avatar::piecePlan().first_beacon);
+            m_start = std::chrono::steady_clock::now();
+            m_bank = 0;
+            m_packet = 0;
+        }
+        constexpr uint32_t kFrame = gs::avatar::kFrameTicks;
+        const uint32_t part = m_bank % (m_sends_pieces ? 4 : 2);
+        if (m_packet == 0 && part == 0)
+        {
+            // With the sanitizers the decoders are too slow for every frame.
+            const auto now = std::chrono::steady_clock::now();
+            const auto frame = static_cast<uint32_t>(std::chrono::duration<double, std::micro>(now - m_start).count() * 5 / kFrame) + (m_sends_pieces ? 10 : 1);
+            m_bank = frame * (m_sends_pieces ? 4 : 2);
+            std::this_thread::sleep_until(m_start + std::chrono::microseconds(frame * uint64_t{kFrame} / 5));
+            m_steering = fakeusb::steering();
+        }
+        static const std::vector<uint64_t> s_silence(8192);
+        const auto* bank = reinterpret_cast<const uint8_t*>((m_sends_pieces ? m_pieces[m_bank % m_pieces.size()] : s_silence).data());
+        constexpr size_t kLarge = 16352;
+        constexpr size_t kHeader = 24;
+        constexpr size_t kBank = 65536;
+        constexpr size_t kTail = kBank - 4 * kLarge - kHeader;
+        const size_t copied = m_sends_pieces && part == 1 ? 5760 : 0;
+        std::vector<uint8_t> payload;
+        if (m_packet < 4)
+        {
+            const uint8_t* from = bank + m_packet * kLarge + kHeader;
+            payload.assign(from, from + kLarge - (m_packet == 3 ? copied : 0));
+        }
+        else
+        {
+            const uint32_t start = 0xfff00000 + (m_bank / (m_sends_pieces ? 4 : 2)) * kFrame;
+            const std::array<uint32_t, 4> report = {m_sends_pieces ? m_bank | 7u << 24 : m_bank, start, m_steering, start + 8000 * (part + 1)};
+            const auto* bytes = reinterpret_cast<const uint8_t*>(report.data());
+            payload.assign(bytes, bytes + sizeof(report));
+            for (size_t n = 0; n < 4; n++)
+            {
+                payload.insert(payload.end(), bank + n * kLarge, bank + n * kLarge + kHeader);
+            }
+            payload.insert(payload.end(), bank + kBank - kTail, bank + kBank);
+            payload.insert(payload.end(), bank + kBank - kTail - copied, bank + kBank - kTail);
+        }
+        m_bank += m_packet == 4 ? 1 : 0;
+        m_packet = (m_packet + 1) % 5;
+        std::fill_n(buffer, kHeader, static_cast<uint8_t>(0));
+        buffer[0] = static_cast<uint8_t>(payload.size());
+        buffer[1] = static_cast<uint8_t>(payload.size() >> 8);
+        std::copy(payload.begin(), payload.end(), buffer + kHeader);
+        return static_cast<int>(kHeader + payload.size());
+    }
+
+private:
+    std::vector<std::vector<uint64_t>> m_pieces;
+    int m_starts = 0;
+    bool m_sends_pieces = false;
+    std::chrono::steady_clock::time_point m_start;
+    uint32_t m_bank = 0;
+    size_t m_packet = 0;
+    uint32_t m_steering = 0;
+};
+
+}
+
+// High video quality with an RTL8812BU: it listens for the goggles, then records all blocks of the VTX, sets the gain of
+// both antennas and sends a beacon in every frame. Unplugging it ends all of that.
+TEST(ModeSwitch, AvatarReceivesAllBlocks)
+{
+    {
+        FakeAvatarReceiver receiver;
+        RunningGs gs(TransportKind::APFPV);
+        gs::avatar::Settings settings;
+        settings.goggles = 0x11223344;
+        settings.vtx = 0x55667788;
+        settings.more_video = true;
+        gs::avatar::setSettings(settings);
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        fakeusb::setBulkSource([&receiver](int, uint8_t* buffer, int) { return receiver.nextPacket(buffer); });
+        REQUIRE(gs.chooseMode(TransportKind::Avatar));
+        const int fd = gs.openAdapter();
+        REQUIRE(fd >= 0);
+        const AndroidAvatarTransport& avatar = gs.manager().avatarTransport();
+        CHECK(waitUntil([&]() { return avatar.videoQuality() > 0.5f; }, std::chrono::seconds(60)));
+        CHECK(waitUntil([]() { return fakeusb::counters().packets_sent > 200; }, std::chrono::seconds(20)));
+        CHECK_EQ(fakeusb::programParameter(80), static_cast<uint32_t>(gs::avatar::piecePlan().first_beacon));
+        CHECK(fakeusb::programCanSend());
+        CHECK_EQ(fakeusb::analyzerRate(), 3);
+        // The same level at both antennas, but too much of it.
+        CHECK(fakeusb::gainIndex(0) > gs::avatar::PieceGain::kLeast);
+        CHECK(fakeusb::gainIndex(1) > gs::avatar::PieceGain::kLeast);
+        fakeusb::unplug(fd);
+        CHECK(waitUntil([&]() { return avatar.videoQuality() == 0.0f; }, std::chrono::seconds(5)));
+        fakeusb::setBulkSource(nullptr);
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        gs::avatar::setSettings({});
+    }
+    checkNoViolations("Avatar with all blocks");
+    CHECK_EQ(fakeusb::liveRadios(), 0);
+    CHECK_EQ(fakeusb::liveContexts(), 0);
 }
 
 // An RTL8812EU has other registers and no 2.4 GHz receiver.

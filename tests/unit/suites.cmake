@@ -85,6 +85,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_ROOT}/avatar/avatar_receiver.cpp
     ${GS_ROOT}/avatar/avatar_signal.cpp
     ${GS_ROOT}/avatar/avatar_stream.cpp
+    ${GS_ROOT}/avatar/avatar_unfolder.cpp
     ${GS_ROOT}/fmt/format.cc
 )
 
@@ -104,6 +105,7 @@ set_source_files_properties(
     ${GS_ROOT}/avatar/avatar_decoder.cpp
     ${GS_ROOT}/avatar/avatar_fft.cpp
     ${GS_ROOT}/avatar/avatar_ldpc.cpp
+    ${GS_ROOT}/avatar/avatar_unfolder.cpp
     PROPERTIES COMPILE_OPTIONS "-O2")
 set_source_files_properties(test_iq_repair.cpp PROPERTIES INCLUDE_DIRECTORIES "${GS_ROOT}/android_shared/cpp")
 # The OpenIPC, spectrum and analog transport kinds exist only in builds with them, as in the app.

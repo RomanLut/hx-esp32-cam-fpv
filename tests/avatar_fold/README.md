@@ -1,0 +1,366 @@
+# Avatar with half the samples
+
+Can the whole video of a Walksnail Avatar VTX be received over USB 2? At 20 MS/s from both antennas the samples are 160 MB/s, and USB 2 carries about 40. So the ground station got 4 of 12 blocks. With the results of this test it receives all of them, with *Video Quality: High* and an RTL8812BU or RTL8822BU, see [Walksnail Avatar](/doc/avatar.md).
+
+This test tries 10 MS/s. The signal is 19 MHz wide, so each frequency then comes together with the one 10 MHz beside it. The two antennas give two equations for these two unknowns. That works when the antennas see the two frequencies differently, for example because one of them is a little later than the other: 50 ns later, or 150, would be best, 0 or 100 the worst.
+
+A second way needs only one antenna, on the RTL8812BU and RTL8822BU. There the chip can write what its converters give, 8 bits instead of 12: two samples of each antenna in every word, 6.25 ns apart. The two frequencies turn differently in this time, always by the same known angle. So nothing has to be learned from the signal, and the separation is a few multiplications for each frequency. At 10 million words a second this is the same 80 MB/s as 10 MS/s.
+
+- `record` (Windows): records the VTX at 20 MS/s, at 10 MS/s and from the converters. It only listens.
+- `full` (Windows): records a part of every block over USB 2. It only listens.
+- `link` (Windows): takes the place of the VRX with the ground station's own link, receiver and program for the chip: sends the beacons, and receives and joins the whole stream. **It transmits**, with the lowest power of the adapter.
+- `pieces` (Linux, WSL, or Windows with clang-cl): evaluates these recordings, and finds the timing of the VTX for `full` while that records.
+- `fold.py` (Linux, WSL): separates the frequencies and writes the signal at 20 MS/s again.
+- `blocks` (Linux, WSL): the decoder of the ground station, for files. `fold.py` runs it. It also makes computed recordings.
+
+## Build
+
+In WSL, with python3-numpy:
+
+```
+cmake -S tests/avatar_fold -B ~/avatar_fold -DCMAKE_BUILD_TYPE=Release && cmake --build ~/avatar_fold --target blocks pieces
+```
+
+In a Visual Studio command prompt, with an unpacked libusb release as for [analog_stream](/tests/analog_stream/README.md):
+
+```
+cmake -S tests/avatar_fold -B build_record -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBUSB_ROOT=<libusb>
+cmake --build build_record --target record
+```
+
+`full`, `link` and `pieces` need clang-cl, as MSVC does not know the vector types of the decoder: add `-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl` with the one that comes with Visual Studio.
+
+## Test with a VTX
+
+The VTX only sends video to its own goggles or VRX, so these stay on during the test.
+
+1. Connect an RTL8812BU, RTL8822BU or RTL8812EU to the PC, with both antennas. It needs the WinUSB driver.
+2. Switch on the VRX and the VTX, and wait for the picture. Keep the VTX cool.
+3. `record 5735 avatar`, with the channel of the VTX. It takes about 30 seconds and writes `avatar_20.u64`, `avatar_10.u64` and `avatar_raw.u64`, 360 MB in all.
+4. `python3 fold.py half avatar_20.u64 --blocks ~/avatar_fold/blocks` takes the blocks that were received at 20 MS/s, drops every second sample and decodes them again. It also prints the offset of the carrier and how much later antenna B is.
+5. `python3 fold.py direct avatar_10.u64 --offset <offset from step 4> --most 300 --blocks ~/avatar_fold/blocks` decodes real recordings at 10 MS/s. These are long enough for whole blocks. Without `--most` it takes some minutes.
+6. `python3 fold.py raw avatar_raw.u64 --blocks ~/avatar_fold/blocks` decodes the samples of the converters.
+
+The recordings contain pieces of the video: do not publish them.
+
+## Computed signals
+
+`blocks make` and `--shift-b`, 24 blocks each, with antenna B 146 ns later than A. That is what the project wifi-sdr measured with an RTL8812BU. The computed channel has two echoes. The noise is given for each antenna.
+
+| | 10 MS/s, 12 symbols | 10 MS/s, 8 symbols (12 blocks each) |
+| --- | --- | --- |
+| 2 bits per carrier | all blocks at 6 dB | none at 6 dB, all at 8 |
+| 4 bits | all at 11 dB | 1 at 13 dB, all at 16 |
+| 6 bits | all at 17 dB | none at 17 dB, all at 20 |
+
+Lower levels were not tried with 12 symbols. All these recordings decode at 20 MS/s.
+
+Other delays of antenna B, with 12 symbols, 2 bits at 14 dB / 4 bits at 20 dB / 6 bits at 28 dB:
+
+| Delay | Blocks of 24 |
+| --- | --- |
+| 0 ns | 6 / 0 / 0 |
+| 12 ns | 24 / 0 / 0 |
+| 25, 50 and 146 ns | 24 / 24 / 24 |
+| 100 ns | 4 / 0 / 0 |
+
+The converters' samples, antenna A only, rounded to 8 bits: 48 of 48 blocks each with 2 bits at 11 dB, 4 bits at 16 and 20 dB, and 6 bits at 24 and 28 dB.
+
+## Real VTX
+
+27 December 2026, RTL8822BU on USB 2, VTX and VRX on the desk, 5735 MHz, 6 bits per carrier. The recordings lie anywhere in the frame, so most hold only a part of a block.
+
+| | Complete blocks |
+| --- | --- |
+| 20 MS/s, both antennas, 8 symbols | 37 of 43 |
+| Converters, antenna A only, 12 symbols | 104 of 115 |
+| The same, 8 to 11 symbols | 145 of 201 |
+| 10 MS/s, both antennas, half of the 20 MS/s samples or recorded so | 0 of 44 |
+| Converters, with the beacon of the VRX in the recording | 6 of 49 |
+
+The beacon of a VRX on the same desk is much stronger than the VTX. The ground station would not record it, as it sends the beacon itself.
+
+- Both antennas are sampled at the same moment (2 ns apart), so the way with the filtered samples of both does not work with this adapter.
+- The gain must follow the VTX and not the beacon. In a first recording it was 13 dB too low.
+
+## All blocks over USB 2
+
+A block has 12 symbols, and the decoder needs 8. The frame of 7163 us has four blocks, and 8 symbols are 819 us, which at 10 million words a second fill one half of the recorder's memory. `full` records four such pieces in every frame, each in the other half, and sends one half while the other is recorded. The tables of this section are from when the third piece was at the start of its block; now it has the last 8 symbols, like the fourth. That is 37 MB/s.
+
+`full test`, 27 December 2026, RTL8822BU on USB 2 of a PC, noise only, 20 seconds each:
+
+| | Lost halves |
+| --- | --- |
+| First run | 2 of 11167 |
+| Second | 0 of 11169 |
+| Third | 0 of 11169 |
+
+With a VTX, and its VRX on:
+
+```
+full record 5735 C:/avatar "wsl -d Ubuntu -- /root/avatar_fold/pieces"
+```
+
+This sets the gain, finds when the VTX sends, moves the recordings to its blocks, records for 15 seconds, 550 MB, and prints how many blocks came through. The files are `C:/avatar_pieces.bin` and `C:/avatar_find.bin`. They contain pieces of the video.
+
+The recording must start 4 to 9 us after the first symbol of a block, or a part of the first or the eighth symbol is missing. With a made-up timing it stayed between 4.3 and 8.3 us.
+
+Computed pieces, both antennas, 160 blocks each: all complete with 6 bits per carrier at 24 and 20 dB and 4 bits at 16 and 13 dB. Lower levels were not tried.
+
+- What still gets lost comes with moments in which USB takes nothing for 1 to 10 ms. Why is not known.
+- A half takes about 1.6 ms to send. The last one of a frame is gone 7.16 ms after the start of the frame on average, and its memory is needed again after 8.4 ms.
+- Of 8192 words, up to 9 on average are not written in time or were read wrongly.
+
+### Real VTX
+
+27 December 2026, RTL8822BU on USB 2 of a PC, VTX and VRX on the desk, 5735 MHz, 6 bits per carrier, 10 to 12 seconds each. All pieces were at their places, with 8 symbols.
+
+| Level of antenna A / B | Complete blocks | Frames with all four |
+| --- | --- | --- |
+| 25 / 9, the same gain for both | 1145 of 6700 | 128 of 1676 |
+| 29 / 9, the same gain for both | 4734 of 6696 | 819 of 1676 |
+| 42 to 47 / 34 to 43, each its own gain | 4031 of 5582 | 740 of 1396 |
+| 42 / 40, and Bluetooth switched off in Windows | 6674 of 6689 | 1663 of 1674 |
+
+**Bluetooth must be off.** The adapter has a Bluetooth part, and when it is in use it disturbs the reception. In the third recording, 99.9 % of the pieces with a steady level were complete. The lost blocks were in pieces with a sudden drop of the level, on both antennas together, by 7 dB: for 3 to 6 ms about every 25 ms, and in between for 0.14 ms, 1.25 ms apart. That is twice the slot of Bluetooth.
+
+## With our own beacons
+
+```
+link 5735 <ID of the goggles> <ID of the VTX> 20 C:/avatar
+```
+
+The VRX must be off. `link` sends a beacon in every frame that asks for new blocks, waits for the VTX for up to ten minutes and then receives for 20 seconds. It writes the video to `C:/avatar.h265` and seven seconds of pieces to `C:/avatar_pieces.bin`. The beacon is hidden in a Wi-Fi packet of 40 MHz, for which the adapter has to be tuned 10 MHz below the VTX. Computed pieces decode as well that way.
+
+`link replay C:/avatar_pieces.bin 5735` puts such a file, or one of `full`, through the same decoder and joiner, as fast as it came from the adapter.
+
+The tests of this section and the next ones were made with a copy of the decoder and a link of their own, before these became a part of the ground station. The last section has what the ground station's parts do.
+
+Without a VTX, 27 December 2026, RTL8822BU:
+
+- While the adapter sends, its converters stand still: all samples are the same. So a recording at the same time shows when a beacon leaves. All of them did, 35 us after the opening of the transmitter, and took 0.98 ms.
+- They also did with the highest gain. The limit for the ground station's other recordings, `GainControl::kLeast`, is not needed with these.
+- The pause of the recorder (bit 29 of register 0x808) also switches the OFDM part of the chip off. With the pause left on after the last piece, the beacons hung until the next recording began, and would have met the burst of the VTX.
+- 1 to 5 of 1000 pieces get lost, about as many as without beacons at the same time.
+
+With the VTX and without the VRX, the same day, 5735 MHz, on the desk, Bluetooth off: the video came 18 s after the start and in the third call of the VTX, which was switched on meanwhile. Then, for 20 seconds:
+
+| | |
+| --- | --- |
+| Pictures per second | 55 to 60 |
+| Video | 23 Mbit/s, 1920 x 1080 |
+| Complete blocks | 98 % (3923 of 4000 in the seven seconds that were saved) |
+| Beacons | one in every frame, none late; the VTX hears them at 7.5 dB |
+
+The 77 incomplete blocks nearly all came in pairs, the first and the third of a frame or the second and the fourth, which are recorded into the same half of the memory. USB was still reading the piece before when the next recording over it began. The recorder then loses about one word in ten, and both pieces are damaged. Since then the third piece starts four symbols later, as the fourth one does. That is not tested with the VTX yet. Without it, `full` and `link` count what is too late:
+
+| | Too late |
+| --- | --- |
+| First piece, at the old place of the third | 20 % |
+| First piece, now | 0.1 % |
+| Second piece | 2 to 9 % |
+
+Not each of these damages a block: in the test with the VTX 1.5 % of the second pieces were incomplete. The fourth piece cannot start later. The next beacon must be uploaded while the third and the fourth piece are sent: at other times it delays the first two.
+
+### Copying the end of the second piece
+
+The chip has a copy engine, and the packet memory has room beside the two halves. The end of the second piece is copied there as soon as it is recorded, and sent from there, so USB is done with the recorder's memory earlier. Without a VTX, 11161 pieces in 20 seconds:
+
+| | Second piece, before | Now |
+| --- | --- | --- |
+| Too late | 2 to 9 % | 0; 0.3 % with beacons and two changes of the gain in every frame |
+| Its last packet from the recorder's memory, after the start of the frame | about 4010 us | 3905 us on average, 4127 at most; the limit is 4114 |
+
+- **Two users of the same half of the memory at the same time damage each other's words**: the recorder, the copy engine and USB. The first version copied 16480 bytes, which takes 1 ms, and USB began to read the same half meanwhile. The last 6 % of the second piece came out with errors of 0.15 % of the power, and only 168 of about 3000 were complete in a test with a VTX, against 1000 of each of the others. Now 5760 bytes are copied, which takes 0.35 ms, while USB still sends the first piece from the other half.
+- The counters of `full test` do not see such damage. The noise does: neighbouring samples are alike, and a damaged word breaks that. With 500 pieces a change of 1 in 10000 shows.
+- The copy engine moves 17 MB/s. Several of its channels at once are not faster together.
+- The chip's processor does not know `ori` with a long constant, although the assembler takes it: it only loads the constant.
+
+### Beacons that miss their opening
+
+With Bluetooth switched on in Windows, 0 to 17 beacons in 40 s did not leave when the transmitter opened, with no VTX around. Before one of them the noise in the recording dropped by 7 dB for a moment, as in the recordings above that were disturbed by Bluetooth. Switching off the check for a busy channel made no difference.
+
+The missed beacon then waited in the adapter, and all that followed left a frame late. After about four minutes the packet memory was full, an upload broke off in the middle, and no beacon left any more. Now `link` uploads none while the one before still waits. With two uploaded at once on purpose, the next frame but one was right again. The count is printed as "missed"; with Bluetooth off it was 0 of 5684 beacons in one test with a VTX and 1 of 3987 in the next.
+
+### Gain
+
+In that test with a VTX the signal was 5 to 20 dB weaker than in the first one. It changed by up to 5 dB from one frame to the next, and by 10 dB within ten. The gain was set after every 200 pieces then, and 37 % of the pieces were 6 dB or more too low. Now it is set once in each frame, by the louder one of the last two frames, between the third piece and the next frame. Computed for the levels of that recording, that leaves 2 %. With a change in every frame, 1 frame in 325 still had the gain of the one before.
+
+### Mirror image of the converters
+
+The samples come from before the place where the chip corrects its two mixers. One part of a sample is 0.5 to 0.7 dB stronger than the other, and the angle between them is up to 3 degrees off. That adds a mirror image of the signal 30 dB below it on antenna A and 27 dB on B, the same at all frequencies, and the unfolding makes it stronger. `Unfolder` now measures this in each piece and takes it out. The same recordings before and after:
+
+| | Noise of the points | Frames with all four blocks |
+| --- | --- | --- |
+| With the beacons of the VRX | -23.4 dB, now -24.0 | 1663 of 1674, now the same |
+| First test with our own beacons | -22.3 dB, now -23.7 | 960 of about 1000, now 974 |
+| Second, weak signal and damaged second pieces | -19.7 dB, now -21.1 | 79, now 503 |
+| Third, 27 December 2026, with the copy in the chip | -19.9 dB, now -23.2 | 358, now 993 |
+
+With 6 bits per carrier blocks begin to fail at -20 dB, so the third test swung between 6 and 60 pictures per second while it ran. Its recording gives 59.5 with the correction, 23.7 Mbit/s. The next test, with the correction running, is below. Why the image hurt more on some days than on others is not known. On computed signals without a mirror image nothing changes, except right at the limit: 84 in place of 93 of 160 blocks with 6 bits at 17 dB, as the measurement of one piece is not exact.
+
+The third test also shows:
+
+- The copy works: the second piece has no more noise at its end than anywhere else, and as many complete blocks as the others.
+- With Bluetooth off, 5684 beacons left and none was late or missed.
+- 309 of about 6700 second pieces still were sent too late, with the VTX and all decoders running.
+
+The fourth test, the same day, with everything above, 20 seconds from the first full second of video on:
+
+| | |
+| --- | --- |
+| Pictures per second | 55 to 61 in each second, 59 or more in 15 of the 20 |
+| Video | 21 to 24 Mbit/s |
+| Blocks | 203 of about 12000 lost, 1.7 % |
+| Noise of the points | -21.7 to -23.6 dB |
+| Beacons | 3987 sent, none late, one missed; the next one left as usual |
+| Second pieces too late | 98 of about 4330 |
+
+The signal moved a lot this time: the gain was changed up to 111 times a second, over a range of at least 14 to 16 dB on each antenna. In the seven seconds that were saved, 31 of the 39 incomplete pieces were in one fade of 60 ms, on both antennas. Nearly all lost blocks of the other weak seconds are spread evenly over the four pieces too, which speaks for fades and not for USB.
+
+### With an RTL8812BU
+
+All of the above was measured with an RTL8822BU. The RTL8812BU has the same radio chip but no Bluetooth. A TP-Link Archer T3U Plus on USB 2 of the same PC, 27 December 2026, without a VTX:
+
+| | |
+| --- | --- |
+| `full test`, 20 s | 0 of 11161 pieces lost, 2 second pieces too late |
+| `link`, 40 s, a beacon in every frame | 0 of 22347 pieces lost, 10 too late |
+| Beacons | 4205 sent, none late or missed |
+| Damaged samples | none found in 500 pieces of each kind |
+
+Its converters have a mirror image too, here stronger on antenna A.
+
+With the VTX and without the VRX, 5735 MHz, on the desk, 20 seconds:
+
+| | |
+| --- | --- |
+| Pictures per second | 58 to 61 in each second |
+| Video | 22 to 23.4 Mbit/s; all 1207 saved pictures decode |
+| Blocks | 75 of about 12000 lost, 0.6 % |
+| Frames with all four blocks | 1000 of 1000 in the seven seconds that were saved |
+| Noise of the points | -22.2 to -23.8 dB |
+| Beacons | 3987 sent, 1 late, none missed |
+| Second pieces too late | 4 of about 4330 |
+
+All but a few of the lost blocks were in the last five seconds, when the signal on antenna B had become more than 10 dB weaker.
+
+### On the Oculus Go
+
+For a rooted Android headset, with the NDK: the CMake options of [analog_stream](../analog_stream/README.md), then `full`, `link` and `libusb1.0.so` in one folder under `/data/local/tmp`, run as root with `LD_LIBRARY_PATH=.`. Close the GS first.
+
+```
+link usb 5735 <ID of the goggles> <ID of the VTX> 30
+```
+
+records and sends beacons, but does not decode. 27 December 2026, Archer T3U Plus, no VTX:
+
+| | Pieces lost | Second pieces too late | Beacons missed |
+| --- | --- | --- | --- |
+| `full test`, 20 s | 0 of 11143 | 0 of about 2790 | |
+| `link usb`, 40 s | 25 of 22337 | 305 of about 5580 | 0 of 4204 |
+| `link usb`, 14 s | 9 of 7821 | 105 of about 1950 | 1 of 1612 |
+| `link usb`, 14 s, all four cores busy | 5 of 7822 | 25 of about 1950 | 0 of 1611 |
+
+So USB is fast enough, also with the processor busy. On the PC about as many late second pieces cost under 1 % of the blocks. Receiving and sending take about half of one core.
+
+The first version of the unfolding made three Fourier transforms for each antenna and took 12.4 ms for a piece. No transform is needed: the early samples of the words already are every other sample at 20 MS/s, and a filter makes the ones between them out of 24 early and 24 late neighbours. What it does wrong is 43 dB below the signal. With the vector instructions that takes 1.2 million cycles in place of 16 million. The recordings above decode as before, the weak one a little better: 537 whole frames, before 503. On the PC, unfolding and decoding take 0.8 ms for a piece in place of 2.
+
+What a piece with 6 bits per carrier takes on one core of the Go, which ran at 1.13 to 1.29 GHz (1.59 at most):
+
+| | Time | Cores for all 558 pieces of a second |
+| --- | --- | --- |
+| Unfolding | 1.1 to 1.6 ms | 0.6 to 0.9 |
+| Decoder of the ground station | 7 to 8 ms | 3.9 to 4.6 |
+| USB and beacons | | 0.5 |
+
+So all blocks were too much for its four cores with this decoder. A recording at the speed of the air, without USB:
+
+| | Decoded |
+| --- | --- |
+| All pieces | 1316 of 2000 |
+| Every second frame | 992 of 1000, with 1.9 cores; the rest at the start |
+| Every second frame, while `link usb` records and sends | 931 and 952 of 1000 |
+
+The time of the decoder is spread over many steps: correcting the code words 18 %, equalizing 11 %, taking out the neighbours of the carriers 11 %, changing the rate 8 %, the Fourier transform 4 %.
+
+### All blocks on the Oculus Go
+
+A faster decoder takes 3.85 million cycles for a piece with unfolding, in place of 10.2 million: 3.6 ms in place of 9. It is the one of the ground station now, see `RecordingDecoder::decodePiece()` and `Unfolder`. What changed:
+
+| | Million cycles before | After |
+| --- | --- | --- |
+| Unfolding and the change of the rate | 1.9 | 0.9 |
+| Channel: the pilots alone first; the two rounds of refining only for a block that does not come out right | 2.3 less than before | |
+| Error correction: bits that are not sure count as missing and are filled in with plain logic, for all 48 words at once. That is enough for 41 of 48 words; only the others take the old way, one by one | 2.1 | 0.9 |
+| Search for symbols and pilots only around the place of the last piece of the same kind | 0.5 | 0.15 |
+
+- On this processor reading a register of 128 bits takes 1.4 cycles, most instructions 0.6 and a multiplication 1. So the filters use 16-bit numbers, eight in a register, and use each one that was read several times. Moving the data of the error correction closer together gained nothing.
+- The filter that changes the rate has 8 values in place of 16. What counts is that nothing comes out at wrong frequencies; that the edges of the band get 1.2 dB weaker looks like a part of the channel.
+- With twice as large 16-bit numbers, interference went over their end and a weak signal lost 1 % of its blocks more.
+
+Whole recordings, blocks of 4000 each:
+
+| | Before | After |
+| --- | --- | --- |
+| Good signal, four recordings | 3955, 3987, 3946, 4000 | 3951, 3989, 3954, 4000 |
+| Weak signal | 3162 | 3131 |
+
+On the Go, a recording with a good signal at the speed of the air: all 2000 pieces need 1.5 of the four cores. 53 to 117 are left out in the first 0.1 to 0.25 seconds, while the tables are computed and the signal is searched, none after that; every piece that was taken came out right but for a few. With `link usb` recording and sending beside it, at 1.13 GHz: 83 to 92 of 2000 left out, nearly all at the start, 358 in the run during which the adapter was started; 17 of 14499 pieces lost over USB, 2 of 2602 beacons missed.
+
+### With a real VTX on the Oculus Go
+
+*Video Quality: High* in the app with the RTL8812BU, picture and OSD on the display, 28 December 2026, 10 seconds each:
+
+| | Blocks | Lost | Left out | Beacons late | Pictures per second | Mbit/s |
+| --- | --- | --- | --- | --- | --- | --- |
+| First version | | 10 to 30 % | | 118 to 330 | 39 to 54 | 14 to 24 |
+| Now | 5578 | 15 | 0 | 0 | 60 | 24.3 |
+| | 5582 | 8 | 0 | 0 | 60 | 24.6 |
+| | 5650 | 2 | 0 | 0 | 60 | 24.6 |
+| | 5586 | 3 | 0 | 0 | 60 | 24.6 |
+
+A piece takes 4.4 ms of one of the four decoding threads there. When something else took the processor, it changed to 16 Mbit/s and back after 8 seconds. What was wrong before, each found with a test that showed it with and without:
+
+- **The beacons stopped after 2 to 3 seconds.** Their packets reached into the 64 KB of the packet memory where the chip copies the end of the second piece. They have the first 64 KB alone now.
+- **The gain swung from one end to the other**, and up to a second of video was lost each time. A new gain takes effect 3 to 5 frames after the piece that asked for it when the headset is busy, and until then the same change was ordered again. `PieceGain` now counts each piece with the gain it was recorded with. Outside of those swings, all but 2 of about 3800 blocks of the recording were complete.
+- **6 % of the blocks were damaged, only in the app.** A beacon of about 17 KB goes to the adapter over the same USB. When that began too late in the frame, the first two pieces were not sent before the recorder wrote over them. `link` with real-time priority was always on time and did not show it; without, 118 of 700 second pieces were too late in 5 seconds, and none without beacons. `BeaconSchedule` now keeps the uploads out of that part of the frame, and holds one beacon in stock.
+- **The threads for USB and the beacons waited for up to 90 ms** behind the decoders with priority -8. With -19, the most an app gets, 0 to 16 beacons are late in 10 seconds with all cores busy, before 60 to 144.
+
+The VTX follows the modulation that a beacon asks for (byte 7 of the message) at once and without a break in the picture. `link` with a list of them as its last argument tries that:
+
+| Asked for | Bits per carrier | Mbit/s | Needs, computed |
+| --- | --- | --- | --- |
+| 4 | 6 | 23.5 | 18.5 dB |
+| 3 | 4 | 15.7 | 11 dB |
+| 2 | 2 | 7.9 | 6 dB |
+| 0, 1, 5, 6 | no video | | |
+
+`VideoRate` chooses between the three by the blocks that fail, the pieces left out, the quality of the signal and how busy the threads are.
+
+Not done: a weak signal from a real VTX on the Go.
+
+`link` read the size of the packet memory before the recorder had shared it out. On the Go that took all beacons for missed; now it waits for the first piece.
+
+## The ground station's receiver
+
+`link replay` with four recordings of `link`, 4000 pieces each, 27 December 2026, on the PC:
+
+| | Blocks | Lost | Pictures per second | Mbit/s |
+| --- | --- | --- | --- | --- |
+| First test with our own beacons | 3951 | 50 | 58.5 | 23.3 |
+| Third | 3989 | 11 | 59.5 | 23.7 |
+| Fourth | 3954 | 47 | 59.5 | 23.2 |
+| With the RTL8812BU | 4000 | 0 | 59.7 | 23.3 |
+
+None was left out, and a piece takes 0.5 to 0.7 ms. The recording with the weak signal has 3119 blocks and 871 lost.
+
+With the RTL8812BU and beacons, without a VTX, `link usb` for 40 seconds: 5 of 22348 pieces lost, 13 second pieces too late, 4200 beacons sent, 3 late and 2 missed. Another program must not keep the PC busy meanwhile: during a build and unit tests on all cores, up to a third of the beacons were late or missed.
+
+## Not known yet
+
+- How the ground station does with a weak signal and *Video Quality: High*.
+- How `full` does on a Raspberry Pi 4, whose USB is slower.
+- Whether Bluetooth also was the reason why about one block in ten failed in the recordings before, also at 20 MS/s.
+- Range: a weak signal was only computed.
+- Whether the RTL8812EU can write its converters' samples. Its antennas are 375 ns apart at 5 MS/s, which would suit the first way; not tried.

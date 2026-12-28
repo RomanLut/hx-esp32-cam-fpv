@@ -1,6 +1,7 @@
 #include "avatar_decoder.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -34,7 +35,15 @@ constexpr float kLeastRepetition = 0.35f;
 // searchPilots() sorts out.
 constexpr float kLeastPilots = 0.5f;
 constexpr int kFarthestShift = 18;
+// Samples to each side of the place where a symbol is expected to start.
+constexpr size_t kNearStart = 64;
+// Of the error correction, for a channel that was refined and for one that is only as good as the pilots tell. The second
+// one is still refined when that is not enough.
 constexpr int kMostRounds = 25;
+constexpr int kPlainRounds = 12;
+// A quick way that failed so many times in a row is left out for so many blocks.
+constexpr int kMostFailures = 3;
+constexpr int kRest = 16;
 
 // The channel is taken as the same over so many carriers to each side.
 constexpr int kSmoothReach = 12;
@@ -313,7 +322,7 @@ RecordingDecoder::RecordingDecoder(int offset_mhz)
 
 //===================================================================================
 //===================================================================================
-// Where LdpcDecoder finds the bits of the first code word of a block, in the order of the air. The groups of bits of the
+// Where correct() finds the bits of the first code word of a block, in the order of the air. The groups of bits of the
 // n-th word lie kCodeBits / bits_per_carrier * n groups behind those of the first one, going round at the end.
 const std::vector<RecordingDecoder::BitPlace>& RecordingDecoder::placesOf(int bits_per_carrier)
 {
@@ -330,7 +339,7 @@ const std::vector<RecordingDecoder::BitPlace>& RecordingDecoder::placesOf(int bi
             // takeBits() has the carriers the other way round, as they are filled that way.
             const int group = place / (kDataCarriers * bits_per_carrier) * kDataCarriers + kDataCarriers - 1 - carrier;
             const int line = place % bits_per_carrier * groups_of_word + group % groups_of_word;
-            places[static_cast<size_t>(i)] = {static_cast<uint32_t>(line * (words + LdpcDecoder::kLanes)), static_cast<uint16_t>(group / groups_of_word), static_cast<uint16_t>(bitOfWord(i))};
+            places[static_cast<size_t>(i)] = {static_cast<uint32_t>(line * words), static_cast<uint16_t>(group / groups_of_word), static_cast<uint16_t>(bitOfWord(i))};
         }
     }
     return places;
@@ -441,8 +450,8 @@ void RecordingDecoder::resample(const uint64_t* samples, size_t count, std::arra
 //===================================================================================
 //===================================================================================
 // The prefix of a symbol is a copy of its end. The place where that fits best over all symbols is their start, and the
-// angle between the two tells how much the signal is off.
-float RecordingDecoder::findSymbols(size_t& start, double& offset) const
+// angle between the two tells how much the signal is off. When that place is known, it is enough to look around it.
+float RecordingDecoder::findSymbols(std::optional<size_t> expected, size_t& start, double& offset) const
 {
     const size_t count = m_re[0].size();
     if (count < 4 * kSymbolSize)
@@ -454,29 +463,39 @@ float RecordingDecoder::findSymbols(size_t& start, double& offset) const
     std::vector<float> same_re(kSymbolSize);
     std::vector<float> same_im(kSymbolSize);
     std::vector<float> power(kSymbolSize);
+    // The places to try, and those that are needed for it. They may go on at the start of the symbol.
+    const size_t first_place = expected ? (*expected + kSymbolSize - kNearStart) / 4 * 4 % kSymbolSize : 0;
+    const size_t places = expected ? 2 * kNearStart : kSymbolSize;
+    const size_t end = first_place + (expected ? places + kPrefix : kSymbolSize);
+    const std::array<std::pair<size_t, size_t>, 2> parts = {{{first_place, std::min(end, size_t{kSymbolSize})}, {0, std::max(end, size_t{kSymbolSize}) - kSymbolSize}}};
     for (size_t antenna = 0; antenna < 2; antenna++)
     {
         for (size_t s = 0; s < symbols; s++)
         {
             const float* __restrict re = &m_re[antenna][s * kSymbolSize];
             const float* __restrict im = &m_im[antenna][s * kSymbolSize];
-            for (size_t n = 0; n < kSymbolSize; n += 4)
+            for (const auto& [from, until] : parts)
             {
-                const Four r = load(re + n);
-                const Four i = load(im + n);
-                const Four late_r = load(re + n + kFftSize);
-                const Four late_i = load(im + n + kFftSize);
-                store(&same_re[n], load(&same_re[n]) + r * late_r + i * late_i);
-                store(&same_im[n], load(&same_im[n]) + r * late_i - i * late_r);
-                store(&power[n], load(&power[n]) + all(0.5f) * (r * r + i * i + late_r * late_r + late_i * late_i));
+                for (size_t n = from; n < until; n += 4)
+                {
+                    const Four r = load(re + n);
+                    const Four i = load(im + n);
+                    const Four late_r = load(re + n + kFftSize);
+                    const Four late_i = load(im + n + kFftSize);
+                    store(&same_re[n], load(&same_re[n]) + r * late_r + i * late_i);
+                    store(&same_im[n], load(&same_im[n]) + r * late_i - i * late_r);
+                    store(&power[n], load(&power[n]) + all(0.5f) * (r * r + i * i + late_r * late_r + late_i * late_i));
+                }
             }
         }
     }
     double sum_re = 0.0;
     double sum_im = 0.0;
     double sum_power = 1e-9;
-    for (size_t n = 0; n < kPrefix; n++)
+    const auto inside = [](size_t n) { return n < kSymbolSize ? n : n - kSymbolSize; };
+    for (size_t k = 0; k < kPrefix; k++)
     {
+        const size_t n = inside(first_place + k);
         sum_re += same_re[n];
         sum_im += same_im[n];
         sum_power += power[n];
@@ -484,8 +503,9 @@ float RecordingDecoder::findSymbols(size_t& start, double& offset) const
     // Squares are compared, and nothing is divided.
     double best_same = -1.0;
     double best_power = 1.0;
-    for (size_t n = 0; n < kSymbolSize; n++)
+    for (size_t place = 0; place < places; place++)
     {
+        const size_t n = inside(first_place + place);
         const double same = sum_re * sum_re + sum_im * sum_im;
         if (same * best_power > best_same * (sum_power * sum_power))
         {
@@ -494,7 +514,7 @@ float RecordingDecoder::findSymbols(size_t& start, double& offset) const
             start = n;
             offset = std::atan2(sum_im, sum_re) / (2.0 * std::numbers::pi);
         }
-        const size_t next = n + kPrefix < kSymbolSize ? n + kPrefix : n + kPrefix - kSymbolSize;
+        const size_t next = inside(n + kPrefix);
         sum_re += same_re[next] - same_re[n];
         sum_im += same_im[next] - same_im[n];
         sum_power += power[next] - power[n];
@@ -586,8 +606,9 @@ void RecordingDecoder::transformSymbols(size_t start, double offset)
 //===================================================================================
 //===================================================================================
 // Compares the pilots of all symbols with what each symbol of a burst has. Only neighbours of the same half of the
-// pilots are compared with each other, so neither the channel nor a second antenna that is silent matters.
-RecordingDecoder::Match RecordingDecoder::findPilots(Layout layout, int shift) const
+// pilots are compared with each other, so neither the channel nor a second antenna that is silent matters. `expected` is
+// the symbol of the burst that the first received one should be; the others are not tried then.
+RecordingDecoder::Match RecordingDecoder::findPilots(Layout layout, int shift, std::optional<int> expected) const
 {
     // How the received pilots turn from each one to the next. There are only three sets of places for them, so all
     // symbols of a burst can be compared with the same turns.
@@ -605,7 +626,9 @@ RecordingDecoder::Match RecordingDecoder::findPilots(Layout layout, int shift) c
     {
         const Symbol& symbol = m_symbols[s];
         std::array<Turns, kPlaces> all_turns;
-        for (int burst_symbol = 0; burst_symbol < kBurstSymbols; burst_symbol++)
+        const int from = expected ? std::clamp(*expected + symbol.number, 0, kBurstSymbols - 1) : 0;
+        const int until = expected ? from + 1 : kBurstSymbols;
+        for (int burst_symbol = from; burst_symbol < until; burst_symbol++)
         {
             const Row& known = rowOf(layout, burst_symbol);
             Turns& turns = all_turns[known.pilots[0]];
@@ -696,6 +719,21 @@ RecordingDecoder::Match RecordingDecoder::findPilots(Layout layout, int shift) c
         }
     }
     return best;
+}
+
+//===================================================================================
+//===================================================================================
+// The pilots with a known offset. Another decoder may have found that, and then this one does not know the layout yet: it
+// takes the one that fits better, until a block shows that it is right.
+RecordingDecoder::Match RecordingDecoder::findKnownPilots(int shift, std::optional<int> expected) const
+{
+    const Match match = findPilots(m_last_layout, shift, expected);
+    if (m_layout_proven)
+    {
+        return match;
+    }
+    const Match other = findPilots(m_last_layout == Layout::TwoAntennas ? Layout::OneAntenna : Layout::TwoAntennas, shift, expected);
+    return other.quality > match.quality ? other : match;
 }
 
 //===================================================================================
@@ -1169,10 +1207,10 @@ float smoothPilots(const std::array<float, kPilots>& values, size_t count, std::
 
 //===================================================================================
 //===================================================================================
-// Finds out how the channel changed each carrier and takes that back: first from the pilots, then, unless that is good
-// enough already, from all carriers, as most of the points can be told by then. Both antennas are added up by how well they receive. Leaves the points of the
-// data in `points`. False when the symbol is no use.
-bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, Points& points, float& error, float& shape)
+// Finds out how the channel changed each carrier and takes that back: first from the pilots, then, with `refine` and
+// unless that is good enough already, from all carriers, as most of the points can be told by then. Both antennas are
+// added up by how well they receive. Leaves the points of the data in `points`. False when the symbol is no use.
+bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, bool refine, Points& points, float& error, float& shape)
 {
     const Row& row = rowOf(match.layout, burst_symbol);
 
@@ -1269,7 +1307,7 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
     withBits(bits_per_carrier, [&](auto bits)
     {
         constexpr int kBits = decltype(bits)::value;
-        constexpr int kRounds = kBits == 2 ? 1 : 2;
+        const int rounds = !refine ? 0 : kBits == 2 ? 1 : 2;
         // Mean square of the errors for a distance of 2 between the levels. Below that the words need no more rounds of
         // correction than without noise, and better points are of no use.
         constexpr float kGoodEnough = 0.125f;
@@ -1296,7 +1334,7 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
                 store(&nearest_im[d], level_im * signs);
             }
             error = (1e-9f + sumOf(total)) / kDataCarriers;
-            if (round == kRounds || error * kUnit * kUnit < kGoodEnough)
+            if (round == rounds || error * kUnit * kUnit < kGoodEnough)
             {
                 break;
             }
@@ -1408,15 +1446,13 @@ inline void transposeBytes(const int8_t* from, size_t from_step, int8_t* to, siz
 //===================================================================================
 //===================================================================================
 // Brings the bits of all symbols into the numbers of LdpcDecoder, of the same mean size for every block, and all code
-// words side by side: a line for each bit of the first word, with those of the others behind it. The first ones follow
-// again at the end of the line, so that kLanes of them can be read from everywhere.
+// words side by side: a line for each bit of the first word, with those of the others behind it.
 template <int kBits>
 void RecordingDecoder::takeBits(size_t symbols)
 {
     constexpr size_t kGroups = static_cast<size_t>(kBlockSymbols) * kDataCarriers;
     constexpr size_t kLines = kCodeBits / kBits;
     constexpr size_t kWords = static_cast<size_t>(kWordsPerBit) * kBits;
-    constexpr size_t kLine = kWords + LdpcDecoder::kLanes;
     // One carrier in four is enough for a mean.
     Four sum = {};
     for (size_t s = 0; s < symbols; s++)
@@ -1467,21 +1503,17 @@ void RecordingDecoder::takeBits(size_t symbols)
         }
     }
 
-    m_lines.resize(kBits * kLines * kLine);
-    static_assert(kLines % 16 == 0 && kWords % 16 == 0 && LdpcDecoder::kLanes == 16);
+    m_lines.resize(kBits * kLines * kWords);
+    static_assert(kLines % 16 == 0 && kWords % 16 == 0);
     for (size_t bit = 0; bit < kBits; bit++)
     {
         for (size_t line = 0; line < kLines; line += 16)
         {
             const int8_t* from = &m_quantized[bit * kGroups + line];
-            int8_t* to = &m_lines[(bit * kLines + line) * kLine];
+            int8_t* to = &m_lines[(bit * kLines + line) * kWords];
             for (size_t word = 0; word < kWords; word += 16)
             {
-                transposeBytes(from + word * kLines, kLines, to + word, kLine);
-            }
-            for (size_t n = 0; n < 16; n++)
-            {
-                std::memcpy(to + n * kLine + kWords, to + n * kLine, LdpcDecoder::kLanes);
+                transposeBytes(from + word * kLines, kLines, to + word, kWords);
             }
         }
     }
@@ -1513,54 +1545,101 @@ const std::vector<uint8_t>& scramblerBytes()
 
 //===================================================================================
 //===================================================================================
-// Corrects the code words of a block and reads what they hold.
-void RecordingDecoder::correct(Block& block)
+// After some failures the way rests, and the first failure after that makes it rest again.
+bool RecordingDecoder::QuickWay::pays()
+{
+    if (m_rest == 0)
+    {
+        return true;
+    }
+    m_rest--;
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
+// Counts the failures in a row.
+void RecordingDecoder::QuickWay::tried(bool worked)
+{
+    m_failures = worked ? 0 : m_failures + 1;
+    m_rest = m_failures >= kMostFailures ? kRest : 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Corrects the code words of a block and reads what they hold. The bits that are not sure count as missing at first: with
+// a good signal the checks give those of most words, all words at once. Only the others need a decoder that weighs the
+// bits, which takes much longer for each of them.
+void RecordingDecoder::correct(Block& block, bool refined)
 {
     const int words = kWordsPerBit * block.bits_per_carrier;
     const std::vector<BitPlace>& places = placesOf(block.bits_per_carrier);
     const std::vector<uint8_t>& scrambler = scramblerBytes();
-    std::vector<uint8_t> content(static_cast<size_t>(words) * kInfoBits / 8);
-    block.words = 0;
-    for (int group = 0; group * LdpcDecoder::kLanes < words; group++)
+    constexpr size_t kInfoBytes = kInfoBits / 8;
+    std::vector<uint8_t> content(static_cast<size_t>(words) * kInfoBytes);
+    uint64_t filled = 0;
+    if (m_filling_way.pays())
     {
+        // Of kMostSure, with a mean size of 20.
+        constexpr int8_t kUnsure = 3;
+        const uint64_t all_words = ~uint64_t{0} >> (64 - words);
+        // Each line begins with another word.
+        const auto turned = [words, all_words](uint64_t bits, int by) { return (bits >> by | bits << (words - by)) & all_words; };
+        for (const BitPlace& place : places)
+        {
+            uint64_t ones = 0;
+            uint64_t missing = 0;
+            for (int first = 0; first < words; first += 16)
+            {
+                const Signs signs = signsOf(&m_lines[place.line + static_cast<size_t>(first)], kUnsure);
+                ones |= static_cast<uint64_t>(signs.negative & ~signs.small) << first;
+                missing |= static_cast<uint64_t>(signs.small) << first;
+            }
+            m_filling.ones()[place.bit] = turned(ones, place.word);
+            m_filling.missing()[place.bit] = turned(missing, place.word);
+        }
+        filled = m_filling.correct(all_words);
+        m_filling.information(static_cast<size_t>(words), content.data());
+        // It costs as much as seven or eight words of the other way.
+        m_filling_way.tried(std::popcount(filled) * 5 >= words);
+    }
+    block.words = std::popcount(filled);
+    int failures = 0;
+    for (int word = 0; word < words; word++)
+    {
+        if ((filled >> word & 1) != 0)
+        {
+            continue;
+        }
         int8_t* bits = m_ldpc.bits();
         for (const BitPlace& place : places)
         {
-            const size_t first = static_cast<size_t>((place.word + group * LdpcDecoder::kLanes) % words);
-            std::memcpy(bits + static_cast<size_t>(place.bit) * LdpcDecoder::kLanes, &m_lines[place.line + first], LdpcDecoder::kLanes);
+            const int at = place.word + word;
+            bits[place.bit] = m_lines[place.line + static_cast<size_t>(at < words ? at : at - words)];
         }
-        const uint32_t right = m_ldpc.correct(kMostRounds);
-        for (size_t lane = 0; lane < LdpcDecoder::kLanes; lane++)
+        if (m_ldpc.correct(refined ? kMostRounds : kPlainRounds))
         {
-            block.words += static_cast<int>(right >> lane & 1);
+            block.words++;
+            m_ldpc.information(&content[static_cast<size_t>(word) * kInfoBytes]);
         }
-        if (right != (1u << LdpcDecoder::kLanes) - 1)
+        else
         {
-            // Without these words the others are of no use, and it takes long to find out that words cannot be corrected.
+            failures++;
+        }
+        // Without a word the others are of no use, and it takes long to find out that words cannot be corrected. But one
+        // that is right tells that the modulation is, so some more are tried.
+        constexpr int kTries = 4;
+        if (failures > 0 && (block.words > 0 || !refined || failures == kTries))
+        {
             break;
-        }
-        // Eight bits of all words at once, the first one highest; negative is 1.
-        using Lanes = int8_t __attribute__((vector_size(LdpcDecoder::kLanes)));
-        using Unsigned = uint8_t __attribute__((vector_size(LdpcDecoder::kLanes)));
-        for (size_t byte = 0; byte < kInfoBits / 8; byte++)
-        {
-            Unsigned bytes = {};
-            for (size_t n = 0; n < 8; n++)
-            {
-                Lanes values;
-                std::memcpy(&values, &bits[(byte * 8 + n) * LdpcDecoder::kLanes], sizeof(values));
-                bytes = bytes + bytes - reinterpret_cast<Unsigned>(values < 0);
-            }
-            for (size_t lane = 0; lane < LdpcDecoder::kLanes; lane++)
-            {
-                const size_t word = static_cast<size_t>(group) * LdpcDecoder::kLanes + lane;
-                const size_t at = word * kInfoBits / 8 + byte;
-                content[at] = bytes[lane] ^ scrambler[at];
-            }
         }
     }
     if (block.words == words)
     {
+        for (size_t at = 0; at < content.size(); at++)
+        {
+            content[at] ^= scrambler[at];
+        }
         block.complete = readContent(content, block);
     }
 }
@@ -1609,9 +1688,51 @@ Reception RecordingDecoder::decode(const uint64_t* samples, size_t count, std::o
 {
     Reception result;
     resample(samples, count, result.levels);
+    return decodeSamples(std::move(result), offset, std::nullopt);
+}
+
+//===================================================================================
+//===================================================================================
+Reception RecordingDecoder::decodePiece(const uint64_t* words, std::optional<double> offset, std::optional<double> start)
+{
+    if (m_unfolder == nullptr)
+    {
+        m_unfolder = std::make_unique<Unfolder>();
+    }
+    for (size_t antenna = 0; antenna < 2; antenna++)
+    {
+        m_re[antenna].resize(Unfolder::kOut);
+        m_im[antenna].resize(Unfolder::kOut);
+    }
+    Reception result;
+    m_unfolder->unfold(words, m_offset_mhz, {{{m_re[0].data(), m_im[0].data()}, {m_re[1].data(), m_im[1].data()}}}, result.levels);
+    return decodeSamples(std::move(result), offset, start);
+}
+
+//===================================================================================
+//===================================================================================
+// From the signal at 22.4 MS/s to the blocks. `result` has the levels.
+Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double> offset, std::optional<double> expected)
+{
     size_t start = 0;
     double part = 0.0;
-    result.repetition = findSymbols(start, part);
+    if (expected)
+    {
+        const double symbols = *expected * kUp / kDown / kSymbolSize;
+        const auto near = static_cast<size_t>(std::lround((symbols - std::floor(symbols)) * kSymbolSize)) % kSymbolSize;
+        result.repetition = findSymbols(near, start, part);
+        // At the edge of what was looked at the best place is probably further away.
+        constexpr size_t kEdge = 8;
+        const size_t from_edge = (start + kSymbolSize + kNearStart - near) % kSymbolSize;
+        if (result.repetition < kLeastRepetition || from_edge < kEdge || from_edge > 2 * kNearStart - kEdge)
+        {
+            expected.reset();
+        }
+    }
+    if (!expected)
+    {
+        result.repetition = findSymbols(std::nullopt, start, part);
+    }
     if (result.repetition < kLeastRepetition)
     {
         return result;
@@ -1626,11 +1747,20 @@ Reception RecordingDecoder::decode(const uint64_t* samples, size_t count, std::o
     Match match;
     if (offset)
     {
-        match = findPilots(m_last_layout, static_cast<int>(std::lround(*offset - part)));
+        const int shift = static_cast<int>(std::lround(*offset - part));
+        if (expected)
+        {
+            match = findKnownPilots(shift, static_cast<int>(std::lround((m_first_start - *expected * kUp / kDown) / kSymbolSize)));
+        }
+        if (match.quality < kLeastPilots)
+        {
+            match = findKnownPilots(shift, std::nullopt);
+        }
     }
     else
     {
         match = searchPilots();
+        m_layout_proven = false;
     }
     result.pilots = match.quality;
     result.synced = match.quality >= kLeastPilots;
@@ -1658,9 +1788,17 @@ Reception RecordingDecoder::decode(const uint64_t* samples, size_t count, std::o
             continue;
         }
         Block best;
-        std::array<int, 3> order = {m_last_bits, m_last_bits == 6 ? 4 : 6, m_last_bits == 2 ? 4 : 2};
-        for (const int bits : order)
+        // The pilots alone are enough for a good signal; only a block that does not come out right is worth the refining,
+        // and the other modulations. When nearly every block needs it, trying without is only lost time.
+        const std::array<std::pair<int, bool>, 4> ways = {{{m_last_bits, false}, {m_last_bits, true}, {m_last_bits == 6 ? 4 : 6, true}, {m_last_bits == 2 ? 4 : 2, true}}};
+        const bool plain_pays = m_plain_way.pays();
+        bool has_shape = false;
+        for (const auto& [bits, refine] : ways)
         {
+            if (!refine && !plain_pays)
+            {
+                continue;
+            }
             Block block;
             block.place = place;
             block.symbols = symbols;
@@ -1677,13 +1815,13 @@ Reception RecordingDecoder::decode(const uint64_t* samples, size_t count, std::o
                 float error = 1.0f;
                 float shape = 0.0f;
                 Points& points = m_points[usable];
-                if (!equalize(m_symbols[s], match, burst_symbol, bits, points, error, shape))
+                if (!equalize(m_symbols[s], match, burst_symbol, bits, refine, points, error, shape))
                 {
                     errors += error;
                     continue;
                 }
                 errors += error;
-                if (bits == m_last_bits)
+                if (!has_shape)
                 {
                     shapes += shape;
                     measured++;
@@ -1709,13 +1847,23 @@ Reception RecordingDecoder::decode(const uint64_t* samples, size_t count, std::o
                 points.row = row;
                 usable++;
             }
+            // It is the same whatever is done with the points.
+            has_shape = true;
             block.error_db = 10.0f * std::log10(errors / static_cast<float>(symbols));
             if (usable > 0)
             {
                 withBits(bits, [this, usable](auto constant) { takeBits<decltype(constant)::value>(usable); });
-                correct(block);
+                correct(block, refine);
             }
-            if (bits == order[0] || block.words > best.words)
+            if (!refine)
+            {
+                m_plain_way.tried(block.complete);
+                if (!block.complete)
+                {
+                    continue;
+                }
+            }
+            if (bits == m_last_bits || block.words > best.words)
             {
                 best = std::move(block);
             }
@@ -1728,6 +1876,7 @@ Reception RecordingDecoder::decode(const uint64_t* samples, size_t count, std::o
         if (best.complete)
         {
             m_last_bits = best.bits_per_carrier;
+            m_layout_proven = true;
         }
         result.blocks.push_back(std::move(best));
     }

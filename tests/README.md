@@ -165,3 +165,7 @@ node tests/device/gs_device.js inject-telemetry fe0900...   # bytes as GS UART i
 
 Menu lines are captured only while the menu is drawn, and long pages capture only the
 items on screen; `Gs.select()` navigates by the `[*]` marker for that reason.
+
+## Avatar with half the samples (`tests/avatar_fold`)
+
+A recorder, a link with a real VTX and an offline test for receiving the whole video of a Walksnail Avatar VTX over USB 2, with 10 MS/s instead of 20. See [its README](/tests/avatar_fold/README.md).

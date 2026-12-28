@@ -48,12 +48,18 @@ public:
 
     // A recording in two halves, which are copied. Left out when too many are waiting.
     void add(const Link::Recording& recording, const uint64_t* first_half, const uint64_t* second_half, size_t half_size, size_t count);
+    // The same with a piece of Unfolder::kWords words, for VideoMode::AllBlocks.
+    void addPiece(const Link::Recording& recording, const uint64_t* words);
 
-    // See Link and GainControl. What they say changes with the recordings.
+    // See Link and GainControl. What they say changes with the recordings. There is no new gain with pieces, see PieceGain:
+    // that cannot wait until they are decoded.
     std::optional<Link::Steering> steering();
     std::optional<int> newGain();
     std::optional<BeaconMessage> beaconFor(int64_t frame);
     std::vector<BeaconMessage> beacons() const;
+    // For tests: this modulation from now on, instead of the one that VideoRate chooses.
+    void askFor(int modulation);
+    const RecordingPlan& plan() const { return m_link.plan(); }
 
     // How the VTX shall turn the picture of its camera, 0 or 180 degrees; nothing leaves it as it is. It is told after
     // each call, as it may have been switched off or set up by others in between.
@@ -79,6 +85,8 @@ public:
         // Distance of the signal from its noise in dB, over the last recordings; 0 without a signal.
         float quality_db = 0.0f;
         int bits_per_carrier = 0;
+        // What the VTX is asked for, with VideoMode::AllBlocks.
+        int modulation = VideoRate::kFirst;
         std::optional<double> offset;
         std::optional<VtxStatus> vtx;
         int width = 0;
@@ -95,12 +103,15 @@ private:
         uint64_t number = 0;
         Link::Recording recording = {};
         std::vector<uint64_t> samples;
+        // Of a piece it does not matter.
         size_t count = 0;
         Reception reception;
         double decoding_ms = 0.0;
     };
     using JobPointer = std::unique_ptr<Job>;
 
+    JobPointer takeUnused();
+    void queue(JobPointer job);
     void work();
     void finish(JobPointer job);
     void deliver(const Job& job);
@@ -108,12 +119,16 @@ private:
 
     const int m_video_offset_mhz;
     const int m_thread_count;
+    const bool m_pieces;
     const Output m_output;
 
     mutable std::mutex m_link_mutex;
     Link m_link;
     GainControl m_gain;
     std::optional<int> m_new_gain;
+    VideoRate m_rate;
+    bool m_rate_fixed = false;
+    VideoRate::Totals m_totals;
     Status m_status;
 
     // Messages for the VTX, also under m_link_mutex.
@@ -181,8 +196,8 @@ private:
 class AdapterClock
 {
 public:
-    // `sent` is what its clock showed when it sent something that arrived now.
-    void add(uint32_t first_start, uint32_t sent, int64_t now);
+    // `sent` is what its clock showed when it sent something that arrived now. Returns that without overflows.
+    int64_t add(uint32_t first_start, uint32_t sent, int64_t now);
     // Nothing before the first add().
     std::optional<int64_t> at(int64_t now) const;
 

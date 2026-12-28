@@ -251,6 +251,7 @@ function(gs_add_android_native_library)
         ${CG}/avatar/avatar_finder.cpp
         ${CG}/avatar/avatar_ldpc.cpp
         ${CG}/avatar/avatar_signal.cpp
+        ${CG}/avatar/avatar_unfolder.cpp
     )
     target_sources(android_gs_core PRIVATE ${avatar_decoder})
     target_include_directories(android_gs_core PRIVATE ${CG}/avatar)

@@ -28,7 +28,8 @@ struct Settings
         High,
     };
     Power power = Power::Medium;
-    // Asks the VTX for more video than it sends otherwise, for good reception.
+    // For good reception: an RTL8822B receives everything that the VTX sends, and with an RTL8822E the VTX is asked for more
+    // video than it sends otherwise. See gs::avatar::VideoMode.
     bool more_video = false;
     // By how much the VTX turns the picture of its camera, 0 or 180 degrees. Nothing: it is not told, and does what it was
     // set to with its goggles.

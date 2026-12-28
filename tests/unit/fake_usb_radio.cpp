@@ -94,6 +94,8 @@ int s_analyzer_source = 0;
 int s_program_starts = 0;
 int s_program_ends = 0;
 bool s_program_can_send = false;
+std::vector<uint8_t> s_parameters;
+uint32_t s_steering = 0;
 
 //===================================================================================
 //===================================================================================
@@ -209,7 +211,10 @@ public:
     // A bulk transfer: unlike register access, Devourer reports its failure as false.
     bool send_packet(const uint8_t*, size_t) override
     {
-        return reachable("send_packet");
+        const bool sent = reachable("send_packet");
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_counters.packets_sent += sent ? 1 : 0;
+        return sent;
     }
 
     SelectedChannel GetSelectedChannel() override
@@ -328,6 +333,8 @@ void reset()
     s_program_starts = 0;
     s_program_ends = 0;
     s_program_can_send = false;
+    s_parameters.clear();
+    s_steering = 0;
     s_gain_index[0] = 0;
     s_gain_index[1] = 0;
     s_debug_port = 0;
@@ -465,6 +472,29 @@ bool programCanSend()
 {
     std::lock_guard<std::mutex> lock(s_mutex);
     return s_program_can_send;
+}
+
+//===================================================================================
+//===================================================================================
+// 0 before the first start.
+uint32_t programParameter(uint32_t offset)
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    uint32_t value = 0;
+    if (offset + sizeof(value) <= s_parameters.size())
+    {
+        std::memcpy(&value, &s_parameters[offset], sizeof(value));
+    }
+    return value;
+}
+
+//===================================================================================
+//===================================================================================
+// The value written last.
+uint32_t steering()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_steering;
 }
 
 //===================================================================================
@@ -670,12 +700,29 @@ static void accessMemories(libusb_device_handle* handle, bool read, uint16_t reg
     {
         handle->program_runs = true;
         s_program_starts++;
+        constexpr ptrdiff_t kParameters = 0x5000;
+        constexpr ptrdiff_t kParametersSize = 256;
+        s_parameters.assign(handle->packet_memory.begin() + kParameters, handle->packet_memory.begin() + kParameters + kParametersSize);
         s_program_can_send = s_chip != fakeusb::Chip::Rtl8822B;
     }
     else if (!read && reg == 0x0003)
     {
         handle->program_runs = false;
         handle->radio_grant = 0xdd03;
+    }
+    // The programs that send packets end when this becomes 0, and say so in the same register.
+    else if (reg == 0x01f0 && read)
+    {
+        std::memcpy(data, &s_steering, std::min<size_t>(length, sizeof(s_steering)));
+    }
+    else if (reg == 0x01f0)
+    {
+        s_steering = value;
+        if (value == 0 && handle->program_runs.exchange(false))
+        {
+            s_steering = 0xd04e;
+            s_program_ends++;
+        }
     }
     // The window to the register for Wi-Fi and Bluetooth works only while the processor runs.
     else if (read && reg == 0x1703)

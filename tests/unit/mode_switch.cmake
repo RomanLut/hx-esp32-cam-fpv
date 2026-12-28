@@ -58,6 +58,7 @@ add_executable(gs_mode_switch_tests
     ${GS_ROOT}/avatar/avatar_receiver.cpp
     ${GS_ROOT}/avatar/avatar_signal.cpp
     ${GS_ROOT}/avatar/avatar_stream.cpp
+    ${GS_ROOT}/avatar/avatar_unfolder.cpp
     ${GS_OPENIPC_GLUE_SOURCES}
     ${GS_SHARED}/core/gs_protocol.cpp
     ${GS_SHARED}/core/gs_session_core.cpp
@@ -129,6 +130,12 @@ set_source_files_properties(
     ${GS_SHARED}/gs_analog_decoder.cpp
     ${GS_SHARED}/gs_analog_search.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
+    ${GS_ROOT}/avatar/avatar_beacon.cpp
+    ${GS_ROOT}/avatar/avatar_beacon_reader.cpp
+    ${GS_ROOT}/avatar/avatar_decoder.cpp
+    ${GS_ROOT}/avatar/avatar_fft.cpp
+    ${GS_ROOT}/avatar/avatar_ldpc.cpp
+    ${GS_ROOT}/avatar/avatar_unfolder.cpp
     PROPERTIES COMPILE_OPTIONS -O1)
 # The camera of the tests only calculates, but 80 million steps for a second of video. With the sanitizers it
 # is slower than the tests wait for pictures.

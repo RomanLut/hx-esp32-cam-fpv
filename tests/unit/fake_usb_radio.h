@@ -22,6 +22,7 @@ struct Counters
     int frames_delivered = 0;
     int channel_changes = 0;
     int control_transfers = 0;
+    int packets_sent = 0;
 };
 
 // Forgets the violations, counters and unplugged adapters of the previous test.
@@ -81,6 +82,10 @@ int programEnds();
 // Whether the program was started and packets could leave the adapter then. On the RTL8822B, Bluetooth has the radio
 // after each stop of the processor, until Wi-Fi gets it back.
 bool programCanSend();
+// What the program was started with: a number of its parameter block, by its distance from the start in bytes. And the
+// register that steers it, see realtek_schedule.S.
+uint32_t programParameter(uint32_t offset);
+uint32_t steering();
 // Whether the adapters are in a USB 3 port, not after reset(). The RTL8822B starts with USB 2 there too; when it is told to
 // change, it disappears like an unplugged one, and the next one that is opened is connected with USB 3.
 void setUsb3Port(bool usb3);

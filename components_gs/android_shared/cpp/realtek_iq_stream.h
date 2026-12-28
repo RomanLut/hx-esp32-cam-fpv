@@ -29,7 +29,8 @@ struct libusb_transfer;
 // tuning.j3_runtime_thread = false.
 //
 // Both chips can also take recordings at set times, faster than USB could follow all the time, and send packets at
-// others in between: startSchedule().
+// others in between: startSchedule(). The RTL8822B can also record four pieces in each frame of a radio link, more than
+// startSchedule() has time to send: startPieces().
 //
 // Use it on the thread that tunes the radio. Every method that talks to the chip throws
 // std::runtime_error when it does not answer. The samples arrive on whichever thread handles the
@@ -95,11 +96,28 @@ public:
         uint32_t gate_open;
         uint32_t gate_period;
     };
-    // What the program sends with each bank then. The time is of the chip's clock, and overflows.
+    // Four pieces in each frame, each one bank long, with a third program (realtek_pieces.S) and in the format of the
+    // chip itself. All times are in fifths of a microsecond.
+    struct Pieces
+    {
+        // From each frame to the next one, then again from the first one on.
+        std::array<uint32_t, 4> intervals;
+        // End of the first piece, start of the second one, its end, and so on, after the start of the frame. The first
+        // piece starts with the frame. A piece is recorded over the one before the last, which has to be sent by then.
+        std::array<uint32_t, 7> events;
+        // As in Schedule, after the start of the first frame.
+        uint32_t gate_first;
+        uint32_t gate_open;
+        uint32_t gate_period;
+    };
+    // What these two programs send with each bank. The time is of the chip's clock, and overflows.
     struct ScheduleReport
     {
         // Twice the number of the recording, plus one for the second half. Those that USB left no time for count too.
+        // With startPieces(): four times the number of the frame plus that of the piece, and in the upper 8 bits how late
+        // a piece ended or started at most.
         uint32_t half;
+        // Of the recording or the frame.
         uint32_t start;
         // The value of steer() that this recording was the first to follow, or a later one.
         uint32_t steering;
@@ -107,8 +125,8 @@ public:
         uint32_t sent;
     };
 
-    // Keeps the newest `slots` banks. For startSchedule() there may be only one such object after each start of the chip
-    // by the driver.
+    // Keeps the newest `slots` banks. For startSchedule() and startPieces() there may be only one such object after each
+    // start of the chip by the driver.
     RealtekIqStream(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, uint32_t slots);
     // Ends the transfers, but does not touch the chip.
     ~RealtekIqStream();
@@ -123,8 +141,10 @@ public:
     // start(), as tuning resets the logic analyzer. `rate` divides 80 MS/s by its power of two;
     // source 4 are both antennas, 0 only the first; the RTL8822E then gives that one twice.
     // With 20 MS/s or more from both antennas, a channel of 40 MHz comes through whole.
+    // Source 11, RTL8822B only, are the converters of both antennas: 8 bits each for I and Q, and two samples 6.25 ns
+    // apart in each word, in front of all filters.
     void prepareRadio(int gain_index, int rate = 4, int source = 4);
-    // Gain of antenna A (0) or B (1): 1 dB less per step.
+    // Gain of antenna A (0) or B (1): 1 dB less per step. After prepareRadio().
     void setGain(int antenna, int index);
     // RTL8822E only, also while it streams: false gives antenna A in the place of B too, 175 ns later in the
     // signal like B, and with the gain of A.
@@ -134,7 +154,9 @@ public:
     void start(const Settings& settings);
     // The same with a schedule. Afterwards the driver can send packets, but it receives none.
     void startSchedule(const Schedule& schedule);
-    // Moves the recordings after the next one, by a time in fifths of a microsecond of 23 bits at most. `tag`, 1 to 255,
+    // The same with pieces, RTL8822B only.
+    void startPieces(const Pieces& pieces);
+    // Moves the recordings after the next one, or the frames, by a time in fifths of a microsecond of 23 bits at most. `tag`, 1 to 255,
     // must differ from the one before; ScheduleReport::steering has it in its upper byte. The first value is kNoSteering.
     void steer(uint8_t tag, int32_t by);
     static constexpr uint32_t kNoSteering = 0x01000000;
@@ -184,9 +206,15 @@ public:
     void readMemory(uint32_t address, void* data, uint32_t size);
 
 private:
-    // What differs in the chip's program between the chips.
+    enum class Program
+    {
+        Stream,
+        Schedule,
+        Pieces,
+    };
+    // What differs between the chips and the programs.
     struct Layout;
-    static const Layout& layoutOf(RealtekIqChip chip, bool scheduled);
+    static const Layout& layoutOf(RealtekIqChip chip, Program program);
 
     static void onTransfer(libusb_transfer* transfer);
     void onPacket(const uint8_t* data, int size);
@@ -199,6 +227,8 @@ private:
     void copyInChip(uint32_t source, uint32_t target, uint32_t size);
     void prepareStart();
     void dividePacketMemory();
+    void prepareSending();
+    void startSending(const void* parameters, uint32_t size);
     void loadProgram();
     void runProgram();
     void takeRadioFromBluetooth();
@@ -224,6 +254,8 @@ private:
     std::mutex m_submit_mutex;
     // Held for each access to a register, and for both writes of one: the second may use what the first has left.
     std::mutex m_register_mutex;
+    // What the registers with the gain hold, since prepareRadio(). The RTL8822E has one for both antennas.
+    std::array<uint32_t, 2> m_gain_registers = {};
     // First error of a transfer, 0 = none.
     std::atomic<int> m_transfer_error = {0};
 
@@ -245,8 +277,8 @@ private:
     uint64_t m_last_b = 0;
     uint64_t m_next_b = 0;
     bool m_repair = false;
-    // Whether the program with the schedule runs.
-    bool m_scheduled = false;
+    // The one that was started last.
+    Program m_program = Program::Stream;
     bool m_divided = false;
     int32_t m_period_us = 0;
     // Time to record a bank, and when the last packet of the latest one was there if nothing delayed it.

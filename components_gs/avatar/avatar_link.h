@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -43,23 +44,72 @@ constexpr int kRecordingTicks = 4096;
 
 //===================================================================================
 //===================================================================================
-// When to record: four recordings in three frames, as fast as USB 2 takes them. After each beacon that asks for new blocks,
-// which later comes in every third frame, the VTX sends four of them, and repeats them in another order until the next one.
-// These places have four different ones. A round that starts a frame later gets only two or three of the four, and all of them are
-// received without a fault, so it looks like a bad connection in which nothing is wrong with the signal.
+// When the adapter records: four times in each round, which begins with a beacon that asks for new blocks. All times are
+// in ticks.
+struct RecordingPlan
+{
+    int frames_per_round;
+    // Start of each recording after the first burst of the round.
+    std::array<int, 4> starts;
+    // Which of them start exactly then, so that the place of the burst in them tells when it began.
+    std::array<bool, 4> exact;
+    // The first opening of the transmitter comes so long after the start of the first recording.
+    int first_beacon;
+    // A recording is right when it starts up to so much too early or too late, and the next one can only be so much
+    // earlier than planned.
+    double good_enough;
+    int earliest;
+    // After the schedule was moved, so many recordings are not looked at.
+    int settling;
+
+    // From each recording to the next one, then again from the first one on.
+    std::array<uint32_t, 4> intervals() const;
+    // Start of the very first recording, from the number and the start of one that was made before the schedule was moved.
+    uint32_t firstStart(uint32_t number, uint32_t start) const;
+};
+
+// Which block of which burst of a round a recording is for: burst 0 follows the beacon directly.
 struct RecordingSlot
 {
-    // Counted from the frame with the beacon: 0 is the burst that follows it directly.
     int frame;
     int block;
-
-    double ticks() const { return frame * static_cast<double>(kFrameTicks) + (kHeaderSymbols + block * kBlockSymbols) * kSymbolTicks; }
 };
-constexpr int kFramesPerRound = 3;
+
+// Four recordings in three frames, as many as a schedule for any adapter leaves USB 2 the time for. After each beacon that
+// asks for new blocks the VTX sends four of them, and repeats them in another order until the next one. These places have
+// four different ones. A round that starts a frame later gets only two or three of the four, and all of them are received
+// without a fault, so it looks like a bad connection in which nothing is wrong with the signal.
 constexpr std::array<RecordingSlot, 4> kRecordingSlots = {{{0, 0}, {0, 3}, {1, 3}, {2, 2}}};
-std::array<uint32_t, 4> recordingIntervals();
-// Start of the very first recording, from the number and the start of one that was made before the schedule was moved.
-uint32_t firstRecordingStart(uint32_t number, uint32_t start);
+const RecordingPlan& roundPlan();
+
+// The four blocks of every burst, as pieces of the converters' samples (see Unfolder), which only an RTL8822B can record.
+// Each piece is recorded over the one before the last, which has to be sent by then. So the third and the fourth start four
+// symbols late in their blocks. With the third at the start of its block, 47 us were left on average, and 1 of 50 blocks of
+// a real VTX got lost.
+constexpr std::array<int, 4> kPieceStarts = {0, 6171, 14400, 20571};
+constexpr int kPieceTicks = 4096;
+// End of the first piece, start of the second one, its end, and so on, after the start of the first one. The adapter
+// stops about 1 us late. The first piece of two ends right with that: what it recorded too much would be at the start of the
+// next one, and miss there at the end. The second one is followed by a new start and may be longer. The last one must be:
+// 15 words were missing at its end.
+constexpr std::array<uint32_t, 7> kPieceEvents = {kPieceTicks - 5,  6171, 6171 + kPieceTicks, 14400, 14400 + kPieceTicks - 5, 20571, 20571 + kPieceTicks + 10};
+const RecordingPlan& piecePlan();
+// Whether the recorder already wrote over a piece while USB sent it. `sent` is when the adapter had sent all of it, and
+// `frame_start` the start of the frame, both on its clock.
+bool isPieceDamaged(uint32_t number, uint32_t frame_start, uint32_t sent);
+
+//===================================================================================
+//===================================================================================
+// How the video is received.
+enum class VideoMode
+{
+    // By rounds. The VTX sends each block several times.
+    Rounds,
+    // The same, and asks the VTX for a higher rate of the video, for good reception.
+    RoundsWithMore,
+    // Each block once, and all of them are recorded: many times as much video.
+    AllBlocks,
+};
 
 //===================================================================================
 //===================================================================================
@@ -69,8 +119,7 @@ struct LinkSettings
     // The IDs of the goggles that the VTX was bound with, and its own.
     uint32_t goggles = 0;
     uint32_t vtx = 0;
-    // Asks for a higher rate of the video, for good reception.
-    bool more_video = false;
+    VideoMode video = VideoMode::Rounds;
 };
 
 //===================================================================================
@@ -81,10 +130,8 @@ struct LinkSettings
 class Link
 {
 public:
-    // The first opening comes so long after the start of the first recording.
-    static constexpr int kFirstBeaconTicks = 20000;
-
     explicit Link(const LinkSettings& settings);
+    const RecordingPlan& plan() const { return m_plan; }
 
     // Every beacon that will be needed but for commands, to prepare them.
     std::vector<BeaconMessage> beacons() const;
@@ -93,8 +140,10 @@ public:
     // A message for the VTX, sent twice when the link stands. Nothing when another one is under way.
     void send(const std::vector<uint8_t>& message);
     bool isSending() const { return !m_command.empty(); }
+    // The modulation that the VTX shall use from now on, see BeaconContent. Only for VideoMode::AllBlocks.
+    void askFor(int modulation) { m_modulation = modulation; }
 
-    // Where and when a recording was made: its number, counted by the program in the adapter, its start on the
+    // Where and when a recording was made: its number, counted by the program in the adapter, its own start on the
     // adapter's clock, and the number of the last change of the schedule before it.
     struct Recording
     {
@@ -124,7 +173,7 @@ public:
 
 private:
     static constexpr int kSearching = 150;      // beacons before the VTX counts as connected
-    static constexpr int kEveryFrame = 220;     // until this one, there is a beacon in each frame that asks for new blocks
+    static constexpr int kEveryFrame = 220;     // until this one, a beacon in each frame asks for new blocks; then rounds begin
     static constexpr int kLoop = 256;           // from here on 32 beacons repeat
     static constexpr int kLoopLength = 32;
 
@@ -135,11 +184,13 @@ private:
     void followOffset(const Reception& reception);
 
     const LinkSettings m_settings;
+    const RecordingPlan& m_plan;
 
     // Beacons.
     int64_t m_call = 0;
     int m_calls = 1;
     uint32_t m_asked = 0;
+    int m_modulation;
     std::vector<std::vector<uint8_t>> m_command;
     int m_command_tries = 0;
     int64_t m_command_start = -1;
@@ -158,6 +209,7 @@ private:
     std::optional<double> m_phase;
     int m_strange = 0;
     int m_in_step = 0;
+    int m_settling = 0;
     uint8_t m_steering = 1;
     int32_t m_correction = 0;
 
@@ -167,7 +219,54 @@ private:
 
 //===================================================================================
 //===================================================================================
-// Sets the gain of the receiver by the level of the recordings.
+// Decides when the beacon of each frame goes to the adapter, which lets one out at each opening of its transmitter. All
+// times in fifths of a microsecond from the start of the first recording on.
+class BeaconSchedule
+{
+public:
+    // A beacon has left the adapter so long after its opening.
+    static constexpr int kGone = 5200;
+    // The transmitter is closed again so long after an opening, with some room. A packet that comes before would leave at once.
+    static constexpr int kClosed = 1500;
+    // No upload starts between these two times after an opening. USB sends the first two pieces of a frame then, and has no
+    // time to spare: the recorder soon writes over them. With uploads at any time, 20 to 40 ms of each second were damaged on the
+    // Oculus Go, where no thread of an app is always on time. The third and the fourth piece may be sent a little later.
+    static constexpr int kBusyFrom = 9500;
+    static constexpr int kBusyUntil = 27700;
+
+    // `first_beacon` is the opening of frame 0. With `ahead`, which is for pieces, a beacon goes to the adapter while the one
+    // before still waits there, a whole frame earlier. Otherwise at least `earliest` after the opening before its own.
+    BeaconSchedule(int64_t first_beacon, int earliest, bool ahead) : m_first_beacon(first_beacon), m_earliest(earliest), m_ahead(ahead) {}
+
+    struct Next
+    {
+        // So long there is nothing to do; 0: now.
+        int64_t wait = 0;
+        // So long until the number of beacons in the adapter is known, which needs no time on USB. It is good to look before
+        // the upload may start: a register took more than a millisecond at times.
+        int64_t wait_to_check = 0;
+        // It would not be there in time any more.
+        bool late = false;
+        // So many should still be waiting in the adapter now.
+        int waiting = 0;
+    };
+    Next next(int64_t now) const;
+    int64_t frame() const { return m_frame; }
+    // The beacon of this frame is in the adapter, or there will be none. Goes on to the next frame.
+    void done(bool sent);
+
+private:
+    const int64_t m_first_beacon;
+    const int m_earliest;
+    const bool m_ahead;
+    int64_t m_frame = 0;
+    // That of the frame before is in the adapter. Without it this one would leave a frame early.
+    bool m_sent = false;
+};
+
+//===================================================================================
+//===================================================================================
+// Sets the gain of the receiver by the level of the recordings of a round.
 class GainControl
 {
 public:
@@ -186,6 +285,90 @@ private:
     std::vector<float> m_levels;
     // Recordings still made with the gain before.
     int m_old = 0;
+};
+
+//===================================================================================
+//===================================================================================
+// Sets the gain of one antenna for the pieces, which are taken in front of the filters that would hide a level that is too
+// high. Once in each frame: when the third piece has come, there may be time to change it before the next frame begins. With
+// a VTX that was moved, the signal changed by 5 dB from one frame to the next and by 10 dB within ten.
+// On a busy Oculus Go a new gain came 3 to 5 frames after the piece that asked for it. So each piece counts with the gain it
+// was recorded with. When the last one ordered was taken for that, the same change was ordered again and again: the gain ran
+// from one end to the other, and a second of video was lost each time.
+class PieceGain
+{
+public:
+    // The adapter still sends its own packets with this one, and antenna B often needs less than GainControl::kLeast.
+    static constexpr int kLeast = 0x28;
+
+    // Level of a piece in units of the converters, and the start of the piece on any clock in fifths of a microsecond.
+    // Returns the new index when it should change; the caller then calls changed().
+    std::optional<int> add(uint32_t number, int64_t start, float level);
+    // The adapter took the new index at some time between these two, on the same clock.
+    void changed(int64_t from, int64_t to);
+    int index() const { return m_index; }
+
+private:
+    struct Change
+    {
+        int index;
+        int64_t from;
+        int64_t to;
+    };
+    // Nothing if it changed during the piece.
+    std::optional<int> indexAt(int64_t start) const;
+
+    int m_index = kLeast;
+    // The newest last. The first one holds from the beginning.
+    std::vector<Change> m_changes = {{kLeast, std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::min()}};
+    uint32_t m_frame = 0;
+    // The index that would be right for the loudest piece of this frame so far, and for the frame before.
+    std::optional<float> m_wanted;
+    float m_before = 0.0f;
+};
+
+//===================================================================================
+//===================================================================================
+// Chooses how much video the VTX sends when all blocks are recorded: 23, 16 or 8 Mbit/s. A block is sent once, so what the
+// signal or the processor does not manage is a hole in the picture, and less video without holes looks better.
+class VideoRate
+{
+public:
+    // Values of BeaconContent::modulation.
+    static constexpr int kLeast = 2;
+    static constexpr int kMost = 4;
+    static constexpr int kFirst = 3;
+
+    // Counted from the start.
+    struct Totals
+    {
+        uint64_t pieces = 0;
+        // Pieces that no thread had time for.
+        uint64_t left_out = 0;
+        uint64_t decoded = 0;
+        uint64_t complete = 0;
+        // Of all threads together.
+        double decoding_ms = 0.0;
+    };
+    // To be called for each piece while blocks arrive. Returns the new modulation when it should change.
+    std::optional<int> add(const Totals& totals, float quality_db, int threads);
+    // No blocks arrive.
+    void pause();
+
+private:
+    std::optional<int> change(int modulation);
+
+    int m_modulation = kFirst;
+    // At the end of the last period.
+    std::optional<Totals> m_before;
+    // The first periods after a change still have pieces from before it.
+    int m_settling = 2;
+    // Good periods with this modulation, and how many of them the next higher one needs.
+    int m_good = 0;
+    int m_needed = kGoodPeriods;
+    bool m_went_up = false;
+
+    static constexpr int kGoodPeriods = 3;
 };
 
 } // namespace gs::avatar

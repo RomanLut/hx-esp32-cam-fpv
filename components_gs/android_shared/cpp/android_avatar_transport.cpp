@@ -28,21 +28,23 @@ using gs::avatar::kFrameTicks;
 using gs::avatar::kTicksPerUs;
 using Clock = std::chrono::steady_clock;
 
-// 170 ms of recordings, for a thread that is late.
-constexpr uint32_t kBanks = 64;
+// 340 ms of recordings or 230 ms of pieces, for a thread that is late.
+constexpr uint32_t kBanks = 128;
 // The last samples of a recording may be damaged by the end of it.
 constexpr size_t kSamples = 16320;
-constexpr int kFirstGateTicks = gs::avatar::Link::kFirstBeaconTicks;
-// So long the adapter lets packets out. A beacon takes 1 ms.
+// So long the adapter lets packets out. A beacon starts 35 us after the opening and takes 1 ms, also when the gate closes
+// meanwhile.
 constexpr int kGateTicks = 8000;
+constexpr int kPieceGateTicks = 1000;
 // The packet of the next beacon goes to the adapter so long after the last opening: when it is closed again, and early
-// enough to be there for the next one.
+// enough to be there for the next one. With pieces, BeaconSchedule knows it better.
 constexpr int kEarliestTicks = kGateTicks + 500;
-constexpr int kLatestTicks = 28000;
 // A packet that is not prepared takes about 10 ms.
 constexpr size_t kFramesAhead = 3;
 // A recording takes 6 to 9 ms on one core of the Oculus Go, and there is one every 5.4 ms.
 constexpr int kDecoders = 3;
+// A piece takes 2 to 3 ms, and there is one every 1.8 ms.
+constexpr int kPieceDecoders = 4;
 constexpr int kFailedSends = 20;
 constexpr auto kStatusPeriod = std::chrono::milliseconds(1000);
 constexpr auto kLogPeriod = std::chrono::seconds(10);
@@ -77,11 +79,15 @@ int64_t ticksOf(Clock::time_point time)
 
 //===================================================================================
 //===================================================================================
-// Puts the calling thread before the others of the app, like the threads that draw the screen.
-void raiseThreadPriority()
+// Puts the calling thread before others of the app. The threads that take the recordings from USB, collect them and send the
+// beacons need little time, but at once, like those for sound: with -8 they waited for up to 90 ms on the Oculus Go while
+// the decoders had all cores busy, and the beacons came too late.
+constexpr int kUrgentAudio = -19;
+constexpr int kUrgentDisplay = -8;
+constexpr int kDisplay = -4;
+void raiseThreadPriority(int priority = kUrgentAudio)
 {
-    constexpr int kUrgentDisplay = -8;
-    if (setpriority(PRIO_PROCESS, 0, kUrgentDisplay) != 0)
+    if (setpriority(PRIO_PROCESS, 0, priority) != 0)
     {
         LOGW("Avatar: the thread priority cannot be raised");
     }
@@ -109,7 +115,7 @@ private:
 
 //===================================================================================
 //===================================================================================
-// Puts the banks of the stream together to recordings.
+// The recordings of the stream: two banks each, or one for a piece.
 class Recordings
 {
 public:
@@ -119,7 +125,9 @@ public:
         uint32_t first_bank;
     };
 
-    explicit Recordings(RealtekIqStream& stream) : m_stream(stream) {}
+    Recordings(RealtekIqStream& stream, bool pieces) : m_stream(stream), m_pieces(pieces) {}
+
+    uint32_t banksOfEach() const { return m_pieces ? 1 : 2; }
 
     // The next one, nothing if none came for a short time.
     std::optional<Recording> next()
@@ -143,11 +151,17 @@ public:
         {
             const uint32_t bank = m_seen++;
             const RealtekIqStream::ScheduleReport report = m_stream.scheduleReport(bank);
+            const auto steering = static_cast<uint8_t>(report.steering >> 24);
+            if (m_pieces)
+            {
+                const uint32_t number = report.half & 0xffffff;
+                return Recording{{number, report.start + static_cast<uint32_t>(gs::avatar::kPieceStarts[number % 4]), steering}, bank};
+            }
             const bool second = report.half % 2 != 0;
             if (second && m_has_first && m_first_half + 1 == report.half)
             {
                 m_has_first = false;
-                return Recording{{report.half / 2, report.start, static_cast<uint8_t>(report.steering >> 24)}, bank - 1};
+                return Recording{{report.half / 2, report.start, steering}, bank - 1};
             }
             m_has_first = !second;
             m_first_half = report.half;
@@ -155,7 +169,8 @@ public:
         return std::nullopt;
     }
 
-    const uint64_t* half(const Recording& recording, uint32_t number) const
+    // One of its banks.
+    const uint64_t* bank(const Recording& recording, uint32_t number) const
     {
         return reinterpret_cast<const uint64_t*>(m_stream.bank(recording.first_bank + number));
     }
@@ -169,6 +184,7 @@ public:
 
 private:
     RealtekIqStream& m_stream;
+    const bool m_pieces;
     uint32_t m_seen = 0;
     Clock::time_point m_seen_time = Clock::now();
     bool m_has_first = false;
@@ -177,12 +193,12 @@ private:
 
 //===================================================================================
 //===================================================================================
-// Runs something while the stream is on, and ends the stream after it.
-void whileStreaming(RealtekIqStream& stream, const RealtekIqStream::Schedule& schedule, const std::function<void()>& work)
+// Starts the stream, runs something while it is on, and ends it after that.
+void whileStreaming(RealtekIqStream& stream, const std::function<void()>& start, const std::function<void()>& work)
 {
     try
     {
-        stream.startSchedule(schedule);
+        start();
         work();
     }
     catch (const std::exception&)
@@ -205,7 +221,15 @@ void whileStreaming(RealtekIqStream& stream, const RealtekIqStream::Schedule& sc
 //===================================================================================
 RealtekIqStream::Schedule makeSchedule(const std::array<uint32_t, 4>& intervals)
 {
-    return {intervals, gs::avatar::kRecordingTicks, kFirstGateTicks, kGateTicks, kFrameTicks};
+    return {intervals, gs::avatar::kRecordingTicks, static_cast<uint32_t>(gs::avatar::roundPlan().first_beacon), kGateTicks, kFrameTicks};
+}
+
+//===================================================================================
+//===================================================================================
+RealtekIqStream::Pieces makePieces()
+{
+    constexpr uint32_t kFrame = kFrameTicks;
+    return {{kFrame, kFrame, kFrame, kFrame}, gs::avatar::kPieceEvents, static_cast<uint32_t>(gs::avatar::piecePlan().first_beacon), kPieceGateTicks, kFrameTicks};
 }
 
 //===================================================================================
@@ -214,6 +238,18 @@ RealtekIqStream::Schedule makeSchedule(const std::array<uint32_t, 4>& intervals)
 std::vector<uint8_t> packetHeader()
 {
     return devourer::build_stream_radiotap(devourer::parse_tx_mode_str("MCS7/40/SGI"), true);
+}
+
+//===================================================================================
+//===================================================================================
+// Pages in the packet memory of an RTL8822B that are free, of those that all queues share. A packet takes the 64 of its
+// own queue first. It is one register only: reading takes 0.3 ms on the Oculus Go while the pieces come, and the beacon has
+// to wait for it.
+constexpr uint32_t kPageSize = 128;
+constexpr uint32_t kPagesOfQueue = 64;
+uint32_t freePages(RealtekIqStream& stream)
+{
+    return stream.get<uint32_t>(0x0240) >> 16 & 0xfff;
 }
 
 //===================================================================================
@@ -245,6 +281,8 @@ struct AndroidAvatarTransport::Sending
     std::atomic<bool> failed = {false};
     std::atomic<uint32_t> sent = {0};
     std::atomic<uint32_t> late = {0};
+    // Not sent, as the one before was still in the adapter.
+    std::atomic<uint32_t> missed = {0};
 };
 
 //===================================================================================
@@ -529,6 +567,7 @@ void AndroidAvatarTransport::controlLoop()
         m_full_power = std::max<int>(0, radio->GetTxPowerState().ofdm_index);
         // Nothing is sent before the goggles are known to be off, but the driver could do it by itself.
         radio->SetTxPower(0);
+        m_chip = *chip;
         RealtekIqStream stream(usbContext(), usbHandle(), *chip, kBanks);
         while (!controlStopRequested())
         {
@@ -549,6 +588,17 @@ void AndroidAvatarTransport::controlLoop()
         abandonRadio(*radio, ex.what());
     }
     setState(State::Starting);
+}
+
+//===================================================================================
+//===================================================================================
+gs::avatar::VideoMode AndroidAvatarTransport::videoModeOf(const gs::avatar::Settings& settings) const
+{
+    if (!settings.more_video)
+    {
+        return gs::avatar::VideoMode::Rounds;
+    }
+    return m_chip == RealtekIqChip::Rtl8822B ? gs::avatar::VideoMode::AllBlocks : gs::avatar::VideoMode::RoundsWithMore;
 }
 
 //===================================================================================
@@ -621,10 +671,10 @@ void AndroidAvatarTransport::listen(RealtekIqStream& stream, const gs::avatar::C
     size_t gain = 0;
     stream.prepareRadio(kListeningGains[gain], 2, 4);
     constexpr uint32_t kFrame = kFrameTicks;
-    whileStreaming(stream, makeSchedule({kFrame, kFrame, kFrame, kFrame}), [&]
+    whileStreaming(stream, [&] { stream.startSchedule(makeSchedule({kFrame, kFrame, kFrame, kFrame})); }, [&]
                    {
                        BeaconReader reader(channel.beaconOffsetHz());
-                       Recordings recordings(stream);
+                       Recordings recordings(stream, false);
                        std::vector<std::vector<uint64_t>> looks;
                        uint8_t tag = RealtekIqStream::kNoSteering >> 24;
                        int steps = 0;
@@ -639,8 +689,8 @@ void AndroidAvatarTransport::listen(RealtekIqStream& stream, const gs::avatar::C
                            {
                                continue;
                            }
-                           std::vector<uint64_t>& samples = looks.emplace_back(recordings.half(*recording, 0), recordings.half(*recording, 0) + RealtekIqStream::kBankSamples);
-                           samples.insert(samples.end(), recordings.half(*recording, 1), recordings.half(*recording, 1) + RealtekIqStream::kBankSamples);
+                           std::vector<uint64_t>& samples = looks.emplace_back(recordings.bank(*recording, 0), recordings.bank(*recording, 0) + RealtekIqStream::kBankSamples);
+                           samples.insert(samples.end(), recordings.bank(*recording, 1), recordings.bank(*recording, 1) + RealtekIqStream::kBankSamples);
                            if (looks.size() < kLooks)
                            {
                                continue;
@@ -701,11 +751,14 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
     LOGI("Avatar: receiving on {} MHz", channel.mhz);
     setState(State::Preparing);
     gs::avatar::BeaconPackets packets(channel.beaconOffsetHz(), packetHeader());
-    gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, settings.more_video}, kDecoders,
+    const gs::avatar::VideoMode mode = videoModeOf(settings);
+    const bool pieces = mode == gs::avatar::VideoMode::AllBlocks;
+    gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, mode}, pieces ? kPieceDecoders : kDecoders,
                                   {[this](const uint8_t* data, size_t size) { onNal(data, size); },
                                    [this](const uint8_t* data, size_t size) { m_telemetry.feed(data, size); },
                                    [this] { m_telemetry.gap(); },
-                                   raiseThreadPriority});
+                                   // With pieces they keep all cores of a headset busy, but a beacon must not be late.
+                                   [pieces] { raiseThreadPriority(pieces ? kDisplay : kUrgentDisplay); }});
     {
         std::atomic<bool> ended = {false};
         std::atomic<bool> prepared = {false};
@@ -743,12 +796,35 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
     }
     setState(State::Receiving);
     setPower(radio, settings.power);
-    stream.prepareRadio(gs::avatar::GainControl::kFirst, 2, 4);
-    whileStreaming(stream, makeSchedule(gs::avatar::recordingIntervals()), [&]
+    const auto start = [&]
+    {
+        if (pieces)
+        {
+            // Words of the converters, 10 million in a second.
+            stream.prepareRadio(gs::avatar::PieceGain::kLeast, 3, 11);
+            stream.startPieces(makePieces());
+            return;
+        }
+        stream.prepareRadio(gs::avatar::GainControl::kFirst, 2, 4);
+        stream.startSchedule(makeSchedule(gs::avatar::roundPlan().intervals()));
+    };
+    whileStreaming(stream, start, [&]
                    {
                        {
                            Sending sending;
-                           const Worker sender(sending.ended, [&] { send(radio, receiver, packets, sending); });
+                           const Worker sender(sending.ended, [&]
+                                               {
+                                                   try
+                                                   {
+                                                       send(radio, stream, receiver, packets, sending);
+                                                   }
+                                                   catch (const std::exception& ex)
+                                                   {
+                                                       // Nothing may leave a thread. The one that collects gives the adapter up.
+                                                       LOGW("Avatar: the beacons ended: {}", ex.what());
+                                                       sending.failed = true;
+                                                   }
+                                               });
                            collect(radio, stream, receiver, sending, settings);
                        }
                        // The last beacon has to leave the adapter.
@@ -784,28 +860,59 @@ void AndroidAvatarTransport::setPower(IRadio& radio, gs::avatar::Settings::Power
 // Hands the recordings to the decoders, and does what they say about the time and the gain of the next ones.
 void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings)
 {
-    Recordings recordings(stream);
+    const bool pieces = videoModeOf(settings) == gs::avatar::VideoMode::AllBlocks;
+    const gs::avatar::RecordingPlan& plan = pieces ? gs::avatar::piecePlan() : gs::avatar::roundPlan();
+    Recordings recordings(stream, pieces);
+    std::array<gs::avatar::PieceGain, 2> piece_gains;
+    // From the start of a piece until this thread has it.
+    int64_t longest_delay = 0;
+    uint32_t damaged = 0;
     gs::avatar::Settings::Power power = settings.power;
     gs::avatar::Receiver::Status before;
     gs::avatar::Receiver::Status logged;
     uint32_t pictures = m_pictures;
     uint32_t sent = 0;
     uint32_t late = 0;
+    uint32_t missed = 0;
     Clock::time_point published = Clock::now();
     Clock::time_point next_log = published + kLogPeriod;
     while (isWanted(settings))
     {
         if (const std::optional<Recordings::Recording> recording = recordings.next())
         {
+            // On the clock of sending.now().
+            int64_t recorded = 0;
             {
-                const uint32_t first_start = gs::avatar::firstRecordingStart(recording->place.number, recording->place.start);
+                const uint32_t first_start = plan.firstStart(recording->place.number, recording->place.start);
                 const std::lock_guard<std::mutex> lock(sending.mutex);
-                for (const uint32_t bank : {recording->first_bank, recording->first_bank + 1})
+                for (uint32_t bank = recording->first_bank; bank < recording->first_bank + recordings.banksOfEach(); bank++)
                 {
-                    sending.clock.add(first_start, stream.scheduleReport(bank).sent, ticksOf(stream.arrival(bank)));
+                    const uint32_t bank_sent = stream.scheduleReport(bank).sent;
+                    recorded = sending.clock.add(first_start, bank_sent, ticksOf(stream.arrival(bank))) - static_cast<int32_t>(bank_sent - recording->place.start);
                 }
             }
-            receiver.add(recording->place, recordings.half(*recording, 0), recordings.half(*recording, 1), RealtekIqStream::kBankSamples, kSamples);
+            if (pieces)
+            {
+                const uint64_t* words = recordings.bank(*recording, 0);
+                receiver.addPiece(recording->place, words);
+                const int64_t delay = sending.now().value_or(recorded) - recorded;
+                longest_delay = std::max(longest_delay, delay);
+                const RealtekIqStream::ScheduleReport report = stream.scheduleReport(recording->first_bank);
+                damaged += gs::avatar::isPieceDamaged(recording->place.number, report.start, report.sent) ? 1 : 0;
+                for (size_t antenna = 0; antenna < piece_gains.size(); antenna++)
+                {
+                    if (const std::optional<int> gain = piece_gains[antenna].add(recording->place.number, recorded, gs::avatar::Unfolder::level(words, antenna)))
+                    {
+                        const int64_t from = sending.now().value_or(recorded);
+                        stream.setGain(static_cast<int>(antenna), *gain);
+                        piece_gains[antenna].changed(from, sending.now().value_or(recorded));
+                    }
+                }
+            }
+            else
+            {
+                receiver.add(recording->place, recordings.bank(*recording, 0), recordings.bank(*recording, 1), RealtekIqStream::kBankSamples, kSamples);
+            }
         }
         if (sending.failed)
         {
@@ -850,6 +957,10 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         {
             LOGW("Avatar: the VTX did not take the rotation of its picture");
         }
+        if (status.modulation != before.modulation)
+        {
+            LOGI("Avatar: asking the VTX for modulation {} now, quality {:.1f} dB", status.modulation, status.quality_db);
+        }
         before = status;
         pictures = pictures_now;
         {
@@ -861,11 +972,11 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         {
             next_log = now + kLogPeriod;
             const uint64_t decoded = (status.recordings - status.left_out) - (logged.recordings - logged.left_out);
-            LOGI("Avatar: {} recordings, {} left out, {} with a signal, {:.1f} ms each; {} blocks, {} lost, {} bits, {:.1f} dB; {} FPS, {:.1f} Mbit/s; {} beacons, {} late; call {}, {}, offset {:.0f}",
+            LOGI("Avatar: {} recordings, {} left out, {} with a signal, {:.1f} ms each; {} blocks, {} lost, {} bits, {:.1f} dB; {} FPS, {:.1f} Mbit/s; {} beacons, {} late, {} missed; call {}, {}, offset {:.0f}",
                  status.recordings - logged.recordings, status.left_out - logged.left_out, status.with_signal - logged.with_signal,
                  (status.decoding_ms - logged.decoding_ms) / static_cast<double>(std::max<uint64_t>(decoded, 1)), status.blocks - logged.blocks,
                  status.blocks_lost - logged.blocks_lost, status.bits_per_carrier, status.quality_db, std::lround(rates.pictures), rates.megabits,
-                 sending.sent - sent, sending.late - late, status.calls, status.in_step ? "in step" : "not in step", status.offset.value_or(0.0));
+                 sending.sent - sent, sending.late - late, sending.missed - missed, status.calls, status.in_step ? "in step" : "not in step", status.offset.value_or(0.0));
             if (status.receiving && status.vtx)
             {
                 LOGI("Avatar: the VTX has {:.1f} V and {:.0f} C, and hears the beacons at {:.1f} dB", status.vtx->volts, status.vtx->celsius, status.vtx->snr_db);
@@ -873,6 +984,12 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             logged = status;
             sent = sending.sent;
             late = sending.late;
+            missed = sending.missed;
+            if (pieces)
+            {
+                LOGI("Avatar: gain {:#x} and {:#x}, pieces up to {:.1f} ms old, {} damaged, {} stray packets", piece_gains[0].index(), piece_gains[1].index(),
+                     static_cast<double>(std::exchange(longest_delay, 0)) / kTicksPerUs / 1000, std::exchange(damaged, 0), stream.strayPackets());
+            }
         }
     }
 }
@@ -881,16 +998,24 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
 //===================================================================================
 // The adapter lets a packet out at the exact time by itself; it only has to be there before, and not so early that it
 // leaves with the opening for the frame before.
-void AndroidAvatarTransport::send(IRadio& radio, gs::avatar::Receiver& receiver, gs::avatar::BeaconPackets& packets, Sending& sending)
+void AndroidAvatarTransport::send(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, gs::avatar::BeaconPackets& packets, Sending& sending)
 {
     raiseThreadPriority();
+    const bool pieces = receiver.plan().frames_per_round == 1;
+    // Decoding all pieces takes nearly everything a headset has. With one beacon in stock a thread that is late does no harm:
+    // on the Oculus Go one of ten came too late without, and the VTX repeats its blocks then.
+    gs::avatar::BeaconSchedule schedule(receiver.plan().first_beacon, kEarliestTicks, pieces);
+    // Pages of the packet memory that are free while no packet waits there.
+    std::optional<uint32_t> all_pages;
+    // There is room for the next beacon.
+    bool checked = false;
     std::deque<gs::avatar::BeaconPackets::Packet> next;
     int failed = 0;
-    for (int64_t frame = 0; !sending.ended;)
+    while (!sending.ended)
     {
         while (next.size() < kFramesAhead)
         {
-            const std::optional<gs::avatar::BeaconMessage> message = receiver.beaconFor(frame + static_cast<int64_t>(next.size()));
+            const std::optional<gs::avatar::BeaconMessage> message = receiver.beaconFor(schedule.frame() + static_cast<int64_t>(next.size()));
             next.push_back(message ? packets.packet(*message) : nullptr);
         }
         const std::optional<int64_t> now = sending.now();
@@ -899,27 +1024,49 @@ void AndroidAvatarTransport::send(IRadio& radio, gs::avatar::Receiver& receiver,
             std::this_thread::sleep_for(std::chrono::microseconds(200));
             continue;
         }
-        const int64_t opening_before = kFirstGateTicks + (frame - 1) * kFrameTicks;
-        const int64_t wait = opening_before + kEarliestTicks - *now;
+        // Not before the first recording: only the start of the stream divides the packet memory.
+        if (pieces && !all_pages)
+        {
+            all_pages = freePages(stream);
+        }
+        const gs::avatar::BeaconSchedule::Next step = schedule.next(*now);
+        const int64_t wait = pieces && !checked ? std::min(step.wait, step.wait_to_check) : step.wait;
         if (wait > 0)
         {
             std::this_thread::sleep_for(std::chrono::microseconds(std::min<int64_t>(wait / kTicksPerUs + 1, 20000)));
             continue;
         }
-        const gs::avatar::BeaconPackets::Packet packet = std::move(next.front());
+        const gs::avatar::BeaconPackets::Packet packet = next.front();
+        if (packet == nullptr || step.late)
+        {
+            sending.late += packet != nullptr ? 1 : 0;
+            next.pop_front();
+            schedule.done(false);
+            checked = false;
+            continue;
+        }
+        if (pieces && !checked)
+        {
+            // More are still there when something else had the radio at an opening, such as the Bluetooth part of an RTL8822BU.
+            // They leave at the next ones. Another one behind them would be a frame late, and so would all that follow. After six
+            // such misses the packet memory was full, an upload broke off in the middle, and the adapter sent nothing more. A
+            // packet that has left gave its pages back.
+            const uint32_t pages_with_one_more = static_cast<uint32_t>((step.waiting + 1) * (packet->size() / kPageSize)) - kPagesOfQueue;
+            checked = *all_pages < freePages(stream) + pages_with_one_more;
+            if (!checked)
+            {
+                sending.missed++;
+                next.pop_front();
+                schedule.done(false);
+            }
+            // Reading took its time.
+            continue;
+        }
         next.pop_front();
-        frame++;
-        if (packet == nullptr)
-        {
-            continue;
-        }
-        if (*now > opening_before + kLatestTicks)
-        {
-            sending.late++;
-            continue;
-        }
+        checked = false;
         sending.sent++;
         failed = radio.send_packet(packet->data(), packet->size()) ? 0 : failed + 1;
+        schedule.done(failed == 0);
         if (failed == kFailedSends)
         {
             sending.failed = true;

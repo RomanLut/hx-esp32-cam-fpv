@@ -11,8 +11,9 @@ namespace gs::avatar
 namespace
 {
 
-// A thread that is late catches up with so many recordings; more would only delay the video.
+// A thread that is late catches up with so many recordings, 65 ms, or pieces, 43 ms. More would only delay the video.
 constexpr size_t kMostWaiting = 12;
+constexpr size_t kMostPiecesWaiting = 24;
 
 } // namespace
 
@@ -21,6 +22,7 @@ constexpr size_t kMostWaiting = 12;
 Receiver::Receiver(const LinkSettings& settings, int threads, Output output)
     : m_video_offset_mhz(findChannel(settings.channel_mhz) != nullptr ? findChannel(settings.channel_mhz)->videoOffsetMhz() : 0),
       m_thread_count(threads),
+      m_pieces(settings.video == VideoMode::AllBlocks),
       m_output(std::move(output)),
       m_link(settings)
 {
@@ -102,9 +104,36 @@ Receiver::~Receiver()
 
 //===================================================================================
 //===================================================================================
-// While the signal is searched, a recording takes three times as long. Then only as many are looked at as there are
-// threads, so that the results are not from long ago.
 void Receiver::add(const Link::Recording& recording, const uint64_t* first_half, const uint64_t* second_half, size_t half_size, size_t count)
+{
+    if (JobPointer job = takeUnused(); job != nullptr)
+    {
+        job->recording = recording;
+        job->samples.resize(2 * half_size);
+        job->count = std::min(count, job->samples.size());
+        std::copy_n(first_half, half_size, job->samples.begin());
+        std::copy_n(second_half, half_size, job->samples.begin() + static_cast<ptrdiff_t>(half_size));
+        queue(std::move(job));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+void Receiver::addPiece(const Link::Recording& recording, const uint64_t* words)
+{
+    if (JobPointer job = takeUnused(); job != nullptr)
+    {
+        job->recording = recording;
+        job->samples.assign(words, words + Unfolder::kWords);
+        queue(std::move(job));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// For the next recording, or nothing when it is left out. While the signal is searched, a recording takes three times as
+// long. Then only as many are looked at as there are threads, so that the results are not from long ago.
+Receiver::JobPointer Receiver::takeUnused()
 {
     bool searching = false;
     {
@@ -112,34 +141,29 @@ void Receiver::add(const Link::Recording& recording, const uint64_t* first_half,
         searching = !m_link.offset().has_value();
         m_status.recordings++;
     }
-    const size_t most_waiting = searching ? static_cast<size_t>(m_thread_count) : kMostWaiting;
-    JobPointer job;
+    const size_t most_waiting = searching ? static_cast<size_t>(m_thread_count) : m_pieces ? kMostPiecesWaiting : kMostWaiting;
     {
         const std::lock_guard<std::mutex> lock(m_jobs_mutex);
         if (m_waiting.size() < most_waiting)
         {
             if (m_unused.empty())
             {
-                job = std::make_unique<Job>();
+                return std::make_unique<Job>();
             }
-            else
-            {
-                job = std::move(m_unused.back());
-                m_unused.pop_back();
-            }
+            JobPointer job = std::move(m_unused.back());
+            m_unused.pop_back();
+            return job;
         }
     }
-    if (job == nullptr)
-    {
-        const std::lock_guard<std::mutex> lock(m_link_mutex);
-        m_status.left_out++;
-        return;
-    }
-    job->recording = recording;
-    job->samples.resize(2 * half_size);
-    job->count = std::min(count, job->samples.size());
-    std::copy_n(first_half, half_size, job->samples.begin());
-    std::copy_n(second_half, half_size, job->samples.begin() + static_cast<ptrdiff_t>(half_size));
+    const std::lock_guard<std::mutex> lock(m_link_mutex);
+    m_status.left_out++;
+    return nullptr;
+}
+
+//===================================================================================
+//===================================================================================
+void Receiver::queue(JobPointer job)
+{
     {
         const std::lock_guard<std::mutex> lock(m_jobs_mutex);
         job->number = m_next_number++;
@@ -157,6 +181,8 @@ void Receiver::work()
         m_output.prepare_thread();
     }
     RecordingDecoder decoder(m_video_offset_mhz);
+    // Where the burst began in the last one of each of the four pieces of a frame. The next one is much like it.
+    std::array<std::optional<double>, 4> starts;
     for (;;)
     {
         JobPointer job;
@@ -176,7 +202,16 @@ void Receiver::work()
             offset = m_link.offset();
         }
         const auto start = std::chrono::steady_clock::now();
-        job->reception = decoder.decode(job->samples.data(), job->count, offset);
+        if (m_pieces)
+        {
+            std::optional<double>& expected = starts[job->recording.number % starts.size()];
+            job->reception = decoder.decodePiece(job->samples.data(), offset, expected);
+            expected = job->reception.synced ? std::optional(job->reception.burst_start) : std::nullopt;
+        }
+        else
+        {
+            job->reception = decoder.decode(job->samples.data(), job->count, offset);
+        }
         job->decoding_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         finish(std::move(job));
     }
@@ -220,9 +255,12 @@ void Receiver::deliver(const Job& job)
         const std::lock_guard<std::mutex> lock(m_link_mutex);
         m_link.received(job.recording, reception);
         call_frame = m_link.callFrame();
-        if (const std::optional<int> gain = m_gain.add(std::max(reception.levels[0], reception.levels[1])))
+        if (!m_pieces)
         {
-            m_new_gain = gain;
+            if (const std::optional<int> gain = m_gain.add(std::max(reception.levels[0], reception.levels[1])))
+            {
+                m_new_gain = gain;
+            }
         }
         m_status.decoding_ms += job.decoding_ms;
         m_status.with_signal += reception.synced ? 1 : 0;
@@ -237,6 +275,20 @@ void Receiver::deliver(const Job& job)
         if (!m_link.isReceiving())
         {
             m_status.quality_db = 0.0f;
+            m_rate.pause();
+        }
+        else if (m_pieces && !m_rate_fixed)
+        {
+            m_totals.pieces = m_status.recordings;
+            m_totals.left_out = m_status.left_out;
+            m_totals.decoded++;
+            m_totals.complete += std::any_of(reception.blocks.begin(), reception.blocks.end(), [](const Block& block) { return block.complete; }) ? 1 : 0;
+            m_totals.decoding_ms = m_status.decoding_ms;
+            if (const std::optional<int> modulation = m_rate.add(m_totals, m_status.quality_db, m_thread_count))
+            {
+                m_link.askFor(*modulation);
+                m_status.modulation = *modulation;
+            }
         }
     }
     if (call_frame != m_call_frame)
@@ -336,6 +388,15 @@ std::optional<BeaconMessage> Receiver::beaconFor(int64_t frame)
 
 //===================================================================================
 //===================================================================================
+void Receiver::askFor(int modulation)
+{
+    const std::lock_guard<std::mutex> lock(m_link_mutex);
+    m_link.askFor(modulation);
+    m_rate_fixed = true;
+}
+
+//===================================================================================
+//===================================================================================
 std::vector<BeaconMessage> Receiver::beacons() const
 {
     const std::lock_guard<std::mutex> lock(m_link_mutex);
@@ -420,7 +481,7 @@ BeaconPackets::Packet BeaconPackets::make(const BeaconMessage& message) const
 // The message that was the least late tells the difference of the clocks best. So the largest one counts, and it falls
 // slowly in between, because one of the clocks may be a little faster. A much larger one must not come from a single
 // damaged message.
-void AdapterClock::add(uint32_t first_start, uint32_t sent, int64_t now)
+int64_t AdapterClock::add(uint32_t first_start, uint32_t sent, int64_t now)
 {
     if (!m_started)
     {
@@ -443,6 +504,7 @@ void AdapterClock::add(uint32_t first_start, uint32_t sent, int64_t now)
         m_offset -= kDrift;
     }
     m_started = true;
+    return m_ticks;
 }
 
 //===================================================================================

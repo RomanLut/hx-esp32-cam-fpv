@@ -11,6 +11,7 @@
 #include "avatar_fft.h"
 #include "avatar_ldpc.h"
 #include "avatar_signal.h"
+#include "avatar_unfolder.h"
 
 namespace gs::avatar
 {
@@ -83,7 +84,7 @@ struct Reception
     float pilots = 0.0f;
     // The signal's centre against where it is expected, in carriers (10.9 kHz).
     double offset = 0.0;
-    // Where the burst starts, in samples of the recording from its start; negative when that was before.
+    // Where the burst starts, in samples at 20 MS/s from the start of the recording; negative when that was before.
     double burst_start = 0.0;
     // Root mean square of the samples of each antenna.
     std::array<float, 2> levels = {};
@@ -95,8 +96,8 @@ struct Reception
 
 //===================================================================================
 //===================================================================================
-// Finds the signal of an Avatar VTX in a recording of 16384 samples (819 us) in the format of an RTL8822E, and gives
-// the blocks that it holds. That is at most one: a block takes 1234 us. Its code still corrects what is missing when 8
+// Finds the signal of an Avatar VTX in a recording of 819 us, 16384 samples in the format of an RTL8822E or a piece of an
+// RTL8822B, and gives the blocks that it holds. That is at most one: a block takes 1234 us. Its code still corrects what is missing when 8
 // of its 12 symbols are there.
 //
 // Keeps what it learned about the modulation from one recording to the next. One object for each thread.
@@ -111,6 +112,10 @@ public:
     // 32-43. `offset` is what the last recordings had, in carriers. Without it the signal is searched, up to 200 kHz to
     // each side; that takes much longer.
     Reception decode(const uint64_t* samples, size_t count, std::optional<double> offset);
+
+    // The same for a piece of Unfolder::kWords words, see there. `start` is where the burst is expected to begin, as in
+    // Reception::burst_start; the signal is found faster then, and also when that is wrong.
+    Reception decodePiece(const uint64_t* words, std::optional<double> offset, std::optional<double> start);
 
     // Symbols that a block needs to be tried.
     static constexpr int kSymbolsNeeded = 8;
@@ -159,30 +164,50 @@ private:
         uint16_t word;
         uint16_t bit;
     };
+    // Whether a quick way is worth trying: one that failed several times is left out for a while.
+    class QuickWay
+    {
+    public:
+        bool pays();
+        void tried(bool worked);
+
+    private:
+        int m_failures = 0;
+        int m_rest = 0;
+    };
 
     void resample(const uint64_t* samples, size_t count, std::array<float, 2>& levels);
+    // What m_re and m_im hold.
+    Reception decodeSamples(Reception result, std::optional<double> offset, std::optional<double> expected);
     // Start of a symbol, and how much the signal is off, within half a carrier.
-    float findSymbols(size_t& start, double& offset) const;
+    float findSymbols(std::optional<size_t> expected, size_t& start, double& offset) const;
     void transformSymbols(size_t start, double offset);
-    Match findPilots(Layout layout, int shift) const;
+    Match findPilots(Layout layout, int shift, std::optional<int> expected = std::nullopt) const;
+    Match findKnownPilots(int shift, std::optional<int> expected) const;
     Match searchPilots() const;
-    bool equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, Points& points, float& error, float& shape);
+    bool equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, bool refine, Points& points, float& error, float& shape);
     template <int kBits, typename Run>
     static void forBits(const Points& points, size_t axis, size_t d, Run run);
     template <int kBits>
     void takeBits(size_t symbols);
     void takeCarriers(const Symbol& symbol, size_t antenna, int shift, float slope, Carriers& to) const;
-    void correct(Block& block);
+    void correct(Block& block, bool refined);
     static bool readContent(const std::vector<uint8_t>& bits, Block& block);
     const std::vector<BitPlace>& placesOf(int bits_per_carrier);
 
     const int m_offset_mhz;
     Fft<kFftSize> m_fft;
     LdpcDecoder m_ldpc;
+    FillingDecoder m_filling;
+    QuickWay m_filling_way;
+    // Without refining the channel.
+    QuickWay m_plain_way;
 
     // Taps of the resampler for each of its 28 phases.
     std::vector<float> m_taps;
     std::array<std::vector<float>, 4> m_input;
+    // Only when there are pieces.
+    std::unique_ptr<Unfolder> m_unfolder;
     std::array<std::vector<float>, 2> m_re;
     std::array<std::vector<float>, 2> m_im;
     std::vector<Symbol> m_symbols;
@@ -200,6 +225,8 @@ private:
     std::array<std::vector<BitPlace>, 3> m_places;
     int m_last_bits = kMostBits;
     Layout m_last_layout = Layout::TwoAntennas;
+    // A block was complete with it.
+    bool m_layout_proven = false;
 };
 
 } // namespace gs::avatar

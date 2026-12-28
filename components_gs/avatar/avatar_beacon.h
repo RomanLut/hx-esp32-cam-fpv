@@ -37,7 +37,8 @@ struct BeaconContent
     int number = 0;
     // So many beacons were sent before since the goggles count the VTX as connected; negative: they search for it.
     int connected_for = -1;
-    // Which modulation the VTX shall use, 0 to 7: a higher one carries more video and needs a better signal.
+    // Which modulation the VTX shall use. When all blocks are recorded, it follows at once and without a break in the
+    // picture: 4 gives 6 bits per carrier and 23.5 Mbit/s, 3 gives 4 and 15.7, 2 gives 2 and 7.9.
     int modulation = 4;
     // A piece of a message for the VTX, up to 10 bytes. Only when connected.
     std::vector<uint8_t> command;

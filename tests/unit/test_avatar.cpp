@@ -10,6 +10,7 @@
 #include <map>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -18,6 +19,7 @@
 #include "avatar_beacon.h"
 #include "avatar_beacon_reader.h"
 #include "avatar_decoder.h"
+#include "avatar_ldpc.h"
 #include "avatar_link.h"
 #include "avatar_receiver.h"
 #include "avatar_stream.h"
@@ -158,7 +160,7 @@ Block blockWith(uint8_t number, const std::vector<uint8_t>& video, const std::ve
 class FakeLink
 {
 public:
-    FakeLink(const LinkSettings& settings, double phase) : link(settings), m_phase(phase), m_intervals(recordingIntervals())
+    FakeLink(const LinkSettings& settings, double phase) : link(settings), m_pieces(settings.video == VideoMode::AllBlocks), m_phase(phase), m_intervals(link.plan().intervals())
     {
     }
 
@@ -168,8 +170,8 @@ public:
         const int64_t end = m_time + frames * kFrameTicks;
         while (m_time < end)
         {
-            const int64_t frame = (m_time - Link::kFirstBeaconTicks) / kFrameTicks;
-            for (; m_time >= Link::kFirstBeaconTicks && m_asked <= frame; m_asked++)
+            const int64_t frame = (m_time - link.plan().first_beacon) / kFrameTicks;
+            for (; m_time >= link.plan().first_beacon && m_asked <= frame; m_asked++)
             {
                 if (const std::optional<BeaconMessage> beacon = link.beaconFor(m_asked))
                 {
@@ -191,7 +193,7 @@ private:
     {
         // Bursts in frames that the VTX was called for lately.
         const int64_t start = m_time;
-        const double after_burst = static_cast<double>(start - Link::kFirstBeaconTicks) - m_phase;
+        const double after_burst = static_cast<double>(start - link.plan().first_beacon) - m_phase;
         const int64_t burst = static_cast<int64_t>(std::floor(after_burst / kFrameTicks));
         const double from = after_burst - static_cast<double>(burst) * kFrameTicks;
         const auto last_beacon = beacons.upper_bound(burst);
@@ -205,9 +207,10 @@ private:
             reception.shape = 1.35f;
             reception.burst_start = -from / kTicksPerUs * 20.0;
             const double in_block = from / kSymbolTicks - kHeaderSymbols;
-            const int block = static_cast<int>(std::floor(in_block / kBlockSymbols + 0.35));
-            const double missing = in_block - block * kBlockSymbols;
-            if (block >= 0 && block < kBlocks && missing < 0.11 && missing > -0.5)
+            const int block = m_pieces ? static_cast<int>(m_number % 4) : static_cast<int>(std::floor(in_block / kBlockSymbols + 0.35));
+            // A piece may begin late in its block, but with a whole symbol.
+            const double missing = in_block - block * kBlockSymbols - (m_pieces && block >= 2 ? 4 : 0);
+            if (block >= 0 && block < kBlocks && missing < 0.11 && missing > (m_pieces ? 0.0 : -0.5))
             {
                 reception.blocks.push_back(blockWith(0, {}));
                 blocks.emplace_back(burst, block);
@@ -215,13 +218,19 @@ private:
         }
         link.received({m_number, static_cast<uint32_t>(m_offset + start), m_tag}, reception);
         // The host learns of a recording when the next one is planned already, so what it says counts from the one after.
-        m_time += m_intervals[m_number++ % 4] + m_change.ticks;
-        m_tag = m_change.number;
-        m_change.ticks = 0;
+        // Only whole frames of pieces can be moved.
+        m_time += m_intervals[m_number++ % 4];
+        if (!m_pieces || m_number % 4 == 0)
+        {
+            m_time += m_change.ticks;
+            m_tag = m_change.number;
+            m_change.ticks = 0;
+        }
         m_change = link.steering().value_or(m_change);
         recordings++;
     }
 
+    const bool m_pieces;
     const double m_phase;
     const std::array<uint32_t, 4> m_intervals;
     // The clock overflows after 10 seconds.
@@ -233,7 +242,7 @@ private:
     Link::Steering m_change = {1, 0};
 };
 
-constexpr LinkSettings kSettings = {5735, 0x11223344, 0x55667788, false};
+constexpr LinkSettings kSettings = {5735, 0x11223344, 0x55667788, VideoMode::Rounds};
 
 } // namespace
 
@@ -272,6 +281,150 @@ TEST(Avatar, DecodesBlocks)
             const double expected = -((kHeaderSymbols + place * kBlockSymbols) * kSymbolUs + conditions.late_us) * 20.0;
             CHECK(std::abs(reception.burst_start - expected) < 12.0);
         }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Pieces of the converters' samples: everything that the unfolding has to put right, on all channels, with both samples
+// of a word and the errors of the converters. The start is found with a right, a wrong and no expectation.
+TEST(Avatar, DecodesPieces)
+{
+    std::mt19937 random(21);
+    for (const auto& [bits, noise_db] : {std::pair(2, 9.0), std::pair(4, 15.0), std::pair(6, 23.0)})
+    {
+        for (int place = 0; place < kBlocks; place++)
+        {
+            avatar_test::Conditions conditions;
+            // The channel at 5839 MHz is not a multiple of 10 MHz above that of the adapter.
+            conditions.offset_mhz = place % 2 == 0 ? 10.0 : 9.0;
+            conditions.carrier_error = 37000.0 * (place - 1.5);
+            conditions.noise_db = noise_db;
+            conditions.late_us = 6.5 + (place >= 2 ? 4 * kSymbolUs : 0.0);
+            const avatar_test::Content content = makeContent(static_cast<uint8_t>(100 + place), 900, random);
+            const std::vector<uint64_t> piece = avatar_test::makePiece(content, place, bits, conditions, random);
+            const double expected = -((kHeaderSymbols + place * kBlockSymbols) * kSymbolUs + conditions.late_us) * 20.0;
+            RecordingDecoder decoder(static_cast<int>(conditions.offset_mhz));
+            std::optional<double> offset;
+            for (const std::optional<double> start : {std::optional<double>(), std::optional(expected + 20.0), std::optional(expected + 700.0), std::optional(expected - 9000.0)})
+            {
+                const Reception reception = decoder.decodePiece(piece.data(), offset, start);
+                REQUIRE(reception.synced);
+                CHECK(std::abs(reception.offset * kSampleRate / kFftSize - conditions.carrier_error) < 1000.0);
+                CHECK(std::abs(reception.burst_start - expected) < 12.0);
+                REQUIRE(reception.blocks.size() == 1);
+                CHECK(reception.blocks[0].complete);
+                CHECK_EQ(reception.blocks[0].place, place);
+                CHECK(reception.blocks[0].video == content.video);
+                CHECK(std::abs(reception.levels[0] - 41.0f) < 4.0f);
+                CHECK(std::abs(Unfolder::level(piece.data(), 0) - reception.levels[0]) < 3.0f);
+                CHECK(std::abs(Unfolder::level(piece.data(), 1) - reception.levels[1]) < 3.0f);
+                offset = reception.offset;
+            }
+            // One that learns the offset from another decoder.
+            RecordingDecoder other(static_cast<int>(conditions.offset_mhz));
+            const Reception reception = other.decodePiece(piece.data(), offset, {});
+            CHECK(reception.blocks.size() == 1 && reception.blocks[0].complete);
+        }
+    }
+    const std::vector<uint64_t> silence(Unfolder::kWords);
+    RecordingDecoder decoder(10);
+    CHECK(!decoder.decodePiece(silence.data(), {}, {}).synced);
+    CHECK_EQ(Unfolder::level(silence.data(), 1), 0.0f);
+}
+
+//===================================================================================
+//===================================================================================
+// The quick error correction fills in missing bits of many words at once and tells which words came out right; the other
+// one also corrects wrong bits.
+TEST(Avatar, CorrectsWords)
+{
+    std::mt19937 random(12);
+    constexpr size_t kWords = 48;
+    constexpr size_t kInfoBytes = kInfoBits / 8;
+    std::vector<std::vector<uint8_t>> words(kWords, std::vector<uint8_t>(kCodeBits));
+    std::vector<uint8_t> expected(kWords * kInfoBytes);
+    for (size_t w = 0; w < kWords; w++)
+    {
+        for (size_t n = 0; n < kInfoBits; n++)
+        {
+            words[w][n] = random() & 1;
+            expected[w * kInfoBytes + n / 8] |= static_cast<uint8_t>(words[w][n] << (7 - n % 8));
+        }
+        ldpcEncode(words[w].data());
+    }
+    const auto sameInfo = [&expected](size_t word, const uint8_t* info) { return std::equal(info, info + kInfoBytes, &expected[word * kInfoBytes]); };
+
+    // One word has a wrong bit, and of another one most bits are missing.
+    constexpr size_t kWrong = 5;
+    constexpr size_t kMissing = 40;
+    FillingDecoder filling;
+    // More than once, as nothing may be left of the words before.
+    for (int time = 0; time < 2; time++)
+    {
+        std::fill_n(filling.ones(), kCodeBits, 0);
+        std::fill_n(filling.missing(), kCodeBits, 0);
+        for (size_t w = 0; w < kWords; w++)
+        {
+            for (size_t n = 0; n < kCodeBits; n++)
+            {
+                const bool missing = random() % 100 < (w == kMissing ? 70 : w == kWrong ? 0 : w % 30);
+                filling.missing()[n] |= static_cast<uint64_t>(missing) << w;
+                filling.ones()[n] |= static_cast<uint64_t>(!missing && words[w][n] != 0) << w;
+            }
+        }
+        filling.ones()[1000] ^= uint64_t{1} << kWrong;
+        const uint64_t asked = (uint64_t{1} << kWords) - 1;
+        CHECK_EQ(filling.correct(asked), asked & ~(uint64_t{1} << kWrong) & ~(uint64_t{1} << kMissing));
+        std::vector<uint8_t> info(kWords * kInfoBytes);
+        filling.information(kWords, info.data());
+        for (size_t w = 0; w < kWords; w++)
+        {
+            CHECK(w == kWrong || w == kMissing || sameInfo(w, &info[w * kInfoBytes]));
+        }
+    }
+
+    LdpcDecoder decoder;
+    std::normal_distribution<float> normal;
+    for (size_t w = 0; w < kWords; w++)
+    {
+        // The last word is only noise.
+        const float size = w == kWords - 1 ? 0.0f : 20.0f;
+        for (size_t n = 0; n < kCodeBits; n++)
+        {
+            const float value = (words[w][n] != 0 ? -size : size) + 14.0f * normal(random);
+            decoder.bits()[n] = random() % 10 == 0 ? 0 : static_cast<int8_t>(std::clamp(value, -63.0f, 63.0f));
+        }
+        const bool right = decoder.correct(25);
+        CHECK_EQ(right, w != kWords - 1);
+        std::vector<uint8_t> info(kInfoBytes);
+        decoder.information(info.data());
+        CHECK_EQ(right, sameInfo(w, info.data()));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// A block of which not all words can be corrected is not taken, and the next good one is decoded again, also while the
+// quick ways rest after several bad blocks.
+TEST(Avatar, GoesOnAfterBadBlocks)
+{
+    std::mt19937 random(13);
+    RecordingDecoder decoder(10);
+    std::optional<double> offset;
+    for (int n = 0; n < 30; n++)
+    {
+        const bool bad = n >= 3 && n < 9;
+        avatar_test::Conditions conditions;
+        conditions.noise_db = bad ? 9.0 : 25.0;
+        const avatar_test::Content content = makeContent(static_cast<uint8_t>(n), 900, random);
+        const std::vector<uint64_t> recording = avatar_test::makeRecording(content, n % kBlocks, 6, conditions, random);
+        const Reception reception = decoder.decode(recording.data(), kUsedSamples, offset);
+        REQUIRE(reception.synced);
+        offset = reception.offset;
+        REQUIRE(reception.blocks.size() == 1);
+        CHECK_EQ(reception.blocks[0].complete, !bad);
+        CHECK(bad || (reception.blocks[0].video == content.video && reception.blocks[0].words == 6 * kWordsPerBit));
     }
 }
 
@@ -668,6 +821,45 @@ TEST(Avatar, RecordsBlocks)
 
 //===================================================================================
 //===================================================================================
+// With pieces, all four blocks of every burst are recorded, whatever the time between the beacon and the burst.
+TEST(Avatar, RecordsAllBlocks)
+{
+    // They end before the next one but one starts, and leave a pause before the next frame.
+    const std::array<uint32_t, 4> intervals = piecePlan().intervals();
+    CHECK_EQ(std::accumulate(intervals.begin(), intervals.end(), 0u), static_cast<uint32_t>(kFrameTicks));
+    for (size_t n = 0; n < 4; n++)
+    {
+        const int end = static_cast<int>(kPieceEvents[2 * n]);
+        CHECK(std::abs(end - kPieceStarts[n] - kPieceTicks) <= 10);
+        CHECK_EQ(n == 0 ? 0 : static_cast<int>(kPieceEvents[2 * n - 1]), kPieceStarts[n]);
+        CHECK(end < (n < 3 ? kPieceStarts[n + 1] : kFrameTicks));
+    }
+    LinkSettings settings = kSettings;
+    settings.video = VideoMode::AllBlocks;
+    for (const double phase : {100.0, 9000.0, 20000.0, 35700.0})
+    {
+        FakeLink fake(settings, phase);
+        fake.run(400, true);
+        CHECK(fake.link.isInStep());
+        CHECK(fake.link.isReceiving());
+        fake.blocks.clear();
+        fake.recordings = 0;
+        fake.run(3000, true);
+        CHECK(fake.recordings >= 11990);
+        CHECK(static_cast<int>(fake.blocks.size()) >= fake.recordings - 2);
+        CHECK_EQ(fake.link.calls(), 1);
+        // A beacon in every frame, and each one asks for new blocks.
+        CHECK(fake.beacons.size() >= 3399);
+        const std::vector<BeaconMessage> prepared = fake.link.beacons();
+        CHECK(std::all_of(fake.beacons.begin(), fake.beacons.end(), [&](const auto& beacon)
+        {
+            return beacon.second[0] == 0 && std::find(prepared.begin(), prepared.end(), beacon.second) != prepared.end();
+        }));
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // First every frame has a beacon that asks for new blocks, later every third one, and one of the others asks for the same
 // blocks again. All of them were announced.
 TEST(Avatar, SendsBeacons)
@@ -675,7 +867,7 @@ TEST(Avatar, SendsBeacons)
     for (const bool more : {false, true})
     {
         LinkSettings settings = kSettings;
-        settings.more_video = more;
+        settings.video = more ? VideoMode::RoundsWithMore : VideoMode::Rounds;
         FakeLink fake(settings, 5000.0);
         fake.run(700, true);
         const std::vector<BeaconMessage> prepared = fake.link.beacons();
@@ -731,19 +923,24 @@ TEST(Avatar, CallsAgain)
 // A message goes out twice, in pieces, one in every beacon.
 TEST(Avatar, SendsCommand)
 {
-    FakeLink fake(kSettings, 5000.0);
-    fake.link.send(std::vector<uint8_t>(13, 0x77));
-    fake.run(700, true);
-    std::vector<uint8_t> sizes;
-    for (const auto& [frame, beacon] : fake.beacons)
+    for (const VideoMode video : {VideoMode::Rounds, VideoMode::AllBlocks})
     {
-        if (frame >= 150 && beacon[25] != 0)
+        LinkSettings settings = kSettings;
+        settings.video = video;
+        FakeLink fake(settings, 5000.0);
+        fake.link.send(std::vector<uint8_t>(13, 0x77));
+        fake.run(700, true);
+        std::vector<uint8_t> sizes;
+        for (const auto& [frame, beacon] : fake.beacons)
         {
-            sizes.push_back(beacon[25] >> 2);
-            CHECK_EQ(beacon[2], 22 + (beacon[25] >> 2) + 1);
+            if (frame >= 150 && beacon[25] != 0)
+            {
+                sizes.push_back(beacon[25] >> 2);
+                CHECK_EQ(beacon[2], 22 + (beacon[25] >> 2) + 1);
+            }
         }
+        CHECK(sizes == std::vector<uint8_t>({10, 3, 10, 3}));
     }
-    CHECK(sizes == std::vector<uint8_t>({10, 3, 10, 3}));
 }
 
 //===================================================================================
@@ -762,6 +959,90 @@ TEST(Avatar, SetsGain)
     }
     CHECK_EQ(changes, 0);
     CHECK(gain.index() > 0x3c + 7 && gain.index() < 0x3c + 16);
+}
+
+//===================================================================================
+//===================================================================================
+// For pieces, each antenna by itself and once in a frame: at once when the signal gets stronger, a frame later when it gets
+// weaker, and not at all for small changes or for pieces without a signal.
+TEST(Avatar, SetsGainForPieces)
+{
+    PieceGain gain;
+    uint32_t number = 0;
+    const auto frame = [&](float strength_db)
+    {
+        int changes = 0;
+        for (int n = 0; n < 4; n++, number++)
+        {
+            const float level = 42.0f * std::pow(10.0f, (strength_db - static_cast<float>(gain.index())) / 20.0f);
+            const int64_t start = static_cast<int64_t>(number / 4) * kFrameTicks + kPieceStarts[static_cast<size_t>(n)];
+            const bool changed = gain.add(number, start, n == 1 ? level : level * 0.05f).has_value();
+            CHECK(!changed || n == 2);
+            if (changed)
+            {
+                gain.changed(start + kPieceTicks, start + kPieceTicks + 1000);
+            }
+            changes += changed;
+        }
+        return changes;
+    };
+    CHECK_EQ(frame(60.0f), 1);
+    CHECK_EQ(gain.index(), 60);
+    CHECK_EQ(frame(60.4f) + frame(59.0f) + frame(58.5f), 0);
+    CHECK_EQ(frame(50.0f), 0);
+    CHECK_EQ(frame(50.0f), 1);
+    CHECK_EQ(gain.index(), 50);
+    CHECK_EQ(frame(100.0f), 1);
+    CHECK_EQ(gain.index(), GainControl::kMost);
+    // A level that is hardly there tells little, so it takes some more.
+    for (int n = 0; n < 4; n++)
+    {
+        frame(10.0f);
+    }
+    CHECK_EQ(gain.index(), PieceGain::kLeast);
+}
+
+//===================================================================================
+//===================================================================================
+// A busy headset looks at a piece some frames after it was recorded, and a new gain comes as much later. The gain must
+// neither overshoot nor swing.
+TEST(Avatar, SetsGainForPiecesThatComeLate)
+{
+    for (const int64_t delay : {0, 9000, 50000, 5 * kFrameTicks, 9 * kFrameTicks})
+    {
+        PieceGain gain;
+        struct Order
+        {
+            int64_t time;
+            int index;
+        };
+        // What the adapter does, and when.
+        std::vector<Order> orders = {{-1, PieceGain::kLeast}};
+        int64_t free = 0;
+        int highest = 0;
+        int late_changes = 0;
+        for (uint32_t number = 0; number < 4 * 200; number++)
+        {
+            const int64_t start = static_cast<int64_t>(number / 4) * kFrameTicks + kPieceStarts[number % 4];
+            const auto order = std::find_if(orders.rbegin(), orders.rend(), [start](const Order& o) { return o.time <= start; });
+            // 10 dB more from the frame 50 on, and 20 dB less from the frame 120 on.
+            const float strength_db = number < 200 ? 60.0f : number < 480 ? 70.0f : 50.0f;
+            const float level = std::min(130.0f, 42.0f * std::pow(10.0f, (strength_db - static_cast<float>(order->index)) / 20.0f));
+            const int64_t seen = std::max(free, start + kPieceTicks + delay);
+            if (const std::optional<int> index = gain.add(number, start, level))
+            {
+                orders.push_back({seen + 2000, *index});
+                free = seen + 3000;
+                gain.changed(seen, free);
+                const uint32_t frame = number / 4;
+                late_changes += (frame > 40 && frame < 50) || (frame > 90 && frame < 120) || frame > 160;
+            }
+            highest = std::max(highest, gain.index());
+        }
+        CHECK_EQ(late_changes, 0);
+        CHECK(highest >= 69 && highest <= 71);
+        CHECK(std::abs(gain.index() - 50) <= 2);
+    }
 }
 
 //===================================================================================
@@ -813,7 +1094,7 @@ TEST(Avatar, ReceivesOnSeveralThreads)
     {
         const std::vector<uint64_t>& samples = recordings[static_cast<size_t>(n)];
         receiver.add({static_cast<uint32_t>(n), start, 1}, samples.data(), samples.data() + 8192, 8192, 16320);
-        start += recordingIntervals()[static_cast<size_t>(n % 4)];
+        start += roundPlan().intervals()[static_cast<size_t>(n % 4)];
         // Not faster than it is decoded, so that nothing is left out.
         REQUIRE(waitFor([&] { return receiver.status().with_signal + 1 >= static_cast<uint64_t>(n); }));
     }
@@ -827,6 +1108,67 @@ TEST(Avatar, ReceivesOnSeveralThreads)
     // The end of the last unit is not known yet.
     REQUIRE(received.size() == units.size() - 1);
     CHECK(std::equal(received.begin(), received.end(), units.begin()));
+}
+
+//===================================================================================
+//===================================================================================
+// The same with pieces: every thread decodes them although only one of them has searched the signal, and none is left out.
+TEST(Avatar, ReceivesPieces)
+{
+    std::mt19937 random(22);
+    constexpr int kFrames = 12;
+    std::vector<uint8_t> stream;
+    std::vector<std::vector<uint64_t>> pieces;
+    for (int n = 0; n < 4 * kFrames; n++)
+    {
+        avatar_test::Content content;
+        content.number = static_cast<uint8_t>(230 + n);
+        content.video.resize(600);
+        std::generate(content.video.begin(), content.video.end(), [&random] { return static_cast<uint8_t>(random() % 255 + 1); });
+        // One long NAL unit between two start codes.
+        constexpr std::array<uint8_t, 3> kStartCode = {0, 0, 1};
+        if (n == 0)
+        {
+            std::copy(kStartCode.begin(), kStartCode.end(), content.video.begin());
+        }
+        if (n == 4 * kFrames - 1)
+        {
+            std::copy(kStartCode.begin(), kStartCode.end(), content.video.end() - 3);
+        }
+        stream.insert(stream.end(), content.video.begin(), content.video.end());
+        avatar_test::Conditions conditions;
+        conditions.late_us = 6.5 + (n % 4 >= 2 ? 4 * kSymbolUs : 0.0);
+        pieces.push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random));
+    }
+    std::vector<uint8_t> received;
+    Receiver::Output output;
+    output.nal = [&received](const uint8_t* data, size_t size) { received.insert(received.end(), data, data + size); };
+    LinkSettings settings = kSettings;
+    settings.video = VideoMode::AllBlocks;
+    Receiver receiver(settings, 4, output);
+    const auto waitFor = [](const std::function<bool()>& done)
+    {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!done() && std::chrono::steady_clock::now() < end)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return done();
+    };
+    uint32_t start = 0xffff0000;
+    for (int n = 0; n < 4 * kFrames; n++)
+    {
+        receiver.addPiece({static_cast<uint32_t>(n), start, 1}, pieces[static_cast<size_t>(n)].data());
+        start += piecePlan().intervals()[static_cast<size_t>(n % 4)];
+        REQUIRE(waitFor([&] { return receiver.status().with_signal + 2 >= static_cast<uint64_t>(n); }));
+    }
+    CHECK(waitFor([&] { return receiver.status().blocks >= 4 * kFrames; }));
+    const Receiver::Status status = receiver.status();
+    CHECK_EQ(status.blocks_lost, uint64_t{0});
+    CHECK_EQ(status.left_out, uint64_t{0});
+    CHECK(status.receiving);
+    CHECK(!receiver.newGain().has_value());
+    CHECK(received.size() > 0 && received == std::vector<uint8_t>(stream.begin() + 3, stream.end() - 3));
 }
 
 //===================================================================================
@@ -864,7 +1206,7 @@ TEST(Avatar, SendsRotationUntilConfirmed)
         {
             const std::vector<uint64_t>& samples = n == 0 && first != nullptr ? *first : usual[number % 4];
             receiver.add({number, start, 1}, samples.data(), samples.data() + 8192, 8192, 16320);
-            start += recordingIntervals()[number % 4];
+            start += roundPlan().intervals()[number % 4];
             number++;
             const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
             while (receiver.status().with_signal < number && std::chrono::steady_clock::now() < end)
@@ -906,6 +1248,146 @@ TEST(Avatar, SendsRotationUntilConfirmed)
     CHECK(!receiver.status().rotation.has_value());
     run(80, nullptr);
     CHECK(!sent.empty());
+}
+
+//===================================================================================
+//===================================================================================
+// The VTX sends as much as the signal and the processor manage, and each failed attempt for more delays the next one.
+TEST(Avatar, ChoosesTheVideoRate)
+{
+    constexpr int kThreads = 4;
+    struct Bench
+    {
+        VideoRate rate;
+        VideoRate::Totals totals;
+        int ups = 0;
+        int modulation = VideoRate::kFirst;
+
+        // A second with this signal; a piece takes so long with 4, 3 and 2.
+        void second(float snr_db, const std::array<double, 3>& ms)
+        {
+            const std::array<float, 3> needed = {18.5f, 11.0f, 6.0f};
+            for (int n = 0; n < 560; n++)
+            {
+                const auto at = static_cast<size_t>(VideoRate::kMost - modulation);
+                // Four threads have 7.1 ms for each piece.
+                const bool late = ms[at] > 7.1 && n % 10 == 0;
+                totals.pieces++;
+                totals.left_out += late ? 1 : 0;
+                totals.decoded += late ? 0 : 1;
+                totals.complete += !late && (snr_db > needed[at] || n % 3 == 0) ? 1 : 0;
+                totals.decoding_ms += late ? 0.0 : ms[at];
+                if (const std::optional<int> next = rate.add(totals, snr_db + 1.5f, kThreads))
+                {
+                    ups += *next > modulation ? 1 : 0;
+                    modulation = *next;
+                }
+            }
+        }
+    };
+    constexpr std::array<double, 3> kFast = {2.0, 1.6, 1.4};
+    {
+        Bench bench;
+        for (int n = 0; n < 8; n++)
+        {
+            bench.second(24.0f, kFast);
+        }
+        CHECK_EQ(bench.modulation, 4);
+        for (int n = 0; n < 8; n++)
+        {
+            bench.second(8.0f, kFast);
+        }
+        CHECK_EQ(bench.modulation, 2);
+        for (int n = 0; n < 30; n++)
+        {
+            bench.second(15.0f, kFast);
+        }
+        CHECK_EQ(bench.modulation, 3);
+        CHECK_EQ(bench.ups, 2);
+        // While the VTX is off, nothing is decided.
+        bench.rate.pause();
+        bench.totals.decoded += 5000;
+        bench.second(24.0f, kFast);
+        CHECK_EQ(bench.modulation, 3);
+    }
+    // A processor that is nearly full does not even try.
+    {
+        Bench bench;
+        for (int n = 0; n < 60; n++)
+        {
+            bench.second(24.0f, {7.5, 5.3, 4.5});
+        }
+        CHECK_EQ(bench.modulation, 3);
+        CHECK_EQ(bench.ups, 0);
+    }
+    // One that looked as if it could does a few times in five minutes.
+    {
+        Bench bench;
+        for (int n = 0; n < 300; n++)
+        {
+            bench.second(24.0f, {7.5, 3.5, 3.0});
+        }
+        CHECK(bench.ups >= 3 && bench.ups <= 7);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// One beacon always waits in the adapter, never two at an opening.
+TEST(Avatar, KeepsABeaconInStock)
+{
+    constexpr int64_t kFirst = 27500;
+    constexpr int kGone = BeaconSchedule::kGone;
+    BeaconSchedule schedule(kFirst, kGone, true);
+    // Nothing is in the adapter yet: the first one would leave at the opening before its own.
+    const int64_t before = kFirst - kFrameTicks;
+    CHECK_EQ(schedule.next(before).wait, BeaconSchedule::kClosed);
+    CHECK_EQ(schedule.next(before).wait_to_check, 0);
+    CHECK_EQ(schedule.next(before + kGone).wait, 0);
+    CHECK_EQ(schedule.next(before + kGone).waiting, 0);
+    schedule.done(true);
+    // The second one can go right after it.
+    CHECK_EQ(schedule.frame(), 1);
+    CHECK_EQ(schedule.next(before + kGone + 1).wait, 0);
+    CHECK_EQ(schedule.next(before + kGone + 1).waiting, 1);
+    schedule.done(true);
+    // The third one has to wait until the first is gone, or there would be three.
+    CHECK_EQ(schedule.next(kFirst).wait, kGone);
+    CHECK_EQ(schedule.next(kFirst).wait_to_check, kGone);
+    CHECK_EQ(schedule.next(kFirst + kGone).waiting, 1);
+    // Nearly a whole frame late is early enough, when the second one is gone too.
+    CHECK(!schedule.next(kFirst + kFrameTicks + kGone).late);
+    CHECK_EQ(schedule.next(kFirst + kFrameTicks + kGone).waiting, 0);
+    CHECK(schedule.next(kFirst + 2 * kFrameTicks - 1000).late);
+    // Not while USB sends the first two pieces of a frame.
+    CHECK_EQ(schedule.next(kFirst + BeaconSchedule::kBusyFrom).wait, 0);
+    CHECK_EQ(schedule.next(kFirst + 10000).wait, BeaconSchedule::kBusyUntil - 10000);
+    CHECK_EQ(schedule.next(kFirst + kFrameTicks + 20000).wait, BeaconSchedule::kBusyUntil - 20000);
+    CHECK_EQ(schedule.next(kFirst + BeaconSchedule::kBusyUntil).wait, 0);
+    // After a frame without a beacon it begins anew.
+    schedule.done(false);
+    CHECK_EQ(schedule.next(kFirst + 2 * kFrameTicks).wait, BeaconSchedule::kClosed);
+
+    // Without a stock.
+    BeaconSchedule single(kFirst, 8500, false);
+    single.done(true);
+    CHECK_EQ(single.next(kFirst).wait, 8500);
+    CHECK_EQ(single.next(kFirst + 8500).waiting, 0);
+    CHECK_EQ(single.next(kFirst + 10000).wait, 0);
+}
+
+//===================================================================================
+//===================================================================================
+// The third piece is recorded over the first one, the fourth over the second, and the next frame over these two.
+TEST(Avatar, KnowsWhichPiecesAreDamaged)
+{
+    constexpr uint32_t kStart = 0xfffffff0;
+    const std::array<uint32_t, 4> latest = {14400, 20571, kFrameTicks, kFrameTicks + 6171};
+    for (uint32_t n = 0; n < 4; n++)
+    {
+        CHECK(!isPieceDamaged(40 + n, kStart, kStart + latest[n]));
+        CHECK(isPieceDamaged(40 + n, kStart, kStart + latest[n] + 100));
+    }
 }
 
 //===================================================================================

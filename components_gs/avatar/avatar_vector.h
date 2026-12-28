@@ -13,13 +13,14 @@
 #include <emmintrin.h>
 #endif
 
-// Four numbers at once, for the loops that a headset has to run in a few milliseconds. The compiler makes NEON or SSE
+// Four or more numbers at once, for the loops that a headset has to run in a few milliseconds. The compiler makes NEON or SSE
 // of these types; the functions are for what it does not find by itself.
 namespace gs::avatar
 {
 
 using Four = float __attribute__((vector_size(16)));
 using FourInts = int32_t __attribute__((vector_size(16)));
+using Shorts = int16_t __attribute__((vector_size(16)));
 using Bytes = int8_t __attribute__((vector_size(16)));
 
 inline Four load(const float* from)
@@ -45,7 +46,7 @@ inline Vector picked(Vector a, Vector b)
 {
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 12
     // The compilers of the Raspberry Pi and the Radxa do not know the function below.
-    using Places = std::conditional_t<sizeof...(kPlaces) == 4, FourInts, Bytes>;
+    using Places = std::conditional_t<sizeof...(kPlaces) == 4, FourInts, std::conditional_t<sizeof...(kPlaces) == 8, Shorts, Bytes>>;
     return __builtin_shuffle(a, b, Places{kPlaces...});
 #else
     return __builtin_shufflevector(a, b, kPlaces...);
@@ -153,6 +154,40 @@ inline Bytes bytesOf(FourInts a, FourInts b, FourInts c, FourInts d)
         bytes[n + 12] = static_cast<int8_t>(std::clamp(d[n], -128, 127));
     }
     return bytes;
+#endif
+}
+
+// Which of 16 numbers are negative, and which are not larger than `most` whatever their sign. The first one is in the
+// lowest bit.
+struct Signs
+{
+    uint32_t negative;
+    uint32_t small;
+};
+inline Signs signsOf(const int8_t* from, int8_t most)
+{
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    static const uint8_t kWeights[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x16_t weights = vld1q_u8(kWeights);
+    const int8x16_t values = vld1q_s8(from);
+    const uint8x16_t negative = vandq_u8(vcltq_s8(values, vdupq_n_s8(0)), weights);
+    const uint8x16_t small = vandq_u8(vcleq_s8(vabsq_s8(values), vdupq_n_s8(most)), weights);
+    uint8x8_t sums = vpadd_u8(vpadd_u8(vget_low_u8(negative), vget_high_u8(negative)), vpadd_u8(vget_low_u8(small), vget_high_u8(small)));
+    sums = vpadd_u8(sums, sums);
+    const uint32_t both = vget_lane_u32(vreinterpret_u32_u8(sums), 0);
+    return {both & 0xffff, both >> 16};
+#elif defined(__SSE2__)
+    const __m128i values = _mm_loadu_si128(reinterpret_cast<const __m128i*>(from));
+    const __m128i large = _mm_or_si128(_mm_cmpgt_epi8(values, _mm_set1_epi8(most)), _mm_cmplt_epi8(values, _mm_set1_epi8(static_cast<int8_t>(-most))));
+    return {static_cast<uint32_t>(_mm_movemask_epi8(values)), ~static_cast<uint32_t>(_mm_movemask_epi8(large)) & 0xffff};
+#else
+    Signs signs = {};
+    for (int n = 0; n < 16; n++)
+    {
+        signs.negative |= from[n] < 0 ? 1u << n : 0;
+        signs.small |= from[n] <= most && from[n] >= -most ? 1u << n : 0;
+    }
+    return signs;
 #endif
 }
 

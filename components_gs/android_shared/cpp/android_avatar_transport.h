@@ -22,6 +22,7 @@
 #include "openipc_recording_files.h"
 #include "openipc_sps.h"
 #include "openipc_telemetry.h"
+#include "realtek_iq_chip.h"
 #if defined(__ANDROID__)
 #include "openipc_video_decoder.h"
 #else
@@ -35,16 +36,19 @@ class RealtekIqStream;
 // Walksnail Avatar mode: shows the picture of an Avatar VTX, received with an RTL8812BU, RTL8822BU or
 // RTL8812EU adapter instead of the goggles.
 //
-// The adapter knows neither the signal of the VTX nor that of the goggles. RealtekIqStream records pieces of the first
+// The adapter knows neither the signal of the VTX nor that of the goggles. RealtekIqStream records parts of the first
 // one at set times, gs::avatar::Receiver decodes them, and in between the adapter sends WiFi packets that look like the
 // beacons of the goggles to the VTX. Without those it sends no picture. The H.265 stream, its recording and the OSD
 // then go the same way as those of an OpenIPC camera.
+//
+// With high video quality, an RTL8822B records all blocks that the VTX sends. The RTL8822E only gets one of three, and the
+// VTX has to repeat them; see gs::avatar::VideoMode.
 //
 // The VTX takes the adapter for the goggles that it was bound with, so their ID has to be known, and they have to be off.
 // It is read from their own beacons once: that is the pairing.
 //
 // Threads: the control thread of the adapter tunes it and collects the recordings, one more sends the beacons, and three
-// decode.
+// or four decode.
 class AndroidAvatarTransport final : public AndroidWifiScanTransport, public IExternalRecorder, private gs::openipc::IRecordedStream
 {
 public:
@@ -100,12 +104,13 @@ private:
     // Gets what was heard at one place in the frame, or nullptr; false ends the listening.
     using Heard = std::function<bool(const gs::avatar::BeaconReader::Found* found)>;
 
+    gs::avatar::VideoMode videoModeOf(const gs::avatar::Settings& settings) const;
     void tune(IRadio& radio, const gs::avatar::Channel& channel);
     void pair(IRadio& radio, RealtekIqStream& stream);
     void listen(RealtekIqStream& stream, const gs::avatar::Channel& channel, const Heard& heard);
     void receiveVtx(IRadio& radio, RealtekIqStream& stream, const gs::avatar::Channel& channel, const gs::avatar::Settings& settings);
     void collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings);
-    void send(IRadio& radio, gs::avatar::Receiver& receiver, gs::avatar::BeaconPackets& packets, Sending& sending);
+    void send(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, gs::avatar::BeaconPackets& packets, Sending& sending);
     void setPower(IRadio& radio, gs::avatar::Settings::Power power);
     // Whether the settings still ask for the same link.
     bool isWanted(const gs::avatar::Settings& settings) const;
@@ -136,6 +141,7 @@ private:
 
     // By the control thread. The driver's own power for this adapter and channel.
     int m_full_power = 0;
+    RealtekIqChip m_chip = RealtekIqChip::Rtl8822E;
     int m_tuned_mhz = 0;
 
     std::atomic<bool> m_unsuitable_adapter = {false};

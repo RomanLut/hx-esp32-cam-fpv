@@ -36,11 +36,16 @@ struct Conditions
     bool echoes = true;
     // Spread of the phase in a random walk, in radians for each microsecond.
     double phase_noise = 0.0;
+    // Root mean square of the samples of a recording. Those of a piece have 8 bits and are 5 times as small.
     float level = 200.0f;
 };
 
 // The signal of an Avatar VTX for tests, made after the description of the format and not with the decoder's own steps.
 // A recording of 16384 samples of an RTL8822E that holds a block at the given place of a burst.
 std::vector<uint64_t> makeRecording(const Content& content, int place, int bits_per_carrier, const Conditions& conditions, std::mt19937& random);
+
+// The same signal as 8192 words of the converters of an RTL8822B, see gs::avatar::Unfolder: with a constant part, and the
+// imaginary part a little too strong and not quite independent of the real one.
+std::vector<uint64_t> makePiece(const Content& content, int place, int bits_per_carrier, const Conditions& conditions, std::mt19937& random);
 
 } // namespace avatar_test

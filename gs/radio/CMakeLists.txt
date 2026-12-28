@@ -59,6 +59,7 @@ add_library(gs_radio STATIC
     ${GS}/avatar/avatar_finder.cpp
     ${GS}/avatar/avatar_ldpc.cpp
     ${GS}/avatar/avatar_signal.cpp
+    ${GS}/avatar/avatar_unfolder.cpp
     ${GS_OPENIPC_GLUE_SOURCES})
 target_include_directories(gs_radio PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR} ../src ${GS} ${GS}/avatar ${GS}/shared ${GS}/utils ${GS}/imgui ${GS_COMPONENTS_COMMON_DIR}
