@@ -174,3 +174,7 @@ A recorder, a link with a real VTX and an offline test for receiving the whole v
 ## Raspberry Pi 4 (`tests/rpi4.md`)
 
 Which modes and settings of the ground station are fast enough on a Raspberry Pi 4, on a 1280x720 and a 1920x1080 screen: [results](/tests/rpi4.md).
+
+## Galaxy S20 FE (`tests/s20fe.md`)
+
+The same for the Android app on a phone: [results](/tests/s20fe.md).

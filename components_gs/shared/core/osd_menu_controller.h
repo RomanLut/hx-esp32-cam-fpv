@@ -215,6 +215,7 @@ private:
     void drawMavlinkBaudrateMenu(Ground2Air_Config_Packet& config);
     void drawDebugMenu(Ground2Air_Config_Packet& config);
     void drawPlaybackMenu(Ground2Air_Config_Packet& config);
+    void updateRecordingList();
     void drawPlaybackRunMenu(Ground2Air_Config_Packet& config);
     void drawPlaybackDeleteMenu(Ground2Air_Config_Packet& config);
     // Row of the search for analog cameras in the Search & Connect page.
@@ -271,6 +272,10 @@ private:
     MenuKeyboard m_keyboard;
     Clock::time_point m_openipc_search_done_tp = Clock::time_point::min();
 
+    // The files of the playback page, and the frame and the state of the recorder they were last used with.
+    std::vector<RecordingEntry> m_recordings;
+    int m_recordings_frame = -1;
+    bool m_recordings_while_recording = false;
     int m_playback_delete_index = 0;
     std::string m_playback_delete_path;
     void drawSearchModeMenu(Ground2Air_Config_Packet& config);

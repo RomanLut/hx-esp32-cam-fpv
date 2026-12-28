@@ -4629,13 +4629,30 @@ void OSDMenuController::drawSearchRunMenu(Ground2Air_Config_Packet& config)
 
 //===================================================================================
 //===================================================================================
+// Reads the list of files when the page is opened or returned to, and when a recording begins or ends. Not at every frame:
+// with 70 files a Galaxy S20 FE showed only 20 to 50 pictures per second of a video with 60 while the page was open.
+void OSDMenuController::updateRecordingList()
+{
+    const int frame = ImGui::GetFrameCount();
+    const bool recording = s_recordingsStorage->isRecording();
+    const bool stayed = m_recordings_frame >= 0 && frame - m_recordings_frame <= 1;
+    m_recordings_frame = frame;
+    if (!stayed || recording != m_recordings_while_recording)
+    {
+        m_recordings_while_recording = recording;
+        m_recordings = s_recordingsStorage->listRecordings();
+    }
+}
+
+//===================================================================================
 //===================================================================================
 // Draws the playback menu listing recordings in the GS recordings directory.
 void OSDMenuController::drawPlaybackMenu(Ground2Air_Config_Packet& /*config*/)
 {
     this->drawMenuTitle("Menu -> Playback");
 
-    const auto recordings = s_recordingsStorage->listRecordings();
+    updateRecordingList();
+    const std::vector<RecordingEntry>& recordings = m_recordings;
 
     if (recordings.empty())
     {
