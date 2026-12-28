@@ -4,7 +4,7 @@
 
 The status line is at the top of the screen. Warnings and active recordings have a red background. An element without data yet shows ```?```.
 
-Without reception the last received picture stays on the screen, in all modes. It goes away only when the mode is changed or the ground station is restarted. The status line shows whether video is being received.
+Without reception the last received picture stays on the screen, in all modes. A red frame around it shows that it is an old one. It goes away only when the mode is changed or the ground station is restarted. The status line shows whether video is being received.
 
 The status line, the link quality gauges and the margin from the screen edge are set in ```Menu -> Ground Station Settings -> GS OSD```.
 

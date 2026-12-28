@@ -1194,6 +1194,7 @@ void GsVideoRenderer::uploadFrameLocked()
     {
     }
     m_has_uploaded_frame = true;
+    m_uploaded_pictures++;
     if (m_direct_frame_window != nullptr)
     {
         drawDirectFrameLocked();
@@ -1720,8 +1721,10 @@ void GsVideoRenderer::drawOverlayLocked()
 
     if (overlay_window_open)
     {
-        if (currentTransportKind() == gs::core::TransportKind::Analog && gs::analog::pictureStalled() &&
-            (s_playbackManager == nullptr || !s_playbackManager->status().active))
+        // Pictures of the decoder do not come to this thread in the direct way, but they are counted there too.
+        const Clock::time_point now = Clock::now();
+        m_picture_age.update(m_uploaded_pictures + gs::mcp::externalVideoFramesShown(), now);
+        if (have_video && gs::imgui::isPictureStalled(m_picture_age, now))
         {
             const float overlay_height = static_cast<float>(m_surface_height);
             const gs::render::VideoQuad quad = gs::render::buildVideoQuad(0.0f, 0.0f, overlay_width, overlay_height,

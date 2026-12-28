@@ -64,7 +64,8 @@ public:
     void askFor(const VideoStep& step);
     const RecordingPlan& plan() const { return m_link.plan(); }
 
-    // What the VTX shall be told: the value for each setting, see settingCommand(). The others stay as they are. It is told each of them until it confirms it, and not again after that.
+    // What the VTX shall be told: the value for each setting, see settingCommand(). The others stay as they are.
+    // It is told each of them until it confirms it, and all but the actions again after each new connection.
     using VtxSettings = std::map<uint8_t, std::vector<uint8_t>>;
     void setVtx(const VtxSettings& settings);
 

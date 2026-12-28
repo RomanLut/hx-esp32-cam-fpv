@@ -1318,7 +1318,8 @@ TEST(Avatar, ReceivesPieces)
 
 //===================================================================================
 //===================================================================================
-// A setting is sent again and again, each time with another number, until the VTX confirms it.
+// A setting is sent again and again, each time with another number, until the VTX confirms it. After a break it is sent once
+// more: the VTX may have been switched off, and forgets that its picture is turned.
 TEST(Avatar, SendsSettingUntilConfirmed)
 {
     constexpr uint8_t kRotation = 6;
@@ -1345,17 +1346,21 @@ TEST(Avatar, SendsSettingUntilConfirmed)
     uint32_t start = 0;
     uint32_t number = 0;
     std::vector<uint8_t> sent;
+    std::vector<uint64_t> silence(16384);
+    std::generate(silence.begin(), silence.end(), [&random] { return (static_cast<uint64_t>(random()) << 32 | random()) & 0x0003000300030003u; });
+    bool silent = false;
     // Goes on for so many rounds of four recordings in three frames.
     const auto run = [&](int rounds, const std::vector<uint64_t>* first)
     {
         for (int n = 0; n < rounds * 4; n++)
         {
-            const std::vector<uint64_t>& samples = n == 0 && first != nullptr ? *first : usual[number % 4];
+            const std::vector<uint64_t>& samples = silent ? silence : n == 0 && first != nullptr ? *first : usual[number % 4];
+            const double decoded = receiver.status().decoding_ms;
             receiver.add({number, start, 1}, samples.data(), samples.data() + 8192, 8192, 16320);
             start += roundPlan().intervals()[number % 4];
             number++;
             const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-            while (receiver.status().with_signal < number && std::chrono::steady_clock::now() < end)
+            while (receiver.status().decoding_ms == decoded && std::chrono::steady_clock::now() < end)
             {
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
@@ -1389,14 +1394,28 @@ TEST(Avatar, SendsSettingUntilConfirmed)
     sent.clear();
     run(80, nullptr);
     CHECK(sent.empty());
+    const int calls = receiver.status().calls;
+    silent = true;
+    for (int n = 0; n < 100 && receiver.status().calls == calls; n++)
+    {
+        run(10, nullptr);
+    }
+    REQUIRE(receiver.status().calls > calls);
+    silent = false;
+    sent.clear();
+    run(300, nullptr);
+    CHECK(!sent.empty());
+    CHECK(receiver.status().settings_taken.empty());
+    run(80, &confirming);
+    CHECK(receiver.status().settings_taken == std::set<uint8_t>({kRotation}));
     // Another wish is sent again.
     receiver.setVtx({{kRotation, settingValue(0)}});
     CHECK(receiver.status().settings_taken.empty());
     run(80, nullptr);
     CHECK(!sent.empty());
-    // One that is not wanted any more is not sent.
+    // One that is not wanted any more is not sent, once the message that has begun is out.
     receiver.setVtx({});
-    run(40, nullptr);
+    run(80, nullptr);
     sent.clear();
     run(80, nullptr);
     CHECK(sent.empty());

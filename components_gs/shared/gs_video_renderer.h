@@ -7,6 +7,7 @@
 #include "gs_top_overlay_shared.h"
 #include "gs_video_shader_renderer.h"
 #include "gs_oes_blit.h"
+#include "gs_stalled_picture.h"
 #include "gs_compositor_pacer.h"
 
 #include <condition_variable>
@@ -359,6 +360,9 @@ private:
     std::vector<ImGuiKey> m_pending_key_presses;
 
     std::atomic<uint32_t> m_upload_count = 0;
+    // Pictures drawn from memory, for m_picture_age.
+    uint64_t m_uploaded_pictures = 0;
+    gs::imgui::PictureAge m_picture_age;
     std::atomic<uint32_t> m_upload_total_ms = 0;
     std::atomic<uint32_t> m_upload_min_ms = 99;
     std::atomic<uint32_t> m_upload_max_ms = 0;

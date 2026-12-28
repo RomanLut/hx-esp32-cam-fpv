@@ -86,7 +86,8 @@ struct Settings
         High,
     };
     Power power = Power::Medium;
-    // The value for each of vtxSettings() that was changed here, by its number. The VTX is not told about the others, and
+    // The value for each of vtxSettings() that was changed here, by its number. The VTX is told about them each time it
+    // connects, as it forgets some when it is switched off. It is not told about the others, and
     // does what it was set to with its goggles.
     std::map<uint8_t, int> vtx_values;
 

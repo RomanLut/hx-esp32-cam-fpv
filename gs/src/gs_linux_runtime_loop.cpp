@@ -73,6 +73,9 @@ std::thread s_comms_thread;
 // (for the OpenIPC Statistics overlay). Render thread only.
 Clock::duration s_frame_interval_window_max = {};
 bool s_menu_in_use = false;
+// For the red frame around an old picture.
+uint64_t s_new_pictures = 0;
+gs::imgui::PictureAge s_picture_age;
 float s_last_max_frame_interval_ms = 0.0f;
 // Termination signal waiting for the main loop (0 = none); written by signalHandler().
 volatile std::sig_atomic_t s_exit_signal = 0;
@@ -618,8 +621,10 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             const float overlay_width = frame_ui.vr_mode ? display_size.x * 0.5f : display_size.x;
             // Linux VR is authored once into the left-eye area; PI_HAL replays the
             // final ImGui draw data into both halves so menu/overlay/video match.
-            if (currentTransportKind() == gs::core::TransportKind::Analog && gs::analog::pictureStalled() &&
-                (s_playbackManager == nullptr || !s_playbackManager->status().active))
+            uint32_t shown_frame = 0;
+            const Clock::time_point drawing = Clock::now();
+            s_picture_age.update(s_new_pictures, drawing);
+            if (s_decoder.get_uploaded_frame_id(shown_frame) && gs::imgui::isPictureStalled(s_picture_age, drawing))
             {
                 const gs::render::RectI picture = gs::render::buildLetterboxedRect(0, 0, static_cast<int>(overlay_width), static_cast<int>(display_size.y),
                                                                                    frame_ui.flight_osd_is_16x9 ? 16.0f / 9.0f : 4.0f / 3.0f,
@@ -853,6 +858,7 @@ void processLinuxFrameTick(size_t& video_frame_count,
     }
 
     video_frame_count += count;
+    s_new_pictures += count;
     s_hal->set_video_channel(s_decoder.get_video_texture_id(), s_decoder.isVideoTextureExternal());
 
     if (gs::core::isOpenIpcTransportKind(currentTransportKind()))

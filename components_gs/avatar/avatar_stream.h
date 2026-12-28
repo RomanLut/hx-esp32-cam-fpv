@@ -124,8 +124,9 @@ inline constexpr uint8_t kPowerSetting = kSystemSetting | 0x35;
 // 0: it sends with little power until the flight controller is armed. 1: always with all of it.
 inline constexpr uint8_t kFullPowerAtOnceSetting = kSystemSetting | 0x61;
 
-// Tells the VTX one setting, which it keeps for good. It does not check whether there is such a value. `number` tells one
-// message from the next. The VTX may miss it, and sends it back when it did not.
+// Tells the VTX one setting. It does not check whether there is such a value. `number` tells one message from the next. The
+// VTX may miss it, and sends it back when it did not. The project AVATAR-OPENRF says that the VTX keeps all of them, but a
+// VTX V2 1S starts without kFlipSetting after it was switched off.
 std::vector<uint8_t> settingCommand(uint8_t setting, const std::vector<uint8_t>& value, uint16_t number);
 // The value of kPictureSizeSetting, and of all others.
 std::vector<uint8_t> settingValue(const PictureSize& size);

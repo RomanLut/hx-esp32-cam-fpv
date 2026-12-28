@@ -371,7 +371,8 @@ void Receiver::deliver(const Job& job)
 //===================================================================================
 //===================================================================================
 // The next message for the VTX when the one before is out. It hears the beacons worse than it is heard, so a setting is
-// sent until the VTX confirms it. One that it does not know holds up the others only once.
+// sent until the VTX confirms it, and again after each new connection. One that it does not know holds up the others only
+// once.
 void Receiver::sendMessages(int64_t call_frame)
 {
     // Each of them is sent twice by the link.
@@ -379,9 +380,14 @@ void Receiver::sendMessages(int64_t call_frame)
     if (call_frame != m_told_call)
     {
         m_told_call = call_frame;
-        for (auto& [setting, tries] : m_setting_tries)
+        // Also those that it confirmed before: a VTX V2 1S that was switched off has forgotten that the picture is turned.
+        for (const auto& [setting, value] : m_vtx_settings)
         {
-            tries = 0;
+            if (!isAction(setting) || m_setting_tries.count(setting) != 0)
+            {
+                m_setting_tries[setting] = 0;
+                m_status.settings_taken.erase(setting);
+            }
         }
         m_status.settings_ignored.clear();
         m_size_answer.reset();

@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include "gs_analog_radio.h"
+#include "gs_playback_manager.h"
+#include "gs_runtime_config.h"
 #include "imgui.h"
 
 namespace gs::imgui
@@ -10,11 +13,42 @@ namespace gs::imgui
 
 //===================================================================================
 //===================================================================================
+void PictureAge::update(uint64_t pictures, Clock::time_point now)
+{
+    if (m_pictures && *m_pictures != pictures)
+    {
+        m_last = now;
+    }
+    m_pictures = pictures;
+}
+
+//===================================================================================
+//===================================================================================
+bool PictureAge::isOld(Clock::time_point now) const
+{
+    constexpr std::chrono::milliseconds kOld(1000);
+    return m_last && now - *m_last > kOld;
+}
+
+//===================================================================================
+//===================================================================================
+bool isPictureStalled(const PictureAge& age, Clock::time_point now)
+{
+    const gs::core::TransportKind kind = currentTransportKind();
+    if (gs::core::isMeasurementTransportKind(kind) || (s_playbackManager != nullptr && s_playbackManager->status().active))
+    {
+        return false;
+    }
+    return kind == gs::core::TransportKind::Analog ? gs::analog::pictureStalled() : age.isOld(now);
+}
+
+//===================================================================================
+//===================================================================================
 // Draws a red frame just inside a rectangle that is scaled around its middle by zoom, or at the edge of the screen where
 // the rectangle is larger.
 void drawStalledPictureFrame(ImDrawList& draw_list, const PictureRect& picture, float zoom, float screen_width, float screen_height)
 {
-    constexpr float kThickness = 1.0f / 90.0f;                // of the height of the screen
+    constexpr float kThickness = 1.0f / 180.0f;               // of the height of the screen
     constexpr ImU32 kColor = IM_COL32(230, 30, 30, 255);
     const float middle_x = picture.x + picture.width / 2;
     const float middle_y = picture.y + picture.height / 2;
