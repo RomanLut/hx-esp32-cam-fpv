@@ -98,22 +98,31 @@ inline int pickModeForVideo(const std::vector<DisplayVideoMode>& modes, int widt
     return best;
 }
 
+// Settings of the refresh rate of a headset display that are not a rate in Hz.
+// The live video is seen soonest at the fastest rate.
+constexpr int kRefreshAutoMinLatency = 0;
+// Every picture stays equally long. They have to wait for their turn, see PictureSpacer.
+constexpr int kRefreshAutoEvenMotion = -1;
+
 //===================================================================================
 //===================================================================================
-// The refresh rate of a headset display, of those it offers: the one nearest to the setting. 0 is Auto: the fastest, as the
-// live video is seen soonest there, and while the user looks at recordings the fastest one that shows 60 and 30 pictures
-// per second evenly. At 72 Hz every fifth picture of a recording stays twice as long.
-inline float headsetRefreshRate(const float* rates_hz, int count, int setting_hz, bool recordings)
+// The refresh rate of a headset display, of those it offers: the one nearest to the setting. Auto is the fastest one, or
+// with even motion the fastest that is a multiple of the camera's pictures per second, or else shows every second,
+// third... of them: at 72 Hz every fifth of 60 pictures per second stays twice as long. The fastest again without such a
+// rate, or when camera_fps is not known (0). While the user looks at recordings both suit those with 60 and 30.
+inline float headsetRefreshRate(const float* rates_hz, int count, int setting_hz, double camera_fps, bool recordings)
 {
-    constexpr double kUsualPictures = 60.0;
-    constexpr double kTolerance = 0.01;
+    // 29 pictures per second (OV3660 at 1280x720) count as 30.
+    constexpr double kTolerance = 0.035;
+    constexpr double kRecordings = 60.0;
+    const double fps = recordings ? kRecordings : setting_hz == kRefreshAutoEvenMotion ? camera_fps : 0.0;
     float best = 0.0f;
     bool best_even = false;
     for (int i = 0; i < count; i++)
     {
         const float rate = rates_hz[i];
         const float wanted = static_cast<float>(setting_hz);
-        const bool even = recordings && rate >= 59.0f && showsEvenly(rate, kUsualPictures, kTolerance);
+        const bool even = showsEvenly(rate, fps, kTolerance);
         const bool better = setting_hz > 0 ? std::fabs(rate - wanted) < std::fabs(best - wanted)
                                            : even != best_even ? even : rate > best;
         if (i == 0 || better)

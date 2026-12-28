@@ -73,6 +73,8 @@ struct ApfpvCameraStateSnapshot
 };
 
 void syncAirStatusGlobals();
+// Pictures per second of an ESP32 camera in this video mode, by the sensor and the hardware that the air unit has told.
+uint8_t cameraModeFps(const Ground2Air_Config_Packet& config, const TVMode& mode);
 bool isHQDVRMode();
 void setLinkState(LinkState state);
 LinkState getLinkState();

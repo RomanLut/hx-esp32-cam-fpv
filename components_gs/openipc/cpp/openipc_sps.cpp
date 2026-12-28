@@ -199,6 +199,18 @@ void skipHrd(BitReader& reader)
 
 //===================================================================================
 //===================================================================================
+// num_units_in_tick and time_scale, which both codecs have in the VUI parameters. The clock of H.264 ticks twice per picture.
+double readTiming(BitReader& reader, int ticks)
+{
+    constexpr double kMostPictures = 1000.0;
+    const uint32_t units = reader.bits(32);
+    const uint32_t scale = reader.bits(32);
+    const double fps = units == 0 ? 0.0 : static_cast<double>(scale) / units / ticks;
+    return reader.ok() && fps < kMostPictures ? fps : 0.0;
+}
+
+//===================================================================================
+//===================================================================================
 // Reads on behind vui_parameters_present_flag up to bitstream_restriction_flag (E.1.1).
 void readVui(BitReader& reader, H264StreamInfo& info)
 {
@@ -224,7 +236,8 @@ void readVui(BitReader& reader, H264StreamInfo& info)
     }
     if (reader.flag())  // timing_info_present_flag
     {
-        reader.skip(65);
+        info.fps = readTiming(reader, 2);
+        reader.skip(1);  // fixed_frame_rate_flag
     }
     const bool nal_hrd = reader.flag();
     if (nal_hrd)
@@ -237,6 +250,158 @@ void readVui(BitReader& reader, H264StreamInfo& info)
         skipHrd(reader);
     }
     reader.skip(nal_hrd || vcl_hrd ? 2 : 1);  // low_delay_hrd_flag, pic_struct_present_flag
+}
+
+//===================================================================================
+//===================================================================================
+// H.265 scaling_list_data (7.3.4): nothing in it is needed.
+void skipH265ScalingLists(BitReader& reader)
+{
+    for (int size = 0; size < 4; size++)
+    {
+        for (int matrix = 0; matrix < 6 && reader.ok(); matrix += size == 3 ? 3 : 1)
+        {
+            // scaling_list_pred_mode_flag
+            if (!reader.flag())
+            {
+                reader.ue();  // scaling_list_pred_matrix_id_delta
+                continue;
+            }
+            const int numbers = std::min(64, 1 << (4 + 2 * size)) + (size > 1 ? 1 : 0);
+            for (int i = 0; i < numbers; i++)
+            {
+                reader.se();
+            }
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The st_ref_pic_set of an H.265 SPS (7.3.7): nothing in them is needed. False when they are damaged.
+bool skipH265ReferenceSets(BitReader& reader)
+{
+    constexpr uint32_t kMostSets = 64;
+    constexpr uint32_t kMostPictures = 16;
+    const uint32_t sets = reader.ue();
+    // Pictures in the set before.
+    uint32_t pictures = 0;
+    for (uint32_t i = 0; i < sets && sets <= kMostSets && reader.ok(); i++)
+    {
+        // inter_ref_pic_set_prediction_flag: the set is written as a change of the one before.
+        if (i > 0 && reader.flag())
+        {
+            reader.skip(1);  // delta_rps_sign
+            reader.ue();     // abs_delta_rps_minus1
+            uint32_t kept = 0;
+            for (uint32_t j = 0; j <= pictures; j++)
+            {
+                // used_by_curr_pic_flag, use_delta_flag
+                kept += reader.flag() || reader.flag() ? 1 : 0;
+            }
+            pictures = kept;
+        }
+        else
+        {
+            const uint32_t before = reader.ue();
+            const uint32_t after = reader.ue();
+            if (before > kMostPictures || after > kMostPictures)
+            {
+                return false;
+            }
+            pictures = before + after;
+            for (uint32_t j = 0; j < pictures; j++)
+            {
+                reader.ue();     // delta_poc_s0_minus1, delta_poc_s1_minus1
+                reader.skip(1);  // used_by_curr_pic_s0_flag, used_by_curr_pic_s1_flag
+            }
+        }
+    }
+    return reader.ok() && sets <= kMostSets;
+}
+
+//===================================================================================
+//===================================================================================
+// H.265 vui_parameters (E.2.1) up to the timing: the pictures per second, or 0.
+double readH265VuiFrameRate(BitReader& reader)
+{
+    SpsPictureSize shape;
+    readPixelShape(reader, shape);
+    if (reader.flag())  // overscan_info_present_flag
+    {
+        reader.skip(1);
+    }
+    if (reader.flag())  // video_signal_type_present_flag
+    {
+        reader.skip(4);  // video_format, video_full_range_flag
+        if (reader.flag())  // colour_description_present_flag
+        {
+            reader.skip(24);
+        }
+    }
+    if (reader.flag())  // chroma_loc_info_present_flag
+    {
+        reader.ue();
+        reader.ue();
+    }
+    reader.skip(3);  // neutral_chroma_indication_flag, field_seq_flag, frame_field_info_present_flag
+    if (reader.flag())  // default_display_window_flag
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            reader.ue();
+        }
+    }
+    // vui_timing_info_present_flag
+    return reader.flag() ? readTiming(reader, 1) : 0.0;
+}
+
+//===================================================================================
+//===================================================================================
+// Reads on where readH265SpsSize ends (7.3.2.2.1). sub_layers is sps_max_sub_layers_minus1.
+double readH265FrameRate(BitReader& reader, int sub_layers)
+{
+    reader.ue();  // bit_depth_luma_minus8
+    reader.ue();  // bit_depth_chroma_minus8
+    const int order_bits = static_cast<int>(std::min(reader.ue(), 12U)) + 4;
+    for (int i = reader.flag() ? 0 : sub_layers; i <= sub_layers; i++)
+    {
+        reader.ue();  // sps_max_dec_pic_buffering_minus1
+        reader.ue();  // sps_max_num_reorder_pics
+        reader.ue();  // sps_max_latency_increase_plus1
+    }
+    for (int i = 0; i < 6; i++)
+    {
+        reader.ue();  // the sizes of the blocks and how often they are divided
+    }
+    // scaling_list_enabled_flag, sps_scaling_list_data_present_flag
+    if (reader.flag() && reader.flag())
+    {
+        skipH265ScalingLists(reader);
+    }
+    reader.skip(2);  // amp_enabled_flag, sample_adaptive_offset_enabled_flag
+    if (reader.flag())  // pcm_enabled_flag
+    {
+        reader.skip(8);  // the bit depths
+        reader.ue();
+        reader.ue();
+        reader.skip(1);  // pcm_loop_filter_disabled_flag
+    }
+    if (!skipH265ReferenceSets(reader))
+    {
+        return 0.0;
+    }
+    if (reader.flag())  // long_term_ref_pics_present_flag
+    {
+        const uint32_t pictures = reader.ue();
+        for (uint32_t i = 0; i < pictures && reader.ok(); i++)
+        {
+            reader.skip(order_bits + 1);
+        }
+    }
+    reader.skip(2);  // sps_temporal_mvp_enabled_flag, strong_intra_smoothing_enabled_flag
+    // vui_parameters_present_flag
+    return reader.flag() ? readH265VuiFrameRate(reader) : 0.0;
 }
 
 }
@@ -317,6 +482,32 @@ bool readSpsPictureSize(const uint8_t* data, size_t size, bool h265, SpsPictureS
     SpsPictureSize coded;
     bool separate_planes = false;
     return readH265SpsSize(reader, out, coded, separate_planes);
+}
+
+//===================================================================================
+//===================================================================================
+// Cameras write it into the VUI parameters.
+double readSpsFrameRate(const uint8_t* data, size_t size, bool h265)
+{
+    if (!h265)
+    {
+        H264StreamInfo info;
+        return readH264StreamInfo(data, size, info) ? info.fps : 0.0;
+    }
+    const size_t header = AccessUnitAssembler::startCodeSize(data, size) + 2;
+    if (size <= header)
+    {
+        return 0.0;
+    }
+    BitReader reader(data + header, size - header);
+    SpsPictureSize shown;
+    SpsPictureSize coded;
+    bool separate_planes = false;
+    if (!readH265SpsSize(reader, shown, coded, separate_planes))
+    {
+        return 0.0;
+    }
+    return readH265FrameRate(reader, (data[header] >> 1) & 7);
 }
 
 //===================================================================================

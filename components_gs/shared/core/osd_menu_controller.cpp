@@ -2887,7 +2887,7 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
 #if defined(GS_HEADSET)
     // Shown only when the headset runtime publishes more than one display refresh rate
     // (Oculus Go: 60 / 72 Hz, Quest 2: 60 / 72 / 80 / 90 / 120 Hz). Left/Right step through
-    // the rates and Auto, which comes after them; Enter cycles them.
+    // the rates and the two Autos, which come after them; Enter cycles them.
     [[maybe_unused]] bool refresh_focused = false;
     {
         float rates[HeadsetDisplayInfo::kMaxRefreshRates] = {};
@@ -2900,9 +2900,11 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         if (rate_count > 1)
         {
             // The saved rate may not be one this headset offers; show the nearest.
-            const int automatic = rate_count;
-            int current = gs_config.screenVrRefreshHz == 0 ? automatic : 0;
-            for (int i = 1; i < rate_count && current != automatic; i++)
+            const int min_latency = rate_count;
+            const int even_motion = rate_count + 1;
+            int current = gs_config.screenVrRefreshHz == gs::display::kRefreshAutoMinLatency ? min_latency
+                        : gs_config.screenVrRefreshHz == gs::display::kRefreshAutoEvenMotion ? even_motion : 0;
+            for (int i = 1; i < rate_count && current < rate_count; i++)
             {
                 if (std::fabs(rates[i] - gs_config.screenVrRefreshHz) < std::fabs(rates[current] - gs_config.screenVrRefreshHz))
                 {
@@ -2916,7 +2918,7 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
             {
                 if (isMenuAdjustIncreasePressed())
                 {
-                    selected = std::min(current + 1, automatic);
+                    selected = std::min(current + 1, even_motion);
                     this->keyHandled = true;
                     refresh_handled = true;
                 }
@@ -2928,10 +2930,14 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
                 }
             }
             char buf[256];
-            const auto rateOf = [&](int index) { return index == automatic ? 0 : static_cast<int>(std::lround(rates[index])); };
-            if (selected == automatic)
+            const auto rateOf = [&](int index)
             {
-                snprintf(buf, sizeof(buf), "<>Refresh rate: Auto##vr_refresh");
+                return index == min_latency ? gs::display::kRefreshAutoMinLatency
+                     : index == even_motion ? gs::display::kRefreshAutoEvenMotion : static_cast<int>(std::lround(rates[index]));
+            };
+            if (selected >= rate_count)
+            {
+                snprintf(buf, sizeof(buf), "<>Refresh rate: Auto / %s##vr_refresh", selected == min_latency ? "Min latency" : "Even motion");
             }
             else
             {
@@ -2939,7 +2945,7 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
             }
             if ( this->drawMenuItem( buf, item) )
             {
-                selected = (current + 1) % (automatic + 1);
+                selected = (current + 1) % (even_motion + 1);
             }
             const int selected_hz = rateOf(selected);
             if (selected_hz != gs_config.screenVrRefreshHz)

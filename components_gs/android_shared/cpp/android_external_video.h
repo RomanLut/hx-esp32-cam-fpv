@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <functional>
 
+#include "gs_picture_spacer.h"
+
 struct ANativeWindow;
 
 namespace gs::video
@@ -79,9 +81,9 @@ bool isDirectVideoWanted();
 void setDirectVideoAllowed(bool allowed);
 // Whether the video is in the compositor's window. Never blocks.
 bool isDirectVideo();
-// Time from one display refresh to the next, as measured by the compositor side; 0 before that.
-void setDirectVideoRefreshUs(int64_t refresh_us);
-int64_t directVideoRefreshUs();
+// The display refreshes, as measured by the compositor side.
+void setDirectVideoRefresh(const gs::render::DisplayRefresh& refresh);
+gs::render::DisplayRefresh directVideoRefresh();
 // Brightness of the direct video (the menu darkens the video), set by the renderer.
 void setDirectVideoBrightness(float brightness);
 float getDirectVideoBrightness();

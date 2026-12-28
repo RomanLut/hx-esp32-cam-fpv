@@ -45,6 +45,7 @@ ANativeWindow* s_renderer_direct_window = nullptr;
 std::condition_variable s_renderer_returned;
 std::atomic<float> s_direct_brightness = {1.0f};
 std::atomic<int64_t> s_direct_refresh_us = {0};
+std::atomic<int64_t> s_direct_taken_us = {0};
 std::function<void()> s_renderer_wake;
 // Atomics, not s_registry_mutex: the decoder output thread reports the size, and a
 // consumer detach joins that thread while holding s_registry_mutex.
@@ -404,18 +405,19 @@ bool isDirectVideo()
 
 //===================================================================================
 //===================================================================================
-// Stores the time from one display refresh to the next.
-void setDirectVideoRefreshUs(int64_t refresh_us)
+// Stores when the display takes pictures. The two numbers may be of different refreshes, that makes no difference.
+void setDirectVideoRefresh(const gs::render::DisplayRefresh& refresh)
 {
-    s_direct_refresh_us.store(refresh_us);
+    s_direct_refresh_us.store(refresh.period_us);
+    s_direct_taken_us.store(refresh.taken_us);
 }
 
 //===================================================================================
 //===================================================================================
-// Returns the time from one display refresh to the next, or 0 when it is not known.
-int64_t directVideoRefreshUs()
+// Returns when the display takes pictures.
+gs::render::DisplayRefresh directVideoRefresh()
 {
-    return s_direct_refresh_us.load();
+    return {s_direct_refresh_us.load(), s_direct_taken_us.load()};
 }
 
 //===================================================================================

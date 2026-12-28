@@ -20,6 +20,7 @@
 #include "gs_analog_radio.h"
 #include "gs_analog_sample_recorder.h"
 #include "gs_analog_search.h"
+#include "gs_camera_rate.h"
 #include "gs_interrupt_core.h"
 #include "gs_latency_trace.h"
 #include "gs_picture_rate.h"
@@ -1159,6 +1160,8 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
         if (!field.snow && field.good_lines >= m_usual_lines - kGoodLines)
         {
             m_last_good = Shown{m_picture, m_picture_width, field.height, m_picture_planes};
+            // Only a good picture is sure about the TV standard.
+            gs::display::setCameraRate(field.pal ? 50.0 : 60.0 / 1.001);
         }
     }
     m_picture_shown = true;

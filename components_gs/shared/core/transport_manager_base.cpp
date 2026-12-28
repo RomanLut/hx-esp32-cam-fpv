@@ -1,5 +1,6 @@
 #include "core/transport_manager_base.h"
 
+#include "gs_camera_rate.h"
 #include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_state.h"
@@ -135,6 +136,8 @@ bool TransportManagerBase::switchTransport(TransportKind kind)
     }
     if (switching_transport)
     {
+        // The old mode has stopped and the new one has not started: neither can set it at the same time.
+        gs::display::setCameraRate(0.0);
         if (!prepareTransportSwitch(m_active_kind, kind))
         {
             // A platform may defer destination initialization to a scheduled process

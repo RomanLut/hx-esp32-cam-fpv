@@ -6,6 +6,7 @@
 #include "core/osd_menu_common.h"
 #include "core/transport_manager.h"
 #include "core/transport_manager_base.h"
+#include "gs_camera_rate.h"
 #include "gs_display_mode.h"
 #include "gs_recordings_storage.h"
 #include "gs_runtime_core.h"
@@ -395,7 +396,7 @@ float headsetRefreshRateHz()
     {
         rates[i] = s_headsetDisplayInfo.refreshRatesHz[i].load(std::memory_order_relaxed);
     }
-    return gs::display::headsetRefreshRate(rates, count, s_groundstation_config.screenVrRefreshHz, isReceptionPaused());
+    return gs::display::headsetRefreshRate(rates, count, s_groundstation_config.screenVrRefreshHz, gs::display::cameraRate(), isReceptionPaused());
 }
 
 //===================================================================================

@@ -8,6 +8,7 @@
 #include "gs_analog_sample_recorder.h"
 #include "gs_analog_statistics.h"
 #include "gs_avatar_statistics.h"
+#include "gs_camera_rate.h"
 #include "gs_openipc_config.h"
 #include "gs_recordings_storage.h"
 #include "gs_runtime_input.h"
@@ -159,6 +160,13 @@ RuntimeSyncState collectRuntimeSyncState(GsRuntimeCore& core,
     s_isOV5640 = air_stats_valid && display_air_stats.isOV5640 != 0;
     s_isOV3660 = air_stats_valid && display_air_stats.isOV3660 != 0;
     s_isEsp32 = air_stats_valid && display_air_stats.isEsp32 != 0;
+    // captureFPS is 0 until the camera has told its sensor, and while it makes no pictures. The air unit does not fill
+    // AirStats::resolution.
+    if (air_stats_valid && core.session.gotConfigPacket() && display_air_stats.captureFPS != 0)
+    {
+        const int resolution = std::min(static_cast<int>(core.config_packet.camera.resolution), static_cast<int>(Resolution::COUNT) - 1);
+        gs::display::setCameraRate(cameraModeFps(core.config_packet, getVModeTable(s_isEsp32)[resolution]));
+    }
     s_isDual = params.is_dual;
     overlay_input.config = core.config_packet;
     overlay_input.air_stats_valid = air_stats_valid;

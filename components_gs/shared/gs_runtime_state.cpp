@@ -369,3 +369,23 @@ bool isHQDVRMode()
 {
     return s_runtimeCore.session.copyLastAirStats().hq_dvr_mode != 0;
 }
+
+//===================================================================================
+//===================================================================================
+// Returns the configured FPS from the explicitly negotiated hardware and sensor mode.
+uint8_t cameraModeFps(const Ground2Air_Config_Packet& config, const TVMode& mode)
+{
+    if (s_isOV5640)
+    {
+        return config.camera.ov5640HighFPS ? mode.highFPS5640 : mode.FPS5640;
+    }
+    if (s_isOV3660)
+    {
+        if (s_isEsp32)
+        {
+            return mode.FPS3660;
+        }
+        return config.camera.ov3660HighFPS ? mode.highFPS3660 : mode.FPS3660;
+    }
+    return config.camera.ov2640HighFPS ? mode.highFPS2640 : mode.FPS2640;
+}

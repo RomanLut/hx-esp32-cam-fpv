@@ -7,6 +7,7 @@
 
 #include "core/osd_menu_common.h"
 #include "core/transport_kind.h"
+#include "gs_display_mode.h"
 #include "gs_analog_radio.h"
 #include "gs_avatar_settings.h"
 #include "gs_openipc_config.h"
@@ -285,7 +286,8 @@ void SettingsStorage::loadGroundStationConfig()
         if (!temp.empty())
         {
             const int rate = std::atoi(temp.c_str());
-            s_groundstation_config.screenVrRefreshHz = rate == 0 ? 0 : std::clamp(rate, 30, 240);
+            s_groundstation_config.screenVrRefreshHz =
+                rate == gs::display::kRefreshAutoMinLatency || rate == gs::display::kRefreshAutoEvenMotion ? rate : std::clamp(rate, 30, 240);
         }
     }
 

@@ -133,7 +133,13 @@ The 800x456 video mode is drawn as 800x450 (3 rows trimmed at the top and at the
 
 # Refresh rate
 
-**Ground Station Settings... → Display Settings... → Screen... → Refresh rate** sets the Go display to 60 Hz (default), 72 Hz or Auto. At 72 Hz video reaches the eye about 5 ms sooner, but 30 fps video no longer divides the refresh rate evenly: frames are shown for two and three refreshes in turn, which can look like slight judder. Choose the one you prefer. **Auto** uses 72 Hz for live video, and 60 Hz while the *Playback* menu is open or a recording plays, so that recordings with 60 or 30 fps play evenly.
+**Ground Station Settings... → Display Settings... → Screen... → Refresh rate** offers:
+
+- **60 Hz** (default) and **72 Hz**: the display always runs at this rate. At 72 Hz video reaches the eye about 5 ms sooner, but 30 and 60 fps video does not divide the refresh rate evenly: some frames are shown one refresh longer than others, which can look like slight judder.
+- **Auto / Min latency**: 72 Hz for live video.
+- **Auto / Even motion**: the highest rate that is a multiple of the camera's frame rate, 60 Hz for cameras with 30, 60 or 120 fps (of 120 fps every second frame is shown). With Walksnail Avatar and OpenIPC cameras every frame also waits for a refresh of its own, so that hardly any is lost. This adds about 10 ms of latency at 60 fps. For cameras with 50 fps neither rate fits; the display then runs at 72 Hz.
+
+With both Auto settings the display runs at 60 Hz while the *Playback* menu is open, so that recordings with 60 or 30 fps play evenly.
 
 The **Display** line at the bottom of the same page shows the rate in use. **fast path** after it means that the video goes to the display without the extra drawing step of the ground station, which gives the lowest latency. Lens correction and image stabilization need that step and switch the fast path off.
 

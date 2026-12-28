@@ -42,26 +42,6 @@ uint32_t countMissingFramesToRepeat(uint32_t current_frame_index, uint32_t previ
     return std::min(skipped_frames, kMaxRepeatedMissingFrames);
 }
 
-//===================================================================================
-//===================================================================================
-// Returns the configured FPS from the explicitly negotiated hardware and sensor mode.
-uint8_t getRecordingFps(const Ground2Air_Config_Packet& config, const TVMode& mode)
-{
-    if (s_isOV5640)
-    {
-        return config.camera.ov5640HighFPS ? mode.highFPS5640 : mode.FPS5640;
-    }
-    if (s_isOV3660)
-    {
-        if (s_isEsp32)
-        {
-            return mode.FPS3660;
-        }
-        return config.camera.ov3660HighFPS ? mode.highFPS3660 : mode.FPS3660;
-    }
-    return config.camera.ov2640HighFPS ? mode.highFPS2640 : mode.FPS2640;
-}
-
 }
 
 //===================================================================================
@@ -377,7 +357,7 @@ bool RecordingsStorage::startRecordingLocked(int width, int height, const char* 
         }
     }
 
-    m_avi_fps = m_source_fps != 0 ? m_source_fps : getRecordingFps(config_snapshot, *mode);
+    m_avi_fps = m_source_fps != 0 ? m_source_fps : cameraModeFps(config_snapshot, *mode);
 
     m_avi_frame_width = static_cast<uint16_t>(width);
     m_avi_frame_height = static_cast<uint16_t>(height);
@@ -520,7 +500,7 @@ bool RecordingsStorage::updateRecordingModeLocked(int width, int height, const G
             }
         }
 
-        m_avi_fps = m_source_fps != 0 ? m_source_fps : getRecordingFps(config_snapshot, *mode);
+        m_avi_fps = m_source_fps != 0 ? m_source_fps : cameraModeFps(config_snapshot, *mode);
 
         // Manual recording can start before the first JPEG has revealed dimensions.
         // Keep the header-only file open and write its real dimensions now, instead of

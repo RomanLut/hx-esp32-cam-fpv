@@ -43,6 +43,7 @@
 #include "android_external_video.h"
 #include "android_jni_shared.h"
 #include "headset_compositor_bridge.h"
+#include "gs_display_mode.h"
 #include "gs_runtime_config.h"
 #include "gs_shared_state.h"
 #include "gs_video_layout_shared.h"
@@ -135,6 +136,9 @@ constexpr double k_latch_lead_max_s = 0.045;
 constexpr double k_default_refresh_period_s = 1.0 / 60.0;
 // Interval of the "LATCH" log summary.
 constexpr double k_latch_log_period_s = 2.0;
+// The compositor takes the newest picture of the video surface this long before a predicted display time (atrace, 60 Hz:
+// its updateTexImage always comes within 0.2 ms of that, right before vrapi_SubmitFrame2 lets renderFrame() go on).
+constexpr double k_compositor_takes_s = 0.0064;
 
 //===================================================================================
 //===================================================================================
@@ -1313,8 +1317,14 @@ void GoVrApiRuntime::renderFrame()
     const double display_time = vrapi_GetPredictedDisplayTime(m_ovr, m_frame_index);
     // Consecutive predicted display times are one refresh apart (60 or 72 Hz).
     const double refresh_period_s = vrapi_GetPredictedDisplayTime(m_ovr, m_frame_index + 1) - display_time;
-    gs::video::setDirectVideoRefreshUs(static_cast<int64_t>(refresh_period_s * 1e6));
     const double frame_start_vr = vrapi_GetTimeInSeconds();
+    const double taken_s = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() +
+                           display_time - k_compositor_takes_s - frame_start_vr;
+    const bool even_motion = s_groundstation_config.screenVrRefreshHz == gs::display::kRefreshAutoEvenMotion;
+    gs::video::setDirectVideoRefresh({static_cast<int64_t>(refresh_period_s * 1e6), even_motion ? static_cast<int64_t>(taken_s * 1e6) : 0});
+    // The compositor does not report which picture of the video surface it took. It was the newest one a moment ago.
+    uint32_t direct_frame_id = 0;
+    const bool has_direct_frame = gs::latency::renderedFrameId(direct_frame_id);
     m_latch.tick(&m_java, frame_start_vr);
     applyRefreshRateSetting();
     prioritizeRendererThread();
@@ -1484,12 +1494,10 @@ void GoVrApiRuntime::renderFrame()
                                                    std::chrono::duration<double>(display_time - blit_vr_time));
         gs::latency::markDisplayed(rendered_frame_id, blit_tp, display_tp);
     }
-    else if (rendered && show_direct_video)
+    else if (has_direct_frame && show_direct_video)
     {
-        // The compositor does not report which picture of the video surface it took. It takes the newest one
-        // once per refresh, and this loop runs once per refresh too: a picture that is replaced before the
-        // next pass is not counted.
-        gs::latency::markShown(rendered_frame_id);
+        // This loop runs once per refresh too: a picture that was replaced before the compositor took it is not counted.
+        gs::latency::markShown(direct_frame_id);
     }
     m_frame_index++;
 }

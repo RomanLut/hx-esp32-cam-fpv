@@ -32,6 +32,8 @@ void GsSessionCore::resetPairing(uint16_t gs_device_id,
         m_spectator_until = {};
         m_got_config_packet = false;
         m_accept_config_packet = false;
+        // The sensor of the last camera says nothing about the next one.
+        m_last_air_stats = {};
         m_telemetry_buffered_size = 0;
         m_last_sent_ping = 0;
         m_last_ping_sent_tp = now;

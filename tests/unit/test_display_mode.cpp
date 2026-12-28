@@ -58,22 +58,47 @@ TEST(DisplayMode, AutoShowsPicturesEvenly)
     CHECK_EQ(rate(1280, 720, 7.0), 0);
 }
 
-TEST(DisplayMode, HeadsetAutoIsEvenForRecordings)
+// The fastest rate that is a multiple of the camera's.
+TEST(DisplayMode, HeadsetEvenMotionFitsTheCamera)
+{
+    const float go[] = {60.0f, 72.0f};
+    const float quest[] = {60.0f, 72.0f, 80.0f, 90.0f, 120.0f};
+    const auto onGo = [&](double fps) { return gs::display::headsetRefreshRate(go, 2, gs::display::kRefreshAutoEvenMotion, fps, false); };
+    const auto onQuest = [&](double fps) { return gs::display::headsetRefreshRate(quest, 5, gs::display::kRefreshAutoEvenMotion, fps, false); };
+    for (const double fps : {29.0, 30.0, 60.0 / 1.001, 60.0, 120.0})
+    {
+        CHECK_EQ(onGo(fps), 60.0f);
+        CHECK_EQ(onQuest(fps), 120.0f);
+    }
+    CHECK_EQ(onGo(24.0), 72.0f);
+    CHECK_EQ(onGo(12.0), 72.0f);
+    CHECK_EQ(onQuest(40.0), 120.0f);
+    CHECK_EQ(onQuest(90.0), 90.0f);
+    // The fastest when none fits, and as long as the camera has not told.
+    for (const double fps : {0.0, 40.0, 50.0, 90.0})
+    {
+        CHECK_EQ(onGo(fps), 72.0f);
+    }
+    CHECK_EQ(onQuest(50.0), 120.0f);
+    CHECK_EQ(onQuest(0.0), 120.0f);
+}
+
+TEST(DisplayMode, HeadsetMinLatencyAndChosenRates)
 {
     using gs::display::headsetRefreshRate;
     const float go[] = {60.0f, 72.0f};
-    const float quest[] = {60.0f, 72.0f, 80.0f, 90.0f, 120.0f};
-    const float odd[] = {72.0f, 90.0f};
-    CHECK_EQ(headsetRefreshRate(go, 2, 0, false), 72.0f);
-    CHECK_EQ(headsetRefreshRate(go, 2, 0, true), 60.0f);
-    CHECK_EQ(headsetRefreshRate(quest, 5, 0, false), 120.0f);
-    CHECK_EQ(headsetRefreshRate(quest, 5, 0, true), 120.0f);
-    // Without an even one the fastest.
-    CHECK_EQ(headsetRefreshRate(odd, 2, 0, true), 90.0f);
+    // The fastest for every camera.
+    for (const double fps : {0.0, 30.0, 50.0, 60.0})
+    {
+        CHECK_EQ(headsetRefreshRate(go, 2, gs::display::kRefreshAutoMinLatency, fps, false), 72.0f);
+    }
+    // Both Autos suit recordings, whatever the camera sent before.
+    CHECK_EQ(headsetRefreshRate(go, 2, gs::display::kRefreshAutoMinLatency, 50.0, true), 60.0f);
+    CHECK_EQ(headsetRefreshRate(go, 2, gs::display::kRefreshAutoEvenMotion, 50.0, true), 60.0f);
     // A chosen rate stays, or the nearest one.
-    CHECK_EQ(headsetRefreshRate(go, 2, 72, true), 72.0f);
-    CHECK_EQ(headsetRefreshRate(go, 2, 60, false), 60.0f);
-    CHECK_EQ(headsetRefreshRate(go, 2, 120, true), 72.0f);
+    CHECK_EQ(headsetRefreshRate(go, 2, 72, 60.0, true), 72.0f);
+    CHECK_EQ(headsetRefreshRate(go, 2, 60, 0.0, false), 60.0f);
+    CHECK_EQ(headsetRefreshRate(go, 2, 120, 60.0, false), 72.0f);
     // No headset.
-    CHECK_EQ(headsetRefreshRate(nullptr, 0, 0, true), 0.0f);
+    CHECK_EQ(headsetRefreshRate(nullptr, 0, gs::display::kRefreshAutoMinLatency, 60.0, true), 0.0f);
 }

@@ -35,6 +35,10 @@ struct SpsPictureSize
 // code). Returns false when the SPS is damaged or uses a layout this reader does not know.
 bool readSpsPictureSize(const uint8_t* data, size_t size, bool h265, SpsPictureSize& out);
 
+// Pictures per second that an H.264 or H.265 SPS NAL unit (with or without its start code) tells, 0 when it does not or is
+// damaged.
+double readSpsFrameRate(const uint8_t* data, size_t size, bool h265);
+
 // A copy of an H.264 SPS NAL unit (with or without its start code) that says that the pixels are 4:3, so that players
 // show a picture of 4:3 pixels as 16:9. Empty when the SPS is damaged.
 std::vector<uint8_t> withWidePixels(const uint8_t* data, size_t size);
@@ -54,6 +58,8 @@ struct H264StreamInfo
     // then has to hold back as many as it can store.
     std::optional<int> reordered;
     int reference_pictures = 0;
+    // Pictures per second that the stream tells, or 0.
+    double fps = 0.0;
 };
 
 // Reads an H.264 SPS NAL unit (with or without its start code). False when it is damaged.

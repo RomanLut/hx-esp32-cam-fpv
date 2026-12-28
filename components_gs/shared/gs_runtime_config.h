@@ -34,8 +34,9 @@ bool isTransportReconnectPauseObserved();
 // the video. The mode, the session and the settings stay.
 void setReceptionPaused(bool paused);
 bool isReceptionPaused();
-// The refresh rate that the headset display is to run at now, 0 without a headset. With the setting Auto it depends on
-// whether the reception is paused: the switch then comes when the Playback menu opens and closes, not between the files.
+// The refresh rate that the headset display is to run at now, 0 without a headset. With Auto / Even motion it fits the
+// pictures per second of the camera (cameraRate). With both Autos it fits recordings while the reception is paused: the
+// switch then comes when the Playback menu opens and closes, not between the files.
 float headsetRefreshRateHz();
 // The end of the last pause. The radios start again from then on.
 Clock::time_point receptionResumedAt();

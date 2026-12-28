@@ -4,13 +4,17 @@
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <deque>
 
 #include "Log.h"
+#include "gs_camera_rate.h"
 #include "gs_latency_trace.h"
 #include "gs_picture_spacer.h"
 #include "mcp/gs_mcp_server.h"
+#include "openipc_sps.h"
 
 namespace gs::openipc
 {
@@ -221,7 +225,9 @@ bool OpenIpcVideoDecoder::configureLiveLocked(const AccessUnitAssembler& assembl
     }
     m_h265 = h265;
     m_configured_parameter_sets = assembler.parameterSets();
-    LOGI("OpenIPC decoder: {} configured", mime);
+    const double fps = readSpsFrameRate(assembler.sps().data(), assembler.sps().size(), h265);
+    gs::display::setCameraRate(fps);
+    LOGI("OpenIPC decoder: {} configured, the camera says {:.2f} pictures/s", mime, fps);
     return true;
 }
 
@@ -431,10 +437,55 @@ OpenIpcVideoDecoder::Stats OpenIpcVideoDecoder::stats() const
 void OpenIpcVideoDecoder::runOutput(AMediaCodec* codec, RenderGate gate)
 {
     gs::render::PictureSpacer spacer;
+    // Pictures that wait for their time. The next ones are taken from the codec meanwhile: the spacer has to know when
+    // they were finished.
+    struct Held
+    {
+        size_t index;
+        int64_t release_us;
+    };
+    std::deque<Held> held;
+    // False when the codec is unusable (released surface, codec error); the owner replaces it (codecFailed()).
+    const auto handOver = [this, codec](size_t index, bool render)
+    {
+        const media_status_t released = AMediaCodec_releaseOutputBuffer(codec, index, render);
+        if (released != AMEDIA_OK)
+        {
+            LOGE("Decoder output release failed: {}", static_cast<int>(released));
+            m_codec_errors.fetch_add(1);
+            m_codec_failed.store(true);
+            return false;
+        }
+        if (render)
+        {
+            const uint64_t number = m_decoded_frames.fetch_add(1) + 1;
+            if (gs::video::isDirectVideo())
+            {
+                // Shown by the compositor; the renderer counts all other pictures.
+                gs::mcp::noteExternalVideoFrameShown();
+                // For the pictures per second in the status line. The renderer has no picture meanwhile, so it
+                // does not publish a number of its own.
+                gs::latency::markRendered(static_cast<uint32_t>(number));
+            }
+        }
+        return true;
+    };
     while (!m_output_stop.load())
     {
+        const int64_t before = nowUs();
+        if (!held.empty() && held.front().release_us <= before)
+        {
+            const size_t index = held.front().index;
+            held.pop_front();
+            if (!handOver(index, true))
+            {
+                return;
+            }
+            continue;
+        }
+        const int64_t wait_us = held.empty() ? kOutputPollUs : std::min(kOutputPollUs, held.front().release_us - before);
         AMediaCodecBufferInfo info = {};
-        const ssize_t index = AMediaCodec_dequeueOutputBuffer(codec, &info, kOutputPollUs);
+        const ssize_t index = AMediaCodec_dequeueOutputBuffer(codec, &info, wait_us);
         if (index >= 0)
         {
             bool render = info.size > 0;
@@ -442,39 +493,17 @@ void OpenIpcVideoDecoder::runOutput(AMediaCodec* codec, RenderGate gate)
             {
                 render = gate(info.presentationTimeUs, m_output_stop);
             }
-            const bool spaced = render && !gate && m_spaced.load() && gs::video::isDirectVideo();
-            if (spaced)
+            const gs::render::DisplayRefresh refresh = gs::video::directVideoRefresh();
+            // With even motion the pictures of all cameras wait for their refresh.
+            if (render && !gate && (m_spaced.load() || refresh.taken_us != 0) && gs::video::isDirectVideo())
             {
-                // The time of a live picture is the one when the codec got it. The wait is about one refresh at most.
-                const int64_t now = nowUs();
-                const int64_t release = spacer.releaseTime(info.presentationTimeUs, now, gs::video::directVideoRefreshUs());
-                if (release > now)
-                {
-                    std::this_thread::sleep_for(std::chrono::microseconds(release - now));
-                }
-                spacer.onReleased(nowUs());
+                // The time of a live picture is the one when the codec got it.
+                const int64_t release = spacer.releaseTime(info.presentationTimeUs, nowUs(), refresh);
+                held.push_back({static_cast<size_t>(index), release});
             }
-            const media_status_t released = AMediaCodec_releaseOutputBuffer(codec, static_cast<size_t>(index), render);
-            if (released != AMEDIA_OK)
+            else if (!handOver(static_cast<size_t>(index), render))
             {
-                // The codec is unusable (released surface, codec error); the owner
-                // replaces it (codecFailed()).
-                LOGE("Decoder output release failed: {}", static_cast<int>(released));
-                m_codec_errors.fetch_add(1);
-                m_codec_failed.store(true);
                 return;
-            }
-            if (render)
-            {
-                const uint64_t number = m_decoded_frames.fetch_add(1) + 1;
-                if (gs::video::isDirectVideo())
-                {
-                    // Shown by the compositor; the renderer counts all other pictures.
-                    gs::mcp::noteExternalVideoFrameShown();
-                    // For the pictures per second in the status line. The renderer has no picture meanwhile, so it
-                    // does not publish a number of its own.
-                    gs::latency::markRendered(static_cast<uint32_t>(number));
-                }
             }
             if ((info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0)
             {
