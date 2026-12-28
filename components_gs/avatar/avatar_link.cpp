@@ -18,6 +18,10 @@ constexpr int64_t kShortSilence = 100;
 // A call takes up to 6 s until the video comes.
 constexpr int64_t kPatience = 840;
 constexpr int64_t kLost = 420;
+// A VTX that hears a call answers within 60 beacons, one that has just started within 160. When nothing came until here, the
+// next call follows soon, at another frequency: no VTX has to give up a connection first. So all frequencies together take no
+// longer than one call that is answered but brings no video.
+constexpr int64_t kUnanswered = 300;
 
 // The VTX repeats its blocks as well when it hears nothing, but it takes each frame without a beacon for a fault: with the
 // first beacon of three frames alone it counts 92 % of errors. With a request for the same blocks in the last frame too,
@@ -128,7 +132,7 @@ bool isPieceDamaged(uint32_t number, uint32_t frame_start, uint32_t sent)
 
 //===================================================================================
 //===================================================================================
-Link::Link(const LinkSettings& settings) : m_settings(settings), m_plan(settings.video == VideoMode::AllBlocks ? piecePlan() : roundPlan()), m_step(kVideoSteps[VideoRate::kFirst])
+Link::Link(const LinkSettings& settings) : m_settings(settings), m_plan(settings.video == VideoMode::AllBlocks ? piecePlan() : roundPlan()), m_shift(settings.shift % kCallShiftsHz.size()), m_step(kVideoSteps[VideoRate::kFirst])
 {
 }
 
@@ -201,12 +205,17 @@ std::vector<BeaconMessage> Link::beacons() const
 
 //===================================================================================
 //===================================================================================
-// The VTX starts anew too, so nothing is known about its signal but where it is.
+// The VTX starts anew too, so nothing is known about its signal but where it is. The frequency stays when it heard this one.
 void Link::callAgain(int64_t frame)
 {
     m_call = frame;
     m_calls++;
     m_command_piece.reset();
+    if (!m_answered)
+    {
+        m_shift = (m_shift + 1) % kCallShiftsHz.size();
+    }
+    m_answered = false;
 }
 
 //===================================================================================
@@ -228,9 +237,10 @@ std::optional<BeaconMessage> Link::beaconFor(int64_t frame)
     }
     // Sometimes the VTX answers for good but never goes on to the video. It does after another call.
     const bool stuck = number > kLost && since_block > 170 && m_answers >= 30 && m_videos * 4 < m_answers;
-    if (stuck || (number > kPatience && since_block > kLost))
+    const bool unanswered = number > kUnanswered && !m_answered;
+    if (stuck || unanswered || (number > kPatience && since_block > kLost))
     {
-        callAgain(frame + (stuck ? kShortSilence : kSilence));
+        callAgain(frame + (stuck || unanswered ? kShortSilence : kSilence));
         return {};
     }
     const int in_loop = static_cast<int>(number < kLoop ? number : kLoop + (number - kLoop) % kLoopLength);
@@ -319,6 +329,8 @@ void Link::received(const Recording& recording, const Reception& reception)
     }
     if (reception.synced)
     {
+        // Not what is left of the connection before this call.
+        m_answered = m_answered || m_frame >= m_call;
         constexpr float kTwoPoints = 1.2f;
         (reception.shape < kTwoPoints ? m_answers : m_videos)++;
         if (m_plan.exact[recording.number % m_plan.exact.size()])

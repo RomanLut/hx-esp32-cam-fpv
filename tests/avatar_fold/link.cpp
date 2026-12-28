@@ -121,7 +121,7 @@ private:
             while (next.size() < 3)
             {
                 const std::optional<BeaconMessage> message = m_receiver.beaconFor(schedule.frame() + static_cast<int64_t>(next.size()));
-                next.push_back(message ? m_packets.packet(*message) : nullptr);
+                next.push_back(message ? m_packets.packet(*message, m_receiver.beaconShift()) : nullptr);
             }
             const std::optional<int64_t> time = now();
             if (!time)
@@ -290,7 +290,10 @@ void receive(const Options& options)
     Adapter adapter(selected(options.channel));
     const bool one = adapter.format() == PieceFormat::OneAntenna;
     Receiver receiver({options.channel.mhz, options.goggles, options.vtx, VideoMode::AllBlocks, adapter.format()}, decoders(), outputTo(video));
-    packets.prepare(receiver.beacons(), static_cast<int>(std::max(4u, std::thread::hardware_concurrency())), [] { return true; });
+    for (size_t shift = 0; shift < kCallShiftsHz.size(); shift++)
+    {
+        packets.prepare(receiver.beacons(), shift, static_cast<int>(std::max(4u, std::thread::hardware_concurrency())), [] { return true; });
+    }
 
     RealtekIqStream& stream = adapter.stream();
     stream.prepareRadio(PieceGain::kLeast, 3, 11);

@@ -33,6 +33,13 @@ struct Channel
     static constexpr double kBeaconFineHz = 1046.0;
 };
 
+// How far beside their usual place the calls go out, in Hz: the next one after each call without an answer.
+// A VTX hears a call only up to 109 kHz beside its own frequency (measured: from -61 to +156 kHz beside an adapter that it
+// answers), and it says nothing about others. The oscillators of an adapter and of a VTX may differ by more than that: 40 ppm
+// are 230 kHz. That of a TP-Link T3U Plus got 2.5 ppm slower within minutes, while it warmed up from the calls themselves. So
+// it linked right after a start, and later no VTX that was switched on then ever answered.
+constexpr std::array<double, 3> kCallShiftsHz = {0.0, 150e3, -150e3};
+
 const std::vector<Channel>& channels();
 const Channel* findChannel(int mhz);
 
@@ -140,6 +147,8 @@ struct LinkSettings
     VideoMode video = VideoMode::Rounds;
     // With VideoMode::AllBlocks.
     PieceFormat pieces = PieceFormat::BothAntennas;
+    // The place in kCallShiftsHz to begin with: the one that a VTX answered last.
+    size_t shift = 0;
 };
 
 //===================================================================================
@@ -157,6 +166,8 @@ public:
     std::vector<BeaconMessage> beacons() const;
     // What to send in a frame, nothing in most. To be asked for each frame once, in order.
     std::optional<BeaconMessage> beaconFor(int64_t frame);
+    // Where the last one of beaconFor() has to go, a place in kCallShiftsHz.
+    size_t shift() const { return m_shift; }
     // A message for the VTX, sent twice when the link stands. Nothing when another one is under way.
     void send(const std::vector<uint8_t>& message);
     bool isSending() const { return !m_command.empty(); }
@@ -212,6 +223,9 @@ private:
     // Beacons.
     int64_t m_call = 0;
     int m_calls = 1;
+    size_t m_shift;
+    // Something of a VTX was received since the start of this call.
+    bool m_answered = false;
     VideoStep m_step;
     std::vector<std::vector<uint8_t>> m_command;
     int m_command_tries = 0;

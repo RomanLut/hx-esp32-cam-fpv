@@ -929,7 +929,7 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
     const bool pieces = mode == gs::avatar::VideoMode::AllBlocks;
     // Longer than the receiver, which fills it. An empty one stands for the end of a picture.
     VideoQueue video([this](const std::vector<uint8_t>& nal) { nal.empty() ? onPictureEnd() : onNal(nal.data(), nal.size()); });
-    gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, mode, pieceFormat()}, pieces ? kPieceDecoders : kDecoders,
+    gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, mode, pieceFormat(), m_call_shift}, pieces ? kPieceDecoders : kDecoders,
                                   {[&video](const uint8_t* data, size_t size) { video.add(data, size); },
                                    [&video] { video.add(nullptr, 0); },
                                    [this](const uint8_t* data, size_t size) { m_telemetry.feed(data, size); },
@@ -942,7 +942,7 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
         const Worker preparing(ended, [&]
                                {
                                    const Clock::time_point start = Clock::now();
-                                   packets.prepare(receiver.beacons(), kDecoders, [&ended] { return !ended.load(); });
+                                   packets.prepare(receiver.beacons(), m_call_shift, kDecoders, [&ended] { return !ended.load(); });
                                    prepared = true;
                                    LOGI("Avatar: the beacons took {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
                                });
@@ -971,6 +971,15 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
     {
         return;
     }
+    // Those for the other frequencies, which the second call needs. They would take the time from the decoding of a video.
+    std::atomic<bool> calls_ended = {false};
+    const Worker preparing_others(calls_ended, [&, first = m_call_shift]
+                                  {
+                                      for (size_t n = 1; n < gs::avatar::kCallShiftsHz.size(); n++)
+                                      {
+                                          packets.prepare(receiver.beacons(), (first + n) % gs::avatar::kCallShiftsHz.size(), 1, [&] { return !calls_ended && !receiver.status().receiving; });
+                                      }
+                                  });
     setState(State::Receiving);
     const int power = wantedPower();
     applyPower(radio, power);
@@ -1174,6 +1183,10 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         const float seconds = std::chrono::duration<float>(now - published).count();
         published = now;
         const gs::avatar::Receiver::Status status = receiver.status();
+        if (status.receiving)
+        {
+            m_call_shift = status.shift;
+        }
         const uint32_t pictures_now = m_pictures;
         const uint32_t shown_now = gs::latency::shownFrames();
         if (m_screen_lent)
@@ -1361,7 +1374,7 @@ void AndroidAvatarTransport::send(IRadio& radio, RealtekIqStream& stream, gs::av
         while (next.size() < kFramesAhead)
         {
             const std::optional<gs::avatar::BeaconMessage> message = receiver.beaconFor(schedule.frame() + static_cast<int64_t>(next.size()));
-            next.push_back(message ? packets.packet(*message) : nullptr);
+            next.push_back(message ? packets.packet(*message, receiver.beaconShift()) : nullptr);
         }
         const std::optional<int64_t> now = sending.now();
         if (!now)

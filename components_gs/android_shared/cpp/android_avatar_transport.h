@@ -163,6 +163,8 @@ private:
     std::atomic<gs::core::TxPowers> m_tx_powers = {gs::core::TxPowers{}};
 
     // By the control thread.
+    // Where the last VTX heard the calls, see gs::avatar::kCallShiftsHz.
+    size_t m_call_shift = 0;
     RealtekIqChip m_chip = RealtekIqChip::Rtl8822E;
     int m_tuned_mhz = 0;
 

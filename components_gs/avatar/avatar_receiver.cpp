@@ -553,6 +553,15 @@ std::optional<BeaconMessage> Receiver::beaconFor(int64_t frame)
 
 //===================================================================================
 //===================================================================================
+// Only the thread that calls beaconFor() changes it.
+size_t Receiver::beaconShift() const
+{
+    const std::lock_guard<std::mutex> lock(m_link_mutex);
+    return m_link.shift();
+}
+
+//===================================================================================
+//===================================================================================
 void Receiver::askFor(const VideoStep& step)
 {
     const std::lock_guard<std::mutex> lock(m_link_mutex);
@@ -594,6 +603,7 @@ Receiver::Status Receiver::status() const
     status.receiving = m_link.isReceiving();
     status.in_step = m_link.isInStep();
     status.calls = m_link.calls();
+    status.shift = m_link.shift();
     status.offset = m_link.offset();
     return status;
 }
@@ -608,13 +618,17 @@ size_t Receiver::takeMostWaiting()
 
 //===================================================================================
 //===================================================================================
-BeaconPackets::BeaconPackets(double offset_hz, std::vector<uint8_t> header) : m_maker(offset_hz), m_header(std::move(header))
+BeaconPackets::BeaconPackets(double offset_hz, std::vector<uint8_t> header) : m_header(std::move(header))
 {
+    for (const double shift : kCallShiftsHz)
+    {
+        m_makers.emplace_back(offset_hz + shift);
+    }
 }
 
 //===================================================================================
 //===================================================================================
-void BeaconPackets::prepare(const std::vector<BeaconMessage>& messages, int threads, const std::function<bool()>& wanted)
+void BeaconPackets::prepare(const std::vector<BeaconMessage>& messages, size_t shift, int threads, const std::function<bool()>& wanted)
 {
     std::atomic<size_t> next = {0};
     std::vector<std::thread> workers;
@@ -624,11 +638,11 @@ void BeaconPackets::prepare(const std::vector<BeaconMessage>& messages, int thre
                              {
                                  for (size_t at = next++; at < messages.size() && wanted(); at = next++)
                                  {
-                                     if (find(messages[at]) == nullptr)
+                                     if (find(messages[at], shift) == nullptr)
                                      {
-                                         const Packet packet = make(messages[at]);
+                                         const Packet packet = make(messages[at], shift);
                                          const std::lock_guard<std::mutex> lock(m_mutex);
-                                         m_packets.emplace(messages[at], packet);
+                                         m_packets[shift].emplace(messages[at], packet);
                                      }
                                  }
                              });
@@ -641,27 +655,27 @@ void BeaconPackets::prepare(const std::vector<BeaconMessage>& messages, int thre
 
 //===================================================================================
 //===================================================================================
-BeaconPackets::Packet BeaconPackets::packet(const BeaconMessage& message)
+BeaconPackets::Packet BeaconPackets::packet(const BeaconMessage& message, size_t shift)
 {
-    const Packet found = find(message);
-    return found != nullptr ? found : make(message);
+    const Packet found = find(message, shift);
+    return found != nullptr ? found : make(message, shift);
 }
 
 //===================================================================================
 //===================================================================================
-BeaconPackets::Packet BeaconPackets::find(const BeaconMessage& message) const
+BeaconPackets::Packet BeaconPackets::find(const BeaconMessage& message, size_t shift) const
 {
     const std::lock_guard<std::mutex> lock(m_mutex);
-    const auto found = m_packets.find(message);
-    return found != m_packets.end() ? found->second : nullptr;
+    const auto found = m_packets[shift].find(message);
+    return found != m_packets[shift].end() ? found->second : nullptr;
 }
 
 //===================================================================================
 //===================================================================================
-BeaconPackets::Packet BeaconPackets::make(const BeaconMessage& message) const
+BeaconPackets::Packet BeaconPackets::make(const BeaconMessage& message, size_t shift) const
 {
     std::vector<uint8_t> packet = m_header;
-    const std::vector<uint8_t> content = m_maker.make(message);
+    const std::vector<uint8_t> content = m_makers[shift].make(message);
     packet.insert(packet.end(), content.begin(), content.end());
     return std::make_shared<const std::vector<uint8_t>>(std::move(packet));
 }

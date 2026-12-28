@@ -1007,7 +1007,7 @@ TEST(Avatar, PacketContainsBeacon)
     const std::vector<Complex> beacon = makeBeaconWave(message);
     for (const Channel& channel : channels())
     {
-        const double offset = channel.beaconOffsetHz();
+        const double offset = channel.beaconOffsetHz() + kCallShiftsHz[static_cast<size_t>(&channel - channels().data()) % kCallShiftsHz.size()];
         const std::vector<uint8_t> packet = BeaconPacketMaker(offset).make(message);
         CHECK_EQ(packet.size(), kBeaconPacketBytes);
         const std::vector<Complex> signal = modulateWifi(packet);
@@ -1303,9 +1303,10 @@ TEST(Avatar, AsksForRepeats)
 TEST(Avatar, CallsAgain)
 {
     FakeLink fake(kSettings, 5000.0);
-    fake.run(2000, false);
+    fake.run(1000, false);
     CHECK(!fake.link.isReceiving());
-    CHECK_EQ(fake.link.calls(), 2);
+    // Each of these calls is short, as nothing answers.
+    CHECK_EQ(fake.link.calls(), 3);
     fake.run(1300, true);
     CHECK(fake.link.isReceiving());
     const int calls = fake.link.calls();
@@ -1318,6 +1319,50 @@ TEST(Avatar, CallsAgain)
     fake.run(1300, true);
     CHECK(fake.link.isReceiving());
     CHECK(fake.link.isInStep());
+}
+
+//===================================================================================
+//===================================================================================
+// A VTX hears only calls near its own frequency. The one that it answers is kept, also when it goes away.
+TEST(Avatar, CallsAtOtherFrequencies)
+{
+    for (const VideoMode mode : {VideoMode::Rounds, VideoMode::AllBlocks})
+    {
+        LinkSettings settings = kSettings;
+        settings.video = mode;
+        FakeLink fake(settings, 5000.0);
+        // All of them have their turn in the time of one call that is answered but brings no video.
+        for (size_t n = 0; n <= kCallShiftsHz.size(); n++)
+        {
+            CHECK_EQ(fake.link.shift(), n % kCallShiftsHz.size());
+            CHECK_EQ(fake.link.callFrame(), static_cast<int64_t>(n) * 401);
+            while (fake.link.calls() == static_cast<int>(n) + 1)
+            {
+                fake.run(1, false);
+            }
+        }
+        while (fake.link.shift() != 2)
+        {
+            fake.run(1, false);
+        }
+        fake.run(1300, true);
+        CHECK(fake.link.isReceiving());
+        CHECK_EQ(fake.link.shift(), 2u);
+        const int calls = fake.link.calls();
+        while (fake.link.calls() == calls)
+        {
+            fake.run(1, false);
+        }
+        CHECK_EQ(fake.link.shift(), 2u);
+        // Nothing answers this time.
+        while (fake.link.calls() == calls + 1)
+        {
+            fake.run(1, false);
+        }
+        CHECK_EQ(fake.link.shift(), 0u);
+        settings.shift = 1;
+        CHECK_EQ(Link(settings).shift(), 1u);
+    }
 }
 
 //===================================================================================

@@ -61,6 +61,7 @@ public:
     std::optional<Link::Steering> steering();
     std::optional<int> newGain();
     std::optional<BeaconMessage> beaconFor(int64_t frame);
+    size_t beaconShift() const;
     std::vector<BeaconMessage> beacons() const;
     // For tests: this from now on, instead of what VideoRate chooses.
     void askFor(const VideoStep& step);
@@ -87,6 +88,8 @@ public:
         // Pieces that were read with only one of the two antennas, which was enough.
         uint64_t one_antenna = 0;
         int calls = 0;
+        // See Link::shift().
+        size_t shift = 0;
         // How often VideoRate went to a better or a worse step.
         uint32_t steps_up = 0;
         uint32_t steps_down = 0;
@@ -204,7 +207,7 @@ private:
 //===================================================================================
 //===================================================================================
 // The packets for the beacons. One takes about 3 ms on a slow processor and is needed every 7 ms at first, so they are
-// made before. They repeat with every call of the VTX.
+// made before. They repeat with every call of the VTX, but there are some for each of kCallShiftsHz.
 class BeaconPackets
 {
 public:
@@ -213,19 +216,20 @@ public:
     // What the driver wants to have in front of each packet.
     BeaconPackets(double offset_hz, std::vector<uint8_t> header);
 
-    // Makes those that are missing, on several threads, until `wanted` says no.
-    void prepare(const std::vector<BeaconMessage>& messages, int threads, const std::function<bool()>& wanted);
+    // Makes those that are missing, on several threads, until `wanted` says no. `shift` is a place in kCallShiftsHz.
+    void prepare(const std::vector<BeaconMessage>& messages, size_t shift, int threads, const std::function<bool()>& wanted);
     // Makes it when it is not there.
-    Packet packet(const BeaconMessage& message);
+    Packet packet(const BeaconMessage& message, size_t shift);
 
 private:
-    Packet find(const BeaconMessage& message) const;
-    Packet make(const BeaconMessage& message) const;
+    Packet find(const BeaconMessage& message, size_t shift) const;
+    Packet make(const BeaconMessage& message, size_t shift) const;
 
-    const BeaconPacketMaker m_maker;
+    // One for each of kCallShiftsHz. They cannot be moved, which a vector would do.
+    std::deque<BeaconPacketMaker> m_makers;
     const std::vector<uint8_t> m_header;
     mutable std::mutex m_mutex;
-    std::map<BeaconMessage, Packet> m_packets;
+    std::array<std::map<BeaconMessage, Packet>, kCallShiftsHz.size()> m_packets;
 };
 
 //===================================================================================
