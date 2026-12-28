@@ -21,10 +21,13 @@ constexpr size_t kFrameSum = 2;
 // two bytes with the number of the message, four of length, one with the sum of those ten, two with the sum of the
 // value, the value. The answer of the VTX is the same.
 constexpr uint8_t kCameraMessage = 0x1c;
-constexpr uint8_t kRotationSetting = 6;
+// Those of the VTX itself have another kind of message, always the same setting, and the number 0. Their value begins with a
+// byte that says what it is, and the answer has a 0 after that.
+constexpr uint8_t kSystemMessage = 0x0d;
+constexpr uint8_t kSystemMessageSetting = 4;
 constexpr size_t kSettingAt = 5;
+constexpr size_t kValueSizeAt = 8;
 constexpr size_t kValueAt = 15;
-constexpr size_t kValueSize = 4;
 
 //===================================================================================
 //===================================================================================
@@ -112,6 +115,7 @@ void StreamJoiner::add(const Block& block)
         m_waiting.erase(first);
         m_next++;
         m_received++;
+        m_video_bytes += content.video.size();
         if (on_messages && !content.messages.empty())
         {
             on_messages(content.messages);
@@ -239,11 +243,20 @@ void MessageReader::readOne(const uint8_t* data, size_t size)
         }
         return;
     }
-    if (size >= kValueAt + kValueSize && data[0] == 0x20 && data[1] == kCameraMessage && data[kSettingAt] == kRotationSetting)
+    if (size > kValueAt && data[0] == 0x20 && data[1] == kCameraMessage && size >= kValueAt + data[kValueSizeAt])
     {
-        if (on_rotation)
+        if (on_setting)
         {
-            on_rotation(low32(data + kValueAt));
+            on_setting(data[kSettingAt], {data + kValueAt, data + kValueAt + data[kValueSizeAt]});
+        }
+        return;
+    }
+    if (size >= kValueAt + 2 && data[0] == 0x20 && data[1] == kSystemMessage && data[kSettingAt] == kSystemMessageSetting &&
+        ((data[kValueAt] | kSystemSetting) == kPowerSetting || (data[kValueAt] | kSystemSetting) == kFullPowerAtOnceSetting))
+    {
+        if (on_setting)
+        {
+            on_setting(data[kValueAt] | kSystemSetting, {});
         }
         return;
     }
@@ -259,6 +272,7 @@ void MessageReader::readOne(const uint8_t* data, size_t size)
     {
         const uint32_t width = low32(data + 9);
         const uint32_t height = low32(data + 13);
+        const uint32_t rate = low32(data + 17);
         constexpr uint32_t kLeast = 16;
         constexpr uint32_t kMost = 8192;
         if (width < kLeast || width > kMost || height < kLeast || height > kMost || !on_picture_size)
@@ -268,22 +282,50 @@ void MessageReader::readOne(const uint8_t* data, size_t size)
         // The answer has the number of the message, its last four bytes.
         std::vector<uint8_t> answer = {0x08};
         answer.insert(answer.end(), data + size - 4, data + size);
-        on_picture_size(static_cast<int>(width), static_cast<int>(height), frameWith(answer));
+        on_picture_size({static_cast<int>(width), static_cast<int>(height), static_cast<int>(rate)}, frameWith(answer));
     }
 }
 
 //===================================================================================
 //===================================================================================
-std::vector<uint8_t> rotationCommand(uint32_t degrees, uint16_t number)
+std::vector<uint8_t> settingValue(int value)
 {
-    const std::vector<uint8_t> value = {static_cast<uint8_t>(degrees), static_cast<uint8_t>(degrees >> 8), static_cast<uint8_t>(degrees >> 16),
-                                        static_cast<uint8_t>(degrees >> 24)};
-    std::vector<uint8_t> inner = {0xff, 0x5a, 0x00, kRotationSetting, static_cast<uint8_t>(number), static_cast<uint8_t>(number >> 8),
-                                  static_cast<uint8_t>(value.size()), 0, 0, 0};
+    const uint32_t bits = static_cast<uint32_t>(value);
+    return {static_cast<uint8_t>(bits), static_cast<uint8_t>(bits >> 8), static_cast<uint8_t>(bits >> 16), static_cast<uint8_t>(bits >> 24)};
+}
+
+//===================================================================================
+//===================================================================================
+// Of the picture that is sent, the first of two: the other is the VTX's own recording.
+std::vector<uint8_t> settingValue(const PictureSize& size)
+{
+    return {0, static_cast<uint8_t>(size.width), static_cast<uint8_t>(size.width >> 8), static_cast<uint8_t>(size.height),
+            static_cast<uint8_t>(size.height >> 8), static_cast<uint8_t>(size.rate)};
+}
+
+//===================================================================================
+//===================================================================================
+std::vector<uint8_t> settingCommand(uint8_t setting, const std::vector<uint8_t>& value, uint16_t number)
+{
+    std::vector<uint8_t> sent = value;
+    const bool system = (setting & kSystemSetting) != 0;
+    if (system)
+    {
+        // The power has one more byte: 0 for a fixed one.
+        sent = {static_cast<uint8_t>(setting & ~kSystemSetting), value.empty() ? uint8_t{0} : value[0]};
+        if (setting == kPowerSetting)
+        {
+            sent.push_back(0);
+        }
+        setting = kSystemMessageSetting;
+        number = 0;
+    }
+    std::vector<uint8_t> inner = {0xff, 0x5a, 0x00, setting, static_cast<uint8_t>(number), static_cast<uint8_t>(number >> 8),
+                                  static_cast<uint8_t>(sent.size()), 0, 0, 0};
     inner.push_back(static_cast<uint8_t>(sumOf(inner.data(), inner.size())));
-    appendSum(inner, sumOf(value.data(), value.size()));
-    inner.insert(inner.end(), value.begin(), value.end());
-    std::vector<uint8_t> content = {0x20, kCameraMessage};
+    appendSum(inner, sumOf(sent.data(), sent.size()));
+    inner.insert(inner.end(), sent.begin(), sent.end());
+    std::vector<uint8_t> content = {0x20, system ? kSystemMessage : kCameraMessage};
     content.insert(content.end(), inner.begin(), inner.end());
     return frameWith(content);
 }

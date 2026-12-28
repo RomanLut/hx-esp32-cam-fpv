@@ -468,7 +468,7 @@ void RealtekIqStream::useAntennaB(bool use)
 //===================================================================================
 //===================================================================================
 // Sets the gain of one antenna. A higher index is a lower gain. Nothing is read: that takes 0.4 ms on a busy Oculus Go, and
-// only this changes these registers while the samples come.
+// only this changes these registers while the samples come. (realtek_pieces.S writes the same value once more in each frame.)
 void RealtekIqStream::setGain(int antenna, int index)
 {
     if (m_chip == RealtekIqChip::Rtl8822E)

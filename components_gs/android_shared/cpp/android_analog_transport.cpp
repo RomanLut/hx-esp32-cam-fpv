@@ -882,9 +882,9 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
     uint32_t next = 0;
     uint32_t lost = 0;
     double longest_delay_ms = 0.0;
-    gs::analog::PictureRate field_rate;
-    gs::analog::PictureRate shown_rate;
-    gs::analog::LowRateAlarm shown_alarm;
+    gs::PictureRate field_rate;
+    gs::PictureRate shown_rate;
+    gs::LowRateAlarm shown_alarm;
     Clock::time_point status_time = Clock::now();
     uint32_t status_fields = 0;
     uint32_t status_shown = gs::latency::shownFrames();

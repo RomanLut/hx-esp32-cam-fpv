@@ -7,6 +7,7 @@
 #include "frame_packets_debug.h"
 #include "gs_analog_sample_recorder.h"
 #include "gs_analog_statistics.h"
+#include "gs_avatar_statistics.h"
 #include "gs_openipc_config.h"
 #include "gs_recordings_storage.h"
 #include "gs_runtime_platform_services.h"
@@ -225,7 +226,7 @@ RuntimeSyncState collectRuntimeSyncState(GsRuntimeCore& core,
         stats_snapshot.frame_quality_stats = frame_stats.frame_quality_stats;
         stats_snapshot.data_size_stats = core.data_size_stats;
         stats_snapshot.queue_usage_stats = frame_stats.queue_usage_stats;
-        // The OpenIPC and Analog modes have their own statistics; the esp32 ones stay unset there.
+        // The OpenIPC, Analog and Avatar modes have their own statistics; the esp32 ones stay unset there.
         if (gs::core::isOpenIpcTransportKind(core.groundstation_config.transportKind) && s_openipcControl != nullptr)
         {
             stats_snapshot.has_mode_stats = true;
@@ -235,6 +236,11 @@ RuntimeSyncState collectRuntimeSyncState(GsRuntimeCore& core,
         {
             stats_snapshot.has_mode_stats = true;
             stats_snapshot.mode_stats = gs::analog::statistics();
+        }
+        else if (core.groundstation_config.transportKind == gs::core::TransportKind::Avatar)
+        {
+            stats_snapshot.has_mode_stats = true;
+            stats_snapshot.mode_stats = gs::avatar::statistics();
         }
         state.overlay_stats_snapshot = stats_snapshot;
     }

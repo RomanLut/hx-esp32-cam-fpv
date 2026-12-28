@@ -16,6 +16,8 @@
 #include "avatar_link.h"
 #include "avatar_receiver.h"
 #include "gs_avatar_settings.h"
+#include "gs_avatar_statistics.h"
+#include "gs_picture_rate.h"
 #include "gs_recordings_storage.h"
 #include "gs_top_overlay_shared.h"
 #include "openipc_access_unit.h"
@@ -92,10 +94,10 @@ private:
         GogglesOn,
         Receiving,
     };
-    // Rates of the last half second.
+    // Rates of the last second.
     struct Rates
     {
-        float pictures = 0.0f;
+        gs::ShownPictures pictures;
         float megabits = 0.0f;
         // Share of the blocks.
         float lost = 0.0f;
@@ -107,7 +109,7 @@ private:
     // Gets what was heard at one place in the frame, or nullptr; false ends the listening.
     using Heard = std::function<bool(const gs::avatar::BeaconReader::Found* found)>;
 
-    gs::avatar::VideoMode videoModeOf(const gs::avatar::Settings& settings) const;
+    gs::avatar::VideoMode videoMode() const;
     void tune(IRadio& radio, const gs::avatar::Channel& channel);
     void pair(IRadio& radio, RealtekIqStream& stream);
     void listen(RealtekIqStream& stream, const gs::avatar::Channel& channel, const Heard& heard);
@@ -115,6 +117,7 @@ private:
     void collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings);
     void send(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, gs::avatar::BeaconPackets& packets, Sending& sending);
     void setPower(IRadio& radio, gs::avatar::Settings::Power power);
+    static gs::avatar::Receiver::VtxSettings vtxSettingsOf(const gs::avatar::Settings& settings, const gs::avatar::VtxRequests& requests);
     // Whether the settings still ask for the same link.
     bool isWanted(const gs::avatar::Settings& settings) const;
     void setState(State state);

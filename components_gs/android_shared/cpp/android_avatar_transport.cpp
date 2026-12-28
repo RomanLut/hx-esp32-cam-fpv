@@ -14,6 +14,7 @@
 #include "Log.h"
 #include "devourer/src/RadiotapBuilder.h"
 #include "flight_osd.h"
+#include "gs_latency_trace.h"
 #include "gs_openipc_config.h"
 #include "gs_playback_manager.h"
 #include "gs_runtime_core.h"
@@ -433,7 +434,8 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAvatarTransport::overlayChips() 
         chips.push_back({std::to_string(std::lround(a)) + "/" + std::to_string(std::lround(b)) + "dBm", std::max(a, b) < kWeakDbm});
     }
     const int height = m_decoder.stats().height;
-    chips.push_back({(height > 0 ? std::to_string(height) + "p " : std::string()) + std::to_string(std::lround(m_rates.pictures)) + " FPS", false});
+    chips.push_back({(height > 0 ? std::to_string(height) + "p " : std::string()) + std::to_string(std::lround(m_rates.pictures.received())) + " FPS", false});
+    chips.push_back({std::to_string(std::lround(m_rates.pictures.shown())), m_rates.pictures.low()});
     const long tenths = std::lround(m_rates.megabits * 10.0f);
     chips.push_back({std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " Mbit/s", false});
     if (m_status.vtx)
@@ -603,13 +605,11 @@ void AndroidAvatarTransport::controlLoop()
 
 //===================================================================================
 //===================================================================================
-gs::avatar::VideoMode AndroidAvatarTransport::videoModeOf(const gs::avatar::Settings& settings) const
+// Only the program in an RTL8822B can record all blocks. An RTL8822E could ask the VTX for three times as much video, but then
+// the VTX stopped for 10 seconds now and then.
+gs::avatar::VideoMode AndroidAvatarTransport::videoMode() const
 {
-    if (!settings.more_video)
-    {
-        return gs::avatar::VideoMode::Rounds;
-    }
-    return m_chip == RealtekIqChip::Rtl8822B ? gs::avatar::VideoMode::AllBlocks : gs::avatar::VideoMode::RoundsWithMore;
+    return m_chip == RealtekIqChip::Rtl8822B ? gs::avatar::VideoMode::AllBlocks : gs::avatar::VideoMode::Rounds;
 }
 
 //===================================================================================
@@ -744,12 +744,34 @@ void AndroidAvatarTransport::listen(RealtekIqStream& stream, const gs::avatar::C
 
 //===================================================================================
 //===================================================================================
+// For the receiver.
+gs::avatar::Receiver::VtxSettings AndroidAvatarTransport::vtxSettingsOf(const gs::avatar::Settings& settings, const gs::avatar::VtxRequests& requests)
+{
+    static_assert(gs::avatar::kVtxPowerSetting == gs::avatar::kPowerSetting);
+    gs::avatar::Receiver::VtxSettings all;
+    for (const auto& [number, value] : settings.vtx_values)
+    {
+        all[number] = gs::avatar::settingValue(value);
+    }
+    if (const auto& format = requests.format)
+    {
+        all[gs::avatar::kPictureSizeSetting] = gs::avatar::settingValue(gs::avatar::PictureSize{format->width, format->height, format->rate});
+    }
+    if (requests.recording)
+    {
+        all[*requests.recording ? gs::avatar::kStartRecordingSetting : gs::avatar::kStopRecordingSetting] = gs::avatar::settingValue(0);
+    }
+    return all;
+}
+
+//===================================================================================
+//===================================================================================
 bool AndroidAvatarTransport::isWanted(const gs::avatar::Settings& settings) const
 {
     gs::avatar::Settings now = gs::avatar::settings();
     // These can change at any time.
     now.power = settings.power;
-    now.rotation = settings.rotation;
+    now.vtx_values = settings.vtx_values;
     return now == settings && !controlStopRequested() && !gs::avatar::pairingWanted();
 }
 
@@ -760,9 +782,10 @@ bool AndroidAvatarTransport::isWanted(const gs::avatar::Settings& settings) cons
 void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, const gs::avatar::Channel& channel, const gs::avatar::Settings& settings)
 {
     LOGI("Avatar: receiving on {} MHz", channel.mhz);
+    gs::avatar::clearStatistics();
     setState(State::Preparing);
     gs::avatar::BeaconPackets packets(channel.beaconOffsetHz(), packetHeader());
-    const gs::avatar::VideoMode mode = videoModeOf(settings);
+    const gs::avatar::VideoMode mode = videoMode();
     const bool pieces = mode == gs::avatar::VideoMode::AllBlocks;
     gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, mode}, pieces ? kPieceDecoders : kDecoders,
                                   {[this](const uint8_t* data, size_t size) { onNal(data, size); },
@@ -871,7 +894,7 @@ void AndroidAvatarTransport::setPower(IRadio& radio, gs::avatar::Settings::Power
 // Hands the recordings to the decoders, and does what they say about the time and the gain of the next ones.
 void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings)
 {
-    const bool pieces = videoModeOf(settings) == gs::avatar::VideoMode::AllBlocks;
+    const bool pieces = videoMode() == gs::avatar::VideoMode::AllBlocks;
     const gs::avatar::RecordingPlan& plan = pieces ? gs::avatar::piecePlan() : gs::avatar::roundPlan();
     Recordings recordings(stream, pieces);
     std::array<gs::avatar::PieceGain, 2> piece_gains;
@@ -879,11 +902,23 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
     std::array<float, 2> strengths = {};
     // From the start of a piece until this thread has it.
     int64_t longest_delay = 0;
+    // Pieces that USB sent too late, and those that it did not send at all.
     uint32_t damaged = 0;
+    uint32_t usb_lost = 0;
+    std::optional<uint32_t> last_number;
+    // For the Statistics overlay, of the second that runs.
+    int64_t second_delay = 0;
+    uint32_t second_damaged = 0;
+    uint32_t second_sent = 0;
+    uint32_t second_missed = 0;
+    uint64_t decoded_pictures = m_decoder.stats().decoded_frames;
     gs::avatar::Settings::Power power = settings.power;
     gs::avatar::Receiver::Status before;
     gs::avatar::Receiver::Status logged;
     uint32_t pictures = m_pictures;
+    // Pictures of any mode that reached the display.
+    uint32_t shown = gs::latency::shownFrames();
+    gs::ShownPictures picture_rates;
     uint32_t sent = 0;
     uint32_t late = 0;
     uint32_t missed = 0;
@@ -910,8 +945,13 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
                 receiver.addPiece(recording->place, words);
                 const int64_t delay = sending.now().value_or(recorded) - recorded;
                 longest_delay = std::max(longest_delay, delay);
+                second_delay = std::max(second_delay, delay);
+                usb_lost += last_number && recording->place.number > *last_number ? recording->place.number - *last_number - 1 : 0;
+                last_number = recording->place.number;
                 const RealtekIqStream::ScheduleReport report = stream.scheduleReport(recording->first_bank);
-                damaged += gs::avatar::isPieceDamaged(recording->place.number, report.start, report.sent) ? 1 : 0;
+                const uint32_t too_late = gs::avatar::isPieceDamaged(recording->place.number, report.start, report.sent) ? 1 : 0;
+                damaged += too_late;
+                second_damaged += too_late;
                 for (size_t antenna = 0; antenna < piece_gains.size(); antenna++)
                 {
                     constexpr float kSmoothing = 0.02f;
@@ -947,8 +987,9 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             power = now;
             setPower(radio, power);
         }
-        const std::optional<int> rotation = gs::avatar::settings().rotation;
-        receiver.setRotation(rotation ? std::optional(static_cast<uint32_t>(*rotation)) : std::nullopt);
+        const gs::avatar::VtxRequests requests = gs::avatar::waitingRequests();
+        const gs::avatar::Receiver::VtxSettings vtx_settings = vtxSettingsOf(gs::avatar::settings(), requests);
+        receiver.setVtx(vtx_settings);
 
         const Clock::time_point now = Clock::now();
         if (now - published < kStatusPeriod)
@@ -959,22 +1000,61 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         published = now;
         const gs::avatar::Receiver::Status status = receiver.status();
         const uint32_t pictures_now = m_pictures;
+        const uint32_t shown_now = gs::latency::shownFrames();
+        if (m_screen_lent)
+        {
+            // The display shows a recording.
+            picture_rates = {};
+        }
+        else
+        {
+            picture_rates.update(pictures_now - pictures, shown_now - shown, seconds);
+        }
         Rates rates;
-        rates.pictures = static_cast<float>(pictures_now - pictures) / seconds;
+        rates.pictures = picture_rates;
         rates.megabits = static_cast<float>(status.video_bytes - before.video_bytes) * 8e-6f / seconds;
         const auto lost = static_cast<float>(status.blocks_lost - before.blocks_lost);
         rates.lost = lost / std::max(1.0f, lost + static_cast<float>(status.blocks - before.blocks));
-        if (status.rotation && status.rotation != before.rotation)
+        for (const uint8_t setting : status.settings_taken)
         {
-            LOGI("Avatar: the VTX turns its picture by {} degrees now", *status.rotation);
+            if (before.settings_taken.count(setting) == 0)
+            {
+                LOGI("Avatar: the VTX confirmed its setting {}", setting);
+            }
         }
-        if (status.rotation_failed && !before.rotation_failed)
+        for (const uint8_t setting : status.settings_ignored)
         {
-            LOGW("Avatar: the VTX did not take the rotation of its picture");
+            if (before.settings_ignored.count(setting) == 0)
+            {
+                LOGW("Avatar: the VTX did not confirm its setting {}", setting);
+            }
         }
-        if (status.modulation != before.modulation)
+        // Also those that were ignored: otherwise the VTX would do it at some later time, when nobody expects it.
+        const auto isDone = [&status](uint8_t setting) { return status.settings_taken.count(setting) != 0 || status.settings_ignored.count(setting) != 0; };
+        gs::avatar::VtxRequests done;
+        if (requests.format && isDone(gs::avatar::kPictureSizeSetting))
         {
-            LOGI("Avatar: asking the VTX for modulation {} now, quality {:.1f} dB", status.modulation, status.quality_db);
+            done.format = requests.format;
+        }
+        if (requests.recording && isDone(*requests.recording ? gs::avatar::kStartRecordingSetting : gs::avatar::kStopRecordingSetting))
+        {
+            done.recording = requests.recording;
+        }
+        gs::avatar::finishRequests(done);
+        using Progress = gs::avatar::VtxReport::Progress;
+        gs::avatar::VtxReport report;
+        const size_t told = status.settings_taken.size() + status.settings_ignored.size();
+        report.progress = told < vtx_settings.size()     ? Progress::Waiting
+                          : status.settings_ignored.empty()                         ? Progress::Done
+                                                                                  : Progress::Ignored;
+        if (status.picture_size)
+        {
+            report.format = {status.picture_size->width, status.picture_size->height, status.picture_size->rate};
+        }
+        gs::avatar::setVtxReport(report);
+        if (status.step.modulation != before.step.modulation || status.step.frames != before.step.frames)
+        {
+            LOGI("Avatar: asking the VTX for modulation {} now, each block {} times, quality {:.1f} dB", status.step.modulation, status.step.frames, status.quality_db);
         }
         if (m_chip == RealtekIqChip::Rtl8822B)
         {
@@ -982,8 +1062,56 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             rates.dbm = pieces ? std::array{strengths[0] + kPieceDbm, strengths[1] + kPieceDbm}
                                : std::array{status.strength_db[0] + kRecordingDbm, status.strength_db[1] + kRecordingDbm};
         }
+        {
+            gs::avatar::StatisticsSecond second;
+            second.measured = true;
+            second.receiving = status.receiving;
+            second.signal = status.with_signal - before.with_signal > (status.recordings - before.recordings) / 4;
+            second.calls = status.calls;
+            second.dbm = rates.dbm;
+            if (pieces)
+            {
+                // One step of the index is 1 dB less.
+                second.gain_db = {gs::avatar::GainControl::kMost - piece_gains[0].index(), gs::avatar::GainControl::kMost - piece_gains[1].index()};
+            }
+            second.quality_db = status.quality_db;
+            second.worst_quality_db = receiver.takeWorstQuality();
+            second.bits = status.bits_per_carrier > 0 ? status.bits_per_carrier : 2 * (status.step.modulation - 1);
+            second.copies = pieces ? status.step.frames : plan.frames_per_round;
+            // The fastest modulation has 6 bits.
+            constexpr float kMostMegabits = 23.5f;
+            second.room = kMostMegabits * static_cast<float>(second.bits) / 6.0f / static_cast<float>(second.copies);
+            second.video = rates.megabits;
+            second.steps_up = static_cast<int>(status.steps_up - before.steps_up);
+            second.steps_down = static_cast<int>(status.steps_down - before.steps_down);
+            second.blocks = static_cast<uint32_t>(status.blocks - before.blocks);
+            second.blocks_lost = static_cast<uint32_t>(status.blocks_lost - before.blocks_lost);
+            const auto failed = static_cast<uint32_t>(status.failed - before.failed);
+            const uint32_t damaged_now = std::exchange(second_damaged, 0);
+            second.failed_air = failed - std::min(failed, damaged_now);
+            second.failed_usb = damaged_now + std::exchange(usb_lost, 0);
+            second.failed_gs = static_cast<uint32_t>(status.left_out - before.left_out);
+            const uint32_t sent_now = sending.sent;
+            const uint32_t missed_now = sending.missed + sending.late;
+            second.beacons = sent_now - std::exchange(second_sent, sent_now);
+            second.beacons_missed = missed_now - std::exchange(second_missed, missed_now);
+            if (status.receiving && status.vtx)
+            {
+                second.vtx = {status.vtx->snr_db, status.vtx->volts, status.vtx->celsius};
+            }
+            second.pictures = static_cast<float>(pictures_now - pictures) / seconds;
+            second.shown = static_cast<float>(shown_now - shown) / seconds;
+            const uint64_t decoded_now = m_decoder.stats().decoded_frames;
+            // It counts from 0 when it starts anew.
+            second.decoded = decoded_now >= decoded_pictures ? static_cast<float>(decoded_now - decoded_pictures) / seconds : 0.0f;
+            decoded_pictures = decoded_now;
+            second.load = static_cast<float>(status.decoding_ms - before.decoding_ms) / (1000.0f * seconds * static_cast<float>(pieces ? kPieceDecoders : kDecoders));
+            second.delay_ms = static_cast<float>(std::exchange(second_delay, 0)) / kTicksPerUs / 1000.0f;
+            gs::avatar::addStatistics(second);
+        }
         before = status;
         pictures = pictures_now;
+        shown = shown_now;
         {
             const std::lock_guard<std::mutex> lock(m_status_mutex);
             m_status = status;
@@ -993,10 +1121,10 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         {
             next_log = now + kLogPeriod;
             const uint64_t decoded = (status.recordings - status.left_out) - (logged.recordings - logged.left_out);
-            LOGI("Avatar: {} recordings, {} left out, {} with a signal, {:.1f} ms each; {} blocks, {} lost, {} bits, {:.1f} dB; {} FPS, {:.1f} Mbit/s; {} beacons, {} late, {} missed; call {}, {}, offset {:.0f}",
+            LOGI("Avatar: {} recordings, {} left out, {} with a signal, {:.1f} ms each; {} blocks, {} lost, {} bits, {:.1f} dB; {} FPS, {} shown, {:.1f} Mbit/s; {} beacons, {} late, {} missed; call {}, {}, offset {:.0f}",
                  status.recordings - logged.recordings, status.left_out - logged.left_out, status.with_signal - logged.with_signal,
                  (status.decoding_ms - logged.decoding_ms) / static_cast<double>(std::max<uint64_t>(decoded, 1)), status.blocks - logged.blocks,
-                 status.blocks_lost - logged.blocks_lost, status.bits_per_carrier, status.quality_db, std::lround(rates.pictures), rates.megabits,
+                 status.blocks_lost - logged.blocks_lost, status.bits_per_carrier, status.quality_db, std::lround(rates.pictures.received()), std::lround(rates.pictures.shown()), rates.megabits,
                  sending.sent - sent, sending.late - late, sending.missed - missed, status.calls, status.in_step ? "in step" : "not in step", status.offset.value_or(0.0));
             if (status.receiving && status.vtx)
             {

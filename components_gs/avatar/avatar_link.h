@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -105,11 +106,28 @@ enum class VideoMode
 {
     // By rounds. The VTX sends each block several times.
     Rounds,
-    // The same, and asks the VTX for a higher rate of the video, for good reception.
-    RoundsWithMore,
-    // Each block once, and all of them are recorded: many times as much video.
+    // All blocks are recorded, so the VTX has to send each one only once: many times as much video. See kVideoSteps.
     AllBlocks,
 };
+
+//===================================================================================
+//===================================================================================
+// What the VTX is asked for with VideoMode::AllBlocks.
+struct VideoStep
+{
+    // See BeaconContent. With 0, 1, 5 and 6 a VTX sent no video that could be read.
+    int modulation;
+    // A beacon asks for new blocks in every so many frames. In the others the VTX sends the same blocks once more, so that one
+    // that was missed the first time comes again. The last of them has a request for that, see kAllBlocks.
+    int frames;
+    // Quality of the signal that it needs, as Receiver shows it, with something to spare.
+    float needed_db;
+};
+
+// From the one that gets through best to the one with the best picture: 2.6, 8, 16 and 23 Mbit/s of room. There is none with
+// each block twice: with a new beacon and a request in turns a VTX went on making 8 Mbit/s, and only half of its pictures
+// came.
+constexpr std::array<VideoStep, 4> kVideoSteps = {{{2, 3, 0.0f}, {2, 1, 8.0f}, {3, 1, 14.5f}, {4, 1, 20.5f}}};
 
 //===================================================================================
 //===================================================================================
@@ -140,8 +158,10 @@ public:
     // A message for the VTX, sent twice when the link stands. Nothing when another one is under way.
     void send(const std::vector<uint8_t>& message);
     bool isSending() const { return !m_command.empty(); }
-    // The modulation that the VTX shall use from now on, see BeaconContent. Only for VideoMode::AllBlocks.
-    void askFor(int modulation) { m_modulation = modulation; }
+    // All pieces of the last message went out at least once.
+    bool wasSent() const { return m_command.empty() || m_command_tries > 1 || (m_command_tries == 1 && !m_command_piece); }
+    // What the VTX shall send from now on. Only for VideoMode::AllBlocks.
+    void askFor(const VideoStep& step) { m_step = step; }
 
     // Where and when a recording was made: its number, counted by the program in the adapter, its own start on the
     // adapter's clock, and the number of the last change of the schedule before it.
@@ -178,7 +198,8 @@ private:
     static constexpr int kLoopLength = 32;
 
     BeaconMessage message(int number, int modulation, const std::vector<uint8_t>& command = {}) const;
-    BeaconMessage repeatRequest(int number) const;
+    BeaconMessage repeatRequest(int number, int modulation) const;
+    VideoStep stepOf(int64_t number) const;
     void callAgain(int64_t frame);
     void followSignal(double start);
     void followOffset(const Reception& reception);
@@ -189,11 +210,11 @@ private:
     // Beacons.
     int64_t m_call = 0;
     int m_calls = 1;
-    uint32_t m_asked = 0;
-    int m_modulation;
+    VideoStep m_step;
     std::vector<std::vector<uint8_t>> m_command;
     int m_command_tries = 0;
-    int64_t m_command_start = -1;
+    // The next of its pieces; nothing while it does not go out.
+    std::optional<size_t> m_command_piece;
     // Recordings with the simple modulation of a VTX that sends no video, and with others, lately.
     int m_answers = 0;
     int m_videos = 0;
@@ -334,15 +355,16 @@ private:
 
 //===================================================================================
 //===================================================================================
-// Chooses how much video the VTX sends when all blocks are recorded: 23, 16 or 8 Mbit/s. A block is sent once, so what the
-// signal or the processor does not manage is a hole in the picture, and less video without holes looks better.
+// Chooses one of kVideoSteps, the best picture that comes without holes. What the signal or the processor does not manage is
+// a hole, and less video looks better than that. So it goes down within a fifth of a second, and up again when the signal
+// was good enough for some seconds.
 class VideoRate
 {
 public:
-    // Values of BeaconContent::modulation.
-    static constexpr int kLeast = 2;
-    static constexpr int kMost = 4;
-    static constexpr int kFirst = 3;
+    // Places in kVideoSteps.
+    static constexpr int kLeast = 0;
+    static constexpr int kMost = static_cast<int>(kVideoSteps.size()) - 1;
+    static constexpr int kFirst = 1;
 
     // Counted from the start.
     struct Totals
@@ -352,28 +374,53 @@ public:
         uint64_t left_out = 0;
         uint64_t decoded = 0;
         uint64_t complete = 0;
+        // Blocks that did not come in any of their copies.
+        uint64_t blocks_lost = 0;
         // Of all threads together.
         double decoding_ms = 0.0;
     };
-    // To be called for each piece while blocks arrive. Returns the new modulation when it should change.
+    // To be called for each piece while blocks arrive. Returns the new step when it should change.
     std::optional<int> add(const Totals& totals, float quality_db, int threads);
-    // No blocks arrive.
+    // No blocks arrive. It begins with kFirst again then.
     void pause();
+    int step() const { return m_step; }
 
 private:
-    std::optional<int> change(int modulation);
+    // So many pieces are looked at together, 72 ms.
+    static constexpr uint64_t kSlot = 40;
+    static constexpr size_t kSlotsPerSecond = 14;
+    static constexpr int kUsualWait = 3 * kSlotsPerSecond;
 
-    int m_modulation = kFirst;
-    // At the end of the last period.
+    struct Slot
+    {
+        uint64_t failed = 0;
+        // Pieces whose content is missing in the picture.
+        uint64_t holes = 0;
+        double decoding_ms = 0.0;
+        float quality_db = 0.0f;
+    };
+    // Sum over the newest ones.
+    uint64_t holes(size_t slots) const;
+    int bestStep(size_t slots, int threads) const;
+    std::optional<int> change(int step);
+
+    int m_step = kFirst;
+    // At the end of the last slot.
     std::optional<Totals> m_before;
-    // The first periods after a change still have pieces from before it.
-    int m_settling = 2;
-    // Good periods with this modulation, and how many of them the next higher one needs.
-    int m_good = 0;
-    int m_needed = kGoodPeriods;
+    // Since the last change, the newest last.
+    std::deque<Slot> m_slots;
+    // The first slots after a change still have pieces from before it.
+    int m_settling = kSettling;
+    // Nothing is known about this signal yet.
+    bool m_starting = true;
+    // Slots since the last change, and how many of them a better step needs. Each failed attempt is seen in the picture, so the
+    // next one waits twice as long, unless the signal is better than it was then.
+    int m_passed = 0;
+    int m_wait = kUsualWait;
     bool m_went_up = false;
+    float m_tried_db = 0.0f;
 
-    static constexpr int kGoodPeriods = 3;
+    static constexpr int kSettling = 2;
 };
 
 } // namespace gs::avatar

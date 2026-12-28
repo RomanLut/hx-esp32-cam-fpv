@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -58,13 +59,13 @@ public:
     std::optional<int> newGain();
     std::optional<BeaconMessage> beaconFor(int64_t frame);
     std::vector<BeaconMessage> beacons() const;
-    // For tests: this modulation from now on, instead of the one that VideoRate chooses.
-    void askFor(int modulation);
+    // For tests: this from now on, instead of what VideoRate chooses.
+    void askFor(const VideoStep& step);
     const RecordingPlan& plan() const { return m_link.plan(); }
 
-    // How the VTX shall turn the picture of its camera, 0 or 180 degrees; nothing leaves it as it is. It is told after
-    // each call, as it may have been switched off or set up by others in between.
-    void setRotation(std::optional<uint32_t> degrees);
+    // What the VTX shall be told: the value for each setting, see settingCommand(). The others stay as they are. It is told each of them until it confirms it, and not again after that.
+    using VtxSettings = std::map<uint8_t, std::vector<uint8_t>>;
+    void setVtx(const VtxSettings& settings);
 
     struct Status
     {
@@ -76,8 +77,13 @@ public:
         uint64_t blocks = 0;
         uint64_t blocks_lost = 0;
         uint64_t video_bytes = 0;
+        // While blocks arrive: recordings without one that could be read.
+        uint64_t failed = 0;
         double decoding_ms = 0.0;
         int calls = 0;
+        // How often VideoRate went to a better or a worse step.
+        uint32_t steps_up = 0;
+        uint32_t steps_down = 0;
 
         // Blocks arrive.
         bool receiving = false;
@@ -90,16 +96,17 @@ public:
         std::array<float, 2> strength_db = {};
         int bits_per_carrier = 0;
         // What the VTX is asked for, with VideoMode::AllBlocks.
-        int modulation = VideoRate::kFirst;
+        VideoStep step = kVideoSteps[VideoRate::kFirst];
         std::optional<double> offset;
         std::optional<VtxStatus> vtx;
-        int width = 0;
-        int height = 0;
-        // The rotation that the VTX confirmed since the last call or setRotation(), or that it never did.
-        std::optional<uint32_t> rotation;
-        bool rotation_failed = false;
+        std::optional<PictureSize> picture_size;
+        // Of setVtx(): what the VTX confirmed, and what it did not since the last call, however often it was told.
+        std::set<uint8_t> settings_taken;
+        std::set<uint8_t> settings_ignored;
     };
     Status status() const;
+    // The lowest quality since the last call, which status() does not show when it was short.
+    float takeWorstQuality();
 
 private:
     struct Job
@@ -120,6 +127,8 @@ private:
     void finish(JobPointer job);
     void deliver(const Job& job);
     void sendMessages(int64_t call_frame);
+    void confirm(uint8_t setting);
+    void askTheVtxFor(const VideoStep& step);
 
     const int m_video_offset_mhz;
     const int m_thread_count;
@@ -134,13 +143,17 @@ private:
     bool m_rate_fixed = false;
     VideoRate::Totals m_totals;
     Status m_status;
+    std::optional<float> m_worst_quality;
 
     // Messages for the VTX, also under m_link_mutex.
-    std::optional<uint32_t> m_rotation;
-    int m_rotation_tries = 0;
-    uint16_t m_rotation_number = 0;
-    // The message that the link sends is a rotation.
-    bool m_sending_rotation = false;
+    VtxSettings m_vtx_settings;
+    // For those that the VTX did not confirm yet.
+    std::map<uint8_t, int> m_setting_tries;
+    uint16_t m_setting_number = 0;
+    // For settings that do something each time.
+    std::map<uint8_t, uint16_t> m_action_numbers;
+    // The message that the link sends is one of them.
+    std::optional<uint8_t> m_sending_setting;
     // Waits until that is out.
     std::optional<std::vector<uint8_t>> m_size_answer;
     int64_t m_told_call = 0;

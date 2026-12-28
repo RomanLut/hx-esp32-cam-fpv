@@ -1494,7 +1494,7 @@ void GoVrApiRuntime::renderFrame()
     {
         // The compositor does not report which picture of the video surface it took. It takes the newest one
         // once per refresh, and this loop runs once per refresh too: a picture that is replaced before the
-        // next pass is not counted. Pictures of a decoder have no number here and do not count.
+        // next pass is not counted.
         gs::latency::markShown(rendered_frame_id);
     }
     m_frame_index++;

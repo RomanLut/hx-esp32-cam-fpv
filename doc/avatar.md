@@ -6,18 +6,18 @@ Select it in *Search & Connect -> Mode -> Walksnail Avatar*, then [pair](#pairin
 
 You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. The mode is in the Android, Oculus Go and Oculus Quest ground stations, not in the Linux ones (Radxa, Raspberry Pi). So far it has been tested on the Oculus Go only, with an RTL8812EU and an RTL8812BU adapter and one VTX at 1080p, 60 frames per second, on 5735 MHz.
 
-The mode exists thanks to **[AVATAR-OPENRF](https://github.com/Fire18Parrot/AVATAR-OPENRF)** by Fire18Parrot. That project worked out how the Avatar radio link works and showed that an RTL8812EU can receive it. It also has its own Android app and Linux program, which can do more, for example change the settings of the VTX, and send video to the goggles.
+The mode exists thanks to **[AVATAR-OPENRF](https://github.com/Fire18Parrot/AVATAR-OPENRF)** by Fire18Parrot. That project worked out how the Avatar radio link works and showed that an RTL8812EU can receive it. It also has its own Android app and Linux program, which can do more, for example send video to the goggles.
 
 > **The ground station transmits in this mode.** The VTX only sends video while it hears its goggles, so the adapter takes their place. Check that you may transmit on these frequencies where you are, and use the mode only with your own VTX.
 
 ## What to expect
 
 - 1080p video at 60 frames per second, in H.265, as the VTX sends it.
-- About 2 Mbit/s of video. Goggles receive much more, so the picture is coarser than in the goggles, mostly in movement.
-- With [Video Quality: High](#settings), an RTL8812BU or RTL8822BU receives everything that the VTX sends: 24 Mbit/s with a good signal, and 16 or 8 Mbit/s when the signal is weaker or the processor is too busy. The ground station chooses that by itself. An RTL8812EU receives 3 to 5 Mbit/s.
+- The video comes as good as the link allows, without a setting. An RTL8812BU or RTL8822BU receives everything that the VTX sends: up to 24 Mbit/s with a good signal. When the signal gets weaker or the processor is too busy, the ground station asks the VTX for less at once, so that the picture gets coarser instead of breaking up, and for more again when the signal is good for some seconds.
+- An RTL8812EU can receive only a part of what the VTX sends. The VTX repeats everything then, and about 2 Mbit/s of video are left. The picture is much coarser than in the goggles, mostly in movement.
 - The OSD of the flight controller is shown. The VTX loses about a quarter of its data in this mode, which the ground station repairs. A text that changes can be incomplete for a second.
 - When the signal is lost, the last picture stays on the screen, and the ground station connects again by itself. When you switch the VTX off and on, the picture comes back 10 to 20 seconds later.
-- There is no sound. Of the settings of the VTX, only the [rotation](#settings) of the camera can be changed.
+- There is no sound. The VTX is bound and its channel is set with its goggles. The settings of its camera can be changed [here](#picture) as well.
 
 ## Pairing
 
@@ -35,16 +35,44 @@ The IDs are saved and shown below *Pair...*. To use another VTX, pair again.
 
 * *Search & Connect -> Channel*: 5735, 5770, 5805 or 5839 MHz. Choose the channel that the goggles and the VTX are set to.
 * *Uplink Power: Low / Medium / High*: how strongly the ground station transmits. It does not change the power of the VTX. When the VTX is far away, too little power ends the video although its own signal would still be good.
-* *Video Quality: Standard / High*. *High* is experimental. Use *Standard* when you fly.
-  * With an RTL8812BU or RTL8822BU, *High* receives the whole video. The VTX then sends each part of it only once, while with *Standard* it repeats them, so a weak signal disturbs the picture earlier. The ground station then asks the VTX for less video, but it does not change to *Standard* by itself.
-  * With an RTL8812EU, *High* asks the VTX for about three times as much video. Now and then the VTX stops for about 10 seconds.
-* *Camera Rotation: Unchanged / 180 / 0*: choose 180 when the camera is mounted upside down. The VTX turns the picture itself, so recordings are right as well. The ground station sends the setting each time it connects, and the picture turns a few seconds later. *Unchanged* sends nothing, and the VTX keeps what it was set to.
+* *Flip Vertically: On / Off*: choose *On* when the camera is mounted upside down. The VTX turns the picture itself, so recordings are right as well.
+* *Picture...*: the settings of the camera, see [Picture](#picture).
+* *VTX Settings...*: power, standby and the VTX's own recording, see [VTX Settings](#vtx-settings).
 
 Lens correction, image stabilization and the other display settings are in *Ground Station Settings*, as in every mode.
 
+### Picture
+
+These are the settings of the camera in the VTX, as in the menu of the goggles. The VTX keeps them, also for use with the goggles. It does not tell what it is set to, so a line shows *Unchanged* until you change it here. The first press shows the value that a new VTX has, the next ones go on from there. What you changed is saved, and sent once more each time the mode is started. When you pair another VTX, it is forgotten.
+
+A change shows in the picture after about a second. *Waiting for the VTX* below the list means that it has not confirmed everything yet, for example because it is off.
+
+* *Resolution*: 720p or 1080p with 60 or 100 pictures per second. The line shows what the VTX sends now. The video stops for 5 to 15 seconds while the VTX changes it. With 100 pictures per second there is less data for each one.
+* *Scene: Day / Race / Night*
+* *Exposure: -1 to +1 EV*
+* *Saturation* and *Sharpness: 1 to 10*, 5 is usual
+* *White Balance: Auto, 3000 to 7500 K*
+* *Noise Reduction 2D* and *3D: Off / Low / Medium / High*
+* *Aspect: 4:3 / 16:9 / 4:3 Full*
+* *Anti-Flicker: On / Off*: against stripes under electric light
+* *Shutter*, *ISO Mode* and *ISO*: only some cameras use them. An Avatar V2 1S takes them, but its picture does not change.
+
+### VTX Settings
+
+*Unchanged*, *Waiting for the VTX* and saving work as on the page *Picture*. These settings have not been tried with a VTX yet.
+
+* *VTX Power: 25 / 200 / 350 / 500 / 700 mW*. Small VTXs do not have the highest ones. More power needs more cooling, and the local rules may allow less.
+* *Start VTX Recording* and *Stop VTX Recording*: the recording in the VTX's own memory. The VTX does not tell whether it records, so there is one line for each. *(waiting)* goes away when the VTX has confirmed, or when it does not answer.
+* *Standby Until Armed: On / Off*: with *On*, the VTX sends with little power until the flight controller is armed, and stays cooler. With *Off* it sends with full power at once.
+* *Overwrite Old Files: On / Off*: what the VTX does when its memory is full.
+* *File Length: 5 / 10 / 30 min / One File*
+* *Recorded Stabilization: On / Off*, *Recorded Saturation* and *Recorded Sharpness: 1 to 10*: for the recording in the VTX only, not for the video that it sends.
+
+Formatting the memory and resetting the VTX are left out on purpose. Use the goggles for that.
+
 ## Recording
 
-The ground station records the video as it was received to an MP4 file, 10 to 35 MB per minute, or up to 190 MB with *Video Quality: High* and an RTL8812BU or RTL8822BU. The OSD is not in it. Start and stop it with GS REC or G, on the Oculus Go by holding Volume − for 5 seconds.
+The ground station records the video as it was received to an MP4 file, 10 to 35 MB per minute, or up to 190 MB with an RTL8812BU or RTL8822BU. When you change the resolution, it goes on in a new file. The OSD is not in it. Start and stop it with GS REC or G, on the Oculus Go by holding Volume − for 5 seconds.
 
 Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/doc/playback.md).
 
@@ -53,12 +81,36 @@ Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/d
 * ```5735 MHz``` Channel
 * ```-52/-55dBm``` Strength of the signal at antennas A and B, within about 3 dB. Red when both are below -80 dBm. Not shown with an RTL8812EU
 * ```1080p 60 FPS``` Height of the picture and pictures received per second. A red ```No video``` means that the VTX is not received
+* ```60``` Pictures per second that reached the display. It turns red when this is lower than the number before it for more than a second: the ground station is too slow, or its display has a lower refresh rate than the video, for example 72 Hz with 100 pictures per second
 * ```2.0 Mbit/s``` Video received
 * ```VTX 49 C``` Temperature of the VTX
 
 A message below the status line shows what the ground station is waiting for, for example ```Pairing: switch on the goggles and the VTX``` or ```Walksnail Avatar needs an RTL8812BU, RTL8822BU or RTL8812EU adapter```.
 
 The bar in the bottom left corner shows the quality of the link. It is full when the signal is clear enough for the best video. It gets shorter when the signal gets weaker or is disturbed, and when parts of the video are lost; it is empty when a quarter of them is.
+
+## Statistics
+
+When the picture is bad, *Ground Station Settings -> Debugging -> Toggle Statistics* shows why. The lines follow the way of the video. Look for the first bad one from the top. They change once a second. A ```-``` means that there is nothing to measure.
+
+| Line | Example | Meaning | When it is bad |
+| --- | --- | --- | --- |
+| Link | ```video, call 1``` | Whether video arrives, and how often the VTX was called since the start. ```no video```: there is a signal, but nothing that can be read. ```no VTX```: no signal | The number of calls goes up: the connection broke |
+| Signal A/B | ```-52/-55 dBm``` | Strength at antennas A and B. Not with an RTL8812EU | One much lower than the other: check this antenna |
+| Gain A/B | ```21/24 dB``` | Gain of the receiver. The most is 56 | 0: the VTX is too close |
+| Quality | ```22 dB, worst 21``` | Distance of the signal from its noise, now and the worst in this second. 20 dB are needed for the best video, 13 for the next one, 8 for the slowest | Low with a strong *Signal*: something else sends on this channel, or reflections |
+| Modulation | ```64-QAM, sent once``` | How the VTX sends. From the best picture to the safest: 64-QAM, 16-QAM, QPSK, QPSK sent 3 times. The ground station chooses it | |
+| Video Mbit/s | ```21.4 of 23.5``` | Video received, and what there is room for with this modulation | Much less than there is room for: the VTX does not hear the ground station well, see *VTX* |
+| Rate changes | ```1 down, 1 up``` | How often the ground station changed the modulation in the last minute | Many: the signal changes a lot |
+| Lost blocks | ```12 of 33480``` | Blocks of video missing in the picture, in the last minute. 100 are about 0.2 seconds | See the next line for the reason |
+| Air/USB/GS | ```12/0/0``` | Blocks that could not be read in the last minute, by the reason: the signal, the USB, and a processor that is too slow. When the VTX sends each block several times, they may not be missing in the picture | USB: use another port or cable, and nothing else on the same hub. GS: close other apps, let the device cool down |
+| Beacons | ```140/s, 0 missed``` | What the ground station sends to the VTX per second, and how many were too late in the last minute. 93 with an RTL8812EU | Many missed: the USB or the processor is too busy |
+| VTX | ```hears 23 dB, 62 C``` | How clearly the VTX hears the ground station, and its temperature | Below about 5 dB the connection may break: raise *Uplink Power* |
+| Rx/Dec/Shown | ```60/59/58 FPS``` | Pictures per second that were received, that the video decoder gave out, and that reached the display | Fewer received: see the lines above. Fewer decoded: the decoder of the device is too slow. Fewer shown: the display has a lower refresh rate, or the device is too busy |
+| GS load | ```62 %, 7 ms``` | How busy the threads for the radio signal are, and how late the oldest part of the signal came to them | Near 100 %: the ground station chooses less video by itself |
+| GS Temperature | ```58C``` | Temperature of the ground station | |
+
+The graphs on the left show the last minute, one bar per second: strength of the signal, its quality (the worst of each second), video, lost blocks in percent, pictures received and load. A dip in *SNR* together with *Signal* is the distance or an antenna; a dip in *SNR* alone is a disturbance; a bar in *Lost* without a dip is the USB or the processor.
 
 ## Good to know
 

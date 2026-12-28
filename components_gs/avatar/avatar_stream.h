@@ -33,6 +33,8 @@ public:
 
     uint64_t received() const { return m_received; }
     uint64_t lost() const { return m_lost; }
+    // Of those received, each counted once however often it came.
+    uint64_t videoBytes() const { return m_video_bytes; }
 
 private:
     struct Waiting
@@ -53,6 +55,7 @@ private:
     size_t m_searched = 0;
     uint64_t m_received = 0;
     uint64_t m_lost = 0;
+    uint64_t m_video_bytes = 0;
 };
 
 //===================================================================================
@@ -64,6 +67,18 @@ struct VtxStatus
     float celsius = 0.0f;
     // How well it receives the beacons.
     float snr_db = 0.0f;
+};
+
+//===================================================================================
+//===================================================================================
+struct PictureSize
+{
+    int width = 0;
+    int height = 0;
+    // Pictures per second.
+    int rate = 0;
+
+    bool operator==(const PictureSize& other) const = default;
 };
 
 //===================================================================================
@@ -82,11 +97,11 @@ public:
     std::function<void()> on_empty;
     // The VTX tells to which goggles it is bound and its own ID. It does so while it is not connected.
     std::function<void(uint32_t goggles, uint32_t vtx)> on_identity;
-    // The VTX changed the size of its picture. It sends the new one only after an answer: this message, given to
-    // BeaconContent::command piece by piece, see commandPieces().
-    std::function<void(int width, int height, const std::vector<uint8_t>& answer)> on_picture_size;
-    // The VTX took a rotation from rotationCommand().
-    std::function<void(uint32_t degrees)> on_rotation;
+    // The VTX tells the size of its picture when it starts, and when that changes. It sends the new one only after an
+    // answer: this message, given to BeaconContent::command piece by piece, see commandPieces().
+    std::function<void(const PictureSize& size, const std::vector<uint8_t>& answer)> on_picture_size;
+    // The VTX took a setting from settingCommand(). The value is empty for one with kSystemSetting.
+    std::function<void(uint8_t setting, const std::vector<uint8_t>& value)> on_setting;
 
     void read(const std::vector<uint8_t>& messages);
 
@@ -94,9 +109,27 @@ private:
     void readOne(const uint8_t* data, size_t size);
 };
 
-// Tells the VTX to turn the picture of its camera: by 0 or 180 degrees, it does not check for others. Each message has
-// the next number. The VTX may miss it, and sends it back when it did not.
-std::vector<uint8_t> rotationCommand(uint32_t degrees, uint16_t number);
+// Settings of the VTX. Most have the number that the VTX knows for its camera.
+//
+// The size of the picture. The video stops for 5 to 15 seconds while the VTX changes it.
+inline constexpr uint8_t kPictureSizeSetting = 8;
+// Begin and end a recording in the memory of the VTX. Their value is always 0.
+inline constexpr uint8_t kStartRecordingSetting = 9;
+inline constexpr uint8_t kStopRecordingSetting = 10;
+// With this bit, it is one of the VTX itself, which are sent in another way: the other bits are the first byte of the value.
+// The VTX confirms them without telling the value.
+inline constexpr uint8_t kSystemSetting = 0x80;
+// The strength of its signal in dBm, less 4.
+inline constexpr uint8_t kPowerSetting = kSystemSetting | 0x35;
+// 0: it sends with little power until the flight controller is armed. 1: always with all of it.
+inline constexpr uint8_t kFullPowerAtOnceSetting = kSystemSetting | 0x61;
+
+// Tells the VTX one setting, which it keeps for good. It does not check whether there is such a value. `number` tells one
+// message from the next. The VTX may miss it, and sends it back when it did not.
+std::vector<uint8_t> settingCommand(uint8_t setting, const std::vector<uint8_t>& value, uint16_t number);
+// The value of kPictureSizeSetting, and of all others.
+std::vector<uint8_t> settingValue(const PictureSize& size);
+std::vector<uint8_t> settingValue(int value);
 
 // Cuts a message for the VTX into pieces that fit into beacons.
 std::vector<std::vector<uint8_t>> commandPieces(const std::vector<uint8_t>& message);

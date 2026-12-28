@@ -69,7 +69,11 @@ enum class OSDMenuId
     TextKeyboard,
     AnalogChannel,
     AnalogPicture,
-    AvatarChannel
+    AvatarChannel,
+    AvatarPicture,
+    AvatarPictureFormat,
+    AvatarVtx,
+    AvatarVtxPower
 };
 
 namespace gs::menu

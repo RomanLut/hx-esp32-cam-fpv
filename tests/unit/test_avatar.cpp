@@ -584,6 +584,7 @@ TEST(Avatar, ReadsMessages)
     append(frameOf(identity));
     std::vector<uint8_t> size(50);
     size[0] = 4;
+    size[17] = 100;
     size[9] = 0x80;
     size[10] = 0x07;
     size[13] = 0x38;
@@ -616,11 +617,10 @@ TEST(Avatar, ReadsMessages)
         CHECK_EQ(goggles, 0x11223344u);
         CHECK_EQ(vtx, 0x55667788u);
     };
-    reader.on_picture_size = [&](int width, int height, const std::vector<uint8_t>& answer)
+    reader.on_picture_size = [&](const PictureSize& read, const std::vector<uint8_t>& answer)
     {
         calls++;
-        CHECK_EQ(width, 1920);
-        CHECK_EQ(height, 1080);
+        CHECK((read == PictureSize{1920, 1080, 100}));
         CHECK(answer == frameOf({0x08, 0xaa, 0, 0, 0xdd}));
         const std::vector<std::vector<uint8_t>> pieces = commandPieces(answer);
         CHECK_EQ(pieces.size(), size_t{2});
@@ -648,20 +648,33 @@ TEST(Avatar, ReadsMessages)
 //===================================================================================
 //===================================================================================
 // Byte for byte, and read back as the VTX confirms it.
-TEST(Avatar, TurnsPicture)
+TEST(Avatar, SetsVtx)
 {
-    const std::vector<uint8_t> command = rotationCommand(180, 0x0102);
+    constexpr uint8_t kRotation = 6;
+    const std::vector<uint8_t> command = settingCommand(kRotation, settingValue(180), 0x0102);
     CHECK(command == frameOf({0x20, 0x1c, 0xff, 0x5a, 0x00, 0x06, 0x02, 0x01, 0x04, 0x00, 0x00, 0x00, 0x66, 0xb4, 0x00, 0xb4, 0x00, 0x00, 0x00}));
+    const std::vector<uint8_t> size = settingCommand(kPictureSizeSetting, settingValue(PictureSize{1920, 1080, 100}), 3);
+    CHECK(size == frameOf({0x20, 0x1c, 0xff, 0x5a, 0x00, 0x08, 0x03, 0x00, 0x06, 0x00, 0x00, 0x00, 0x6a, 0x27, 0x01, 0x00, 0x80, 0x07, 0x38, 0x04, 0x64}));
+    // 200 mW, and full power at once. The answers do not tell the value.
+    CHECK(settingCommand(kPowerSetting, settingValue(19), 9) ==
+          frameOf({0x20, 0x0d, 0xff, 0x5a, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x60, 0x48, 0x00, 0x35, 0x13, 0x00}));
+    CHECK(settingCommand(kFullPowerAtOnceSetting, settingValue(1), 9) ==
+          frameOf({0x20, 0x0d, 0xff, 0x5a, 0x00, 0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x5f, 0x62, 0x00, 0x61, 0x01}));
+    const std::vector<uint8_t> answer = frameOf({0x20, 0x0d, 0xff, 0x5a, 0x00, 0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x5f, 0x35, 0x00, 0x35, 0x00});
+    CHECK(settingValue(-10) == std::vector<uint8_t>({0xf6, 0xff, 0xff, 0xff}));
     MessageReader reader;
-    std::vector<uint32_t> confirmed;
-    reader.on_rotation = [&confirmed](uint32_t degrees) { confirmed.push_back(degrees); };
-    for (const std::vector<uint8_t>& frame : {command, rotationCommand(0, 3)})
+    std::vector<std::pair<uint8_t, std::vector<uint8_t>>> confirmed;
+    reader.on_setting = [&confirmed](uint8_t setting, const std::vector<uint8_t>& value) { confirmed.emplace_back(setting, value); };
+    for (const std::vector<uint8_t>& frame : {command, size, answer})
     {
         std::vector<uint8_t> messages(4);
         messages.insert(messages.end(), frame.begin(), frame.end());
         reader.read(messages);
     }
-    CHECK(confirmed == std::vector<uint32_t>({180, 0}));
+    REQUIRE(confirmed.size() == 3);
+    CHECK(confirmed[2].first == kPowerSetting);
+    CHECK(confirmed[0] == std::pair(kRotation, settingValue(180)));
+    CHECK((confirmed[1] == std::pair(kPictureSizeSetting, settingValue(PictureSize{1920, 1080, 100}))));
 }
 
 //===================================================================================
@@ -906,34 +919,66 @@ TEST(Avatar, RecordsAllBlocks)
 // blocks again. All of them were announced.
 TEST(Avatar, SendsBeacons)
 {
-    for (const bool more : {false, true})
+    FakeLink fake(kSettings, 5000.0);
+    fake.run(700, true);
+    const std::vector<BeaconMessage> prepared = fake.link.beacons();
+    int late = 0;
+    int requests = 0;
+    for (const auto& [frame, beacon] : fake.beacons)
+    {
+        CHECK(std::find(prepared.begin(), prepared.end(), beacon) != prepared.end());
+        const bool connected = beacon[3] >> 6 == 3;
+        CHECK_EQ(connected, frame >= 150);
+        CHECK_EQ(beacon[4] >> 3, static_cast<int>(frame % 32));
+        const bool repeat = beacon[0] != 0;
+        CHECK(beacon[0] == 0 || beacon[0] == 0x0f);
+        CHECK_EQ(repeat, frame >= 220 && (frame - 220) % 3 == 2);
+        CHECK(frame < 220 || (frame - 220) % 3 != 1);
+        late += frame > 220 && !repeat;
+        requests += repeat;
+    }
+    CHECK(fake.beacons.contains(219));
+    CHECK(late > 155 && late < 162);
+    CHECK(requests > 155 && requests < 162);
+}
+
+//===================================================================================
+//===================================================================================
+// With all blocks recorded, the steps with a weak signal ask for each block several times, and always for the modulation of
+// the step. A message gets through with them as well. All beacons were announced.
+TEST(Avatar, AsksForRepeats)
+{
+    for (const VideoStep& step : kVideoSteps)
     {
         LinkSettings settings = kSettings;
-        settings.video = more ? VideoMode::RoundsWithMore : VideoMode::Rounds;
+        settings.video = VideoMode::AllBlocks;
         FakeLink fake(settings, 5000.0);
+        fake.link.askFor(step);
+        fake.link.send(std::vector<uint8_t>(13, 0x77));
         fake.run(700, true);
         const std::vector<BeaconMessage> prepared = fake.link.beacons();
-        int late = 0;
-        int requests = 0;
-        std::array<int, 8> modulations = {};
+        std::vector<uint8_t> sizes;
         for (const auto& [frame, beacon] : fake.beacons)
         {
-            CHECK(std::find(prepared.begin(), prepared.end(), beacon) != prepared.end());
-            const bool connected = beacon[3] >> 6 == 3;
-            CHECK_EQ(connected, frame >= 150);
-            CHECK_EQ(beacon[4] >> 3, static_cast<int>(frame % 32));
-            const bool repeat = beacon[0] != 0;
-            CHECK(beacon[0] == 0 || beacon[0] == 0x0f);
-            CHECK_EQ(repeat, frame >= 220 && (frame - 220) % 3 == 2);
-            CHECK(frame < 220 || (frame - 220) % 3 != 1);
-            late += frame > 220 && !repeat;
-            requests += repeat;
-            modulations[beacon[7] & 7] += frame > 300;
+            const bool stands = frame >= 288;
+            const int64_t in_round = stands ? (frame - 220) % step.frames : 0;
+            CHECK_EQ(beacon[0], static_cast<uint8_t>(in_round == 0 ? 0 : 0x0f));
+            CHECK(in_round == 0 || in_round == step.frames - 1);
+            if (frame >= 150)
+            {
+                CHECK_EQ(beacon[7] & 7, stands ? step.modulation : 4);
+            }
+            if (frame >= 150 && beacon[25] != 0)
+            {
+                sizes.push_back(beacon[25] >> 2);
+                CHECK_EQ(in_round, 0);
+            }
+            else
+            {
+                CHECK(std::find(prepared.begin(), prepared.end(), beacon) != prepared.end());
+            }
         }
-        CHECK(fake.beacons.contains(219));
-        CHECK(late > 155 && late < 162);
-        CHECK(more ? requests == 0 : requests > 155 && requests < 162);
-        CHECK_EQ(modulations[3] > 0, more);
+        CHECK(sizes == std::vector<uint8_t>({10, 3, 10, 3}));
     }
 }
 
@@ -1219,9 +1264,10 @@ TEST(Avatar, ReceivesPieces)
 
 //===================================================================================
 //===================================================================================
-// The rotation is sent again and again, each time with another number, until the VTX confirms it.
-TEST(Avatar, SendsRotationUntilConfirmed)
+// A setting is sent again and again, each time with another number, until the VTX confirms it.
+TEST(Avatar, SendsSettingUntilConfirmed)
 {
+    constexpr uint8_t kRotation = 6;
     std::mt19937 random(10);
     const auto recordingWith = [&random](uint8_t number, int place, const std::vector<uint8_t>& messages)
     {
@@ -1236,12 +1282,12 @@ TEST(Avatar, SendsRotationUntilConfirmed)
         usual.push_back(recordingWith(static_cast<uint8_t>(n), kRecordingSlots[n].block, {}));
     }
     std::vector<uint8_t> confirmation(4);
-    const std::vector<uint8_t> copy = rotationCommand(180, 2);
+    const std::vector<uint8_t> copy = settingCommand(kRotation, settingValue(180), 2);
     confirmation.insert(confirmation.end(), copy.begin(), copy.end());
     const std::vector<uint64_t> confirming = recordingWith(4, kRecordingSlots[0].block, confirmation);
 
     Receiver receiver(kSettings, 3, {});
-    receiver.setRotation(180);
+    receiver.setVtx({{kRotation, settingValue(180)}});
     uint32_t start = 0;
     uint32_t number = 0;
     std::vector<uint8_t> sent;
@@ -1277,23 +1323,29 @@ TEST(Avatar, SendsRotationUntilConfirmed)
     std::vector<uint8_t> expected;
     for (const uint16_t count : {1, 1, 2, 2})
     {
-        const std::vector<uint8_t> command = rotationCommand(180, count);
+        const std::vector<uint8_t> command = settingCommand(kRotation, settingValue(180), count);
         expected.insert(expected.end(), command.begin(), command.end());
     }
     REQUIRE(sent.size() >= expected.size());
     CHECK(std::equal(expected.begin(), expected.end(), sent.begin()));
-    CHECK(!receiver.status().rotation.has_value());
+    CHECK(receiver.status().settings_taken.empty());
 
     run(80, &confirming);
-    CHECK(receiver.status().rotation == std::optional<uint32_t>(180));
+    CHECK(receiver.status().settings_taken == std::set<uint8_t>({kRotation}));
     sent.clear();
     run(80, nullptr);
     CHECK(sent.empty());
     // Another wish is sent again.
-    receiver.setRotation(0);
-    CHECK(!receiver.status().rotation.has_value());
+    receiver.setVtx({{kRotation, settingValue(0)}});
+    CHECK(receiver.status().settings_taken.empty());
     run(80, nullptr);
     CHECK(!sent.empty());
+    // One that is not wanted any more is not sent.
+    receiver.setVtx({});
+    run(40, nullptr);
+    sent.clear();
+    run(80, nullptr);
+    CHECK(sent.empty());
 }
 
 //===================================================================================
@@ -1306,74 +1358,97 @@ TEST(Avatar, ChoosesTheVideoRate)
     {
         VideoRate rate;
         VideoRate::Totals totals;
+        std::mt19937 random{1};
         int ups = 0;
-        int modulation = VideoRate::kFirst;
+        int step = VideoRate::kFirst;
+        // Pieces since the start, and where the step last changed.
+        int pieces = 0;
+        int changed = 0;
 
-        // A second with this signal; a piece takes so long with 4, 3 and 2.
-        void second(float snr_db, const std::array<double, 3>& ms)
+        // With this signal, and a part of all pieces broken by something else; a piece takes so long with 4, 3 and 2.
+        void run(double seconds, float snr_db, const std::array<double, 3>& ms, double broken = 0.0)
         {
             const std::array<float, 3> needed = {18.5f, 11.0f, 6.0f};
-            for (int n = 0; n < 560; n++)
+            std::uniform_real_distribution<double> chance(0.0, 1.0);
+            for (int n = 0; n < static_cast<int>(seconds * 558); n++)
             {
-                const auto at = static_cast<size_t>(VideoRate::kMost - modulation);
+                const VideoStep& now = kVideoSteps[static_cast<size_t>(step)];
+                const auto at = static_cast<size_t>(4 - now.modulation);
                 // Four threads have 7.1 ms for each piece.
                 const bool late = ms[at] > 7.1 && n % 10 == 0;
+                const double bad = snr_db > needed[at] ? broken : 0.67;
                 totals.pieces++;
                 totals.left_out += late ? 1 : 0;
                 totals.decoded += late ? 0 : 1;
-                totals.complete += !late && (snr_db > needed[at] || n % 3 == 0) ? 1 : 0;
+                totals.complete += !late && chance(random) >= bad ? 1 : 0;
+                totals.blocks_lost += n % now.frames == 0 && chance(random) < std::pow(late ? 1.0 : bad, now.frames) ? 1 : 0;
                 totals.decoding_ms += late ? 0.0 : ms[at];
+                pieces++;
                 if (const std::optional<int> next = rate.add(totals, snr_db + 1.5f, kThreads))
                 {
-                    ups += *next > modulation ? 1 : 0;
-                    modulation = *next;
+                    ups += *next > step ? 1 : 0;
+                    step = *next;
+                    changed = pieces;
                 }
             }
         }
     };
     constexpr std::array<double, 3> kFast = {2.0, 1.6, 1.4};
     {
+        // Straight to the best one at the start.
         Bench bench;
-        for (int n = 0; n < 8; n++)
-        {
-            bench.second(24.0f, kFast);
-        }
-        CHECK_EQ(bench.modulation, 4);
-        for (int n = 0; n < 8; n++)
-        {
-            bench.second(8.0f, kFast);
-        }
-        CHECK_EQ(bench.modulation, 2);
-        for (int n = 0; n < 30; n++)
-        {
-            bench.second(15.0f, kFast);
-        }
-        CHECK_EQ(bench.modulation, 3);
+        bench.run(1.0, 24.0f, kFast);
+        CHECK_EQ(bench.step, 3);
+        CHECK_EQ(bench.ups, 1);
+        // The signal gets weak: down within a third of a second.
+        const int then = bench.pieces;
+        bench.run(1.0, 8.0f, kFast);
+        CHECK_EQ(bench.step, 1);
+        CHECK(bench.changed - then < 200);
+        bench.run(30.0, 15.0f, kFast);
+        CHECK_EQ(bench.step, 2);
         CHECK_EQ(bench.ups, 2);
-        // While the VTX is off, nothing is decided.
+        // While the VTX is off, nothing is decided, and then it begins anew.
         bench.rate.pause();
+        CHECK_EQ(bench.rate.step(), VideoRate::kFirst);
+        bench.step = bench.rate.step();
         bench.totals.decoded += 5000;
-        bench.second(24.0f, kFast);
-        CHECK_EQ(bench.modulation, 3);
+        bench.run(0.4, 24.0f, kFast);
+        CHECK_EQ(bench.step, VideoRate::kFirst);
+    }
+    // Too weak even for the slowest modulation, or many pieces broken by something else: each block several times.
+    {
+        Bench bench;
+        bench.run(5.0, 5.0f, kFast);
+        CHECK_EQ(bench.step, 0);
+        bench.run(5.0, 24.0f, kFast);
+        CHECK_EQ(bench.step, 3);
+    }
+    {
+        Bench bench;
+        bench.run(60.0, 24.0f, kFast, 0.05);
+        CHECK_EQ(bench.step, 0);
+        CHECK(bench.ups <= 5);
+    }
+    // A few lost ones are no reason to change.
+    {
+        Bench bench;
+        bench.run(60.0, 24.0f, kFast, 0.003);
+        CHECK_EQ(bench.step, 3);
+        CHECK_EQ(bench.ups, 1);
     }
     // A processor that is nearly full does not even try.
     {
         Bench bench;
-        for (int n = 0; n < 60; n++)
-        {
-            bench.second(24.0f, {7.5, 5.3, 4.5});
-        }
-        CHECK_EQ(bench.modulation, 3);
-        CHECK_EQ(bench.ups, 0);
+        bench.run(60.0, 24.0f, {7.5, 5.3, 4.5});
+        CHECK_EQ(bench.step, 2);
+        CHECK_EQ(bench.ups, 1);
     }
     // One that looked as if it could does a few times in five minutes.
     {
         Bench bench;
-        for (int n = 0; n < 300; n++)
-        {
-            bench.second(24.0f, {7.5, 3.5, 3.0});
-        }
-        CHECK(bench.ups >= 3 && bench.ups <= 7);
+        bench.run(300.0, 24.0f, {7.5, 3.5, 3.0});
+        CHECK(bench.ups >= 3 && bench.ups <= 14);
     }
 }
 

@@ -92,6 +92,7 @@ add_executable(gs_mode_switch_tests
     ${GS_SHARED}/gs_analog_search.cpp
     ${GS_SHARED}/gs_analog_statistics.cpp
     ${GS_SHARED}/gs_avatar_settings.cpp
+    ${GS_SHARED}/gs_avatar_statistics.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp
     ${GS_SHARED}/gs_spectrum_model.cpp
     ${GS_SHARED}/gs_spectrum_still.cpp

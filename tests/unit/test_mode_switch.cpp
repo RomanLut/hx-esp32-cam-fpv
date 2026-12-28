@@ -896,7 +896,7 @@ private:
 
 }
 
-// High video quality with an RTL8812BU: it listens for the goggles, then records all blocks of the VTX, sets the gain of
+// With an RTL8812BU: it listens for the goggles, then records all blocks of the VTX, sets the gain of
 // both antennas and sends a beacon in every frame. Unplugging it ends all of that.
 TEST(ModeSwitch, AvatarReceivesAllBlocks)
 {
@@ -906,7 +906,6 @@ TEST(ModeSwitch, AvatarReceivesAllBlocks)
         gs::avatar::Settings settings;
         settings.goggles = 0x11223344;
         settings.vtx = 0x55667788;
-        settings.more_video = true;
         gs::avatar::setSettings(settings);
         fakeusb::setChip(fakeusb::Chip::Rtl8822B);
         fakeusb::setBulkSource([&receiver](int, uint8_t* buffer, int) { return receiver.nextPacket(buffer); });

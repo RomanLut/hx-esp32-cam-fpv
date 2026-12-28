@@ -333,6 +333,19 @@ void test(RealtekIqStream& stream, double seconds)
     losses.print();
 }
 
+//===================================================================================
+//===================================================================================
+// Whether the gain counts in frames without a beacon, without a VTX: the level of the noise has to fall with each line.
+void testGain(RealtekIqStream& stream)
+{
+    for (const int gain : {0x1c, 0x28, 0x34, 0x40, 0x54})
+    {
+        stream.prepareRadio(gain, 3, 11);
+        const std::array<double, 2> levels = measureLevels(stream);
+        printf("gain 0x%02x: level %.1f and %.1f\n", static_cast<unsigned>(gain), levels[0], levels[1]);
+    }
+}
+
 } // namespace
 
 //===================================================================================
@@ -350,9 +363,9 @@ int main(int argc, char** argv)
     const char* length = recording ? (argc > 5 ? argv[5] : "15") : (argc > 2 ? argv[2] : "20");
     const double seconds = atof(length);
     const gs::avatar::Channel* channel = gs::avatar::findChannel(mhz);
-    if ((!recording && mode != "test") || seconds < 1 || seconds > 60 || channel == nullptr)
+    if ((!recording && mode != "test" && mode != "gain") || seconds < 1 || seconds > 60 || channel == nullptr)
     {
-        printf("full test [seconds, 1 to 60: 20]\nfull record <5735, 5770, 5805, 5839> <whole path for the files> <the program pieces> [seconds: 15]\n");
+        printf("full test [seconds, 1 to 60: 20]\nfull gain\nfull record <5735, 5770, 5805, 5839> <whole path for the files> <the program pieces> [seconds: 15]\n");
         return 2;
     }
     try
@@ -361,6 +374,10 @@ int main(int argc, char** argv)
         if (recording)
         {
             recordVtx(adapter.stream(), argv[3], seconds, argv[4], channel->videoOffsetMhz());
+        }
+        else if (mode == "gain")
+        {
+            testGain(adapter.stream());
         }
         else
         {

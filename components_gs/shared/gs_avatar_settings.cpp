@@ -13,8 +13,131 @@ std::mutex s_mutex;
 Settings s_settings;
 bool s_pairing = false;
 bool s_paired = false;
+VtxRequests s_requests;
+VtxReport s_vtx_report;
+
+//===================================================================================
+//===================================================================================
+// Choices that are named after their value.
+std::vector<VtxSetting::Choice> numbers(const std::vector<int>& values, const char* before, const char* after)
+{
+    std::vector<VtxSetting::Choice> choices;
+    for (const int value : values)
+    {
+        choices.push_back({value, value == 0 ? "Auto" : before + std::to_string(value) + after});
+    }
+    return choices;
+}
+
+//===================================================================================
+//===================================================================================
+// Choices with the values 0, 1, 2 and so on.
+std::vector<VtxSetting::Choice> names(const std::vector<std::string>& texts)
+{
+    std::vector<VtxSetting::Choice> choices;
+    for (const std::string& text : texts)
+    {
+        choices.push_back({static_cast<int>(choices.size()), text});
+    }
+    return choices;
+}
 
 } // namespace
+
+//===================================================================================
+//===================================================================================
+// A VTX V2 1S confirms the shutter and the ISO, but its picture does not change.
+const std::vector<VtxSetting>& vtxSettings()
+{
+    using Page = VtxSetting::Page;
+    static const std::vector<int> kLevels = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    static const std::vector<int> kKelvin = {0, 3000, 4000, 5000, 5600, 6500, 7500};
+    static const std::vector<int> kShutter = {0,   60,  80,  100, 120,  160,  200,  240,  320,  400,  500, 640,
+                                              800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000};
+    static const std::vector<int> kIso = {0, 100, 200, 400, 800, 1600, 3200, 6400, 8000, 10000, 12800, 16000, 20000, 25600, 51200};
+    static const std::vector<VtxSetting> settings = {
+        {kFlipSetting, Page::Main, "avatar_rotation", "Flip Vertically", {{0, "Off"}, {180, "On"}}, 0},
+        {1, Page::Picture, "avatar_scene", "Scene", names({"Day", "Race", "Night"}), 0},
+        // In tenths.
+        {2, Page::Picture, "avatar_exposure", "Exposure", {{-10, "-1 EV"}, {-7, "-0.7 EV"}, {-3, "-0.3 EV"}, {0, "0 EV"}, {3, "+0.3 EV"}, {7, "+0.7 EV"}, {10, "+1 EV"}}, 3},
+        {3, Page::Picture, "avatar_saturation", "Saturation", numbers(kLevels, "", ""), 4},
+        {4, Page::Picture, "avatar_sharpness", "Sharpness", numbers(kLevels, "", ""), 4},
+        {5, Page::Picture, "avatar_white_balance", "White Balance", numbers(kKelvin, "", " K"), 0},
+        {28, Page::Picture, "avatar_noise_2d", "Noise Reduction 2D", names({"Off", "Low", "Medium", "High"}), 2},
+        {27, Page::Picture, "avatar_noise_3d", "Noise Reduction 3D", names({"Off", "Low", "Medium", "High"}), 2},
+        {7, Page::Picture, "avatar_aspect", "Aspect", names({"4:3", "16:9", "4:3 Full"}), 1},
+        {31, Page::Picture, "avatar_anti_flicker", "Anti-Flicker", names({"Off", "On"}), 0},
+        {19, Page::Picture, "avatar_shutter", "Shutter", numbers(kShutter, "1/", " s"), 0},
+        {29, Page::Picture, "avatar_iso_mode", "ISO Mode", names({"Highest", "Fixed"}), 0},
+        {20, Page::Picture, "avatar_iso", "ISO", numbers(kIso, "", ""), 0},
+        // In dBm, less 4. A small VTX has less than the highest ones.
+        {kVtxPowerSetting, Page::Vtx, "avatar_vtx_power", "VTX Power", {{10, "25 mW"}, {19, "200 mW"}, {21, "350 mW"}, {23, "500 mW"}, {24, "700 mW"}}, 0},
+        // The VTX has it the other way round.
+        {0xe1, Page::Vtx, "avatar_vtx_full_power", "Standby Until Armed", {{1, "Off"}, {0, "On"}}, 1},
+        {11, Page::Vtx, "avatar_vtx_overwrite", "Overwrite Old Files", names({"Off", "On"}), 0},
+        {22, Page::Vtx, "avatar_vtx_file_length", "File Length", {{5, "5 min"}, {10, "10 min"}, {30, "30 min"}, {255, "One File"}}, 0},
+        {21, Page::Vtx, "avatar_vtx_stabilization", "Recorded Stabilization", names({"Off", "On"}), 0},
+        {25, Page::Vtx, "avatar_vtx_saturation", "Recorded Saturation", numbers(kLevels, "", ""), 4},
+        {26, Page::Vtx, "avatar_vtx_sharpness", "Recorded Sharpness", numbers(kLevels, "", ""), 4},
+    };
+    return settings;
+}
+
+//===================================================================================
+//===================================================================================
+std::string PictureFormat::name() const
+{
+    return std::to_string(height) + "p " + std::to_string(rate) + " FPS";
+}
+
+//===================================================================================
+//===================================================================================
+void askVtx(const VtxRequests& requests)
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    s_requests.format = requests.format ? requests.format : s_requests.format;
+    s_requests.recording = requests.recording ? requests.recording : s_requests.recording;
+}
+
+//===================================================================================
+//===================================================================================
+VtxRequests waitingRequests()
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    return s_requests;
+}
+
+//===================================================================================
+//===================================================================================
+// Something else may have been chosen already.
+void finishRequests(const VtxRequests& requests)
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    if (requests.format && s_requests.format == requests.format)
+    {
+        s_requests.format.reset();
+    }
+    if (requests.recording && s_requests.recording == requests.recording)
+    {
+        s_requests.recording.reset();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+VtxReport vtxReport()
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    return s_vtx_report;
+}
+
+//===================================================================================
+//===================================================================================
+void setVtxReport(const VtxReport& report)
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    s_vtx_report = report;
+}
 
 //===================================================================================
 //===================================================================================
@@ -62,6 +185,11 @@ bool pairingWanted()
 void finishPairing(uint32_t goggles, uint32_t vtx)
 {
     const std::lock_guard<std::mutex> lock(s_mutex);
+    // They were chosen for the other one, which may have a better cooling or be mounted the other way round.
+    if (vtx != s_settings.vtx)
+    {
+        s_settings.vtx_values.clear();
+    }
     s_settings.goggles = goggles;
     s_settings.vtx = vtx;
     s_pairing = false;

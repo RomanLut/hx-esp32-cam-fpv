@@ -57,6 +57,10 @@
     .equ    SYSTEM_PAGE, 0xb860
     .equ    REG_BASEBAND, 0x02  # bit 0 is 0 during a reset
     .equ    RESET, 20           # so many microseconds
+    .equ    SETTLING, 5         # and so many after it
+    # The gain of each antenna. A higher index in the lowest 7 bits is a lower gain.
+    .equ    REG_GAIN_A, 0xc50
+    .equ    REG_GAIN_B, 0xe50
     .equ    S_EVENT, 88         # the next one of P_EVENTS
     .equ    S_HIT, 268          # the recorder was paused or went on since the last packet
     .equ    S_LATE, 92          # how late the latest one was, the most since the last report
@@ -182,6 +186,18 @@
     nop
     sll     $3, $4, 2
     addu    $4, $4, $3
+    .endm
+
+    # Waits for \time microseconds. Changes $2 and $4.
+    .macro PAUSE time
+    lw      $4, REG_CLOCK($16)
+    nop
+1:  lw      $2, REG_CLOCK($16)
+    nop
+    subu    $2, $2, $4
+    slti    $2, \time
+    btnez   1b
+    nop
     .endm
 
     .globl  start
@@ -468,17 +484,22 @@ stop_due:
     lw      $2, S_P+P_EVENTS+12($sp)
     nop
     sw      $2, REG_RUN($16)
-    lw      $4, REG_CLOCK($16)
-    nop
-1:  lw      $2, REG_CLOCK($16)
-    nop
-    subu    $2, $2, $4
-    slti    $2, RESET
-    btnez   1b
-    nop
+    PAUSE   RESET
     lbu     $2, REG_BASEBAND($5)
     or      $2, $3
     sb      $2, REG_BASEBAND($5)
+    # The reset puts the receiver to a high gain of its own, and the index in the register counts again only when it changes
+    # or after a packet was sent. Without this, all four pieces of a frame were far too loud when no beacon had left before it:
+    # one of three frames while the VTX repeats its blocks. Right after the reset, a change of the first antenna did nothing.
+    PAUSE   SETTLING
+    .irp    reg, REG_GAIN_A, REG_GAIN_B
+    lw      $2, \reg($16)
+    nop
+    addiu   $2, -2
+    sw      $2, \reg($16)
+    addiu   $2, 2
+    sw      $2, \reg($16)
+    .endr
     b       service
 
 gate_due:

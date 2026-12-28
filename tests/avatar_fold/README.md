@@ -1,6 +1,6 @@
 # Avatar with half the samples
 
-Can the whole video of a Walksnail Avatar VTX be received over USB 2? At 20 MS/s from both antennas the samples are 160 MB/s, and USB 2 carries about 40. So the ground station got 4 of 12 blocks. With the results of this test it receives all of them, with *Video Quality: High* and an RTL8812BU or RTL8822BU, see [Walksnail Avatar](/doc/avatar.md).
+Can the whole video of a Walksnail Avatar VTX be received over USB 2? At 20 MS/s from both antennas the samples are 160 MB/s, and USB 2 carries about 40. So the ground station got 4 of 12 blocks. With the results of this test it receives all of them with an RTL8812BU or RTL8822BU, see [Walksnail Avatar](/doc/avatar.md).
 
 This test tries 10 MS/s. The signal is 19 MHz wide, so each frequency then comes together with the one 10 MHz beside it. The two antennas give two equations for these two unknowns. That works when the antennas see the two frequencies differently, for example because one of them is a little later than the other: 50 ns later, or 150, would be best, 0 or 100 the worst.
 
@@ -310,7 +310,7 @@ On the Go, a recording with a good signal at the speed of the air: all 2000 piec
 
 ### With a real VTX on the Oculus Go
 
-*Video Quality: High* in the app with the RTL8812BU, picture and OSD on the display, 28 December 2026, 10 seconds each:
+All blocks in the app with the RTL8812BU, picture and OSD on the display, 28 December 2026, 10 seconds each:
 
 | | Blocks | Lost | Left out | Beacons late | Pictures per second | Mbit/s |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -336,7 +336,24 @@ The VTX follows the modulation that a beacon asks for (byte 7 of the message) at
 | 2 | 2 | 7.9 | 6 dB |
 | 0, 1, 5, 6 | no video | | |
 
-`VideoRate` chooses between the three by the blocks that fail, the pieces left out, the quality of the signal and how busy the threads are.
+`VideoRate` chooses between these three and 2 again with each block sent three times, by the blocks that fail, the pieces left out, the quality of the signal and how busy the threads are.
+
+Asked for repeats, a VTX V2 1S did this on 28 December 2026, 7 seconds each, with 22 dB and modulation 2:
+
+| New blocks | In the other frames | Video | Pictures per second | |
+| --- | --- | --- | --- | --- |
+| every frame | | 8.2 Mbit/s | 60 | |
+| every 2nd | request for the same blocks | 4.2 Mbit/s | 30 | The VTX takes the link for a perfect one and goes on making 8 Mbit/s |
+| every 3rd | request in the last one | 1.6 Mbit/s | 60 | |
+
+**In the last one, every third frame was far too loud, whatever the gain**: always the frame after one without a beacon. `realtek_pieces.S` resets the baseband in every frame, and after that the receiver has a high gain of its own, until a packet was sent or the index in the gain register changes. While a beacon left in every frame, nobody saw it. The program now changes the index and puts it back after the reset, 5 us later, as antenna A ignored it right after the reset. `full gain` shows it without a VTX. Level of the noise at antenna A and B:
+
+| Gain index | Before | Now |
+| --- | --- | --- |
+| 0x1c | 15.1 / 15.3 | 11.1 / 9.9 |
+| 0x28 | 15.1 / 15.3 | 2.8 / 2.5 |
+| 0x34 | 15.1 / 15.3 | 0.9 / 0.8 |
+| 0x54 | 15.1 / 15.3 | 0.5 / 0.6 |
 
 With the antennas in foil, 28 December 2026: 8 Mbit/s, 70 to 1427 blocks lost and up to 920 pieces left out in 10 seconds of about 5600, 5 to 7 ms for a piece. Two things were wrong:
 

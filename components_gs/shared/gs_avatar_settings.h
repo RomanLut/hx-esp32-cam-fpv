@@ -2,7 +2,10 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <string>
+#include <vector>
 
 // Settings of the Walksnail Avatar mode.
 namespace gs::avatar
@@ -10,6 +13,61 @@ namespace gs::avatar
 
 // The channels of the goggles that the mode can receive, in the order of the menu.
 inline constexpr std::array<int, 4> kChannelsMhz = {5735, 5770, 5805, 5839};
+
+//===================================================================================
+//===================================================================================
+// A setting of the VTX, as in the menu of the goggles. The VTX keeps what it is told, but it does not tell
+// what it is set to.
+struct VtxSetting
+{
+    struct Choice
+    {
+        int value = 0;
+        std::string name;
+    };
+
+    // Where it is in the menu.
+    enum class Page
+    {
+        Main,
+        Picture,
+        Vtx,
+    };
+
+    // For the VTX, see settingCommand().
+    uint8_t number = 0;
+    Page page = Page::Main;
+    // In the settings file.
+    const char* key = "";
+    // In the menu.
+    const char* name = "";
+    std::vector<Choice> choices;
+    // The choice that a new VTX has.
+    int usual = 0;
+};
+
+// All but those of VtxRequests, in the order of the menu.
+const std::vector<VtxSetting>& vtxSettings();
+// Turns the picture by 180 degrees.
+inline constexpr uint8_t kFlipSetting = 6;
+// How strongly the VTX sends.
+inline constexpr uint8_t kVtxPowerSetting = 0xb5;
+
+//===================================================================================
+//===================================================================================
+struct PictureFormat
+{
+    int width = 0;
+    int height = 0;
+    // Pictures per second.
+    int rate = 0;
+
+    std::string name() const;
+    bool operator==(const PictureFormat& other) const { return width == other.width && height == other.height && rate == other.rate; }
+};
+
+// Those that the VTX can send, in the order of the menu.
+inline constexpr std::array<PictureFormat, 4> kPictureFormats = {{{1280, 720, 60}, {1280, 720, 100}, {1920, 1080, 60}, {1920, 1080, 100}}};
 
 //===================================================================================
 //===================================================================================
@@ -28,18 +86,14 @@ struct Settings
         High,
     };
     Power power = Power::Medium;
-    // For good reception: an RTL8822B receives everything that the VTX sends, and with an RTL8822E the VTX is asked for more
-    // video than it sends otherwise. See gs::avatar::VideoMode.
-    bool more_video = false;
-    // By how much the VTX turns the picture of its camera, 0 or 180 degrees. Nothing: it is not told, and does what it was
-    // set to with its goggles.
-    std::optional<int> rotation;
+    // The value for each of vtxSettings() that was changed here, by its number. The VTX is not told about the others, and
+    // does what it was set to with its goggles.
+    std::map<uint8_t, int> vtx_values;
 
     bool isPaired() const { return goggles != 0 && vtx != 0; }
     bool operator==(const Settings& other) const
     {
-        return channel_mhz == other.channel_mhz && goggles == other.goggles && vtx == other.vtx && power == other.power && more_video == other.more_video &&
-               rotation == other.rotation;
+        return channel_mhz == other.channel_mhz && goggles == other.goggles && vtx == other.vtx && power == other.power && vtx_values == other.vtx_values;
     }
     bool operator!=(const Settings& other) const { return !(*this == other); }
 };
@@ -47,6 +101,42 @@ struct Settings
 // The menu changes them on the render thread, the receiver looks at them on its own.
 Settings settings();
 void setSettings(const Settings& settings);
+
+//===================================================================================
+//===================================================================================
+// What the VTX is told only once, when it is chosen in the menu.
+struct VtxRequests
+{
+    // Another size of the picture. The video stops for some seconds while the VTX changes it.
+    std::optional<PictureFormat> format;
+    // Begin or end a recording in its own memory. It does not tell whether one is running.
+    std::optional<bool> recording;
+};
+// Adds to those that are still waiting.
+void askVtx(const VtxRequests& requests);
+VtxRequests waitingRequests();
+// By the receiver: the VTX took these, or never confirmed them.
+void finishRequests(const VtxRequests& requests);
+
+//===================================================================================
+//===================================================================================
+// What the VTX made of its settings, for the menu.
+struct VtxReport
+{
+    enum class Progress
+    {
+        // Nothing to do, or the VTX took everything.
+        Done,
+        Waiting,
+        // The VTX did not confirm all of them, however often it was told.
+        Ignored,
+    };
+    Progress progress = Progress::Done;
+    // What the VTX sends now.
+    std::optional<PictureFormat> format;
+};
+VtxReport vtxReport();
+void setVtxReport(const VtxReport& report);
 
 // To pair, the IDs are read from the goggles while they are connected with the VTX. Goes on until both are known. Without
 // IDs that is all the mode can do.

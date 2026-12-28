@@ -2379,7 +2379,7 @@ TEST(Analog, GainSettles)
 // The number of pictures per second stands still while nothing changes, and shows a freeze at once.
 TEST(Analog, PictureRateIsSteadyAndShowsAFreeze)
 {
-    gs::analog::PictureRate rate;
+    gs::PictureRate rate;
     CHECK_EQ(std::lround(rate.update(30, 0.5)), 60L);
     // The 59.94 fields of NTSC per second: now and then one less is counted.
     for (int n = 0; n < 100; n++)
@@ -2396,8 +2396,8 @@ TEST(Analog, PictureRateIsSteadyAndShowsAFreeze)
 
 TEST(Analog, LowRateAlarmComesAfterASecond)
 {
-    gs::analog::PictureRate rate;
-    gs::analog::LowRateAlarm alarm;
+    gs::PictureRate rate;
+    gs::LowRateAlarm alarm;
     const auto count = [&](uint32_t pictures, float full_rate) { return alarm.update(rate.update(pictures, 0.5), full_rate, 0.5); };
     // The first count is not a whole one, and the next may be one short.
     CHECK(!count(12, 60.0f));
@@ -2421,4 +2421,32 @@ TEST(Analog, LowRateAlarmComesAfterASecond)
     {
         CHECK(!count(25, 50.0f));
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Digital video with a count a second. Pictures lost on the air are missing in both numbers and are no alarm.
+TEST(Analog, ShownPicturesAreComparedWithTheReceivedOnes)
+{
+    gs::ShownPictures pictures;
+    // They arrive in groups, so the counts differ although all of them are shown.
+    for (int n = 0; n < 20; n++)
+    {
+        pictures.update(n % 2 == 0 ? 61 : 59, n % 2 == 0 ? 59 : 61, 1.0);
+        CHECK(!pictures.low() || n < 2);
+    }
+    CHECK(!pictures.low());
+    for (int n = 0; n < 5; n++)
+    {
+        pictures.update(41, 41, 1.0);
+        CHECK(!pictures.low());
+    }
+    pictures.update(60, 48, 1.0);
+    CHECK(!pictures.low());
+    pictures.update(60, 48, 1.0);
+    CHECK(pictures.low());
+    CHECK(std::lround(pictures.received()) == 60);
+    CHECK(std::lround(pictures.shown()) == 48);
+    pictures.update(60, 60, 1.0);
+    CHECK(!pictures.low());
 }

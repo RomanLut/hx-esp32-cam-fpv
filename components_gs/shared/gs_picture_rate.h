@@ -4,12 +4,12 @@
 #include <cmath>
 #include <cstdint>
 
-namespace gs::analog
+namespace gs
 {
 
 //===================================================================================
 //===================================================================================
-// Pictures per second for the status line, from counts over about half a second of real time.
+// Pictures per second for the status line, from counts over half a second to a second of real time.
 //
 // Such a count is one more or less than the last one although nothing has changed. That is averaged, or the number
 // on the screen would never stand still. More than this is a real change and is shown at once: averaged, a freeze
@@ -62,4 +62,31 @@ private:
     double m_low_seconds = 0.0;
 };
 
-} // namespace gs::analog
+//===================================================================================
+//===================================================================================
+// Pictures received and shown per second, for a video whose rate is not known: any number of them may be lost on the air.
+// The alarm is on when the ground station does not show what it receives.
+class ShownPictures
+{
+public:
+    // The pictures received and shown since the last call, "seconds" ago.
+    void update(uint32_t received, uint32_t shown, double seconds)
+    {
+        m_received_rate = m_received.update(received, seconds);
+        m_shown_rate = m_shown.update(shown, seconds);
+        m_low = m_alarm.update(m_shown_rate, m_received_rate, seconds);
+    }
+    float received() const { return m_received_rate; }
+    float shown() const { return m_shown_rate; }
+    bool low() const { return m_low; }
+
+private:
+    PictureRate m_received;
+    PictureRate m_shown;
+    LowRateAlarm m_alarm;
+    float m_received_rate = 0.0f;
+    float m_shown_rate = 0.0f;
+    bool m_low = false;
+};
+
+} // namespace gs

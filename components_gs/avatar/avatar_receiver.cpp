@@ -23,6 +23,14 @@ constexpr int bitsOf(int modulation)
     return 2 * (modulation - 1);
 }
 
+//===================================================================================
+//===================================================================================
+// The VTX does something for these, and does not only remember a value.
+constexpr bool isAction(uint8_t setting)
+{
+    return setting == kPictureSizeSetting || setting == kStartRecordingSetting || setting == kStopRecordingSetting;
+}
+
 } // namespace
 
 //===================================================================================
@@ -64,29 +72,40 @@ Receiver::Receiver(const LinkSettings& settings, int threads, Output output)
         const std::lock_guard<std::mutex> lock(m_link_mutex);
         m_status.vtx = status;
     };
-    m_messages.on_picture_size = [this](int width, int height, const std::vector<uint8_t>& answer)
+    m_messages.on_picture_size = [this](const PictureSize& size, const std::vector<uint8_t>& answer)
     {
         const std::lock_guard<std::mutex> lock(m_link_mutex);
-        m_status.width = width;
-        m_status.height = height;
-        // Without this answer there is no video, so it must not get lost behind a rotation.
-        if (m_link.isSending() && m_sending_rotation)
+        m_status.picture_size = size;
+        // Its confirmation may have got lost when the video stopped.
+        const auto wanted = m_vtx_settings.find(kPictureSizeSetting);
+        if (wanted != m_vtx_settings.end() && wanted->second == settingValue(size))
+        {
+            confirm(kPictureSizeSetting);
+        }
+        // Without this answer there is no video, so it must not get lost behind a setting.
+        if (m_link.isSending() && m_sending_setting.has_value())
         {
             m_size_answer = answer;
         }
         else
         {
             m_link.send(answer);
-            m_sending_rotation = false;
+            m_sending_setting.reset();
         }
     };
-    m_messages.on_rotation = [this](uint32_t degrees)
+    m_messages.on_setting = [this](uint8_t setting, const std::vector<uint8_t>& value)
     {
         const std::lock_guard<std::mutex> lock(m_link_mutex);
-        if (degrees == m_rotation)
+        const auto wanted = m_vtx_settings.find(setting);
+        if (wanted == m_vtx_settings.end())
         {
-            m_status.rotation = degrees;
-            m_status.rotation_failed = false;
+            return;
+        }
+        // Without a value it could be the answer to the one before, which was sent until just now.
+        const bool in_time = m_setting_tries.count(setting) != 0 && m_setting_tries[setting] > 0 && (m_sending_setting != setting || m_link.wasSent());
+        if ((setting & kSystemSetting) != 0 ? in_time : wanted->second == value)
+        {
+            confirm(setting);
         }
     };
     for (int n = 0; n < threads; n++)
@@ -209,7 +228,7 @@ void Receiver::work()
         {
             const std::lock_guard<std::mutex> lock(m_link_mutex);
             offset = m_link.offset();
-            modulation = m_status.modulation;
+            modulation = m_status.step.modulation;
         }
         const auto start = std::chrono::steady_clock::now();
         if (m_pieces)
@@ -291,24 +310,36 @@ void Receiver::deliver(const Job& job)
             const float quality = -block.error_db;
             m_status.quality_db += (m_status.quality_db == 0.0f ? 1.0f : kSmoothing) * (quality - m_status.quality_db);
             m_status.bits_per_carrier = block.complete ? block.bits_per_carrier : m_status.bits_per_carrier;
-            m_status.video_bytes += block.complete ? block.video.size() : 0;
+        }
+        const bool complete = std::any_of(reception.blocks.begin(), reception.blocks.end(), [](const Block& block) { return block.complete; });
+        if (m_link.isReceiving())
+        {
+            m_status.failed += complete ? 0 : 1;
+            m_worst_quality = std::min(m_worst_quality.value_or(m_status.quality_db), m_status.quality_db);
         }
         if (!m_link.isReceiving())
         {
             m_status.quality_db = 0.0f;
-            m_rate.pause();
+            if (m_pieces && !m_rate_fixed)
+            {
+                m_rate.pause();
+                askTheVtxFor(kVideoSteps[static_cast<size_t>(m_rate.step())]);
+            }
         }
         else if (m_pieces && !m_rate_fixed)
         {
             m_totals.pieces = m_status.recordings;
             m_totals.left_out = m_status.left_out;
             m_totals.decoded++;
-            m_totals.complete += std::any_of(reception.blocks.begin(), reception.blocks.end(), [](const Block& block) { return block.complete; }) ? 1 : 0;
+            m_totals.complete += complete ? 1 : 0;
+            // Of the pieces before this one, which is soon enough.
+            m_totals.blocks_lost = m_status.blocks_lost;
             m_totals.decoding_ms = m_status.decoding_ms;
-            if (const std::optional<int> modulation = m_rate.add(m_totals, m_status.quality_db, m_thread_count))
+            const int before = m_rate.step();
+            if (const std::optional<int> step = m_rate.add(m_totals, m_status.quality_db, m_thread_count))
             {
-                m_link.askFor(*modulation);
-                m_status.modulation = *modulation;
+                (*step > before ? m_status.steps_up : m_status.steps_down)++;
+                askTheVtxFor(kVideoSteps[static_cast<size_t>(*step)]);
             }
         }
     }
@@ -327,13 +358,14 @@ void Receiver::deliver(const Job& job)
     const std::lock_guard<std::mutex> lock(m_link_mutex);
     m_status.blocks = m_joiner.received();
     m_status.blocks_lost = m_joiner.lost();
+    m_status.video_bytes = m_joiner.videoBytes();
     sendMessages(call_frame);
 }
 
 //===================================================================================
 //===================================================================================
-// The next message for the VTX when the one before is out. It hears the beacons worse than it is heard, so a rotation is
-// sent until it is confirmed.
+// The next message for the VTX when the one before is out. It hears the beacons worse than it is heard, so a setting is
+// sent until the VTX confirms it. One that it does not know holds up the others only once.
 void Receiver::sendMessages(int64_t call_frame)
 {
     // Each of them is sent twice by the link.
@@ -341,9 +373,11 @@ void Receiver::sendMessages(int64_t call_frame)
     if (call_frame != m_told_call)
     {
         m_told_call = call_frame;
-        m_rotation_tries = 0;
-        m_status.rotation.reset();
-        m_status.rotation_failed = false;
+        for (auto& [setting, tries] : m_setting_tries)
+        {
+            tries = 0;
+        }
+        m_status.settings_ignored.clear();
         m_size_answer.reset();
     }
     if (m_link.isSending() || !m_link.isReceiving())
@@ -353,34 +387,76 @@ void Receiver::sendMessages(int64_t call_frame)
     if (m_size_answer)
     {
         m_link.send(*m_size_answer);
-        m_sending_rotation = false;
+        m_sending_setting.reset();
         m_size_answer.reset();
+        return;
     }
-    else if (m_rotation && !m_status.rotation && !m_status.rotation_failed)
+    const auto next = std::min_element(m_setting_tries.begin(), m_setting_tries.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    if (next == m_setting_tries.end())
     {
-        if (m_rotation_tries == kTries)
-        {
-            m_status.rotation_failed = true;
-            return;
-        }
-        m_rotation_tries++;
-        m_link.send(rotationCommand(*m_rotation, ++m_rotation_number));
-        m_sending_rotation = true;
+        return;
     }
+    auto& [setting, tries] = *next;
+    if (tries == kTries)
+    {
+        for (const auto& [ignored, unused] : m_setting_tries)
+        {
+            m_status.settings_ignored.insert(ignored);
+        }
+        return;
+    }
+    tries++;
+    // With another number the VTX would change the size of the picture once more, which stops the video each time, or begin
+    // another recording.
+    const uint16_t number = isAction(setting) ? m_action_numbers[setting] : ++m_setting_number;
+    m_link.send(settingCommand(setting, m_vtx_settings[setting], number));
+    m_sending_setting = setting;
 }
 
 //===================================================================================
 //===================================================================================
-void Receiver::setRotation(std::optional<uint32_t> degrees)
+// With m_link_mutex.
+void Receiver::confirm(uint8_t setting)
+{
+    m_setting_tries.erase(setting);
+    m_status.settings_taken.insert(setting);
+    m_status.settings_ignored.erase(setting);
+}
+
+//===================================================================================
+//===================================================================================
+void Receiver::setVtx(const VtxSettings& settings)
 {
     const std::lock_guard<std::mutex> lock(m_link_mutex);
-    if (degrees != m_rotation)
+    if (settings == m_vtx_settings)
     {
-        m_rotation = degrees;
-        m_rotation_tries = 0;
-        m_status.rotation.reset();
-        m_status.rotation_failed = false;
+        return;
     }
+    for (const auto& [setting, value] : m_vtx_settings)
+    {
+        if (settings.count(setting) == 0)
+        {
+            m_setting_tries.erase(setting);
+            m_status.settings_taken.erase(setting);
+            m_status.settings_ignored.erase(setting);
+        }
+    }
+    for (const auto& [setting, value] : settings)
+    {
+        const auto before = m_vtx_settings.find(setting);
+        if (before != m_vtx_settings.end() && before->second == value)
+        {
+            continue;
+        }
+        m_setting_tries[setting] = 0;
+        m_status.settings_taken.erase(setting);
+        m_status.settings_ignored.erase(setting);
+        if (isAction(setting))
+        {
+            m_action_numbers[setting] = ++m_setting_number;
+        }
+    }
+    m_vtx_settings = settings;
 }
 
 //===================================================================================
@@ -409,12 +485,20 @@ std::optional<BeaconMessage> Receiver::beaconFor(int64_t frame)
 
 //===================================================================================
 //===================================================================================
-void Receiver::askFor(int modulation)
+void Receiver::askFor(const VideoStep& step)
 {
     const std::lock_guard<std::mutex> lock(m_link_mutex);
-    m_link.askFor(modulation);
-    m_status.modulation = modulation;
+    askTheVtxFor(step);
     m_rate_fixed = true;
+}
+
+//===================================================================================
+//===================================================================================
+// With m_link_mutex.
+void Receiver::askTheVtxFor(const VideoStep& step)
+{
+    m_link.askFor(step);
+    m_status.step = step;
 }
 
 //===================================================================================
@@ -423,6 +507,14 @@ std::vector<BeaconMessage> Receiver::beacons() const
 {
     const std::lock_guard<std::mutex> lock(m_link_mutex);
     return m_link.beacons();
+}
+
+//===================================================================================
+//===================================================================================
+float Receiver::takeWorstQuality()
+{
+    const std::lock_guard<std::mutex> lock(m_link_mutex);
+    return std::exchange(m_worst_quality, std::nullopt).value_or(0.0f);
 }
 
 //===================================================================================

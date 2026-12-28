@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "avatar_stream.h"
 
@@ -19,21 +20,16 @@ constexpr int64_t kPatience = 840;
 constexpr int64_t kLost = 420;
 
 // The VTX repeats its blocks as well when it hears nothing, but it takes each frame without a beacon for a fault: with the
-// first beacon of a round alone it counts 92 % of errors. With a request in this frame of the round too, those are 50 %,
-// and it gives the video 2 Mbit/s instead of 1.3. Do not send one in every frame: the VTX then takes the connection for a
-// perfect one and gives the video 8 Mbit/s, more than goes through with all the repetitions. That leaves 20 pictures a
-// second, and the video stopped within a minute.
-constexpr int64_t kRequestFrame = 2;
+// first beacon of three frames alone it counts 92 % of errors. With a request for the same blocks in the last frame too,
+// those are 50 %, and it gives the video 2 Mbit/s instead of 1.3. Do not send one in every frame when only a part of the
+// blocks is recorded: the VTX then takes the connection for a perfect one and gives the video 8 Mbit/s, more than goes
+// through with all the repetitions. That leaves 20 pictures a second, and the video stopped within a minute.
 // The first byte of a beacon has a bit for each block of the last burst that was not received. The VTX repeats all four
 // then, in the same order as when it hears nothing.
 constexpr uint8_t kAllBlocks = 0x0f;
 
-// The modulations to ask for: this one always works, and with the others the VTX sends more.
+// The one that goggles ask for.
 constexpr int kUsualModulation = 4;
-constexpr int kMoreModulation = 3;
-constexpr int kLowModulation = 2;
-// Those that askFor() takes. With 0, 1, 5 and 6 a VTX sent no video that could be read.
-constexpr std::array<int, 3> kModulations = {2, 3, 4};
 
 // Start of a block after that of its burst.
 double blockTicks(int block)
@@ -132,7 +128,7 @@ bool isPieceDamaged(uint32_t number, uint32_t frame_start, uint32_t sent)
 
 //===================================================================================
 //===================================================================================
-Link::Link(const LinkSettings& settings) : m_settings(settings), m_plan(settings.video == VideoMode::AllBlocks ? piecePlan() : roundPlan()), m_modulation(VideoRate::kFirst)
+Link::Link(const LinkSettings& settings) : m_settings(settings), m_plan(settings.video == VideoMode::AllBlocks ? piecePlan() : roundPlan()), m_step(kVideoSteps[VideoRate::kFirst])
 {
 }
 
@@ -158,9 +154,9 @@ BeaconMessage Link::message(int number, int modulation, const std::vector<uint8_
 //===================================================================================
 //===================================================================================
 // Asks for the last blocks once more.
-BeaconMessage Link::repeatRequest(int number) const
+BeaconMessage Link::repeatRequest(int number, int modulation) const
 {
-    BeaconMessage request = message(number, kUsualModulation);
+    BeaconMessage request = message(number, modulation);
     request[0] = kAllBlocks;
     return request;
 }
@@ -175,19 +171,29 @@ std::vector<BeaconMessage> Link::beacons() const
         messages.push_back(message(number, kUsualModulation));
         if (number >= kEveryFrame && m_settings.video == VideoMode::Rounds)
         {
-            messages.push_back(repeatRequest(number));
+            messages.push_back(repeatRequest(number, kUsualModulation));
         }
     }
-    for (int number = kLoop; m_settings.video == VideoMode::RoundsWithMore && number < kLoop + kLoopLength; number++)
+    // Some steps differ in the number of repeats only.
+    const auto addNew = [&messages](const BeaconMessage& one)
     {
-        messages.push_back(message(number, kMoreModulation));
-        messages.push_back(message(number, kLowModulation));
-    }
+        if (std::find(messages.begin(), messages.end(), one) == messages.end())
+        {
+            messages.push_back(one);
+        }
+    };
     for (int number = kLoop; m_settings.video == VideoMode::AllBlocks && number < kLoop + kLoopLength; number++)
     {
-        for (const int modulation : kModulations)
+        for (const VideoStep& step : kVideoSteps)
         {
-            messages.push_back(message(number, modulation));
+            if (step.modulation != kUsualModulation)
+            {
+                addNew(message(number, step.modulation));
+            }
+            if (step.frames > 1)
+            {
+                addNew(repeatRequest(number, step.modulation));
+            }
         }
     }
     return messages;
@@ -200,7 +206,7 @@ void Link::callAgain(int64_t frame)
 {
     m_call = frame;
     m_calls++;
-    m_command_start = -1;
+    m_command_piece.reset();
 }
 
 //===================================================================================
@@ -228,47 +234,50 @@ std::optional<BeaconMessage> Link::beaconFor(int64_t frame)
         return {};
     }
     const int in_loop = static_cast<int>(number < kLoop ? number : kLoop + (number - kLoop) % kLoopLength);
-    const int64_t in_round = number < kEveryFrame ? 0 : (number - kEveryFrame) % m_plan.frames_per_round;
+    const VideoStep step = stepOf(number);
+    const int64_t in_round = number < kEveryFrame ? 0 : (number - kEveryFrame) % step.frames;
     if (in_round != 0)
     {
-        // Not tried together with the changing modulations.
-        return in_round == kRequestFrame && m_settings.video == VideoMode::Rounds ? std::optional(repeatRequest(in_loop)) : std::nullopt;
+        // In the last frame of the round.
+        return in_round == step.frames - 1 ? std::optional(repeatRequest(in_loop, step.modulation)) : std::nullopt;
     }
     if (number < kLoop)
     {
         return message(in_loop, kUsualModulation);
     }
 
-    if (!m_command.empty() && m_command_start < 0 && number >= kLoop + 2 * kLoopLength && in_loop == kLoop)
+    if (!m_command.empty() && !m_command_piece && number >= kLoop + 2 * kLoopLength && in_loop == kLoop)
     {
-        m_command_start = number;
+        m_command_piece = 0;
         m_command_tries++;
     }
-    if (m_command_start >= 0)
+    if (m_command_piece)
     {
-        const size_t piece = static_cast<size_t>((number - m_command_start) / m_plan.frames_per_round);
-        if (piece < m_command.size())
+        if (*m_command_piece < m_command.size())
         {
             // Not another modulation than the video has: the VTX would follow at once.
-            return message(in_loop, m_settings.video == VideoMode::AllBlocks ? m_modulation : kUsualModulation, m_command[piece]);
+            return message(in_loop, step.modulation, m_command[(*m_command_piece)++]);
         }
         constexpr int kTries = 2;
-        m_command_start = -1;
+        m_command_piece.reset();
         if (m_command_tries >= kTries)
         {
             m_command.clear();
         }
     }
-    int modulation = m_settings.video == VideoMode::AllBlocks && number >= kLoop + kLoopLength ? m_modulation : kUsualModulation;
-    if (m_settings.video == VideoMode::RoundsWithMore && number >= kLoop + kLoopLength)
+    return message(in_loop, step.modulation);
+}
+
+//===================================================================================
+//===================================================================================
+// What the beacon with this number belongs to. The first ones of a call are always the same.
+VideoStep Link::stepOf(int64_t number) const
+{
+    if (m_settings.video == VideoMode::AllBlocks)
     {
-        // Asked for the same all the time, the VTX sends less than it could. It has to be up first and then down, or it
-        // takes the change for good, which stops its video for a while.
-        constexpr uint32_t kPattern = 6;
-        const uint32_t step = m_asked++ % kPattern;
-        modulation = step == 0 ? kUsualModulation : step == 1 ? kLowModulation : kMoreModulation;
+        return number >= kLoop + kLoopLength ? m_step : VideoStep{kUsualModulation, 1, 0.0f};
     }
-    return message(in_loop, modulation);
+    return {kUsualModulation, m_plan.frames_per_round, 0.0f};
 }
 
 //===================================================================================
@@ -279,7 +288,7 @@ void Link::send(const std::vector<uint8_t>& message)
     {
         m_command = commandPieces(message);
         m_command_tries = 0;
-        m_command_start = -1;
+        m_command_piece.reset();
     }
 }
 
@@ -554,18 +563,16 @@ std::optional<int> PieceGain::indexAt(int64_t start) const
 
 //===================================================================================
 //===================================================================================
-// A period is about a second. With noise added to a made signal, all blocks were complete from 6 dB on with 8 Mbit/s, 11 dB
-// with 16 and 18.5 dB with 23; the quality shows 1.5 dB more than that.
+// With noise added to a made signal, all blocks were complete from 6 dB on with 8 Mbit/s, 11 dB with 16 and 18.5 dB with 23;
+// the quality shows 1.5 dB more than that.
 std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int threads)
 {
-    constexpr uint64_t kPeriod = 560;
     if (!m_before || totals.pieces < m_before->pieces)
     {
         m_before = totals;
         return {};
     }
-    const uint64_t pieces = totals.pieces - m_before->pieces;
-    if (pieces < kPeriod)
+    if (totals.pieces - m_before->pieces < kSlot)
     {
         return {};
     }
@@ -576,62 +583,138 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
         m_settling--;
         return {};
     }
-    const uint64_t left_out = totals.left_out - before.left_out;
-    const uint64_t decoded = totals.decoded - before.decoded;
-    const uint64_t failed = decoded - (totals.complete - before.complete);
-    // More than one of 50 without a thread, or of 25 not decoded.
-    if (left_out * 50 > pieces || failed * 25 > decoded)
+    Slot slot;
+    slot.failed = totals.decoded - before.decoded - (totals.complete - before.complete) + totals.left_out - before.left_out;
+    const int frames = kVideoSteps[static_cast<size_t>(m_step)].frames;
+    slot.holes = frames == 1 ? slot.failed : (totals.blocks_lost - before.blocks_lost) * static_cast<uint64_t>(frames);
+    slot.decoding_ms = totals.decoding_ms - before.decoding_ms;
+    slot.quality_db = quality_db;
+    m_slots.push_back(slot);
+    if (m_slots.size() > kUsualWait)
     {
-        if (m_modulation == kLeast)
+        m_slots.pop_front();
+    }
+    m_passed++;
+
+    // Of 80 pieces, and of 560.
+    constexpr uint64_t kAtOnce = 6;
+    constexpr uint64_t kInASecond = 9;
+    if (const uint64_t at_once = holes(2); at_once >= kAtOnce || holes(kSlotsPerSecond) >= kInASecond)
+    {
+        m_starting = false;
+        constexpr int kSoon = 20 * kSlotsPerSecond;
+        constexpr int kLongest = 120 * kSlotsPerSecond;
+        if (m_went_up && m_passed < kSoon)
         {
-            m_good = 0;
+            m_wait = std::min(2 * m_wait, kLongest);
+        }
+        m_went_up = false;
+        if (m_step == kLeast)
+        {
+            // Nothing more can be done, and none of these slots is a reason to go up.
+            m_slots.clear();
             return {};
         }
-        // Each failed attempt is seen in the picture, so the next one waits twice as long.
-        constexpr int kLongest = 300;
-        m_needed = m_went_up ? std::min(2 * m_needed, kLongest) : m_needed;
-        m_went_up = false;
-        return change(m_modulation - 1);
+        // With so many of them, one step is not enough.
+        constexpr uint64_t kMany = 24;
+        return change(std::max(kLeast, m_step - (at_once >= kMany ? 2 : 1)));
     }
-    m_good++;
-    if (m_went_up && m_good >= 30)
+    constexpr float kClearlyBetterDb = 1.5f;
+    if (quality_db > m_tried_db + kClearlyBetterDb)
     {
-        m_needed = kGoodPeriods;
+        m_wait = kUsualWait;
     }
-    if (m_modulation == kMost || m_good < m_needed)
+    // At the start half a second is enough: until then the picture is worse than it could be.
+    constexpr size_t kSlotsAtStart = kSlotsPerSecond / 2;
+    const size_t needed = m_starting ? kSlotsAtStart : static_cast<size_t>(kUsualWait);
+    if (m_slots.size() < needed || (!m_starting && m_passed < m_wait))
     {
         return {};
     }
-    const float needed_db = m_modulation == kLeast ? 14.5f : 21.0f;
-    // The part of the time that the threads were at work. The next modulation takes up to 1.3 times as long.
-    const double time_ms = static_cast<double>(pieces) / kPieceStarts.size() * kFrameTicks / kTicksPerUs / 1000;
-    const double load = (totals.decoding_ms - before.decoding_ms) / (time_ms * std::max(threads, 1));
-    constexpr double kMostLoad = 0.8;
-    if (quality_db < needed_db || load * 1.3 > kMostLoad)
+    m_starting = false;
+    const int best = bestStep(needed, threads);
+    if (best <= m_step)
     {
         return {};
     }
     m_went_up = true;
-    return change(m_modulation + 1);
+    m_tried_db = quality_db;
+    return change(best);
+}
+
+//===================================================================================
+//===================================================================================
+uint64_t VideoRate::holes(size_t slots) const
+{
+    uint64_t sum = 0;
+    for (size_t n = m_slots.size() - std::min(slots, m_slots.size()); n < m_slots.size(); n++)
+    {
+        sum += m_slots[n].holes;
+    }
+    return sum;
+}
+
+//===================================================================================
+//===================================================================================
+// The best one that the signal and the processor should manage, by the newest slots.
+int VideoRate::bestStep(size_t slots, int threads) const
+{
+    float mean_db = 0.0f;
+    float worst_db = std::numeric_limits<float>::max();
+    double failed = 0.0;
+    double decoding_ms = 0.0;
+    const auto count = static_cast<double>(slots);
+    for (size_t n = m_slots.size() - slots; n < m_slots.size(); n++)
+    {
+        mean_db += m_slots[n].quality_db / static_cast<float>(slots);
+        worst_db = std::min(worst_db, m_slots[n].quality_db);
+        failed += static_cast<double>(m_slots[n].failed) / static_cast<double>(kSlot) / count;
+        decoding_ms += m_slots[n].decoding_ms;
+    }
+    const double slot_ms = static_cast<double>(kSlot) / kPieceStarts.size() * kFrameTicks / kTicksPerUs / 1000;
+    // The part of the time that the threads are at work. A piece takes 1.15 times as long with modulation 3 as with 2, and up
+    // to 1.3 times as long with 4 as with 3.
+    double load = decoding_ms / (count * slot_ms * std::max(threads, 1));
+    int best = m_step;
+    for (int step = m_step + 1; step <= kMost; step++)
+    {
+        const VideoStep& next = kVideoSteps[static_cast<size_t>(step)];
+        load *= next.modulation == kVideoSteps[static_cast<size_t>(step - 1)].modulation ? 1.0 : next.modulation == kUsualModulation ? 1.3 : 1.15;
+        // With fewer copies, each block has fewer chances.
+        constexpr double kMostHoles = 0.01;
+        constexpr double kMostLoad = 0.8;
+        constexpr float kFadeDb = 1.5f;
+        if (std::pow(failed, next.frames) > kMostHoles || load > kMostLoad || mean_db < next.needed_db || worst_db < next.needed_db - kFadeDb)
+        {
+            break;
+        }
+        best = step;
+    }
+    return best;
 }
 
 //===================================================================================
 //===================================================================================
 void VideoRate::pause()
 {
+    m_step = kFirst;
     m_before.reset();
-    m_good = 0;
-    m_settling = 2;
+    m_slots.clear();
+    m_settling = kSettling;
+    m_starting = true;
+    m_passed = 0;
+    m_went_up = false;
 }
 
 //===================================================================================
 //===================================================================================
-std::optional<int> VideoRate::change(int modulation)
+std::optional<int> VideoRate::change(int step)
 {
-    m_modulation = modulation;
-    m_good = 0;
-    m_settling = 2;
-    return modulation;
+    m_step = step;
+    m_slots.clear();
+    m_settling = kSettling;
+    m_passed = 0;
+    return step;
 }
 
 } // namespace gs::avatar

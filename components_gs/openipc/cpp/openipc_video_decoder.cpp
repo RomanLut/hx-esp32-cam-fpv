@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "Log.h"
+#include "gs_latency_trace.h"
 #include "mcp/gs_mcp_server.h"
 
 namespace gs::openipc
@@ -450,11 +451,14 @@ void OpenIpcVideoDecoder::runOutput(AMediaCodec* codec, RenderGate gate)
             }
             if (render)
             {
-                m_decoded_frames.fetch_add(1);
+                const uint64_t number = m_decoded_frames.fetch_add(1) + 1;
                 if (gs::video::isDirectVideo())
                 {
                     // Shown by the compositor; the renderer counts all other pictures.
                     gs::mcp::noteExternalVideoFrameShown();
+                    // For the pictures per second in the status line. The renderer has no picture meanwhile, so it
+                    // does not publish a number of its own.
+                    gs::latency::markRendered(static_cast<uint32_t>(number));
                 }
             }
             if ((info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0)

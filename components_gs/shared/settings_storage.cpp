@@ -335,9 +335,16 @@ void SettingsStorage::loadGroundStationConfig()
         avatar.vtx = static_cast<uint32_t>(std::strtoul((*this)["gs"]["avatar_vtx"].c_str(), nullptr, 16));
         const std::string& power = (*this)["gs"]["avatar_power"];
         avatar.power = power.empty() ? avatar.power : static_cast<gs::avatar::Settings::Power>(std::clamp(std::atoi(power.c_str()), 0, 2));
-        avatar.more_video = (*this)["gs"]["avatar_more_video"] == "1";
-        const std::string& rotation = (*this)["gs"]["avatar_rotation"];
-        avatar.rotation = rotation == "0" ? std::optional(0) : rotation == "180" ? std::optional(180) : std::nullopt;
+        for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
+        {
+            const std::string& value = (*this)["gs"][setting.key];
+            const auto choice = std::find_if(setting.choices.begin(), setting.choices.end(),
+                                             [&value](const auto& one) { return std::to_string(one.value) == value; });
+            if (choice != setting.choices.end())
+            {
+                avatar.vtx_values[setting.number] = choice->value;
+            }
+        }
         gs::avatar::setSettings(avatar);
     }
 
@@ -551,8 +558,13 @@ void SettingsStorage::saveGroundStationConfig()
         (*this)["gs"]["avatar_goggles"] = hex(avatar.goggles);
         (*this)["gs"]["avatar_vtx"] = hex(avatar.vtx);
         (*this)["gs"]["avatar_power"] = std::to_string(static_cast<int>(avatar.power));
-        (*this)["gs"]["avatar_more_video"] = avatar.more_video ? "1" : "0";
-        (*this)["gs"]["avatar_rotation"] = avatar.rotation ? std::to_string(*avatar.rotation) : "";
+        // An older version had it, the link chooses the video by itself now.
+        (*this)["gs"].remove("avatar_more_video");
+        for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
+        {
+            const auto value = avatar.vtx_values.find(setting.number);
+            (*this)["gs"][setting.key] = value != avatar.vtx_values.end() ? std::to_string(value->second) : "";
+        }
     }
     (*this)["gs"]["apfpv_camera_id"] = std::to_string(s_groundstation_config.apfpvPreferredCameraId);
     (*this)["gs"]["gpio_keys_layout"] = std::to_string((int)s_groundstation_config.GPIOKeysLayout);

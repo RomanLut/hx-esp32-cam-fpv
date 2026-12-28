@@ -1033,6 +1033,10 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::TextKeyboard: this->drawTextKeyboardMenu(config); break;
         case OSDMenuId::AnalogChannel: this->drawAnalogChannelMenu(); break;
         case OSDMenuId::AnalogPicture: this->drawAnalogPictureMenu(); break;
+        case OSDMenuId::AvatarPicture: this->drawAvatarPictureMenu(); break;
+        case OSDMenuId::AvatarPictureFormat: this->drawAvatarPictureFormatMenu(); break;
+        case OSDMenuId::AvatarVtx: this->drawAvatarVtxMenu(); break;
+        case OSDMenuId::AvatarVtxPower: this->drawAvatarVtxPowerMenu(); break;
         case OSDMenuId::AvatarChannel: this->drawAvatarChannelMenu(); break;
     }
 
@@ -5040,7 +5044,31 @@ void OSDMenuController::drawAnalogChannelMenu()
 
 //===================================================================================
 //===================================================================================
-// Top-level menu of the Walksnail Avatar mode. But for the rotation, the VTX is set up with its own goggles.
+// The choice that was made for a setting of an Avatar VTX, -1 for none.
+static int avatarChoice(const gs::avatar::Settings& settings, const gs::avatar::VtxSetting& setting)
+{
+    const auto value = settings.vtx_values.find(setting.number);
+    for (size_t n = 0; value != settings.vtx_values.end() && n < setting.choices.size(); n++)
+    {
+        if (setting.choices[n].value == value->second)
+        {
+            return static_cast<int>(n);
+        }
+    }
+    return -1;
+}
+
+//===================================================================================
+//===================================================================================
+static const gs::avatar::VtxSetting& avatarPowerSetting()
+{
+    const std::vector<gs::avatar::VtxSetting>& all = gs::avatar::vtxSettings();
+    return *std::find_if(all.begin(), all.end(), [](const gs::avatar::VtxSetting& setting) { return setting.number == gs::avatar::kVtxPowerSetting; });
+}
+
+//===================================================================================
+//===================================================================================
+// Top-level menu of the Walksnail Avatar mode. Its link chooses the best video by itself.
 void OSDMenuController::drawAvatarMainMenu()
 {
     char buf[128];
@@ -5064,17 +5092,12 @@ void OSDMenuController::drawAvatarMainMenu()
         settings.power = settings.power == Power::High ? Power::Low : static_cast<Power>(static_cast<int>(settings.power) + 1);
     }
 
-    snprintf(buf, sizeof(buf), "Video Quality: %s##avatar_rate", settings.more_video ? "High" : "Standard");
+    const auto flip = settings.vtx_values.find(gs::avatar::kFlipSetting);
+    const bool flipped = flip != settings.vtx_values.end() && flip->second != 0;
+    snprintf(buf, sizeof(buf), "Flip Vertically: %s##avatar_flip", flip == settings.vtx_values.end() ? "Unchanged" : flipped ? "On" : "Off");
     if (this->drawMenuItem(buf, 2))
     {
-        settings.more_video = !settings.more_video;
-    }
-
-    const std::string rotation = settings.rotation ? std::to_string(*settings.rotation) : "Unchanged";
-    snprintf(buf, sizeof(buf), "Camera Rotation: %s##avatar_rotation", rotation.c_str());
-    if (this->drawMenuItem(buf, 3))
-    {
-        settings.rotation = !settings.rotation ? std::optional(180) : *settings.rotation == 180 ? std::optional(0) : std::nullopt;
+        settings.vtx_values[gs::avatar::kFlipSetting] = flipped ? 0 : 180;
     }
     if (settings != before)
     {
@@ -5082,7 +5105,19 @@ void OSDMenuController::drawAvatarMainMenu()
         s_settingsStorage.saveGroundStationConfig();
     }
 
-    if (this->drawMenuItem("Ground Station Settings...##avatar_gs", 4))
+    if (this->drawMenuItem("Picture...##avatar_picture", 3))
+    {
+        this->goForward(OSDMenuId::AvatarPicture, 0);
+        return;
+    }
+
+    if (this->drawMenuItem("VTX Settings...##avatar_vtx", 4))
+    {
+        this->goForward(OSDMenuId::AvatarVtx, 0);
+        return;
+    }
+
+    if (this->drawMenuItem("Ground Station Settings...##avatar_gs", 5))
     {
         this->goForward(OSDMenuId::GSSettings, 0);
         return;
@@ -5098,6 +5133,184 @@ void OSDMenuController::drawAvatarMainMenu()
     if (this->exitKeyPressed())
     {
         this->visible = false;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The rows of all settings of a page, beginning with this one. The VTX does not tell what they are, so they are "Unchanged"
+// until they are set here. Returns whether Left or Right changed one: Left does not leave the page then.
+bool OSDMenuController::drawAvatarVtxSettings(gs::avatar::VtxSetting::Page page, int item)
+{
+    gs::avatar::Settings settings = gs::avatar::settings();
+    const gs::avatar::Settings before = settings;
+    bool adjusted = false;
+    for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
+    {
+        // The power has a page of its own: on the way to another value, the ones between are not sent.
+        if (setting.page != page || setting.number == gs::avatar::kVtxPowerSetting)
+        {
+            continue;
+        }
+        const int chosen = avatarChoice(settings, setting);
+        const int last = static_cast<int>(setting.choices.size()) - 1;
+        int next = std::max(0, chosen);
+        const bool pressed = this->adjustSelectedValue(item, next, 0, last);
+        adjusted |= pressed;
+        char buf[96];
+        snprintf(buf, sizeof(buf), "<>%s: %s##%s", setting.name, chosen < 0 ? "Unchanged" : setting.choices[static_cast<size_t>(chosen)].name.c_str(), setting.key);
+        const bool entered = this->drawMenuItem(buf, item, true);
+        if (pressed || entered)
+        {
+            // The first press shows where it starts, which may already be a change.
+            next = chosen < 0 ? setting.usual : entered ? (chosen + 1) % (last + 1) : next;
+            settings.vtx_values[setting.number] = setting.choices[static_cast<size_t>(next)].value;
+        }
+        item++;
+    }
+    if (settings != before)
+    {
+        gs::avatar::setSettings(settings);
+        s_settingsStorage.saveGroundStationConfig();
+    }
+    return adjusted;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the VTX took what was changed.
+void OSDMenuController::drawAvatarVtxReport()
+{
+    const gs::avatar::VtxReport::Progress progress = gs::avatar::vtxReport().progress;
+    if (progress == gs::avatar::VtxReport::Progress::Waiting)
+    {
+        this->drawStatus("Waiting for the VTX##avatar_report");
+    }
+    else if (progress == gs::avatar::VtxReport::Progress::Ignored)
+    {
+        this->drawStatusError("The VTX did not confirm all settings##avatar_report");
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The settings of the camera in the VTX.
+void OSDMenuController::drawAvatarPictureMenu()
+{
+    this->drawMenuTitle("Walksnail Avatar -> Picture");
+
+    const gs::avatar::VtxReport report = gs::avatar::vtxReport();
+    const std::optional<gs::avatar::PictureFormat> wanted = gs::avatar::waitingRequests().format;
+    char buf[96];
+    const std::string format = wanted ? wanted->name() + " (changing)" : report.format ? report.format->name() : "Unknown";
+    snprintf(buf, sizeof(buf), "Resolution: %s##avatar_format", format.c_str());
+    // Not among the settings below: the video stops while it changes.
+    if (this->drawMarkedMenuItem(buf, 0, true, gs::menu::imgui::MenuItemMark::Opens))
+    {
+        const auto chosen = std::find(gs::avatar::kPictureFormats.begin(), gs::avatar::kPictureFormats.end(),
+                                      wanted ? *wanted : report.format.value_or(gs::avatar::PictureFormat()));
+        this->goToChoices(OSDMenuId::AvatarPictureFormat,
+                          chosen == gs::avatar::kPictureFormats.end() ? -1 : static_cast<int>(chosen - gs::avatar::kPictureFormats.begin()));
+        return;
+    }
+    const bool adjusted = this->drawAvatarVtxSettings(gs::avatar::VtxSetting::Page::Picture, 1);
+    this->drawAvatarVtxReport();
+
+    if (!adjusted && this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Selection of the size and rate of the picture. Which one the VTX sends is known only while it is connected.
+void OSDMenuController::drawAvatarPictureFormatMenu()
+{
+    this->drawMenuTitle("Picture -> Resolution");
+
+    bool exit = false;
+    for (int i = 0; i < static_cast<int>(gs::avatar::kPictureFormats.size()); i++)
+    {
+        const gs::avatar::PictureFormat& format = gs::avatar::kPictureFormats[static_cast<size_t>(i)];
+        if (this->drawMenuItem(format.name().c_str(), i))
+        {
+            // The same again would only stop the video.
+            if (gs::avatar::vtxReport().format != format)
+            {
+                gs::avatar::askVtx({format, std::nullopt});
+            }
+            exit = true;
+        }
+    }
+    this->drawStatus("The video stops for some seconds##avatar_format_status");
+
+    if (exit || this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The settings of the VTX itself: how strongly it sends, and the recording in its own memory.
+void OSDMenuController::drawAvatarVtxMenu()
+{
+    this->drawMenuTitle("Walksnail Avatar -> VTX Settings");
+
+    const gs::avatar::VtxSetting& power = avatarPowerSetting();
+    const int chosen = avatarChoice(gs::avatar::settings(), power);
+    char buf[96];
+    snprintf(buf, sizeof(buf), "%s: %s##avatar_vtx_power", power.name, chosen < 0 ? "Unchanged" : power.choices[static_cast<size_t>(chosen)].name.c_str());
+    if (this->drawMarkedMenuItem(buf, 0, true, gs::menu::imgui::MenuItemMark::Opens))
+    {
+        this->goToChoices(OSDMenuId::AvatarVtxPower, chosen);
+        return;
+    }
+    // The VTX does not tell whether it records, so there is one item for each.
+    const std::optional<bool> wanted = gs::avatar::waitingRequests().recording;
+    if (this->drawMenuItem(wanted == true ? "Start VTX Recording (waiting)##avatar_vtx_start" : "Start VTX Recording##avatar_vtx_start", 1, true))
+    {
+        gs::avatar::askVtx({std::nullopt, true});
+    }
+    if (this->drawMenuItem(wanted == false ? "Stop VTX Recording (waiting)##avatar_vtx_stop" : "Stop VTX Recording##avatar_vtx_stop", 2, true))
+    {
+        gs::avatar::askVtx({std::nullopt, false});
+    }
+    const bool adjusted = this->drawAvatarVtxSettings(gs::avatar::VtxSetting::Page::Vtx, 3);
+    this->drawAvatarVtxReport();
+
+    if (!adjusted && this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+void OSDMenuController::drawAvatarVtxPowerMenu()
+{
+    this->drawMenuTitle("VTX Settings -> VTX Power");
+
+    const gs::avatar::VtxSetting& power = avatarPowerSetting();
+    bool exit = false;
+    for (int i = 0; i < static_cast<int>(power.choices.size()); i++)
+    {
+        const gs::avatar::VtxSetting::Choice& choice = power.choices[static_cast<size_t>(i)];
+        if (this->drawMenuItem(choice.name.c_str(), i))
+        {
+            gs::avatar::Settings settings = gs::avatar::settings();
+            settings.vtx_values[power.number] = choice.value;
+            gs::avatar::setSettings(settings);
+            s_settingsStorage.saveGroundStationConfig();
+            exit = true;
+        }
+    }
+    this->drawStatus("More power needs more cooling##avatar_power_status");
+
+    if (exit || this->exitKeyPressed())
+    {
+        this->goBack();
     }
 }
 

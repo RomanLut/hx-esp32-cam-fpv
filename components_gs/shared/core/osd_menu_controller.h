@@ -12,6 +12,7 @@
 #include "core/osd_menu_common.h"
 #include "core/osd_menu_imgui_shared.h"
 #include "core/transport_kind.h"
+#include "gs_avatar_settings.h"
 #include "gs_recordings_storage.h"
 #include "gs_display_mode.h"
 #include "gs_openipc_config.h"
@@ -227,6 +228,12 @@ private:
     void drawAvatarMainMenu();
     void drawAvatarConnectItems();
     void drawAvatarChannelMenu();
+    void drawAvatarPictureMenu();
+    void drawAvatarPictureFormatMenu();
+    void drawAvatarVtxMenu();
+    void drawAvatarVtxPowerMenu();
+    bool drawAvatarVtxSettings(gs::avatar::VtxSetting::Page page, int item);
+    void drawAvatarVtxReport();
     void drawOpenIpcMainMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcChannelMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcLinkMenu(Ground2Air_Config_Packet& config);

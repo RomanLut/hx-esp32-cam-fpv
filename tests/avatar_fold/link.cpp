@@ -55,8 +55,8 @@ struct Options
     double patience = 600.0;
     // For the stream (.h265) and some of the pieces (_pieces.bin); nothing is saved without it.
     std::string file;
-    // Modulations to ask the VTX for one after the other, for `seconds` each.
-    std::string modulations;
+    // Steps to ask the VTX for one after the other, for `seconds` each, see stepOf().
+    std::string steps;
     // Without it only the pieces and the beacons are counted, for `patience` seconds.
     bool decode = true;
 };
@@ -268,6 +268,18 @@ Link::Recording placeOf(uint32_t number, uint32_t frame_start, uint32_t steering
 
 //===================================================================================
 //===================================================================================
+// 0 to 3 are those of the ground station, and a and b are the lowest one with the faster modulations.
+VideoStep stepOf(char name)
+{
+    if (name == 'a' || name == 'b')
+    {
+        return {name == 'a' ? 3 : 4, 3, 0.0f};
+    }
+    return kVideoSteps[static_cast<size_t>(std::clamp(name - '0', 0, VideoRate::kMost))];
+}
+
+//===================================================================================
+//===================================================================================
 // Sends and receives.
 void receive(const Options& options)
 {
@@ -323,8 +335,8 @@ void receive(const Options& options)
             {
                 stream.steer(steering->number, steering->ticks);
             }
-            // Seven seconds, from when the video comes; with several modulations, of the last one.
-            if (!options.file.empty() && kept.size() < 4000 && video_start && steps == options.modulations.size())
+            // Seven seconds, from when the video comes; with several steps, of the last one.
+            if (!options.file.empty() && kept.size() < 4000 && video_start && steps == options.steps.size())
             {
                 Piece& piece = kept.emplace_back();
                 piece.number = number;
@@ -347,11 +359,13 @@ void receive(const Options& options)
                     video_start = Clock::now();
                     printf("the video comes\n");
                 }
-                if (const size_t step = video_start ? static_cast<size_t>(secondsSince(*video_start) / options.seconds) : 0; video_start && step < options.modulations.size() && step + 1 != steps)
+                if (const size_t step = video_start ? static_cast<size_t>(secondsSince(*video_start) / options.seconds) : 0; video_start && step < options.steps.size() && step + 1 != steps)
                 {
                     steps = step + 1;
-                    receiver.askFor(options.modulations[step] - '0');
-                    printf("asking for modulation %c\n", options.modulations[step]);
+                    const VideoStep asked = stepOf(options.steps[step]);
+                    receiver.askFor(asked);
+                    printf("step %c: modulation %d, new blocks every %d frames, %s\n", options.steps[step], asked.modulation, asked.frames,
+                           asked.frames == 1 ? "no repeats" : "repeats asked for");
                 }
                 // Nothing new while the VTX is off.
                 if (now.with_signal != before.with_signal || quiet++ % 30 == 0)
@@ -369,7 +383,7 @@ void receive(const Options& options)
                 pictures_before = pictures;
                 beacons_before = sender.sent;
             }
-            if (!ending && (video_start ? secondsSince(*video_start) >= options.seconds * static_cast<double>(std::max<size_t>(1, options.modulations.size())) : secondsSince(begin) >= options.patience))
+            if (!ending && (video_start ? secondsSince(*video_start) >= options.seconds * static_cast<double>(std::max<size_t>(1, options.steps.size())) : secondsSince(begin) >= options.patience))
             {
                 sender.end();
                 ending = Clock::now();
@@ -442,7 +456,7 @@ void replay(const Options& options, const std::string& file)
 
 //===================================================================================
 //===================================================================================
-// Usage: link <channel in MHz> <ID of the goggles> <ID of the VTX> [seconds] [file, - for none] [seconds to wait for the VTX] [modulations to ask for, such as 43]
+// Usage: link <channel in MHz> <ID of the goggles> <ID of the VTX> [seconds] [file, - for none] [seconds to wait for the VTX] [steps to ask for, such as 43, see stepOf()]
 //        link usb <channel in MHz> <ID of the goggles> <ID of the VTX> [seconds]
 //        link replay <file with pieces> <channel in MHz> [file]
 int main(int argc, char** argv)
@@ -466,7 +480,7 @@ int main(int argc, char** argv)
         const Channel* channel = argc > 3 ? findChannel(atoi(argv[mode == "replay" ? 3 : 1])) : nullptr;
         if (channel == nullptr)
         {
-            printf("link <5735, 5770, 5805, 5839> <ID of the goggles, hex> <ID of the VTX, hex> [seconds: 20] [file without ending, - for none] [seconds to wait for the VTX: 600] [modulations to ask for, such as 43]\n"
+            printf("link <5735, 5770, 5805, 5839> <ID of the goggles, hex> <ID of the VTX, hex> [seconds: 20] [file without ending, - for none] [seconds to wait for the VTX: 600] [steps to ask for, such as 43, see stepOf()]\n"
                    "link usb <channel> <ID of the goggles, hex> <ID of the VTX, hex> [seconds: 20]\n"
                    "link replay <file with pieces> <channel> [file without ending]\n");
             return 2;
@@ -483,7 +497,7 @@ int main(int argc, char** argv)
         options.seconds = argc > 4 ? atof(argv[4]) : options.seconds;
         options.file = argc > 5 && std::string(argv[5]) != "-" ? argv[5] : "";
         options.patience = argc > 6 ? atof(argv[6]) : options.patience;
-        options.modulations = argc > 7 ? argv[7] : "";
+        options.steps = argc > 7 ? argv[7] : "";
         receive(options);
         return 0;
     }
