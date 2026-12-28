@@ -18,6 +18,8 @@ constexpr unsigned kTransferTimeoutMs = 500;
 
 constexpr uint16_t kRegPacketMemoryPage = 0x0140;
 constexpr uint16_t kRegPacketMemoryDebug = 0x0106;
+// Not used by the chip: see RealtekIqCapture::write().
+constexpr uint16_t kRegSpare = 0x01f4;
 constexpr uint16_t kRegClock = 0x0560;
 constexpr uint16_t kRegAnalyzer = 0x07c0;
 constexpr uint16_t kPacketMemoryWindow = 0x8000;
@@ -29,6 +31,10 @@ constexpr uint32_t kRingSize = 0x20000;
 constexpr uint32_t kSampleSize = 8;
 // Longest control transfer that every USB host accepts at once.
 constexpr uint32_t kMaxTransfer = 4096;
+// With USB 3 the RTL8822B only answers reads that fit into one packet of 512 bytes and are shorter than it: all
+// reads of 512 bytes failed at once and all longer ones timed out, while those of 504 bytes, whole samples, were
+// right. With USB 2, where a packet has 64 bytes, it sends as many packets as it is asked for.
+constexpr uint32_t kMaxTransferUsb3 = 504;
 
 // Recording goes on this long after the trigger, in units of 8 and 4 us: a bit longer than
 // the ring lasts, so that it is always full.
@@ -144,7 +150,7 @@ private:
     }
 
     libusb_device_handle* m_handle;
-    std::array<Entry, 3> m_entries;
+    std::array<Entry, 4> m_entries;
     size_t m_count = 0;
     std::atomic<int> m_pending = {0};
     std::atomic<bool> m_failed = {false};
@@ -155,6 +161,16 @@ private:
 };
 
 } // namespace
+
+//===================================================================================
+//===================================================================================
+// Takes an opened adapter. Its USB speed does not change while it is open.
+RealtekIqCapture::RealtekIqCapture(libusb_context* context, libusb_device_handle* handle)
+    : m_context(context),
+      m_handle(handle),
+      m_usb3(libusb_get_device_speed(libusb_get_device(handle)) >= LIBUSB_SPEED_SUPER)
+{
+}
 
 //===================================================================================
 //===================================================================================
@@ -170,12 +186,32 @@ uint32_t RealtekIqCapture::read32(uint16_t reg)
 
 //===================================================================================
 //===================================================================================
+// Writes 1, 2 or 4 bytes of a register.
+//
+// While the RTL8822B sends received packets over USB 3, it may do a write before its data has come. It then stores what
+// the register access before left in its buffer, without an error: 79 of 10875 writes beside an ESP32 camera. So the
+// value goes to a spare register first, as in RealtekIqStream::write().
+void RealtekIqCapture::write(uint16_t reg, const void* data, uint16_t size)
+{
+    const auto send = [&](uint16_t to)
+    {
+        uint8_t bytes[4] = {};
+        std::memcpy(bytes, data, size);
+        check(libusb_control_transfer(m_handle, 0x40, kRegisterRequest, to, 0, bytes, size, kTransferTimeoutMs), size, "write");
+    };
+    if (m_usb3)
+    {
+        send(kRegSpare);
+    }
+    send(reg);
+}
+
+//===================================================================================
+//===================================================================================
 // Writes a register.
 void RealtekIqCapture::write32(uint16_t reg, uint32_t value)
 {
-    uint8_t data[4];
-    std::memcpy(data, &value, 4);
-    check(libusb_control_transfer(m_handle, 0x40, kRegisterRequest, reg, 0, data, 4, kTransferTimeoutMs), 4, "write");
+    write(reg, &value, sizeof(value));
 }
 
 //===================================================================================
@@ -183,9 +219,7 @@ void RealtekIqCapture::write32(uint16_t reg, uint32_t value)
 // Writes half a register.
 void RealtekIqCapture::write16(uint16_t reg, uint16_t value)
 {
-    uint8_t data[2];
-    std::memcpy(data, &value, 2);
-    check(libusb_control_transfer(m_handle, 0x40, kRegisterRequest, reg, 0, data, 2, kTransferTimeoutMs), 2, "write");
+    write(reg, &value, sizeof(value));
 }
 
 //===================================================================================
@@ -193,7 +227,7 @@ void RealtekIqCapture::write16(uint16_t reg, uint16_t value)
 // Writes a byte of a register.
 void RealtekIqCapture::write8(uint16_t reg, uint8_t value)
 {
-    check(libusb_control_transfer(m_handle, 0x40, kRegisterRequest, reg, 0, &value, 1, kTransferTimeoutMs), 1, "write");
+    write(reg, &value, sizeof(value));
 }
 
 //===================================================================================
@@ -207,16 +241,21 @@ void RealtekIqCapture::update32(uint16_t reg, uint32_t mask, uint32_t value)
 //===================================================================================
 //===================================================================================
 // With three separate calls the thread is sometimes interrupted between them for several
-// milliseconds, dozens of TV lines, and the time of the write is lost.
+// milliseconds, dozens of TV lines, and the time of the write is lost. The write to the spare register, see
+// write(), has to follow the first clock: it is that value which would be written otherwise.
 void RealtekIqCapture::writeBetweenClocks(uint16_t reg, uint32_t value, uint32_t& before, uint32_t& after)
 {
     TransferQueue queue(m_handle);
     queue.add(0xC0, kRegClock, 0);
+    if (m_usb3)
+    {
+        queue.add(0x40, kRegSpare, value);
+    }
     queue.add(0x40, reg, value);
     queue.add(0xC0, kRegClock, 0);
     queue.run(m_context);
     before = queue.value(0);
-    after = queue.value(2);
+    after = queue.value(m_usb3 ? 3 : 2);
 }
 
 //===================================================================================
@@ -353,6 +392,7 @@ void RealtekIqCapture::readRing(uint32_t offset, uint32_t bytes, std::vector<gs:
     // mirrored.
     const int shift_i = m_chip == RealtekIqChip::Rtl8822E ? 44 : 24;
     const int shift_q = m_chip == RealtekIqChip::Rtl8822E ? 32 : 36;
+    const uint32_t longest = m_usb3 ? kMaxTransferUsb3 : kMaxTransfer;
     uint32_t page = ~0u;
     while (bytes > 0)
     {
@@ -363,7 +403,7 @@ void RealtekIqCapture::readRing(uint32_t offset, uint32_t bytes, std::vector<gs:
             write16(kRegPacketMemoryPage, static_cast<uint16_t>(0x780 + page));
         }
         const uint32_t in_window = address % kWindowSize;
-        const uint32_t size = std::min({bytes, kWindowSize - in_window, kMaxTransfer});
+        const uint32_t size = std::min({bytes, kWindowSize - in_window, longest});
         m_buffer.resize(size);
         check(libusb_control_transfer(m_handle,
                                       0xC0,

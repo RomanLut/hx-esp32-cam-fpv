@@ -32,7 +32,7 @@ public:
 
     static constexpr int kCapacity = 16384;
 
-    RealtekIqCapture(libusb_context* context, libusb_device_handle* handle) : m_context(context), m_handle(handle) {}
+    RealtekIqCapture(libusb_context* context, libusb_device_handle* handle);
 
     // Needed before everything else.
     void setChip(RealtekIqChip chip) { m_chip = chip; }
@@ -79,6 +79,7 @@ public:
 
 private:
     uint32_t read32(uint16_t reg);
+    void write(uint16_t reg, const void* data, uint16_t size);
     void write32(uint16_t reg, uint32_t value);
     void write16(uint16_t reg, uint16_t value);
     void write8(uint16_t reg, uint8_t value);
@@ -92,6 +93,8 @@ private:
 
     libusb_context* m_context;
     libusb_device_handle* m_handle;
+    // Connected with USB 3, where the RTL8822B needs shorter reads and every write twice.
+    bool m_usb3;
     RealtekIqChip m_chip = RealtekIqChip::Rtl8822B;
     uint32_t m_control = 0;
     uint32_t m_time_us = 0;

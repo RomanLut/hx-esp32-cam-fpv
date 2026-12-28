@@ -88,7 +88,8 @@ uint32_t programParameter(uint32_t offset);
 uint32_t steering();
 // Whether the adapters are in a USB 3 port, not after reset(). The RTL8822B starts with USB 2 there too; when it is told to
 // change, it disappears like an unplugged one, and the next one that is opened is connected with USB 3.
-void setUsb3Port(bool usb3);
+// With `changed` they have done that already, as after a mode that uses USB 3: they stay with it until they lose their power.
+void setUsb3Port(bool usb3, bool changed = false);
 bool isUsb3();
 // Rate of the logic analyzer of the RTL8822B: 80 MS/s are divided by its power of two.
 int analyzerRate();

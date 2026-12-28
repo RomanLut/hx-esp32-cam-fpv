@@ -938,6 +938,34 @@ TEST(ModeSwitch, AvatarReceivesAllBlocks)
     CHECK_EQ(fakeusb::liveContexts(), 0);
 }
 
+// An RTL8812BU that has changed to USB 3 only answers short reads, and stores wrong values while it receives packets. The
+// spectrum gave up at the first recording.
+TEST(ModeSwitch, SpectrumWorksOverUsb3)
+{
+    {
+        RunningGs gs(TransportKind::APFPV);
+        s_groundstation_config.wifiBand = GS_WIFI_BAND_5_8_GHZ;
+        REQUIRE(gs.chooseMode(TransportKind::Spectrum));
+        const gs::spectrum::SweepStep step = gs::spectrum::sweepSteps(gs::spectrum::Band::Ghz58)[4];
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        fakeusb::setUsb3Port(true, true);
+        fakeusb::setNoiseSource(step.channel);
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(waitUntil([]() { return !gs::spectrum::currentSpectrum()->signals.empty(); }));
+        for (const gs::spectrum::Signal& signal : gs::spectrum::currentSpectrum()->signals)
+        {
+            CHECK(std::abs(signal.mhz - step.center_mhz) < 16.0f);
+        }
+        CHECK(gs::spectrum::currentSpectrum()->listening);
+        CHECK(fakeusb::isUsb3());
+        CHECK_EQ(fakeusb::analyzerRate(), 1);
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+    }
+    checkNoViolations("spectrum over USB 3");
+    CHECK_EQ(fakeusb::liveRadios(), 0);
+    CHECK_EQ(fakeusb::liveContexts(), 0);
+}
+
 // An RTL8812EU has other registers and no 2.4 GHz receiver.
 TEST(ModeSwitch, SpectrumWorksWithAnRtl8812eu)
 {
@@ -1395,13 +1423,14 @@ TEST(ModeSwitch, AnalogEndsWhileATransferIsSubmitted)
 //===================================================================================
 // What the receiver of the search has to cope with: a camera right beside it, whose signal is ten times
 // too large for the converter, and at one antenna something louder than the camera.
-static void checkAnalogSearchReceiver(fakeusb::Chip chip)
+static void checkAnalogSearchReceiver(fakeusb::Chip chip, bool usb3 = false)
 {
     {
         RunningGs gs(TransportKind::APFPV);
         FakeRecordings recordings;
         fakeusb::setRecordingSource([&recordings](int channel, uint64_t* samples, size_t count) { recordings.record(channel, samples, count); });
         fakeusb::setChip(chip);
+        fakeusb::setUsb3Port(usb3, usb3);
         REQUIRE(gs.chooseMode(TransportKind::Analog));
         REQUIRE(gs.openAdapter() >= 0);
         const auto finds = [](const std::string& what)
@@ -1429,6 +1458,11 @@ static void checkAnalogSearchReceiver(fakeusb::Chip chip)
 TEST(ModeSwitch, AnalogSearchHearsNearCamerasAndBothAntennas)
 {
     checkAnalogSearchReceiver(fakeusb::Chip::Rtl8822B);
+}
+
+TEST(ModeSwitch, AnalogSearchHearsNearCamerasAndBothAntennasUsb3)
+{
+    checkAnalogSearchReceiver(fakeusb::Chip::Rtl8822B, true);
 }
 
 TEST(ModeSwitch, AnalogSearchHearsNearCamerasAndBothAntennasRtl8812eu)

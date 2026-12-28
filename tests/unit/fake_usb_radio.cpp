@@ -53,6 +53,8 @@ struct libusb_device_handle
     uint32_t window = 0;
     uint32_t copy_source = 0;
     uint32_t copy_target = 0;
+    // Sends received packets.
+    std::atomic<bool> receives = {false};
     // The processor with the streaming program (realtek_iq_stream.cpp).
     std::atomic<bool> program_runs = {false};
     // The data of the last register access, in the chip.
@@ -155,6 +157,7 @@ public:
         m_loops++;
         const LoopGuard guard{m_loops};
         _rx_loop_started = true;
+        m_handle->receives = true;
         std::vector<uint8_t> frame(64, 0xff);
         frame[0] = 0x08;
         Packet packet = {};
@@ -172,6 +175,7 @@ public:
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        m_handle->receives = false;
     }
 
     void StopRxLoop() override
@@ -545,11 +549,11 @@ void unplug(int fd)
 //===================================================================================
 //===================================================================================
 // Puts the adapters into another port, where they start again.
-void setUsb3Port(bool usb3)
+void setUsb3Port(bool usb3, bool changed)
 {
     std::lock_guard<std::mutex> lock(s_mutex);
     s_usb3_port = usb3;
-    s_usb3 = false;
+    s_usb3 = usb3 && changed;
     s_pad_control = kFirstPadControl;
 }
 
@@ -884,8 +888,9 @@ static int accessRegister(libusb_device_handle* handle, uint8_t request_type, ui
     return length;
 }
 
-// With USB 3 a chip that sends samples may do a write before its data has come: it takes what the access before has left in
-// its buffer. The real one does that only now and then, this one always.
+// With USB 3 a chip that sends samples or packets may do a write before its data has come: it takes what the access before
+// has left in its buffer. The real one does that only now and then, this one always. An RTL8822B also only answers reads
+// that are shorter than a packet of USB 3.
 int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t request_type, uint8_t, uint16_t value,
                                         uint16_t, unsigned char* data, uint16_t length, unsigned int)
 {
@@ -893,7 +898,11 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle* handle, uint8_t re
     const size_t kept = std::min<size_t>(length, handle->control_buffer.size());
     const std::lock_guard<std::mutex> lock(handle->control_mutex);
     std::vector<unsigned char> written(data, data + (read ? 0 : length));
-    if (!read && fakeusb::isUsb3() && handle->program_runs)
+    if (read && fakeusb::isUsb3() && length >= 512)
+    {
+        return LIBUSB_ERROR_TIMEOUT;
+    }
+    if (!read && fakeusb::isUsb3() && (handle->program_runs || handle->receives))
     {
         std::copy_n(handle->control_buffer.begin(), kept, written.begin());
     }
