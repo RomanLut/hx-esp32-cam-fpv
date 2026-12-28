@@ -16,7 +16,6 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -38,6 +37,7 @@ class WifiScanUsbController(
         IDLE,
         NO_HANDLE,
         NOT_SCAN_TRANSPORT,
+        PAUSED,
         NO_ADAPTER,
         WAITING_PERMISSION,
         RUNNING
@@ -146,8 +146,9 @@ class WifiScanUsbController(
 
         syncJob = activity.lifecycleScope.launch(Dispatchers.Main) {
             while (true) {
+                val paused = NativeCore.isReceptionPaused()
                 syncNowSafely()
-                delay(3_000L)
+                delayWhileReceptionPauseIs(paused, 3_000L)
             }
         }
     }
@@ -207,10 +208,15 @@ class WifiScanUsbController(
             val activeTransportKind = withContext(Dispatchers.Default) {
                 NativeCore.getActiveTransportKind(handle)
             }
-            if (!NativeCore.usesUsbMeasurementRadio(activeTransportKind)) {
+            val paused = NativeCore.isReceptionPaused()
+            if (paused || !NativeCore.usesUsbMeasurementRadio(activeTransportKind)) {
                 UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
                 permissionRequestPendingDeviceName = null
-                updateState(ControllerState.NOT_SCAN_TRANSPORT, "Active transport does not measure the band")
+                if (paused) {
+                    updateState(ControllerState.PAUSED, "Reception paused")
+                } else {
+                    updateState(ControllerState.NOT_SCAN_TRANSPORT, "Active transport does not measure the band")
+                }
                 stopCurrentAdapterSync(handle)
                 return
             }

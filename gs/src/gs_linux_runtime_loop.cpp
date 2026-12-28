@@ -335,15 +335,18 @@ void comms_thread_proc()
         }
 
         // Radios that were plugged in or out. Twice a second: a new one is opened when two checks
-        // saw it, see LinuxRadioSlots.
+        // saw it, see LinuxRadioSlots. Also at once when the reception is paused or goes on.
         {
             static Clock::time_point last_radio_check_tp = Clock::time_point{};
-            if (Clock::now() - last_radio_check_tp >= std::chrono::milliseconds(500))
+            static bool s_radios_paused = false;
+            const bool paused = isReceptionPaused();
+            if (paused != s_radios_paused || Clock::now() - last_radio_check_tp >= std::chrono::milliseconds(500))
             {
                 std::unique_lock<std::mutex> transport_lock(s_transport_mutex, std::try_to_lock);
                 if (transport_lock.owns_lock())
                 {
                     getLinuxTransportManager().followRadios();
+                    s_radios_paused = paused;
                     limitLinuxLogSize();
                     last_radio_check_tp = Clock::now();
                 }
@@ -685,7 +688,7 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             // Test and Wi-Fi Scan synthesize local air-to-ground packets but do not
             // implement the RAW ping/pong exchange. Showing NO PING in those modes
             // falsely describes a transport capability as a link failure.
-            input.no_ping = s_noPing &&
+            input.no_ping = s_noPing && !isReceptionPaused() &&
                             currentTransportKind() == gs::core::TransportKind::RawBroadcast;
             input.interference = shouldShowInterferenceChip(s_last_gs_stats);
             input.sd_slow = air_stats_valid && s_SDSlow;
@@ -697,7 +700,8 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             input.osd_font_error = s_flightOSD.isFontError();
             input.incompatible_firmware_time = s_incompatibleFirmwareTime;
             getLinuxTransportManager().populateRadioOverlay(input);
-            input.transport_message = s_transport != nullptr ? s_transport->getTransportMessage() : "";
+            // There is nothing to say about radios that are closed on purpose.
+            input.transport_message = s_transport != nullptr && !isReceptionPaused() ? s_transport->getTransportMessage() : "";
 
             // Wi-Fi Scan renders its own full-screen channel graph. RAW link status
             // and link-quality gauges are meaningless there and obscure the graph.
@@ -800,6 +804,10 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             pendingOsdFontReload();
         }
 
+        // Not before both, the menu and the keys of a playback: the end of a playback and the opening of the page after it are
+        // one step then.
+        setReceptionPaused(gs::menu::g_osdMenuController.isPlaybackPageOpen() ||
+                           (s_playbackManager != nullptr && s_playbackManager->status().active));
         // The flight OSD is drawn by this render callback's thread.
         const std::optional<std::string> reloaded_font = processPendingOsdFontReload(config);
         if (reloaded_font.has_value())

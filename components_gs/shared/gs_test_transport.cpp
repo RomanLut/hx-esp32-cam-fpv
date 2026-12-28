@@ -10,6 +10,7 @@
 #include "crc.h"
 #include "packets.h"
 #include "frame_packets_debug.h"
+#include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "gs_shared_state.h"
 #include "gs_stats.h"
@@ -336,9 +337,14 @@ void GSTestTransport::sendVideoPart(uint64_t slot, Clock::time_point now)
 
 //===================================================================================
 //===================================================================================
-// Advances the source on the same monotonic clock as the live receiver.
+// Advances the source on the same monotonic clock as the live receiver. It rests with the reception, and then goes on
+// with the picture of that time.
 void GSTestTransport::process()
 {
+    if (isReceptionPaused())
+    {
+        return;
+    }
     processAt(Clock::now());
 }
 

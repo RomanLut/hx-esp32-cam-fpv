@@ -8,6 +8,7 @@
 #include <libusb.h>
 
 #include "Log.h"
+#include "gs_runtime_config.h"
 #include "gs_shared_state.h"
 #include "android_raw_broadcast_transport.h"
 #include "devourer/src/SelectedChannel.h"
@@ -77,10 +78,7 @@ std::string AndroidWifiScanTransport::getTransportMessage() const
     {
         using namespace std::chrono_literals;
         const Clock::time_point now = Clock::now();
-        const Clock::time_point graceStart =
-            (m_last_adapter_transition_time > m_activate_time)
-                ? m_last_adapter_transition_time
-                : m_activate_time;
+        const Clock::time_point graceStart = std::max({m_last_adapter_transition_time, m_activate_time, receptionResumedAt()});
         if (now - graceStart < 8s)
         {
             return "Initializing USB Wifi adapter...";

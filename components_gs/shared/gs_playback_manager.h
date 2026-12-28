@@ -36,6 +36,7 @@ public:
 
     // Starts the playback for the user. A running ground recording ends first, in every mode: the GS does not have to
     // receive, record and play at the same time. None starts later, as the record key does nothing during a playback.
+    // The reception is already paused then, see setReceptionPaused().
     bool play(const RecordingEntry& entry)
     {
         if (s_recordingsStorage != nullptr)

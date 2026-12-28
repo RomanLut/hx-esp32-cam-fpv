@@ -122,6 +122,7 @@ public:
 private:
     void setMessage(std::string message);
 
+    bool followReceptionPause();
     void advanceWifiStateMachine();
     void transitionToIdle(Clock::time_point now, bool preserve_apfpv_state);
     void startConnectToPreferredCamera(Clock::time_point now);
@@ -157,6 +158,8 @@ private:
 
     std::atomic<bool> m_exit_requested = false;
     std::atomic<bool> m_backend_running = false;
+    // The backend is stopped because the user looks at recordings.
+    bool m_paused = false;
     std::thread m_rx_thread;
 
     FecBlockDecoder m_rx_decoder;

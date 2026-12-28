@@ -23,7 +23,7 @@ public:
     // the ports given to init() are, because the user named them.
     void takeNewRadios();
     bool switchTransport(gs::core::TransportKind kind) override;
-    // Closes radios that were unplugged and opens those that came. Call it regularly, with
+    // Closes radios that were unplugged and opens those that came. Closes all while the reception is paused. Call it regularly, with
     // s_transport_mutex locked, from the thread that processes the active transport.
     void followRadios();
     void shutdown();
@@ -35,6 +35,7 @@ public:
 private:
     void followDevourerRadios();
     void followKernelRadios();
+    void pauseRadios();
     void openRadios(const std::vector<std::string>& ports);
     bool prepareTransportSwitch(gs::core::TransportKind from, gs::core::TransportKind to) override;
     gs::core::ITransport& resolveTransport(gs::core::TransportKind kind) override;

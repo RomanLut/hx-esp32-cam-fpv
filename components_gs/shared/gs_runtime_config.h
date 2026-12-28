@@ -29,6 +29,13 @@ void releaseTransportReconnectPause();
 bool isTransportReconnectPauseRequested();
 void setTransportReconnectPauseObserved(bool observed);
 bool isTransportReconnectPauseObserved();
+// No reception while the user looks at recordings: the processor is free for the playback. The platform code closes the
+// radios as if they were unplugged and opens them again afterwards. ESP32 APFPV keeps its Wi-Fi connection and only stops
+// the video. The mode, the session and the settings stay.
+void setReceptionPaused(bool paused);
+bool isReceptionPaused();
+// The end of the last pause. The radios start again from then on.
+Clock::time_point receptionResumedAt();
 void beginSelectedTransportSearchOrConnect(Ground2Air_Config_Packet& config, Clock::time_point& search_tp);
 void advanceSelectedTransportSearchOrConnect(Ground2Air_Config_Packet& config,
                                              Clock::time_point& search_tp,

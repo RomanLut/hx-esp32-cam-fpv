@@ -391,6 +391,7 @@ bool showLastReceivedPictureLocked(NativeHandle& handle)
         return handle.transport_manager.analogTransport().showLastPicture();
     case gs::core::TransportKind::RawBroadcast:
     case gs::core::TransportKind::APFPV:
+    case gs::core::TransportKind::TestTransport:
     {
         uint32_t frame_id = 0;
         const gs::core::VideoFrameAssembler::FrameBufferPtr jpeg = s_runtimeCore.last_picture.get(frame_id);
@@ -403,8 +404,9 @@ bool showLastReceivedPictureLocked(NativeHandle& handle)
     }
     default:
         // The decoder of an OpenIPC camera or an Avatar VTX lost its surface to the playback and has nothing to show before its next
-        // picture. The measuring modes draw their own screen.
-        return true;
+        // picture. That comes only after the reception was started again, and until then the last picture of the file would look
+        // like one of the camera. The measuring modes draw their own screen.
+        return false;
     }
 }
 
@@ -1005,7 +1007,8 @@ void syncApfpvUdpClient(NativeHandle& handle)
     {
         std::lock_guard<std::mutex> lock(handle.mutex);
         AndroidAPFPVTransport& apfpv_transport = handle.transport_manager.apfpvTransport();
-        apfpv_active = handle.transport_manager.activeKind() == gs::core::TransportKind::APFPV;
+        // Only the video stops during a pause, the Wi-Fi connection to the camera stays.
+        apfpv_active = handle.transport_manager.activeKind() == gs::core::TransportKind::APFPV && !isReceptionPaused();
         udp_running = apfpv_transport.isUdpRunning();
         has_joinable_thread = apfpv_transport.hasJoinableUdpThread();
 
@@ -1485,6 +1488,15 @@ Java_com_esp32camfpv_gscommon_NativeCore_getActiveTransportKind(JNIEnv* /* env *
 
     std::lock_guard<std::mutex> lock(native_handle->mutex);
     return static_cast<jint>(native_handle->transport_manager.activeKind());
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the USB controllers have to keep the adapters closed.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_isReceptionPaused(JNIEnv* /* env */, jobject /* thiz */)
+{
+    return isReceptionPaused() ? JNI_TRUE : JNI_FALSE;
 }
 
 //===================================================================================
@@ -2254,8 +2266,10 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
         reloaded_font = processPendingOsdFontReload(s_runtimeCore.config_packet);
         // Under the lock: the message reads transport state (search, channel) that the
         // menu changes under it.
-        overlay_input.transport_message =
+        // There is nothing to say about radios that are closed on purpose.
+        overlay_input.transport_message = isReceptionPaused() ? std::string{} :
             native_handle->transport_manager.activeTransport().getTransportMessage();
+        overlay_input.no_ping = overlay_input.no_ping && !isReceptionPaused();
     }
     if (clear_playback_picture)
     {

@@ -30,6 +30,7 @@
 #include "gs_linux_startup.h"
 #include "gs_linux_video_decoder.h"
 #include "gs_playback_manager.h"
+#include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_state.h"
 #include "gs_shared_runtime.h"
@@ -1151,7 +1152,11 @@ void LinuxTransportManager::followRadios()
         }
         s_isDual = ports.size() > 1;
     }
-    if (activeKind() == TransportKind::APFPV)
+    if (isReceptionPaused())
+    {
+        pauseRadios();
+    }
+    else if (activeKind() == TransportKind::APFPV)
     {
         followKernelRadios();
     }
@@ -1167,6 +1172,18 @@ void LinuxTransportManager::followRadios()
 
 //===================================================================================
 //===================================================================================
+//===================================================================================
+//===================================================================================
+// Closes the radios as if they were unplugged. After the pause followRadios() finds them again. ESP32 APFPV has none open:
+// it keeps its Wi-Fi connection and pauses by itself.
+void LinuxTransportManager::pauseRadios()
+{
+    if (!m_impl->descriptors.empty())
+    {
+        m_impl->closeRadios();
+    }
+}
+
 // Closes the radios that left the bus or stopped working and opens the ones that came, while the
 // mode and the other radio go on.
 void LinuxTransportManager::followDevourerRadios()

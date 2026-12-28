@@ -15,7 +15,6 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,6 +42,7 @@ class RawBroadcastUsbController(
         IDLE,
         NO_HANDLE,
         NOT_RAW_TRANSPORT,
+        PAUSED,
         NO_ADAPTER,
         WAITING_PERMISSION,
         RUNNING
@@ -190,8 +190,9 @@ class RawBroadcastUsbController(
 
         syncJob = activity.lifecycleScope.launch(Dispatchers.Main) {
             while (true) {
+                val paused = NativeCore.isReceptionPaused()
                 syncNowSafely(allowPermissionRequest = true)
-                delay(3_000L)
+                delayWhileReceptionPauseIs(paused, 3_000L)
             }
         }
     }
@@ -252,11 +253,16 @@ class RawBroadcastUsbController(
             val activeTransportKind = withContext(Dispatchers.Default) {
                 NativeCore.getActiveTransportKind(handle)
             }
-            if (!NativeCore.usesUsbMonitorRadio(activeTransportKind)) {
+            val paused = NativeCore.isReceptionPaused()
+            if (paused || !NativeCore.usesUsbMonitorRadio(activeTransportKind)) {
                 UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
                 permissionRequestPendingDeviceName = null
                 permissionRequestObservedFocusLoss = false
-                updateState(ControllerState.NOT_RAW_TRANSPORT, "Active transport is not RawBroadcast")
+                if (paused) {
+                    updateState(ControllerState.PAUSED, "Reception paused")
+                } else {
+                    updateState(ControllerState.NOT_RAW_TRANSPORT, "Active transport is not RawBroadcast")
+                }
                 stopCurrentAdapterSync(handle)
                 return
             }

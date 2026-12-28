@@ -49,7 +49,7 @@ bool LinuxPlaybackManager::startPlayback(const RecordingEntry& entry)
 
     m_stop_requested.store(false);
     // Playback shares the live decoder, so queued camera frames must be dropped before
-    // the file frames are submitted. The reception continues on the comms thread.
+    // the file frames are submitted. The reception is paused, but the comms thread may still close the radios.
     // An analog picture that is still being painted would come after that and take the place of
     // the first one of the file.
     s_decoder.pauseAnalog(true);

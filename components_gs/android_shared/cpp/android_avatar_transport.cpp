@@ -423,7 +423,7 @@ void AndroidAvatarTransport::process()
 {
     m_recording_files.follow();
 
-    // A playing recording owns the video surface; the live video is still received and recorded.
+    // A playing recording owns the video surface.
     const bool playing = s_playbackManager != nullptr && s_playbackManager->status().active;
     if (m_screen_lent.exchange(playing) != playing)
     {

@@ -238,6 +238,8 @@ object NativeCore {
     external fun createHandle(gsDeviceId: Int): Long
     external fun describeHandle(handle: Long): String
     external fun getActiveTransportKind(handle: Long): Int
+    // True while the user looks at recordings: the USB controllers keep the adapters closed, so the processor is free.
+    external fun isReceptionPaused(): Boolean
     external fun onExternalVideoFrameAvailable(generation: Long)
     external fun getAirApfpvModeState(handle: Long): Int
     external fun getPreferredApfpvCameraId(handle: Long): Int

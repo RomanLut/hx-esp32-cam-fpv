@@ -55,6 +55,11 @@ public:
     void close();
     bool isVisible() const;
     OSDMenuId currentMenuId() const { return menuId; }
+    // Whether one of the pages about recordings is on the screen.
+    bool isPlaybackPageOpen() const
+    {
+        return isVisible() && (menuId == OSDMenuId::Playback || menuId == OSDMenuId::PlaybackRun || menuId == OSDMenuId::PlaybackDelete);
+    }
     CapturedMenuBuffer copyCapturedMenuBuffer() const;
     bool tryGetImageStabilizationRoiOverlaySettings(float& out_roi_divisor) const;
 

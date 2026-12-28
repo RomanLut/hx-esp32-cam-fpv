@@ -10,6 +10,7 @@
 #include "core/osd_menu_imgui_shared.h"
 #include "core/stats_panel_shared.h"
 #include "gs_playback_manager.h"
+#include "gs_runtime_config.h"
 #include "gs_recordings_storage.h"
 #include "gs_runtime_input.h"
 #include "gs_runtime_state.h"
@@ -1379,6 +1380,21 @@ void GsVideoRenderer::drawMenuLocked()
 
 //===================================================================================
 //===================================================================================
+// Pauses the reception from the opening of the playback page until its closing. Looked at after the menu is drawn: the end
+// of a playback and the opening of the page after it are one step then.
+void GsVideoRenderer::followPlaybackMenuLocked()
+{
+    if (m_menu_controller == nullptr || m_menu_mutex == nullptr)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> menu_lock(*m_menu_mutex);
+    setReceptionPaused(m_menu_controller->isPlaybackPageOpen() ||
+                       (s_playbackManager != nullptr && s_playbackManager->status().active));
+}
+
+//===================================================================================
+//===================================================================================
 // Handles renderer-owned ImGui key actions after platform input has reached ImGui.
 void GsVideoRenderer::handleImGuiKeysLocked()
 {
@@ -1764,6 +1780,7 @@ void GsVideoRenderer::drawOverlayLocked()
                                                        m_frame_width,
                                                        m_frame_height,
                                                        m_screen_mode,
+        followPlaybackMenuLocked();
                                                        m_zoom);
         gs::calibration::drawCalibrationOverlay(overlay_width, static_cast<float>(m_surface_height));
     }

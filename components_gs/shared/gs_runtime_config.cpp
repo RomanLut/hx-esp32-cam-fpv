@@ -6,6 +6,7 @@
 #include "core/osd_menu_common.h"
 #include "core/transport_manager.h"
 #include "core/transport_manager_base.h"
+#include "gs_recordings_storage.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_platform_services.h"
 #include "gs_runtime_state.h"
@@ -20,6 +21,8 @@ std::atomic<bool> s_selected_transport_reconnect_pending = false;
 std::atomic<bool> s_selected_transport_reconnect_worker_running = false;
 std::atomic<bool> s_transport_reconnect_pause_requested = false;
 std::atomic<bool> s_transport_reconnect_pause_observed = false;
+std::atomic<bool> s_reception_paused = false;
+std::atomic<Clock::time_point> s_reception_resumed_at = Clock::time_point{};
 std::mutex s_transport_interface_cache_mutex;
 std::vector<std::string> s_transport_interface_cache;
 
@@ -345,6 +348,47 @@ void setTransportReconnectPauseObserved(bool observed)
 bool isTransportReconnectPauseObserved()
 {
     return s_transport_reconnect_pause_observed.load();
+}
+
+//===================================================================================
+//===================================================================================
+// Called after every drawn menu. A ground recording ends first, while its last pictures can still be written: without a
+// reception it would only get longer without a picture.
+void setReceptionPaused(bool paused)
+{
+    if (paused == s_reception_paused.load())
+    {
+        return;
+    }
+    if (paused)
+    {
+        if (s_recordingsStorage != nullptr)
+        {
+            s_recordingsStorage->stopRecording("playback menu");
+        }
+    }
+    else
+    {
+        s_reception_resumed_at.store(Clock::now());
+    }
+    s_reception_paused.store(paused);
+    LOGI("Reception {}", paused ? "paused for the playback" : "goes on after the playback");
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the radios have to be closed. Any thread.
+bool isReceptionPaused()
+{
+    return s_reception_paused.load();
+}
+
+//===================================================================================
+//===================================================================================
+// A radio that is not open yet a moment after this is only starting, not missing.
+Clock::time_point receptionResumedAt()
+{
+    return s_reception_resumed_at.load();
 }
 
 //===================================================================================

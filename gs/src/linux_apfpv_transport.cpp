@@ -407,6 +407,7 @@ void LinuxApfpvTransport::activate()
     // A managed-mode association can survive a GS restart. Drop it before opening the UDP
     // backend so saved OS and GS state cannot silently restore the previous camera session.
     disconnectCurrentWifiLink();
+    m_paused = false;
     startBackend();
     m_wifi_state = WifiState::Idle;
     setMessage("");
@@ -495,6 +496,10 @@ void LinuxApfpvTransport::cancelMenuSearchOrConnect()
 // Processes the APFPV decoder state and refreshes derived throughput statistics.
 void LinuxApfpvTransport::process()
 {
+    if (!followReceptionPause())
+    {
+        return;
+    }
     const Clock::time_point now = Clock::now();
     handlePendingMenuRequests(now);
     advanceWifiStateMachine();
@@ -526,6 +531,33 @@ void LinuxApfpvTransport::process()
         m_data_stats_data_accumulated = 0;
         m_data_stats_last_tp = now;
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Receives no video during a pause, but keeps the Wi-Fi connection to the camera: the picture is back at once then. False
+// while paused. The state machine stands still meanwhile, because it would take the silence for a lost camera, and its
+// deadlines start again afterwards for the same reason.
+bool LinuxApfpvTransport::followReceptionPause()
+{
+    if (isReceptionPaused())
+    {
+        if (!m_paused)
+        {
+            m_paused = true;
+            stopBackend();
+        }
+        return false;
+    }
+    if (m_paused)
+    {
+        m_paused = false;
+        startBackend();
+        const Clock::time_point now = Clock::now();
+        m_stream_connect_deadline_tp = now + kApfpvStreamConnectTimeout;
+        m_wait_for_link_deadline_tp = now + kApfpvWifiConnectTimeout;
+    }
+    return true;
 }
 
 //===================================================================================

@@ -1852,6 +1852,80 @@ TEST(ModeSwitch, AnalogRestsDuringAPlayback)
     checkNoViolations("analog playback");
 }
 
+// The playback menu closes the adapter of every mode, and the mode receives again when the menu is left.
+TEST(ModeSwitch, EveryModeReceivesAgainAfterThePlaybackMenu)
+{
+    for (TransportKind kind : kModes)
+    {
+        if (!usesUsbRadio(kind))
+        {
+            continue;
+        }
+        const std::string step = "playback menu in " + modeName(kind);
+        {
+            RunningGs gs(kind);
+            REQUIRE(gs.openAdapter() >= 0);
+            REQUIRE(waitUntil([kind]() { return receives(kind, 0); }));
+            for (int visit = 0; visit < 2; visit++)
+            {
+                setReceptionPaused(true);
+                withoutHang(step, [&]() { gs.closeAdapter(); });
+                CHECK_EQ(fakeusb::liveRadios(), 0);
+                setReceptionPaused(false);
+                CHECK(gs.manager().activeKind() == kind);
+                const int before = fakeusb::counters().frames_delivered;
+                REQUIRE(gs.openAdapter() >= 0);
+                if (!waitUntil([kind, before]() { return receives(kind, before); }))
+                {
+                    test::reportFailure(__FILE__, __LINE__, step + ": receives nothing afterwards");
+                }
+            }
+        }
+        checkNoViolations(step);
+    }
+}
+
+// The test picture has no adapter. It must stand still too, and a recording ends with a file that is complete.
+TEST(ModeSwitch, PlaybackMenuStopsTheTestPictureAndTheRecording)
+{
+    prepareAviBuffersOnce();
+    const std::filesystem::path directory = std::filesystem::temp_directory_path() / ("gs_playback_menu_" + std::to_string(getpid()));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    FileRecordingsStorage storage(directory.string());
+    s_recordingsStorage = &storage;
+    {
+        RunningGs gs(TransportKind::TestTransport);
+        const auto received = []()
+        {
+            std::lock_guard<std::mutex> lock(s_gs_stats_mutex);
+            return s_gs_stats.loopbackJpegBytes;
+        };
+        const auto goesOn = [&received]()
+        {
+            const auto before = received();
+            return waitUntil([&]() { return received() != before; });
+        };
+        CHECK(goesOn());
+        storage.toggleRecording(1280, 720, "test");
+        CHECK(storage.isRecording());
+        setReceptionPaused(true);
+        CHECK(isReceptionPaused());
+        CHECK(!storage.isRecording());
+        // What was on its way when the menu was opened.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const auto before = received();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(received() == before);
+        setReceptionPaused(false);
+        CHECK(!isReceptionPaused());
+        CHECK(Clock::now() - receptionResumedAt() < std::chrono::seconds(1));
+        CHECK(goesOn());
+    }
+    s_recordingsStorage = nullptr;
+    std::filesystem::remove_all(directory);
+}
+
 // The high detail lets the adapter change to USB 3 and come back, and the picture gets twice as large. In a USB 2 port it
 // changes once and then stays with the normal detail. The adapter must not be asked again and again.
 TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)
