@@ -141,6 +141,7 @@ private:
     const int m_video_offset_mhz;
     const int m_thread_count;
     const bool m_pieces;
+    const PieceFormat m_format;
     const Output m_output;
 
     mutable std::mutex m_link_mutex;

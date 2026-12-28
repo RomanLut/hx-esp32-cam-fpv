@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,7 +30,7 @@ struct libusb_transfer;
 // tuning.j3_runtime_thread = false.
 //
 // Both chips can also take recordings at set times, faster than USB could follow all the time, and send packets at
-// others in between: startSchedule(). The RTL8822B can also record four pieces in each frame of a radio link, more than
+// others in between: startSchedule(). And they can record four pieces in each frame of a radio link, more than
 // startSchedule() has time to send: startPieces().
 //
 // Use it on the thread that tunes the radio. Every method that talks to the chip throws
@@ -119,10 +120,23 @@ public:
         uint32_t half;
         // Of the recording or the frame.
         uint32_t start;
-        // The value of steer() that this recording was the first to follow, or a later one.
+        // The value of steer() that this recording was the first to follow, or a later one. With startPieces() of an RTL8822E only
+        // the tag is from that, and the rest is what Used has.
         uint32_t steering;
         // When this was sent.
         uint32_t sent;
+
+        // How an RTL8822E recorded a piece.
+        struct Used
+        {
+            int antenna;
+            // Of both antennas.
+            std::array<int, 2> gains;
+        };
+        Used used() const
+        {
+            return {static_cast<int>(steering >> 16 & 1), {static_cast<int>(steering & 0x7f), static_cast<int>(steering >> 8 & 0x7f)}};
+        }
     };
 
     // Keeps the newest `slots` banks. For startSchedule() and startPieces() there may be only one such object after each
@@ -141,20 +155,23 @@ public:
     // start(), as tuning resets the logic analyzer. `rate` divides 80 MS/s by its power of two;
     // source 4 are both antennas, 0 only the first; the RTL8822E then gives that one twice.
     // With 20 MS/s or more from both antennas, a channel of 40 MHz comes through whole.
-    // Source 11, RTL8822B only, are the converters of both antennas: 8 bits each for I and Q, and two samples 6.25 ns
-    // apart in each word, in front of all filters.
+    // Source 11 are the converters, in front of all filters, with two samples 6.25 ns apart in each word. The RTL8822B gives
+    // both antennas with 8 bits each for I and Q, the RTL8822E one antenna with 10 bits, see useConverter().
     void prepareRadio(int gain_index, int rate = 4, int source = 4);
-    // Gain of antenna A (0) or B (1): 1 dB less per step. After prepareRadio().
+    // Gain of antenna A (0) or B (1): 1 dB less per step. After prepareRadio(). With pieces of an RTL8822E it counts from the
+    // next frame on, and so does useConverter().
     void setGain(int antenna, int index);
     // RTL8822E only, also while it streams: false gives antenna A in the place of B too, 175 ns later in the
     // signal like B, and with the gain of A.
     void useAntennaB(bool use);
+    // RTL8822E only, with source 11, also while it streams: the antenna (0 or 1) whose converters are recorded.
+    void useConverter(int antenna);
 
     // Loads the program and starts it. The banks count from 0 again.
     void start(const Settings& settings);
     // The same with a schedule. Afterwards the driver can send packets, but it receives none.
     void startSchedule(const Schedule& schedule);
-    // The same with pieces, RTL8822B only.
+    // The same with pieces.
     void startPieces(const Pieces& pieces);
     // Moves the recordings after the next one, or the frames, by a time in fifths of a microsecond of 23 bits at most. `tag`, 1 to 255,
     // must differ from the one before; ScheduleReport::steering has it in its upper byte. The first value is kNoSteering.
@@ -178,6 +195,10 @@ public:
     const uint8_t* bank(uint32_t number) const { return &m_data[static_cast<size_t>(number % m_slots) * kBankSize]; }
     const Report& report(uint32_t number) const { return m_reports[number % m_slots]; }
     ScheduleReport scheduleReport(uint32_t number) const;
+    // With pieces of an RTL8822E: some words of the antenna that is not recorded, from between the second piece and the third one,
+    // with which they come. Missing when USB was late.
+    static constexpr size_t kProbeWords = 16;
+    const std::optional<std::array<uint64_t, kProbeWords>>& probe(uint32_t number) const { return m_probes[number % m_slots]; }
     std::chrono::steady_clock::time_point arrival(uint32_t number) const { return m_arrivals[number % m_slots]; }
     // Packets that did not fit into a bank.
     uint32_t strayPackets() const { return m_stray_packets; }
@@ -245,6 +266,7 @@ private:
 
     std::vector<uint8_t> m_data;
     std::vector<Report> m_reports;
+    std::vector<std::optional<std::array<uint64_t, kProbeWords>>> m_probes;
     std::vector<std::chrono::steady_clock::time_point> m_arrivals;
     std::vector<uint8_t> m_buffers;
     std::vector<libusb_transfer*> m_transfers;
@@ -256,6 +278,8 @@ private:
     std::mutex m_register_mutex;
     // What the registers with the gain hold, since prepareRadio(). The RTL8822E has one for both antennas.
     std::array<uint32_t, 2> m_gain_registers = {};
+    // RTL8822E: what the register with the input and the rate of the logic analyzer holds, since prepareRadio().
+    uint32_t m_source_register = 0;
     // First error of a transfer, 0 = none.
     std::atomic<int> m_transfer_error = {0};
 

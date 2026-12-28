@@ -32,6 +32,9 @@ constexpr uint8_t kScheduleProgram8822e[] = {
 constexpr uint8_t kPiecesProgram8822b[] = {
 #include "realtek_pieces_8822b.inc"
 };
+constexpr uint8_t kPiecesProgram8822e[] = {
+#include "realtek_pieces_8822e.inc"
+};
 
 constexpr uint32_t kFirmwareHeaderSize = 64;
 constexpr uint32_t kFirmwareSectionTrailer = 8;
@@ -54,10 +57,12 @@ constexpr int kLargePackets = kPackets - 1;
 constexpr uint32_t kReportSize = 16;
 // The two banks as the USB side sees them.
 constexpr std::array<uint32_t, 2> kUsbBanks = {0x16000, 0x6000};
-// realtek_pieces.S sends so many bytes of the second piece not with its last large packet, but from a copy in the last
-// packet, which is at this address then.
+// With the RTL8822B, realtek_pieces.S sends so many bytes of the second piece not with its last large packet, but from a
+// copy in the last packet, which is at this address then.
 constexpr uint32_t kCopied = 5760;
 constexpr uint32_t kUsbCopy = 0x32000;
+// With the RTL8822E, the last packet of the third piece ends with so many bytes of the other antenna.
+constexpr uint32_t kProbeSize = RealtekIqStream::kProbeWords * 8;
 
 constexpr uint8_t kEndpoint = 0x84;
 constexpr int kTransferSize = 16384;
@@ -70,12 +75,26 @@ constexpr uint32_t kProgramEnded = 0xd04e;
 constexpr uint16_t kSteeringRegister = 0x01f0;
 // The next one of the same kind. Nobody reads it.
 constexpr uint16_t kSpareRegister = 0x01f4;
+// RTL8822E: the program with the pieces takes the values for the gain and the input of the logic analyzer from here at each
+// frame. The vendor's firmware uses these two as well.
+constexpr uint16_t kWantedGainRegister = 0x01f8;
+constexpr uint16_t kWantedInputRegister = 0x01fc;
+constexpr uint16_t kGainRegister8822e = 0x1d70;
+constexpr uint16_t kInputRegister8822e = 0x1ce4;
 // Holds packets back that are to be sent, while bit 4 is set.
 constexpr uint16_t kSendingRegister = 0x0522;
 constexpr uint8_t kSendingClosed = 0x10;
-// Pauses the logic analyzer of the RTL8822B, while this bit is not set.
-constexpr uint16_t kRunRegister = 0x0808;
-constexpr uint32_t kRun = 1u << 29;
+//===================================================================================
+//===================================================================================
+// While this bit is not set, the logic analyzer is paused. When it is set again, it goes on at the next word.
+struct RunBit
+{
+    uint16_t address;
+    uint32_t bit;
+};
+constexpr RunBit kRun8822b = {0x0808, 1u << 29};
+// The one that lets the samples out. Unlike that of the RTL8822B it leaves the receiver alone.
+constexpr RunBit kRun8822e = {0x1cf4, 1u << 23};
 
 // Until when the thread that handled the last packet of a bank has nothing to do.
 thread_local std::chrono::steady_clock::time_point t_rest_until = {};
@@ -116,7 +135,7 @@ struct PieceParameters
     uint32_t arm;
     uint32_t first;
     uint32_t intervals[4];
-    // When, and the value for kRunRegister.
+    // When, and the value for the register of RunBit.
     uint32_t events[7][2];
     uint32_t gate_first;
     uint32_t gate_open;
@@ -197,9 +216,10 @@ const RealtekIqStream::Layout& RealtekIqStream::layoutOf(RealtekIqChip chip, Pro
     static const Layout s_schedule_8822b = {0, 0, kScheduleProgram8822b, sizeof(kScheduleProgram8822b), array_mp_8822b_fw_nic, 0x230, 0, true, kPacketSize, kHeaderSize, 0};
     static const Layout s_schedule_8822e = {0x6000, 2, kScheduleProgram8822e, sizeof(kScheduleProgram8822e), array_mp_8822e_fw_nic, 0x3c, 0x30000, false, kPacketSize, kHeaderSize, 0};
     static const Layout s_pieces_8822b = {0, 0, kPiecesProgram8822b, sizeof(kPiecesProgram8822b), array_mp_8822b_fw_nic, 0x230, 0, true, kPacketSize, kHeaderSize, kCopied};
+    static const Layout s_pieces_8822e = {0x6000, 2, kPiecesProgram8822e, sizeof(kPiecesProgram8822e), array_mp_8822e_fw_nic, 0x3c, 0x30000, false, kPacketSize, kHeaderSize, 0};
     if (chip == RealtekIqChip::Rtl8822E)
     {
-        return program == Program::Stream ? s_8822e : s_schedule_8822e;
+        return program == Program::Stream ? s_8822e : program == Program::Schedule ? s_schedule_8822e : s_pieces_8822e;
     }
     return program == Program::Stream ? s_8822b : program == Program::Schedule ? s_schedule_8822b : s_pieces_8822b;
 }
@@ -222,7 +242,7 @@ void RealtekIqStream::Layout::fillRequests(uint32_t (&requests)[2][kPackets]) co
 //===================================================================================
 // Reserves the memory.
 RealtekIqStream::RealtekIqStream(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, uint32_t slots)
-    : m_context(context), m_handle(handle), m_chip(chip), m_layout(&layoutOf(chip, Program::Stream)), m_slots(slots), m_data(static_cast<size_t>(slots) * kBankSize), m_reports(slots), m_arrivals(slots),
+    : m_context(context), m_handle(handle), m_chip(chip), m_layout(&layoutOf(chip, Program::Stream)), m_slots(slots), m_data(static_cast<size_t>(slots) * kBankSize), m_reports(slots), m_probes(slots), m_arrivals(slots),
       m_buffers(static_cast<size_t>(kTransfers) * kTransferSize)
 {
 }
@@ -395,6 +415,8 @@ void RealtekIqStream::loadProgram()
 void RealtekIqStream::prepareRadio(int gain_index, int rate, int source)
 {
     const bool is_8822e = m_chip == RealtekIqChip::Rtl8822E;
+    // Until the next start nothing else sets the gain.
+    m_program = Program::Stream;
     set<uint32_t>(0x07c0, 0);
     if (is_8822e)
     {
@@ -406,7 +428,7 @@ void RealtekIqStream::prepareRadio(int gain_index, int rate, int source)
         update<uint32_t>(0x0838, 0x2, 0x2);      // the same
         update<uint32_t>(0x0808, 1u << 28, 0);   // 802.11b receiver off: it stops the samples
     }
-    m_gain_registers = is_8822e ? std::array<uint32_t, 2>{get<uint32_t>(0x1d70), 0} : std::array<uint32_t, 2>{get<uint32_t>(0x0c50), get<uint32_t>(0x0e50)};
+    m_gain_registers = is_8822e ? std::array<uint32_t, 2>{get<uint32_t>(kGainRegister8822e), 0} : std::array<uint32_t, 2>{get<uint32_t>(0x0c50), get<uint32_t>(0x0e50)};
     setGain(0, gain_index);
     setGain(1, gain_index);
 
@@ -423,10 +445,15 @@ void RealtekIqStream::prepareRadio(int gain_index, int rate, int source)
         // Antenna A comes 375 ns later than the debug port, a sample and 175 ns: no need for different
         // filters.
         update<uint32_t>(0x1eb4, 1u << 23, 1u << 23);
-        update<uint32_t>(0x1ce4, 0xfc03e7ff, 3u << 13 | static_cast<uint32_t>(rate) << 8);
+        m_source_register = (get<uint32_t>(kInputRegister8822e) & ~0xfc03e7ffu) | 3u << 13 | static_cast<uint32_t>(rate) << 8;
+        set<uint32_t>(kInputRegister8822e, m_source_register);
         update<uint32_t>(0x1ce8, 0x060f83e0, 0);
         set<uint32_t>(0x1cf0, 0);
         useAntennaB(source == 4);
+        if (source == 11)
+        {
+            useConverter(0);
+        }
         update<uint32_t>(0x1cf4, 1u << 23, 1u << 23);
         update<uint32_t>(0x07cc, 1u << 30, 0);   // or it records into the memory of the program's packets too
         return;
@@ -470,6 +497,19 @@ void RealtekIqStream::useAntennaB(bool use)
 
 //===================================================================================
 //===================================================================================
+// Inputs 16 and 17 of the logic analyzer are the converters of antenna A and B, 10 bits each for I and Q. There is no input
+// with both.
+void RealtekIqStream::useConverter(int antenna)
+{
+    if (m_chip == RealtekIqChip::Rtl8822E)
+    {
+        m_source_register = (m_source_register & ~0x3fu) | (antenna == 0 ? 16u : 17u);
+        set<uint32_t>(m_program == Program::Pieces ? kWantedInputRegister : kInputRegister8822e, m_source_register);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Sets the gain of one antenna. A higher index is a lower gain. Nothing is read: that takes 0.4 ms on a busy Oculus Go, and
 // only this changes these registers while the samples come. (realtek_pieces.S writes the same value once more in each frame.)
 void RealtekIqStream::setGain(int antenna, int index)
@@ -478,7 +518,7 @@ void RealtekIqStream::setGain(int antenna, int index)
     {
         const int shift = antenna == 0 ? 0 : 8;
         m_gain_registers[0] = (m_gain_registers[0] & ~(0x7fu << shift)) | static_cast<uint32_t>(index) << shift;
-        set<uint32_t>(0x1d70, m_gain_registers[0]);
+        set<uint32_t>(m_program == Program::Pieces ? kWantedGainRegister : kGainRegister8822e, m_gain_registers[0]);
         return;
     }
     uint32_t& value = m_gain_registers[antenna == 0 ? 0 : 1];
@@ -632,12 +672,9 @@ void RealtekIqStream::prepareSending()
     {
         update<uint32_t>(reg, 0xff00, 0);
     }
-    if (m_chip == RealtekIqChip::Rtl8822B)
-    {
-        // Or the chip keeps free the time around the beacons of an access point, which it takes to come every 102.4 ms:
-        // a packet that is due then leaves 1 ms late. Not tried with the RTL8822E.
-        update<uint8_t>(0x0550, 0x08, 0);
-    }
+    // Or the chip keeps free the time around the beacons of an access point, which it takes to come every 102.4 ms:
+    // a packet that is due then leaves 1 ms late.
+    update<uint8_t>(0x0550, 0x08, 0);
 }
 
 //===================================================================================
@@ -683,10 +720,6 @@ void RealtekIqStream::startSchedule(const Schedule& schedule)
 // The words come as the chip writes them: a conversion would lose two of the four bytes of antenna B.
 void RealtekIqStream::startPieces(const Pieces& pieces)
 {
-    if (m_chip != RealtekIqChip::Rtl8822B)
-    {
-        throw std::runtime_error("IQ stream: only the RTL8822B records pieces");
-    }
     prepareStart();
     m_program = Program::Pieces;
     m_layout = &layoutOf(m_chip, m_program);
@@ -696,11 +729,17 @@ void RealtekIqStream::startPieces(const Pieces& pieces)
     parameters.arm = 0xcb;
     parameters.first = 10000;
     std::copy(pieces.intervals.begin(), pieces.intervals.end(), parameters.intervals);
-    const uint32_t running = get<uint32_t>(kRunRegister) | kRun;
+    if (m_chip == RealtekIqChip::Rtl8822E)
+    {
+        set<uint32_t>(kWantedGainRegister, m_gain_registers[0]);
+        set<uint32_t>(kWantedInputRegister, m_source_register);
+    }
+    const RunBit& run = m_chip == RealtekIqChip::Rtl8822B ? kRun8822b : kRun8822e;
+    const uint32_t running = get<uint32_t>(run.address) | run.bit;
     for (size_t n = 0; n < pieces.events.size(); n++)
     {
         parameters.events[n][0] = pieces.events[n];
-        parameters.events[n][1] = n % 2 == 0 ? running & ~kRun : running;
+        parameters.events[n][1] = n % 2 == 0 ? running & ~run.bit : running;
     }
     parameters.gate_first = pieces.gate_first;
     parameters.gate_open = pieces.gate_open;
@@ -711,7 +750,10 @@ void RealtekIqStream::startPieces(const Pieces& pieces)
     {
         std::copy_n(requests[piece % 2], kPackets, parameters.requests[piece]);
     }
-    parameters.requests[1][kLargePackets] = requestFor(kUsbCopy);
+    if (m_layout->copied > 0)
+    {
+        parameters.requests[1][kLargePackets] = requestFor(kUsbCopy);
+    }
     startSending(&parameters, sizeof(parameters));
 }
 
@@ -927,7 +969,8 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
 {
     const uint32_t length = size >= static_cast<int>(kHeaderSize) ? data[0] | (data[1] & 0x3fu) << 8 : 0;
     const bool large = length == kPacketSize || length == kPacketSize - m_layout->copied;
-    const bool last = length == m_layout->lastSize() || length == m_layout->lastSize() + m_layout->copied;
+    const bool with_probe = m_program == Program::Pieces && m_chip == RealtekIqChip::Rtl8822E && length == m_layout->lastSize() + kProbeSize;
+    const bool last = with_probe || length == m_layout->lastSize() || length == m_layout->lastSize() + m_layout->copied;
     const bool whole = (large || last) && size == static_cast<int>(length + kHeaderSize);
     if (!whole)
     {
@@ -966,7 +1009,12 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
         put(bank, m_layout->usbOffset(n), payload + kReportSize + static_cast<uint32_t>(n) * m_layout->kept, m_layout->kept);
     }
     put(bank, kBankSize - m_layout->tail(), payload + kReportSize + kLargePackets * m_layout->kept, m_layout->tail());
-    if (length > m_layout->lastSize())
+    m_probes[number % m_slots].reset();
+    if (with_probe)
+    {
+        std::memcpy(m_probes[number % m_slots].emplace().data(), payload + m_layout->lastSize(), kProbeSize);
+    }
+    else if (length > m_layout->lastSize())
     {
         put(bank, kBankSize - m_layout->tail() - m_layout->copied, payload + m_layout->lastSize(), m_layout->copied);
     }

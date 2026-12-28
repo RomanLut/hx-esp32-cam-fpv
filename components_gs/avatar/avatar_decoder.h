@@ -16,6 +16,17 @@
 namespace gs::avatar
 {
 
+//===================================================================================
+//===================================================================================
+// What the words of a piece hold, see Unfolder.
+enum class PieceFormat
+{
+    // Of an RTL8822B.
+    BothAntennas,
+    // Of an RTL8822E.
+    OneAntenna,
+};
+
 // Rate of the recordings of the receiver.
 constexpr double kRecordingRate = 20e6;
 
@@ -98,8 +109,8 @@ struct Reception
 
 //===================================================================================
 //===================================================================================
-// Finds the signal of an Avatar VTX in a recording of 819 us, 16384 samples in the format of an RTL8822E or a piece of an
-// RTL8822B, and gives the blocks that it holds. That is at most one: a block takes 1234 us. Its code still corrects what is missing when 8
+// Finds the signal of an Avatar VTX in a recording of 819 us, 16384 samples in the format of an RTL8822E or a piece of the
+// converters' samples, and gives the blocks that it holds. That is at most one: a block takes 1234 us. Its code still corrects what is missing when 8
 // of its 12 symbols are there.
 //
 // Keeps what it learned about the modulation from one recording to the next. One object for each thread.
@@ -117,7 +128,7 @@ public:
 
     // The same for a piece of Unfolder::kWords words, see there. `start` is where the burst is expected to begin, as in
     // Reception::burst_start; the signal is found faster then, and also when that is wrong.
-    Reception decodePiece(const uint64_t* words, std::optional<double> offset, std::optional<double> start);
+    Reception decodePiece(const uint64_t* words, std::optional<double> offset, std::optional<double> start, PieceFormat format = PieceFormat::BothAntennas);
 
     // Bits for each carrier that the VTX was asked to send. Blocks that cannot be read are rarely tried with others then.
     // Not for a VTX that changes them from burst to burst.
@@ -223,6 +234,8 @@ private:
     std::array<std::vector<float>, 4> m_input;
     // Only when there are pieces.
     std::unique_ptr<Unfolder> m_unfolder;
+    // How many antennas the signal is from. With one, the second half of each pair below has nothing.
+    size_t m_antennas = 2;
     std::array<std::vector<float>, 2> m_re;
     std::array<std::vector<float>, 2> m_im;
     std::vector<Symbol> m_symbols;

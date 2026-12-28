@@ -5,6 +5,7 @@
 #include <random>
 #include <vector>
 
+#include "avatar_decoder.h"
 #include "avatar_signal.h"
 
 namespace avatar_test
@@ -36,7 +37,8 @@ struct Conditions
     bool echoes = true;
     // Spread of the phase in a random walk, in radians for each microsecond.
     double phase_noise = 0.0;
-    // Root mean square of the samples of a recording. Those of a piece have 8 bits and are 5 times as small.
+    // Root mean square of the samples of a recording. Those of a piece are 5 times as small with 8 bits, and 4 times as small
+    // with 10.
     float level = 200.0f;
     // An answer instead of the content: nearly all points are the same.
     bool answer = false;
@@ -47,7 +49,9 @@ struct Conditions
 std::vector<uint64_t> makeRecording(const Content& content, int place, int bits_per_carrier, const Conditions& conditions, std::mt19937& random);
 
 // The same signal as 8192 words of the converters of an RTL8822B, see gs::avatar::Unfolder: with a constant part, and the
-// imaginary part a little too strong and not quite independent of the real one.
-std::vector<uint64_t> makePiece(const Content& content, int place, int bits_per_carrier, const Conditions& conditions, std::mt19937& random);
+// imaginary part a little too strong and not quite independent of the real one. Or as those of an RTL8822E, with the noise of its
+// converters and with its wrong values.
+std::vector<uint64_t> makePiece(const Content& content, int place, int bits_per_carrier, const Conditions& conditions, std::mt19937& random,
+                                gs::avatar::PieceFormat format = gs::avatar::PieceFormat::BothAntennas);
 
 } // namespace avatar_test

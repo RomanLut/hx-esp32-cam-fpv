@@ -20,4 +20,5 @@ assemble realtek_stream 8822e 0x8003003c "--defsym RTL8822E=1"
 assemble realtek_schedule 8822b 0x80000230
 assemble realtek_schedule 8822e 0x8003003c "--defsym RTL8822E=1"
 assemble realtek_pieces 8822b 0x80000230
+assemble realtek_pieces 8822e 0x8003003c "--defsym RTL8822E=1"
 rm -r "$T"

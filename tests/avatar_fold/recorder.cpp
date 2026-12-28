@@ -1,5 +1,6 @@
 #include "recorder.h"
 
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -106,7 +107,7 @@ void putFirst(std::thread& thread)
 Adapter::Adapter(SelectedChannel channel)
 {
     libusb_init(&m_context);
-    for (const auto& id : {std::pair<int, int>{0x2357, 0x0138}, {0x2357, 0x012d}, {0x2357, 0x0115}, {0x0bda, 0xb812}, {0x0bda, 0xb82c}})
+    for (const auto& id : {std::pair<int, int>{0x2357, 0x0138}, {0x2357, 0x012d}, {0x2357, 0x0115}, {0x0bda, 0xb812}, {0x0bda, 0xb82c}, {0x0bda, 0xa81a}})
     {
         m_handle = m_handle != nullptr ? m_handle : libusb_open_device_with_vid_pid(m_context, static_cast<uint16_t>(id.first), static_cast<uint16_t>(id.second));
     }
@@ -114,7 +115,7 @@ Adapter::Adapter(SelectedChannel channel)
     {
         if (m_handle == nullptr)
         {
-            throw std::runtime_error("no RTL8812BU or RTL8822BU adapter, or another program uses it");
+            throw std::runtime_error("no RTL8812BU, RTL8822BU or RTL8812EU adapter, or another program uses it");
         }
         auto log = std::make_shared<Logger>();
         log->set_level(Logger::Level::Warn);
@@ -139,6 +140,12 @@ Adapter::Adapter(SelectedChannel channel)
         {
             throw std::runtime_error("the adapter does not answer");
         }
+        const std::optional<RealtekIqChip> chip = realtekIqChipNamed(m_radio->GetAdapterCaps().chip_name);
+        if (!chip)
+        {
+            throw std::runtime_error("the adapter has another chip");
+        }
+        m_format = *chip == RealtekIqChip::Rtl8822E ? gs::avatar::PieceFormat::OneAntenna : gs::avatar::PieceFormat::BothAntennas;
         m_radio->InitWrite(channel);
         m_radio->SetTxPower(0);
         m_events = std::thread([this]
@@ -150,7 +157,7 @@ Adapter::Adapter(SelectedChannel channel)
             }
         });
         putFirst(m_events);
-        m_stream = std::make_unique<RealtekIqStream>(m_context, m_handle, RealtekIqChip::Rtl8822B, 256);
+        m_stream = std::make_unique<RealtekIqStream>(m_context, m_handle, *chip, 256);
     }
     catch (...)
     {

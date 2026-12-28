@@ -16,6 +16,9 @@ namespace
 // sometimes takes all cores for up to 0.2 s. The threads then catch up in about the same time.
 constexpr size_t kMostWaiting = 12;
 constexpr size_t kMostPiecesWaiting = 140;
+// The best of kVideoSteps with 4 bits on each carrier.
+constexpr int kFourBitStep = 2;
+static_assert(kVideoSteps[kFourBitStep].modulation == 3 && kVideoSteps[kFourBitStep + 1].modulation == 4);
 
 //===================================================================================
 //===================================================================================
@@ -41,9 +44,16 @@ Receiver::Receiver(const LinkSettings& settings, int threads, Output output)
     : m_video_offset_mhz(findChannel(settings.channel_mhz) != nullptr ? findChannel(settings.channel_mhz)->videoOffsetMhz() : 0),
       m_thread_count(threads),
       m_pieces(settings.video == VideoMode::AllBlocks),
+      m_format(settings.pieces),
       m_output(std::move(output)),
       m_link(settings)
 {
+    if (m_format == PieceFormat::OneAntenna)
+    {
+        // The converters of the RTL8822E leave at most 18 to 20 dB. With 6 bits on each carrier 12 % of the blocks of a VTX
+        // beside the adapter were lost, with 4 bits none.
+        m_rate.limitTo(kFourBitStep);
+    }
     m_joiner.on_nal = [this](const uint8_t* data, size_t size)
     {
         if (m_output.nal)
@@ -245,7 +255,7 @@ void Receiver::work()
         {
             decoder.expectBits(bitsOf(modulation));
             std::optional<double>& expected = starts[job->recording.number % starts.size()];
-            job->reception = decoder.decodePiece(job->samples.data(), offset, expected);
+            job->reception = decoder.decodePiece(job->samples.data(), offset, expected, m_format);
             expected = job->reception.synced ? std::optional(job->reception.burst_start) : std::nullopt;
         }
         else

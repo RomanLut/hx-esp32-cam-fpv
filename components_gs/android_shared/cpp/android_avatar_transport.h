@@ -44,8 +44,8 @@ class RealtekIqStream;
 // beacons of the goggles to the VTX. Without those it sends no picture. The H.265 stream, its recording and the OSD
 // then go the same way as those of an OpenIPC camera.
 //
-// With high video quality, an RTL8822B records all blocks that the VTX sends. The RTL8822E only gets one of three, and the
-// VTX has to repeat them; see gs::avatar::VideoMode.
+// The adapter records all blocks that the VTX sends. The RTL8822E takes them from one antenna at a time, see
+// gs::avatar::AntennaChoice, and its samples are too coarse for the highest one of gs::avatar::kVideoSteps.
 //
 // The VTX takes the adapter for the goggles that it was bound with, so their ID has to be known, and they have to be off.
 // It is read from their own beacons once: that is the pairing.
@@ -111,6 +111,7 @@ private:
     using Heard = std::function<bool(const gs::avatar::BeaconReader::Found* found)>;
 
     gs::avatar::VideoMode videoMode() const;
+    gs::avatar::PieceFormat pieceFormat() const;
     void tune(IRadio& radio, const gs::avatar::Channel& channel);
     void pair(IRadio& radio, RealtekIqStream& stream);
     void listen(RealtekIqStream& stream, const gs::avatar::Channel& channel, const Heard& heard);

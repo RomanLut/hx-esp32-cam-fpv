@@ -345,8 +345,38 @@ TEST(Avatar, DecodesPieces)
             CHECK(!answer || !reception.blocks[0].complete);
         }
     }
+    // Of an RTL8822E, which gives one antenna only and some wrong values. Its level is that of the ground station's gain, and up
+    // to 2 dB off.
+    for (const auto& [bits, noise_db] : {std::pair(2, 12.0), std::pair(4, 19.0)})
+    {
+        for (int place = 0; place < kBlocks; place++)
+        {
+            for (const float level : {160.0f, 200.0f, 250.0f})
+            {
+                avatar_test::Conditions conditions;
+                conditions.offset_mhz = place % 2 == 0 ? 10.0 : 9.0;
+                conditions.carrier_error = 37000.0 * (place - 1.5);
+                conditions.noise_db = noise_db;
+                conditions.late_us = 6.5 + (place >= 2 ? 4 * kSymbolUs : 0.0);
+                conditions.level = level;
+                const avatar_test::Content content = makeContent(static_cast<uint8_t>(100 + place), 900, random);
+                const std::vector<uint64_t> piece = avatar_test::makePiece(content, place, bits, conditions, random, PieceFormat::OneAntenna);
+                RecordingDecoder decoder(static_cast<int>(conditions.offset_mhz));
+                const Reception reception = decoder.decodePiece(piece.data(), {}, {}, PieceFormat::OneAntenna);
+                REQUIRE(reception.synced);
+                CHECK(std::abs(reception.offset * kSampleRate / kFftSize - conditions.carrier_error) < 1000.0);
+                REQUIRE(reception.blocks.size() == 1);
+                CHECK(reception.blocks[0].complete);
+                CHECK(reception.blocks[0].video == content.video);
+                CHECK(std::abs(reception.levels[0] - level / 4.0f) < 0.1f * level / 4.0f);
+                CHECK(std::abs(Unfolder::levelOfOne(piece.data()) - reception.levels[0]) < 0.1f * level / 4.0f);
+            }
+        }
+    }
     const std::vector<uint64_t> silence(Unfolder::kWords);
     RecordingDecoder decoder(10);
+    CHECK(!decoder.decodePiece(silence.data(), {}, {}, PieceFormat::OneAntenna).synced);
+    CHECK_EQ(Unfolder::levelOfOne(silence.data()), 0.0f);
     CHECK(!decoder.decodePiece(silence.data(), {}, {}).synced);
     CHECK_EQ(Unfolder::level(silence.data(), 1), 0.0f);
 }
@@ -1365,7 +1395,7 @@ TEST(Avatar, ReceivesOnSeveralThreads)
 //===================================================================================
 //===================================================================================
 // The same with pieces: every thread decodes them although only one of them has searched the signal, and none is left out.
-TEST(Avatar, ReceivesPieces)
+void receivePieces(PieceFormat format)
 {
     std::mt19937 random(22);
     constexpr int kFrames = 12;
@@ -1390,13 +1420,14 @@ TEST(Avatar, ReceivesPieces)
         stream.insert(stream.end(), content.video.begin(), content.video.end());
         avatar_test::Conditions conditions;
         conditions.late_us = 6.5 + (n % 4 >= 2 ? 4 * kSymbolUs : 0.0);
-        pieces.push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random));
+        pieces.push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random, format));
     }
     std::vector<uint8_t> received;
     Receiver::Output output;
     output.nal = [&received](const uint8_t* data, size_t size) { received.insert(received.end(), data, data + size); };
     LinkSettings settings = kSettings;
     settings.video = VideoMode::AllBlocks;
+    settings.pieces = format;
     Receiver receiver(settings, 4, output);
     const auto waitFor = [](const std::function<bool()>& done)
     {
@@ -1422,6 +1453,9 @@ TEST(Avatar, ReceivesPieces)
     CHECK(!receiver.newGain().has_value());
     CHECK(received.size() > 0 && received == std::vector<uint8_t>(stream.begin() + 3, stream.end() - 3));
 }
+
+TEST(Avatar, ReceivesPieces) { receivePieces(PieceFormat::BothAntennas); }
+TEST(Avatar, ReceivesPiecesOfOneAntenna) { receivePieces(PieceFormat::OneAntenna); }
 
 //===================================================================================
 //===================================================================================
@@ -1530,6 +1564,60 @@ TEST(Avatar, SendsSettingUntilConfirmed)
 
 //===================================================================================
 //===================================================================================
+// An adapter that records one antenna at a time follows the stronger one, but not each small difference, and both have their
+// gain.
+TEST(Avatar, ChoosesTheAntenna)
+{
+    AntennaChoice choice;
+    std::mt19937 random(5);
+    std::normal_distribution<float> look_error(0.0f, 1.0f);
+    std::array<int, 2> gains = {PieceGain::kLeast, PieceGain::kLeast};
+    int antenna = 0;
+    int changes = 0;
+    uint32_t number = 0;
+    // The index that each antenna needs.
+    const auto run = [&](int frames, const std::array<float, 2>& strengths)
+    {
+        const auto levelOf = [&](size_t of) { return 50.0f * std::pow(10.0f, (strengths[of] - static_cast<float>(gains[of])) / 20.0f); };
+        for (int frame = 0; frame < frames; frame++)
+        {
+            // The adapter changes everything at the start of the next frame.
+            std::array<int, 2> next_gains = gains;
+            int next_antenna = antenna;
+            for (int piece = 0; piece < 4; piece++, number++)
+            {
+                const auto recorded = static_cast<size_t>(antenna);
+                const std::optional<float> look = piece == 2 ? std::optional(levelOf(1 - recorded) * std::pow(10.0f, look_error(random) / 20.0f)) : std::nullopt;
+                const AntennaChoice::Change change = choice.add(number, antenna, gains, levelOf(recorded), look);
+                for (size_t n = 0; n < 2; n++)
+                {
+                    next_gains[n] = change.gains[n].value_or(next_gains[n]);
+                }
+                changes += change.antenna ? 1 : 0;
+                next_antenna = change.antenna.value_or(next_antenna);
+            }
+            gains = next_gains;
+            antenna = next_antenna;
+        }
+    };
+    run(400, {60.0f, 60.0f});
+    CHECK_EQ(changes, 0);
+    CHECK(std::abs(gains[0] - 60) <= 2);
+    CHECK(std::abs(gains[1] - 60) <= 4);
+    run(40, {50.0f, 56.0f});
+    CHECK_EQ(antenna, 1);
+    CHECK_EQ(changes, 1);
+    CHECK(std::abs(gains[1] - 56) <= 2);
+    // One dB is not worth it.
+    run(400, {57.0f, 56.0f});
+    CHECK_EQ(changes, 1);
+    run(40, {61.0f, 48.0f});
+    CHECK_EQ(antenna, 0);
+    CHECK_EQ(changes, 2);
+}
+
+//===================================================================================
+//===================================================================================
 // The VTX sends as much as the signal and the processor manage, and each failed attempt for more delays the next one.
 TEST(Avatar, ChoosesTheVideoRate)
 {
@@ -1583,6 +1671,13 @@ TEST(Avatar, ChoosesTheVideoRate)
         }
     };
     constexpr std::array<double, 3> kFast = {2.0, 1.6, 1.4};
+    {
+        // An adapter that cannot receive the best one.
+        Bench bench;
+        bench.rate.limitTo(2);
+        bench.run(20.0, 24.0f, kFast);
+        CHECK_EQ(bench.step, 2);
+    }
     {
         // Straight to the best one at the start.
         Bench bench;

@@ -498,4 +498,73 @@ In the second start 1095 pieces were left out and 25 beacons were late before th
 - How `full` does on a Raspberry Pi 4, whose USB is slower.
 - Whether Bluetooth also was the reason why about one block in ten failed in the recordings before, also at 20 MS/s.
 - Range: a weak signal was only computed.
-- Whether the RTL8812EU can write its converters' samples. Its antennas are 375 ns apart at 5 MS/s, which would suit the first way; not tried.
+- How the RTL8812EU does on the Raspberry Pi 4, and with a weak signal.
+
+## RTL8812EU: samples of the converters
+
+28 December 2026, snapshots only. All 64 inputs of the analyzer (register 0x1ce4, bits 0-5) were tried. There is no input 11 as on the RTL8822B, but:
+
+- Input 16 gives antenna A, input 17 antenna B. A word has two samples of this one antenna with 10 bits each: I in bits 0-9, Q in 10-19, and those of the second sample in 32-41 and 42-51.
+- The second sample is 6.25 ns after the first: 5.95 to 6.51 ns measured with Wi-Fi signals at 40 MS/s. At 10 MS/s the pair is the same: the noise correlates by 0.966 instead of 0.969, a signal beside the centre has a phase of 9.2 instead of 9.9 degrees.
+- The upper 4 bits of the second Q are wrong in 1 to 3 % of the words at 10 MS/s, as if from another moment: the value is then off by 64. The multiple of 64 that is nearest to the first Q repairs it, as long as the two differ by less than 32, so the level must not be too high.
+- Only one antenna is recorded at a time. Input 10 has both, 8 bits, but only one sample of each.
+- Filtered samples of both antennas at 10 MS/s are no way out: antenna B is 400 to 410 ns ahead there. With 400 ns no computed block was right, as the two frequencies then look alike to both antennas.
+- The timing setting of the analyzer (register 0x1ce4, bits 6 and 7) does not change the wrong values.
+
+With a real VTX, 5735 MHz, 6 bits per carrier, VRX on, recordings of 1.6 ms from one antenna, separated as in `fold.py raw`:
+
+| Strength of the signal, of 512 | Complete blocks with 8 to 12 symbols |
+| --- | --- |
+| 30 to 90 | 135 of 155, without the repair 0 |
+| 20 | 5 of 51 |
+| 10 | 0 of 48 |
+| 116 and more | 0 of 156 |
+
+Pieces of 0.82 ms, which is what fits through USB 2, cut out of 48 recordings with a whole block: only 18 gave the block. The converter's own noise is about 0.8 of 512 for each axis, and undoing the overlap makes it 14 dB stronger. A stronger signal would help, but then the repair takes the wrong multiple of 64.
+
+Computed pieces of 8 symbols with this noise and 2.5 % wrong values, 48 for each case, one antenna:
+
+| Strength of the signal | 4 bits per carrier (16 Mbit/s), 18 to 30 dB at the antenna | 6 bits (24 Mbit/s) |
+| --- | --- | --- |
+| 35 and 50 | all | none |
+| 75, a value is only repaired when that is more likely than not | all | 0 or 1 |
+| 100, no wrong values at all | all | all from 24 dB |
+
+So 16 Mbit/s should work and 24 not, unless somebody finds a better repair. The next section confirms that.
+
+## RTL8812EU: all blocks
+
+28 December 2026. `realtek_pieces.S` now is for both chips. `full` and `link` take either adapter. What is different with the RTL8822E:
+
+- The recorder is paused with bit 23 of register 0x1cf4, and goes on at the next word. The receiver stays on.
+- No copy of the end of the second piece is needed: USB has sent all of it 3.73 ms after the start of the frame, and the fourth piece writes there from 4.11 ms on.
+- The chip's processor does not know `zeh`. A program with it hangs, and the driver cannot start the chip afterwards until it is unplugged.
+- **Beacons at a high gain.** With an index below about 0x28 at either antenna, the receiver takes its own noise for a packet, and nothing is ever sent. The bits that switch this check off did not help. So the program sets the lowest gain after the last piece and resets the receiver, and sets the wanted gain and antenna 100 us before the next frame. The ground station writes these to registers 0x1f8 and 0x1fc.
+- Bit 3 of register 0x550 must be off, or 1 of 14 beacons leaves late: 261 of 3904 were missed, then 4.
+- **The other antenna.** Between the second and the third piece the program records 16 words of the antenna that is not in use, and sends them with the third piece. They are there in 98 % of the frames. `AntennaChoice` changes the antenna when the other one is 2 dB stronger for some time.
+
+Without a VTX, on USB 2 of a PC: `full test`, 60 s, 0 of 33286 pieces lost, 1 too late. `link usb`, 15 s: 1 of 8124 pieces lost, 1675 beacons, none missed.
+
+With the VTX, the VRX off, 5735 MHz, on the desk, beacons with the lowest power:
+
+| | 16 Mbit/s, 35 s | 24 Mbit/s asked for, 30 s |
+| --- | --- | --- |
+| Pictures per second | 59 to 61 | 24 to 62 |
+| Blocks lost | 8 of about 20000, all in one hold-up of USB | about 12 % |
+| Signal quality | 17.7 to 18.6 dB | 19.3 to 20.2 dB |
+| Video | 15.7 to 16.0 Mbit/s | 1.3 to 5 Mbit/s; why the VTX sent so little is not known |
+
+In a first test 38 blocks were lost 21 s after the video came, the ground station asked for the least video, and for 16 Mbit/s again 9 s later. At that time a second adapter was sending beacons with the same IDs on the same channel, by mistake, which probably was the reason. In all these tests antenna B was 1 to 7 dB stronger and in use nearly all the time.
+
+In the app on the Oculus Go, the same day, 50 seconds after the start of the video:
+
+| | |
+| --- | --- |
+| Pictures per second | 60 received, 59 to 60 shown |
+| Video | 16.0 Mbit/s |
+| Blocks | 0 of 27950 lost |
+| Beacons | 6987 sent, none late or missed; the VTX hears them at 7.1 to 7.5 dB |
+| Pieces too late | 3 |
+| Processor | 1.5 to 1.7 ms for a piece; the whole app takes 1.2 cores |
+
+At the start 159 blocks were lost: the VTX begins with 6 bits per carrier, before it does what the beacons ask for. The ground station then asks for the least video for the first 3 seconds.

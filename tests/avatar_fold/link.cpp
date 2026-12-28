@@ -1,5 +1,5 @@
-// Takes the place of the goggles with one RTL8812BU or RTL8822BU, with the parts of the ground station that send beacons and
-// receive all four blocks of each frame, see README.md. Transmits, with the lowest power of the adapter.
+// Takes the place of the goggles with one RTL8812BU, RTL8822BU or RTL8812EU, with the parts of the ground station that send
+// beacons and receive all four blocks of each frame, see README.md. Transmits, with the lowest power of the adapter.
 
 #include <algorithm>
 #include <array>
@@ -59,6 +59,8 @@ struct Options
     std::string steps;
     // Without it only the pieces and the beacons are counted, for `patience` seconds.
     bool decode = true;
+    // Of a file.
+    PieceFormat format = PieceFormat::BothAntennas;
 };
 
 //===================================================================================
@@ -285,10 +287,11 @@ void receive(const Options& options)
 {
     Video video(options.file);
     BeaconPackets packets(options.channel.beaconOffsetHz(), devourer::build_stream_radiotap(devourer::parse_tx_mode_str("MCS7/40/SGI"), true));
-    Receiver receiver({options.channel.mhz, options.goggles, options.vtx, VideoMode::AllBlocks}, decoders(), outputTo(video));
+    Adapter adapter(selected(options.channel));
+    const bool one = adapter.format() == PieceFormat::OneAntenna;
+    Receiver receiver({options.channel.mhz, options.goggles, options.vtx, VideoMode::AllBlocks, adapter.format()}, decoders(), outputTo(video));
     packets.prepare(receiver.beacons(), static_cast<int>(std::max(4u, std::thread::hardware_concurrency())), [] { return true; });
 
-    Adapter adapter(selected(options.channel));
     RealtekIqStream& stream = adapter.stream();
     stream.prepareRadio(PieceGain::kLeast, 3, 11);
 
@@ -301,6 +304,11 @@ void receive(const Options& options)
         std::optional<Clock::time_point> ending;
         std::optional<Clock::time_point> video_start;
         std::array<PieceGain, 2> gains;
+        // With an RTL8812EU instead.
+        AntennaChoice choice;
+        uint32_t antenna_changes = 0;
+        std::array<uint32_t, 2> pieces_of = {};
+        uint32_t arrived = 0;
         uint32_t gain_changes = 0;
         int64_t longest_delay = 0;
         Receiver::Status before;
@@ -309,6 +317,7 @@ void receive(const Options& options)
         auto printed = begin;
         int quiet = 0;
         size_t steps = 0;
+        const auto indexOf = [&](size_t antenna) { return static_cast<unsigned>(one ? choice.gain(antenna).index() : gains[antenna].index()); };
         run(stream, makeSendingPieces(), [&](const RealtekIqStream::ScheduleReport& report, const uint64_t* words)
         {
             const uint32_t number = report.half & 0xffffff;
@@ -321,7 +330,29 @@ void receive(const Options& options)
             {
                 receiver.addPiece(place, words);
             }
-            for (size_t antenna = 0; antenna < 2; antenna++)
+            if (one)
+            {
+                const auto& look = stream.probe(arrived);
+                const RealtekIqStream::ScheduleReport::Used used = report.used();
+                const AntennaChoice::Change change = choice.add(number, used.antenna, used.gains, Unfolder::levelOfOne(words),
+                                                                look ? std::optional(Unfolder::levelOfFew(look->data(), look->size())) : std::nullopt);
+                for (int antenna = 0; antenna < 2; antenna++)
+                {
+                    if (const std::optional<int> index = change.gains[static_cast<size_t>(antenna)])
+                    {
+                        stream.setGain(antenna, *index);
+                        gain_changes++;
+                    }
+                }
+                if (change.antenna)
+                {
+                    stream.useConverter(*change.antenna);
+                    antenna_changes++;
+                }
+                pieces_of[static_cast<size_t>(used.antenna)]++;
+            }
+            arrived++;
+            for (size_t antenna = 0; antenna < (one ? 0 : 2); antenna++)
             {
                 if (const std::optional<int> index = gains[antenna].add(number, recorded, Unfolder::level(words, antenna)))
                 {
@@ -371,8 +402,13 @@ void receive(const Options& options)
                 if (now.with_signal != before.with_signal || quiet++ % 30 == 0)
                 {
                     printStatus(when, passed, now, before, pictures - pictures_before);
-                    printf("        gain %02x %02x, %u changes; pieces up to %.1f ms old; %u beacons, %u late, %u missed, %u failed", static_cast<unsigned>(gains[0].index()), static_cast<unsigned>(gains[1].index()),
+                    printf("        gain %02x %02x, %u changes; pieces up to %.1f ms old; %u beacons, %u late, %u missed, %u failed", indexOf(0), indexOf(1),
                            std::exchange(gain_changes, 0), static_cast<double>(std::exchange(longest_delay, 0)) / kTicksPerUs / 1000, sender.sent - beacons_before, sender.late.load(), sender.missed.load(), sender.failed.load());
+                    if (one)
+                    {
+                        printf("; pieces of antenna A %u, B %u, %u changes, A %.1f dB stronger", std::exchange(pieces_of[0], 0), std::exchange(pieces_of[1], 0), std::exchange(antenna_changes, 0),
+                               choice.gain(0).strength() - choice.gain(1).strength());
+                    }
                     if (now.vtx)
                     {
                         printf("; VTX %.1f V, %.0f C, hears us at %.1f dB", now.vtx->volts, now.vtx->celsius, now.vtx->snr_db);
@@ -412,7 +448,7 @@ void replay(const Options& options, const std::string& file)
         throw std::runtime_error("cannot read " + file);
     }
     Video video(options.file);
-    Receiver receiver({options.channel.mhz, options.goggles, options.vtx, VideoMode::AllBlocks}, decoders(), outputTo(video));
+    Receiver receiver({options.channel.mhz, options.goggles, options.vtx, VideoMode::AllBlocks, options.format}, decoders(), outputTo(video));
     const auto piece = std::make_unique<Piece>();
     std::optional<uint32_t> first_start;
     uint32_t first_number = 0;
@@ -456,6 +492,7 @@ void replay(const Options& options, const std::string& file)
 
 //===================================================================================
 //===================================================================================
+// The ending e of the channel with replay, such as 5735e: the file is from an RTL8812EU.
 // Usage: link <channel in MHz> <ID of the goggles> <ID of the VTX> [seconds] [file, - for none] [seconds to wait for the VTX] [steps to ask for, such as 43, see stepOf()]
 //        link usb <channel in MHz> <ID of the goggles> <ID of the VTX> [seconds]
 //        link replay <file with pieces> <channel in MHz> [file]
@@ -486,6 +523,7 @@ int main(int argc, char** argv)
             return 2;
         }
         options.channel = *channel;
+        options.format = std::string(argv[mode == "replay" ? 3 : 1]).back() == 'e' ? PieceFormat::OneAntenna : PieceFormat::BothAntennas;
         if (mode == "replay")
         {
             options.file = argc > 4 ? argv[4] : "";

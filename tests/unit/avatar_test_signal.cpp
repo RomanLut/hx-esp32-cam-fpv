@@ -250,8 +250,9 @@ std::vector<uint64_t> makeRecording(const Content& content, int place, int bits_
 
 //===================================================================================
 //===================================================================================
-std::vector<uint64_t> makePiece(const Content& content, int place, int bits_per_carrier, const Conditions& conditions, std::mt19937& random)
+std::vector<uint64_t> makePiece(const Content& content, int place, int bits_per_carrier, const Conditions& conditions, std::mt19937& random, gs::avatar::PieceFormat format)
 {
+    const bool one = format == gs::avatar::PieceFormat::OneAntenna;
     constexpr int kWords = 8192;
     constexpr double kWordsPerUs = 10.0;
     constexpr double kBetweenUs = 6.25e-3;
@@ -262,7 +263,7 @@ std::vector<uint64_t> makePiece(const Content& content, int place, int bits_per_
     {
         walk[n] = walk[n - 1] + conditions.phase_noise / std::sqrt(kWordsPerUs) * normal(random);
     }
-    const double level = conditions.level / 5.0;
+    const double level = conditions.level / (one ? 4.0 : 5.0);
     // It comes through the filter in front of the converters, so it is much the same in both samples of a word.
     const double noise_level = std::pow(10.0, -conditions.noise_db / 20.0) / std::numbers::sqrt2;
     const std::array<BandNoise, 2> noise = {BandNoise(2 * kWords, noise_level, random), BandNoise(2 * kWords, noise_level, random)};
@@ -276,10 +277,26 @@ std::vector<uint64_t> makePiece(const Content& content, int place, int bits_per_
         for (size_t n = 0; n < words.size(); n++)
         {
             const Complex turn = std::polar(1.0, walk[n] + turnAt(conditions, static_cast<double>(n) / kWordsPerUs + delay_us));
-            for (size_t antenna = 0; antenna < 2; antenna++)
+            for (size_t antenna = 0; antenna < (one ? 1 : 2); antenna++)
             {
                 const Complex value = level * (received[antenna][n] + noise[antenna].at(2 * n, delay_us * kPerUs)) * turn;
-                const std::array<double, 2> parts = {value.real() + 1.5, 1.05 * value.imag() + 0.04 * value.real() - 2.0};
+                std::array<double, 2> parts = {value.real() + 1.5, 1.05 * value.imag() + 0.04 * value.real() - 2.0};
+                if (one)
+                {
+                    constexpr double kNoise = 0.8;
+                    constexpr double kWrong = 0.025;
+                    std::uniform_real_distribution<double> chance;
+                    if (!early && chance(random) < kWrong)
+                    {
+                        parts[1] += chance(random) < 0.5 ? 64.0 : -64.0;
+                    }
+                    for (size_t part = 0; part < parts.size(); part++)
+                    {
+                        const auto bits = static_cast<uint64_t>(std::lround(std::clamp(parts[part] + kNoise * normal(random), -512.0, 511.0))) & 0x3ff;
+                        words[n] |= bits << (10 * part + (early ? 0 : 32));
+                    }
+                    continue;
+                }
                 for (size_t part = 0; part < parts.size(); part++)
                 {
                     const auto byte = static_cast<uint8_t>(static_cast<int8_t>(std::lround(std::clamp(parts[part], -128.0, 127.0))));

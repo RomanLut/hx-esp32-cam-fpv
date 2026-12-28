@@ -86,6 +86,13 @@ bool programCanSend();
 // register that steers it, see realtek_schedule.S.
 uint32_t programParameter(uint32_t offset);
 uint32_t steering();
+// RTL8822E: the gains and the input that the program with the pieces is to take from the next frame on.
+struct WantedReceiver
+{
+    std::array<int, 2> gain_index;
+    int antenna;
+};
+WantedReceiver wantedReceiver();
 // Whether the adapters are in a USB 3 port, not after reset(). The RTL8822B starts with USB 2 there too; when it is told to
 // change, it disappears like an unplugged one, and the next one that is opened is connected with USB 3.
 // With `changed` they have done that already, as after a mode that uses USB 3: they stay with it until they lose their power.

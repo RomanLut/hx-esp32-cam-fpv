@@ -685,11 +685,18 @@ void AndroidAvatarTransport::controlLoop()
 
 //===================================================================================
 //===================================================================================
-// Only the program in an RTL8822B can record all blocks. An RTL8822E could ask the VTX for three times as much video, but then
-// the VTX stopped for 10 seconds now and then.
+// Both chips can record all blocks.
 gs::avatar::VideoMode AndroidAvatarTransport::videoMode() const
 {
-    return m_chip == RealtekIqChip::Rtl8822B ? gs::avatar::VideoMode::AllBlocks : gs::avatar::VideoMode::Rounds;
+    return gs::avatar::VideoMode::AllBlocks;
+}
+
+//===================================================================================
+//===================================================================================
+// The RTL8822E gives the converters of one antenna at a time.
+gs::avatar::PieceFormat AndroidAvatarTransport::pieceFormat() const
+{
+    return m_chip == RealtekIqChip::Rtl8822B ? gs::avatar::PieceFormat::BothAntennas : gs::avatar::PieceFormat::OneAntenna;
 }
 
 //===================================================================================
@@ -874,7 +881,7 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
     const bool pieces = mode == gs::avatar::VideoMode::AllBlocks;
     // Longer than the receiver, which fills it.
     VideoQueue video([this](const std::vector<uint8_t>& nal) { onNal(nal.data(), nal.size()); });
-    gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, mode}, pieces ? kPieceDecoders : kDecoders,
+    gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, mode, pieceFormat()}, pieces ? kPieceDecoders : kDecoders,
                                   {[&video](const uint8_t* data, size_t size) { video.add(data, size); },
                                    [this](const uint8_t* data, size_t size) { m_telemetry.feed(data, size); },
                                    [this] { m_telemetry.gap(); },
@@ -984,7 +991,11 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
     const bool pieces = videoMode() == gs::avatar::VideoMode::AllBlocks;
     const gs::avatar::RecordingPlan& plan = pieces ? gs::avatar::piecePlan() : gs::avatar::roundPlan();
     Recordings recordings(stream, pieces);
+    const bool one_antenna = pieceFormat() == gs::avatar::PieceFormat::OneAntenna;
     std::array<gs::avatar::PieceGain, 2> piece_gains;
+    // With an RTL8822E instead.
+    gs::avatar::AntennaChoice antenna_choice;
+    const auto gainIndexOf = [&](size_t antenna) { return (one_antenna ? antenna_choice.gain(antenna) : piece_gains[antenna]).index(); };
     // Of the last tenth of a second.
     std::array<float, 2> strengths = {};
     // From the start of a piece until this thread has it.
@@ -1060,7 +1071,26 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
                 const uint32_t too_late = gs::avatar::isPieceDamaged(recording->place.number, report.start, report.sent) ? 1 : 0;
                 damaged += too_late;
                 second_damaged += too_late;
-                for (size_t antenna = 0; antenna < piece_gains.size(); antenna++)
+                if (one_antenna)
+                {
+                    const auto& look = stream.probe(recording->first_bank);
+                    const RealtekIqStream::ScheduleReport::Used used = report.used();
+                    const gs::avatar::AntennaChoice::Change change =
+                        antenna_choice.add(recording->place.number, used.antenna, used.gains, gs::avatar::Unfolder::levelOfOne(words),
+                                           look ? std::optional(gs::avatar::Unfolder::levelOfFew(look->data(), look->size())) : std::nullopt);
+                    for (int antenna = 0; antenna < 2; antenna++)
+                    {
+                        if (const std::optional<int> gain = change.gains[static_cast<size_t>(antenna)])
+                        {
+                            stream.setGain(antenna, *gain);
+                        }
+                    }
+                    if (change.antenna)
+                    {
+                        stream.useConverter(*change.antenna);
+                    }
+                }
+                for (size_t antenna = 0; antenna < (one_antenna ? 0 : piece_gains.size()); antenna++)
                 {
                     constexpr float kSmoothing = 0.02f;
                     strengths[antenna] += kSmoothing * (piece_gains[antenna].strength() - strengths[antenna]);
@@ -1183,7 +1213,7 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             if (pieces)
             {
                 // One step of the index is 1 dB less.
-                second.gain_db = {gs::avatar::GainControl::kMost - piece_gains[0].index(), gs::avatar::GainControl::kMost - piece_gains[1].index()};
+                second.gain_db = {gs::avatar::GainControl::kMost - gainIndexOf(0), gs::avatar::GainControl::kMost - gainIndexOf(1)};
             }
             second.quality_db = status.quality_db;
             second.worst_quality_db = receiver.takeWorstQuality();
@@ -1256,7 +1286,8 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             missed = sending.missed;
             if (pieces)
             {
-                LOGI("Avatar: gain {:#x} and {:#x}, pieces up to {:.1f} ms old, {} damaged, {} stray packets", piece_gains[0].index(), piece_gains[1].index(),
+                LOGI("Avatar: gain {:#x} and {:#x}, antenna {}, pieces up to {:.1f} ms old, {} damaged, {} stray packets", gainIndexOf(0), gainIndexOf(1),
+                     !one_antenna ? "A and B" : antenna_choice.antenna() == 0 ? "A" : "B",
                      static_cast<double>(std::exchange(longest_delay, 0)) / kTicksPerUs / 1000, std::exchange(damaged, 0), stream.strayPackets());
             }
         }

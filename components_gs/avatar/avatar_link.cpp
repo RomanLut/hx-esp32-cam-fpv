@@ -502,18 +502,17 @@ float GainControl::strengthOf(float level) const
 //===================================================================================
 // The VTX does not fill all pieces while it is searched, so the loudest one of a frame counts. That of the frame before
 // counts too: too much gain does more harm than too little.
-std::optional<int> PieceGain::add(uint32_t number, int64_t start, float level)
+std::optional<int> PieceGain::addAt(uint32_t number, std::optional<int> recorded_with, float level)
 {
     if (number / 4 != m_frame)
     {
         m_frame = number / 4;
         m_wanted.reset();
     }
-    if (const std::optional<int> index = indexAt(start))
+    if (recorded_with)
     {
-        constexpr float kWanted = 42.0f;
         // One step is 1 dB.
-        const float wanted = static_cast<float>(*index) + 20.0f * std::log10(std::max(level, 1.0f) / kWanted);
+        const float wanted = static_cast<float>(*recorded_with) + 20.0f * std::log10(std::max(level, 1.0f) / m_wanted_level);
         m_wanted = std::max(m_wanted.value_or(wanted), wanted);
     }
     if (number % 4 != 2 || !m_wanted)
@@ -562,6 +561,37 @@ std::optional<int> PieceGain::indexAt(int64_t start) const
         }
     }
     return m_changes.front().index;
+}
+
+//===================================================================================
+//===================================================================================
+AntennaChoice::Change AntennaChoice::add(uint32_t number, int antenna, const std::array<int, 2>& gains, float level, std::optional<float> other_level)
+{
+    const auto recorded = static_cast<size_t>(antenna);
+    const size_t other = 1 - recorded;
+    Change change;
+    change.gains[recorded] = m_gains[recorded].addAt(number, gains[recorded], level);
+    if (!other_level)
+    {
+        return change;
+    }
+    change.gains[other] = m_gains[other].addAt(number, gains[other], *other_level);
+    if (antenna != m_antenna)
+    {
+        // The change is still under way.
+        return change;
+    }
+    // A look is so short that its level is up to 2 dB off, so ten frames count, 70 ms.
+    constexpr float kSmoothing = 0.1f;
+    constexpr float kClearlyStrongerDb = 2.0f;
+    m_lead += kSmoothing * (m_gains[other].strength() - m_gains[recorded].strength() - m_lead);
+    if (m_lead > kClearlyStrongerDb)
+    {
+        m_antenna = static_cast<int>(other);
+        m_lead = -m_lead;
+        change.antenna = m_antenna;
+    }
+    return change;
 }
 
 //===================================================================================
@@ -704,7 +734,7 @@ int VideoRate::bestStep(size_t slots, int threads) const
     // to 1.3 times as long with 4 as with 3.
     double load = decoding_ms / (count * slot_ms * std::max(threads, 1));
     int best = m_step;
-    for (int step = m_step + 1; step <= kMost; step++)
+    for (int step = m_step + 1; step <= m_most; step++)
     {
         const VideoStep& next = kVideoSteps[static_cast<size_t>(step)];
         load *= next.modulation == kVideoSteps[static_cast<size_t>(step - 1)].modulation ? 1.0 : next.modulation == kUsualModulation ? 1.3 : 1.15;

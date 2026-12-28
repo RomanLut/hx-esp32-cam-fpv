@@ -477,7 +477,7 @@ float RecordingDecoder::findSymbols(std::optional<size_t> expected, size_t& star
     const size_t places = expected ? 2 * kNearStart : kSymbolSize;
     const size_t end = first_place + (expected ? places + kPrefix : kSymbolSize);
     const std::array<std::pair<size_t, size_t>, 2> parts = {{{first_place, std::min(end, size_t{kSymbolSize})}, {0, std::max(end, size_t{kSymbolSize}) - kSymbolSize}}};
-    for (size_t antenna = 0; antenna < 2; antenna++)
+    for (size_t antenna = 0; antenna < m_antennas; antenna++)
     {
         for (size_t s = 0; s < symbols; s++)
         {
@@ -569,7 +569,7 @@ void RecordingDecoder::transformSymbols(size_t start, double offset)
         symbol.number = number - first;
         symbol.early = begins + kPrefix - from;
 
-        for (size_t antenna = 0; antenna < 2; antenna++)
+        for (size_t antenna = 0; antenna < m_antennas; antenna++)
         {
             m_fft.transform(&m_re[antenna][static_cast<size_t>(from)], &m_im[antenna][static_cast<size_t>(from)], symbol.re[antenna].data(), symbol.im[antenna].data());
         }
@@ -609,7 +609,7 @@ RecordingDecoder::Match RecordingDecoder::findPilots(Layout layout, int shift, s
             {
                 turns.known = true;
                 const std::array<uint16_t, kPilots>& places = pilotPlaces(layout, burst_symbol);
-                for (size_t antenna = 0; antenna < 2; antenna++)
+                for (size_t antenna = 0; antenna < m_antennas; antenna++)
                 {
                     const float* from_re = &symbol.re[antenna][static_cast<size_t>(shift + kMiddle - kCarriers / 2)];
                     const float* from_im = &symbol.im[antenna][static_cast<size_t>(shift + kMiddle - kCarriers / 2)];
@@ -643,7 +643,7 @@ RecordingDecoder::Match RecordingDecoder::findPilots(Layout layout, int shift, s
             const size_t half = turns.power[1] > turns.power[0] ? 1 : 0;
             const std::array<float, kHalfPilots>& steps = pilotSteps(layout, burst_symbol)[half];
             float same = 0.0f;
-            for (size_t antenna = 0; antenna < 2; antenna++)
+            for (size_t antenna = 0; antenna < m_antennas; antenna++)
             {
                 std::array<Four, 2> sum_re = {};
                 std::array<Four, 2> sum_im = {};
@@ -731,7 +731,7 @@ RecordingDecoder::Match RecordingDecoder::searchPilots() const
         float power = 0.0f;
         for (size_t s = 0; s < m_symbol_count; s++)
         {
-            for (size_t antenna = 0; antenna < 2; antenna++)
+            for (size_t antenna = 0; antenna < m_antennas; antenna++)
             {
                 const float* re = &m_symbols[s].re[antenna][static_cast<size_t>(shift + kMiddle - kCarriers / 2)];
                 const float* im = &m_symbols[s].im[antenna][static_cast<size_t>(shift + kMiddle - kCarriers / 2)];
@@ -1093,6 +1093,20 @@ void removeNeighbours(const Sent& sent, PaddedValues& in_re, PaddedValues& in_im
 
 //===================================================================================
 //===================================================================================
+// Calls `run` with the number of antennas as a constant, for loops that run for every carrier.
+template <typename Run>
+void withAntennas(size_t antennas, Run run)
+{
+    if (antennas == 1)
+    {
+        run(std::integral_constant<size_t, 1>());
+        return;
+    }
+    run(std::integral_constant<size_t, 2>());
+}
+
+//===================================================================================
+//===================================================================================
 // Four carriers of both antennas together, not divided by the power yet.
 struct Sum
 {
@@ -1103,22 +1117,25 @@ struct Sum
 
 //===================================================================================
 //===================================================================================
-// The points of the data, without the sign that each carrier has, and one divided by the power of each. `sumAt(n)` gives
-// the carriers from n on.
+// The points of the data, without the sign that each carrier has, and one divided by the power of each. `sumAt(n, antennas)`
+// gives the carriers from n on, and `antennas` is a constant.
 template <typename SumAt>
-void combine(const Row& row, DataValues& point_re, DataValues& point_im, DataValues& inverse_power, SumAt sumAt)
+void combine(size_t antennas, const Row& row, DataValues& point_re, DataValues& point_im, DataValues& inverse_power, SumAt sumAt)
 {
     CarrierValues all_re;
     CarrierValues all_im;
     CarrierValues all_inverse;
-    for (size_t n = 0; n < kCarriers; n += 4)
+    withAntennas(antennas, [&](auto count)
     {
-        const Sum sum = sumAt(n);
-        const Four inverse = inverseOf(larger(sum.power, all(1e-9f)));
-        store(&all_re[n], sum.re * inverse);
-        store(&all_im[n], sum.im * inverse);
-        store(&all_inverse[n], inverse);
-    }
+        for (size_t n = 0; n < kCarriers; n += 4)
+        {
+            const Sum sum = sumAt(n, count);
+            const Four inverse = inverseOf(larger(sum.power, all(1e-9f)));
+            store(&all_re[n], sum.re * inverse);
+            store(&all_im[n], sum.im * inverse);
+            store(&all_inverse[n], inverse);
+        }
+    });
     takeData(row, all_re, point_re);
     takeData(row, all_im, point_im);
     takeData(row, all_inverse, inverse_power);
@@ -1228,7 +1245,7 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
     for (size_t k = 0; k < kPilots; k++)
     {
         const size_t at = static_cast<size_t>(carrierNumber(row.pilots[k]) + match.shift + kMiddle);
-        for (size_t antenna = 0; antenna < 2; antenna++)
+        for (size_t antenna = 0; antenna < m_antennas; antenna++)
         {
             pilots_re[antenna][k] = symbol.re[antenna][at];
             pilots_im[antenna][k] = symbol.im[antenna][at];
@@ -1242,7 +1259,7 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
         const auto powerAt = [&](size_t k)
         {
             Four power = {};
-            for (size_t antenna = 0; antenna < 2; antenna++)
+            for (size_t antenna = 0; antenna < m_antennas; antenna++)
             {
                 const Four re = load(&pilots_re[antenna][k]);
                 const Four im = load(&pilots_im[antenna][k]);
@@ -1279,7 +1296,7 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
     std::array<std::array<CarrierValues, 2>, 2> channels;
     std::array<Share, 2> shares;
     DataValues inverse_power;
-    for (size_t antenna = 0; antenna < 2; antenna++)
+    for (size_t antenna = 0; antenna < m_antennas; antenna++)
     {
         // The turn from pilot to pilot, by how much the samples were taken too early and by the rest.
         std::array<float, kPilots> re;
@@ -1314,10 +1331,10 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
         drawLines(row, smooth, first_pilot, pilot_step, channels[antenna]);
         shares[antenna].trust = static_cast<float>(pilots) / noise;
     }
-    combine(row, points.re, points.im, inverse_power, [&](size_t n)
+    combine(m_antennas, row, points.re, points.im, inverse_power, [&](size_t n, auto antennas)
     {
         Sum sum = {};
-        for (size_t antenna = 0; antenna < 2; antenna++)
+        for (size_t antenna = 0; antenna < antennas; antenna++)
         {
             const Four in_re = load(&received[antenna].re[n]);
             const Four in_im = load(&received[antenna].im[n]);
@@ -1393,7 +1410,7 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
                 sent.im[row.pilots[k]] = 0.0f;
             }
             sent.weigh();
-            for (size_t antenna = 0; antenna < 2; antenna++)
+            for (size_t antenna = 0; antenna < m_antennas; antenna++)
             {
                 Carriers& in = received[antenna];
                 Share& share = shares[antenna];
@@ -1408,11 +1425,12 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
                 });
                 share.trust = 1.0f / noise;
             }
-            combine(row, points.re, points.im, inverse_power, [&shares](size_t n)
+            combine(m_antennas, row, points.re, points.im, inverse_power, [&shares](size_t n, auto antennas)
             {
                 Sum sum = {};
-                for (const Share& share : shares)
+                for (size_t antenna = 0; antenna < antennas; antenna++)
                 {
+                    const Share& share = shares[antenna];
                     const Four trust = all(share.trust);
                     sum.re += trust * load(&share.re[n]);
                     sum.im += trust * load(&share.im[n]);
@@ -1739,24 +1757,31 @@ bool RecordingDecoder::readContent(const std::vector<uint8_t>& content, Block& b
 Reception RecordingDecoder::decode(const uint64_t* samples, size_t count, std::optional<double> offset)
 {
     Reception result;
+    m_antennas = 2;
     resample(samples, count, result.levels);
     return decodeSamples(std::move(result), offset, std::nullopt);
 }
 
 //===================================================================================
 //===================================================================================
-Reception RecordingDecoder::decodePiece(const uint64_t* words, std::optional<double> offset, std::optional<double> start)
+Reception RecordingDecoder::decodePiece(const uint64_t* words, std::optional<double> offset, std::optional<double> start, PieceFormat format)
 {
     if (m_unfolder == nullptr)
     {
         m_unfolder = std::make_unique<Unfolder>();
     }
-    for (size_t antenna = 0; antenna < 2; antenna++)
+    m_antennas = format == PieceFormat::OneAntenna ? 1 : 2;
+    for (size_t antenna = 0; antenna < m_antennas; antenna++)
     {
         m_re[antenna].resize(Unfolder::kOut);
         m_im[antenna].resize(Unfolder::kOut);
     }
     Reception result;
+    if (format == PieceFormat::OneAntenna)
+    {
+        m_unfolder->unfoldOne(words, m_offset_mhz, {m_re[0].data(), m_im[0].data()}, result.levels[0]);
+        return decodeSamples(std::move(result), offset, start);
+    }
     m_unfolder->unfold(words, m_offset_mhz, {{{m_re[0].data(), m_im[0].data()}, {m_re[1].data(), m_im[1].data()}}}, result.levels);
     return decodeSamples(std::move(result), offset, start);
 }

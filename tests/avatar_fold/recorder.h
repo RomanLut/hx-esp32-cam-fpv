@@ -111,7 +111,7 @@ void putFirst(std::thread& thread);
 
 //===================================================================================
 //===================================================================================
-// An RTL8812BU or RTL8822BU, tuned and ready for RealtekIqStream, with a thread for its USB events. Throws when there is none.
+// An RTL8812BU, RTL8822BU or RTL8812EU, tuned and ready for RealtekIqStream, with a thread for its USB events. Throws when there is none.
 class Adapter
 {
 public:
@@ -122,6 +122,8 @@ public:
 
     IRadio& radio() { return *m_radio; }
     RealtekIqStream& stream() { return *m_stream; }
+    // What the pieces hold. An RTL8812EU records one antenna at a time.
+    gs::avatar::PieceFormat format() const { return m_format; }
 
 private:
     void release();
@@ -129,6 +131,7 @@ private:
     libusb_context* m_context = nullptr;
     libusb_device_handle* m_handle = nullptr;
     int m_interface = -1;
+    gs::avatar::PieceFormat m_format = gs::avatar::PieceFormat::BothAntennas;
     std::shared_ptr<void> m_lock;
     std::unique_ptr<IRadio> m_radio;
     std::atomic<bool> m_stopping = {false};

@@ -98,6 +98,8 @@ int s_program_ends = 0;
 bool s_program_can_send = false;
 std::vector<uint8_t> s_parameters;
 uint32_t s_steering = 0;
+// What was written for the program with the pieces: the values for the registers 0x1d70 and 0x1ce4 of an RTL8822E.
+std::array<uint32_t, 2> s_wanted_receiver = {};
 
 //===================================================================================
 //===================================================================================
@@ -339,6 +341,7 @@ void reset()
     s_program_can_send = false;
     s_parameters.clear();
     s_steering = 0;
+    s_wanted_receiver = {};
     s_gain_index[0] = 0;
     s_gain_index[1] = 0;
     s_debug_port = 0;
@@ -499,6 +502,15 @@ uint32_t steering()
 {
     std::lock_guard<std::mutex> lock(s_mutex);
     return s_steering;
+}
+
+//===================================================================================
+//===================================================================================
+// The values written last.
+WantedReceiver wantedReceiver()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return {{static_cast<int>(s_wanted_receiver[0] & 0x7f), static_cast<int>(s_wanted_receiver[0] >> 8 & 0x7f)}, static_cast<int>(s_wanted_receiver[1] & 1)};
 }
 
 //===================================================================================
@@ -727,6 +739,10 @@ static void accessMemories(libusb_device_handle* handle, bool read, uint16_t reg
             s_steering = 0xd04e;
             s_program_ends++;
         }
+    }
+    else if (!read && (reg == 0x01f8 || reg == 0x01fc))
+    {
+        s_wanted_receiver[reg == 0x01f8 ? 0 : 1] = value;
     }
     // The window to the register for Wi-Fi and Bluetooth works only while the processor runs.
     else if (read && reg == 0x1703)

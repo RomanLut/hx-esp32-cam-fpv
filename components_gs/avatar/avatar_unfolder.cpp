@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <type_traits>
 #include <utility>
 
 #include "avatar_vector.h"
@@ -152,6 +153,12 @@ inline Shorts wideHigh(Bytes a) { return vshlq_n_s16(vmovl_s8(vget_high_s8(a)), 
 inline Four floatsLow(Shorts a) { return vcvtq_f32_s32(vmovl_s16(vget_low_s16(a))); }
 inline Four floatsHigh(Shorts a) { return vcvtq_f32_s32(vmovl_s16(vget_high_s16(a))); }
 inline void addSum(FourInts& sum, Bytes a) { sum = vpadalq_s16(sum, vpaddlq_s8(a)); }
+inline void addSum16(FourInts& sum, Shorts a) { sum = vpadalq_s16(sum, a); }
+inline void addProducts16(FourInts& sum, Shorts a, Shorts b)
+{
+    sum = vmlal_s16(sum, vget_low_s16(a), vget_low_s16(b));
+    sum = vmlal_s16(sum, vget_high_s16(a), vget_high_s16(b));
+}
 inline void addProducts(FourInts& sum, Bytes a, Bytes b)
 {
     sum = vpadalq_s16(sum, vmull_s8(vget_low_s8(a), vget_low_s8(b)));
@@ -216,6 +223,7 @@ inline void addProducts16(FourInts& sum, Shorts a, Shorts b)
     }
 #endif
 }
+inline void addSum16(FourInts& sum, Shorts a) { addProducts16(sum, a, all16(1)); }
 inline void addProducts(FourInts& sum, Bytes a, Bytes b)
 {
     addProducts16(sum, wideLow(a) >> 8, wideLow(b) >> 8);
@@ -282,6 +290,96 @@ void takeApart(const uint64_t* words, int8_t* to)
 
 //===================================================================================
 //===================================================================================
+// Takes the words of an RTL8822E apart: kWords of each of the four parts, 64 times as large, so that they fill 16 bits.
+void takeApart(const uint64_t* words, int16_t* to)
+{
+    const Shorts upper = all16(static_cast<int16_t>(0xf000));
+    const Shorts lower = all16(0x0fc0);
+    for (size_t n = 0; n < Unfolder::kWords; n += 8)
+    {
+        std::array<Shorts, 4> quarters;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+        const int16x8x4_t from = vld4q_s16(reinterpret_cast<const int16_t*>(words + n));
+        quarters = {from.val[0], from.val[1], from.val[2], from.val[3]};
+#else
+        std::memcpy(quarters.data(), words + n, sizeof(quarters));
+        for (int turn = 0; turn < 2; turn++)
+        {
+            const std::array<Shorts, 4> in = quarters;
+            for (size_t k = 0; k < 2; k++)
+            {
+                quarters[k] = picked<0, 2, 4, 6, 8, 10, 12, 14>(in[2 * k], in[2 * k + 1]);
+                quarters[k + 2] = picked<1, 3, 5, 7, 9, 11, 13, 15>(in[2 * k], in[2 * k + 1]);
+            }
+        }
+#endif
+        for (size_t late = 0; late < 2; late++)
+        {
+            const Shorts low = quarters[2 * late];
+            const Shorts high = quarters[2 * late + 1];
+            store16(to + 2 * late * Unfolder::kWords + n, low << 6);
+            store16(to + (2 * late + 1) * Unfolder::kWords + n, ((high << 12) & upper) | ((low >> 4) & lower));
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// In 1 to 4 of 100 words the RTL8822E gives the upper four bits of the late imaginary part of another moment, and the value
+// comes out 64 too high or too low. Without this no block of a real VTX could be read. 6.25 ns after the early sample the
+// signal has hardly changed but for the turn of its centre, so a value is wrong when it is far from that. How far the right ones
+// are is known from the real part, which has no such errors.
+void repairLateSamples(int16_t* values, int centre_mhz)
+{
+    constexpr size_t kWords = Unfolder::kWords;
+    constexpr auto kCount = static_cast<double>(kWords);
+    const double angle = 2.0 * std::numbers::pi * centre_mhz * kBetween;
+    const Shorts cosine = all16(fixed(std::cos(angle)));
+    const Shorts sine = all16(fixed(std::sin(angle)));
+    const Shorts minus_sine = all16(fixed(-std::sin(angle)));
+    // 32 times the numbers of the converter: a difference of two of them has to fit.
+    constexpr double kUnit = 32.0;
+    const auto at = [values](size_t part, size_t n) { return load16(values + part * kWords + n) >> 1; };
+    const auto awayFrom = [&](size_t part, size_t n)
+    {
+        const Shorts re = at(0, n);
+        const Shorts im = at(1, n);
+        const Shorts expected = part == 2 ? addSaturated16(times16(re, cosine), times16(im, minus_sine)) : addSaturated16(times16(re, sine), times16(im, cosine));
+        return addSaturated16(at(part, n), -expected);
+    };
+    // Of both late parts: the mean values are those of the converters.
+    std::array<FourInts, 2> sums = {};
+    FourInts squares = {};
+    for (size_t n = 0; n < kWords; n += 8)
+    {
+        const Shorts re = awayFrom(2, n) >> 5;
+        addSum16(sums[0], re);
+        addSum16(sums[1], awayFrom(3, n) >> 5);
+        addProducts16(squares, re, re);
+    }
+    const double mean = sumOf(sums[0]) / kCount;
+    const double spread = std::max(sumOf(squares) / kCount - mean * mean, 0.0);
+    // The more likely one of the two values, with 2.5 of 100 wrong.
+    constexpr double kStep = 64.0;
+    const double most = std::min(kStep / 2 + spread * std::log(2.0 * 0.975 / 0.025) / kStep, 2.0 * kStep);
+    // Half a unit was lost with the shift.
+    const double middle = sumOf(sums[1]) / kCount + 0.5;
+    const auto whole = [](double value) { return all16(static_cast<int16_t>(std::lround(std::clamp(value * kUnit, -32767.0, 32767.0)))); };
+    const Shorts highest = whole(middle + most);
+    const Shorts lowest = whole(middle - most);
+    const Shorts step = whole(kStep);
+    int16_t* late = values + 3 * kWords;
+    for (size_t n = 0; n < kWords; n += 8)
+    {
+        const Shorts away = awayFrom(3, n);
+        const Shorts change = (step & reinterpret_cast<Shorts>(away < lowest)) - (step & reinterpret_cast<Shorts>(away > highest));
+        const Shorts right = addSaturated16(load16(late + n), addSaturated16(change, change));
+        store16(late + n, right);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Real and imaginary part become a * real + b * imaginary + c each.
 struct Correction
 {
@@ -298,8 +396,11 @@ struct Correction
 // The converters deliver one part 0.2 to 0.7 dB stronger and the angle between them up to 4 degrees off, which adds a
 // mirror image of the signal about 27 dB below it. The chip corrects that only behind the converters, and the unfolding
 // makes it stronger. Measured in each piece, so that nothing has to be known about the adapter.
-float findCorrections(const std::array<const int8_t*, 4>& parts, int centre_mhz, std::array<Correction, 2>& corrections, double& gain)
+template <typename Value>
+float findCorrections(const std::array<const Value*, 4>& parts, int centre_mhz, std::array<Correction, 2>& corrections, double& gain)
 {
+    // How many units of the converter one of the RTL8822B is.
+    constexpr double kFiner = std::is_same_v<Value, int8_t> ? 1.0 : 4.0;
     std::array<double, 4> means;
     double real = 0.0;
     double imaginary = 0.0;
@@ -309,22 +410,39 @@ float findCorrections(const std::array<const int8_t*, 4>& parts, int centre_mhz,
         std::array<FourInts, 5> sums = {};
         for (size_t n = 0; n < Unfolder::kWords; n += 16)
         {
-            Bytes re;
-            Bytes im;
-            std::memcpy(&re, parts[part] + n, sizeof(re));
-            std::memcpy(&im, parts[part + 1] + n, sizeof(im));
-            addSum(sums[0], re);
-            addSum(sums[1], im);
-            addProducts(sums[2], re, re);
-            addProducts(sums[3], im, im);
-            addProducts(sums[4], re, im);
+            if constexpr (std::is_same_v<Value, int8_t>)
+            {
+                Bytes re;
+                std::memcpy(&re, parts[part] + n, sizeof(re));
+                Bytes im;
+                std::memcpy(&im, parts[part + 1] + n, sizeof(im));
+                addSum(sums[0], re);
+                addSum(sums[1], im);
+                addProducts(sums[2], re, re);
+                addProducts(sums[3], im, im);
+                addProducts(sums[4], re, im);
+            }
+            else
+            {
+                for (size_t half = 0; half < 16; half += 8)
+                {
+                    const Shorts re = load16(parts[part] + n + half) >> 6;
+                    const Shorts im = load16(parts[part + 1] + n + half) >> 6;
+                    addSum16(sums[0], re);
+                    addSum16(sums[1], im);
+                    addProducts16(sums[2], re, re);
+                    addProducts16(sums[3], im, im);
+                    addProducts16(sums[4], re, im);
+                }
+            }
         }
-        constexpr auto kCount = static_cast<double>(Unfolder::kWords);
+        constexpr double kCount = static_cast<double>(Unfolder::kWords) * kFiner;
+        constexpr double kSquares = kCount * kFiner;
         means[part] = sumOf(sums[0]) / kCount;
         means[part + 1] = sumOf(sums[1]) / kCount;
-        real += sumOf(sums[2]) / kCount - means[part] * means[part];
-        imaginary += sumOf(sums[3]) / kCount - means[part + 1] * means[part + 1];
-        both += sumOf(sums[4]) / kCount - means[part] * means[part + 1];
+        real += sumOf(sums[2]) / kSquares - means[part] * means[part];
+        imaginary += sumOf(sums[3]) / kSquares - means[part + 1] * means[part + 1];
+        both += sumOf(sums[4]) / kSquares - means[part] * means[part + 1];
     }
     const double rest = real > 0.0 ? imaginary - both * both / real : 0.0;
     const double common = rest > 0.0 ? both / real : 0.0;
@@ -387,8 +505,10 @@ struct Turns
 
 //===================================================================================
 //===================================================================================
-// Corrects the samples and turns them back. A byte is taken 256 times as large, and a product is divided by 32768.
-void correct(const int8_t* real, const int8_t* imaginary, const Correction& correction, int centre_mhz, int16_t* to_real, int16_t* to_imaginary)
+// Corrects the samples and turns them back. A byte is taken 256 times as large, as the values of the RTL8822E already are, and a
+// product is divided by 32768.
+template <typename Value>
+void correct(const Value* real, const Value* imaginary, const Correction& correction, int centre_mhz, int16_t* to_real, int16_t* to_imaginary)
 {
     const auto whole = [](double value) { return all16(static_cast<int16_t>(std::lround(std::clamp(value, -32767.0, 32767.0)))); };
     const std::array<Shorts, 2> by_real = {whole(correction.real[0] * 128), whole(correction.real[1] * 128)};
@@ -399,12 +519,22 @@ void correct(const int8_t* real, const int8_t* imaginary, const Correction& corr
     size_t at = 0;
     for (size_t n = 0; n < Unfolder::kWords; n += 16)
     {
-        Bytes re;
-        Bytes im;
-        std::memcpy(&re, real + n, sizeof(re));
-        std::memcpy(&im, imaginary + n, sizeof(im));
-        const std::array<Shorts, 2> wide_re = {wideLow(re), wideHigh(re)};
-        const std::array<Shorts, 2> wide_im = {wideLow(im), wideHigh(im)};
+        std::array<Shorts, 2> wide_re;
+        std::array<Shorts, 2> wide_im;
+        if constexpr (std::is_same_v<Value, int8_t>)
+        {
+            Bytes re;
+            std::memcpy(&re, real + n, sizeof(re));
+            Bytes im;
+            std::memcpy(&im, imaginary + n, sizeof(im));
+            wide_re = {wideLow(re), wideHigh(re)};
+            wide_im = {wideLow(im), wideHigh(im)};
+        }
+        else
+        {
+            wide_re = {load16(real + n), load16(real + n + 8)};
+            wide_im = {load16(imaginary + n), load16(imaginary + n + 8)};
+        }
         for (size_t half = 0; half < 2; half++)
         {
             const auto corrected = [&](size_t out)
@@ -518,7 +648,7 @@ void fillBetween(const int16_t* early, int16_t* late, int16_t* to)
 //===================================================================================
 // Four consecutive output samples. Their places and the filters repeat every 28 samples. Use the same four
 // filters for both antennas and add up each set of products while they are still in registers.
-template <size_t kFirst>
+template <size_t kAntennas, size_t kFirst>
 inline void fourSamples(const std::array<const int16_t*, 4>& inputs, const std::array<float*, 4>& outputs,
                         const std::array<float, 4>& scales, const int16_t* taps, size_t block)
 {
@@ -538,8 +668,65 @@ inline void fourSamples(const std::array<const int16_t*, 4>& inputs, const std::
         store(outputs[part + 1] + block * kUp + kFirst, floatsHigh(both) * all(scales[part + 1]));
     };
     antenna(0);
-    antenna(2);
+    if constexpr (kAntennas == 2)
+    {
+        antenna(2);
+    }
 }
+
+//===================================================================================
+//===================================================================================
+// From 20 to 22.4 MS/s.
+template <size_t kAntennas>
+void changeRate(const std::array<const int16_t*, 4>& inputs, const std::array<float*, 4>& outputs, const std::array<float, 4>& scales, const int16_t* taps)
+{
+    for (size_t block = 0; block < Unfolder::kOut / kUp; block++)
+    {
+        fourSamples<kAntennas, 0>(inputs, outputs, scales, taps, block);
+        fourSamples<kAntennas, 4>(inputs, outputs, scales, taps, block);
+        fourSamples<kAntennas, 8>(inputs, outputs, scales, taps, block);
+        fourSamples<kAntennas, 12>(inputs, outputs, scales, taps, block);
+        fourSamples<kAntennas, 16>(inputs, outputs, scales, taps, block);
+        fourSamples<kAntennas, 20>(inputs, outputs, scales, taps, block);
+        fourSamples<kAntennas, 24>(inputs, outputs, scales, taps, block);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// How strong the early samples of an RTL8822E are, without the constant part of the converters.
+class LevelSums
+{
+public:
+    void add(const uint64_t* words, size_t count)
+    {
+        m_count += static_cast<double>(count);
+        for (size_t n = 0; n < count; n++)
+        {
+            for (size_t part = 0; part < m_sums.size(); part++)
+            {
+                const auto value = static_cast<int32_t>(static_cast<uint32_t>(words[n]) << (22 - 10 * part)) >> 22;
+                m_sums[part] += value;
+                m_squares += value * value;
+            }
+        }
+    }
+
+    float level() const
+    {
+        double power = static_cast<double>(m_squares) / m_count;
+        for (const int32_t sum : m_sums)
+        {
+            power -= sum / m_count * (sum / m_count);
+        }
+        return static_cast<float>(std::sqrt(std::max(power, 0.0)));
+    }
+
+private:
+    double m_count = 0.0;
+    std::array<int32_t, 2> m_sums = {};
+    int64_t m_squares = 0;
+};
 
 } // namespace
 
@@ -555,6 +742,32 @@ Unfolder::Unfolder()
 
 //===================================================================================
 //===================================================================================
+template <typename Value>
+void Unfolder::fillAntenna(const std::array<const Value*, 4>& parts, int centre_mhz, size_t antenna, float& level, std::array<const int16_t*, 4>& inputs, std::array<float, 4>& scales)
+{
+    std::array<int16_t*, 4> samples;
+    for (size_t part = 0; part < 4; part++)
+    {
+        samples[part] = &m_samples[(4 * antenna + part) * (kWords + 2 * kMargin) + kMargin];
+    }
+    std::array<Correction, 2> corrections;
+    double gain = 1.0;
+    level = findCorrections(parts, centre_mhz, corrections, gain);
+    for (size_t part = 0; part < 4; part += 2)
+    {
+        correct(parts[part], parts[part + 1], corrections[part / 2], centre_mhz, samples[part], samples[part + 1]);
+    }
+    for (size_t part = 0; part < 2; part++)
+    {
+        int16_t* to = &m_between[(2 * antenna + part) * (2 * kWords + 2 * kMargin) + kMargin];
+        fillBetween(samples[part], samples[part + 2], to);
+        inputs[2 * antenna + part] = to - kRateBefore;
+        scales[2 * antenna + part] = static_cast<float>(1.0 / (std::max(level, 1e-3f) * std::numbers::sqrt2 * gain * kTapScale * kRateScale));
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // The bytes of an antenna are the late sample and then the early one, each with the real part first.
 void Unfolder::unfold(const uint64_t* words, int centre_mhz, const std::array<std::array<float*, 2>, 2>& out, std::array<float, 2>& levels)
 {
@@ -565,38 +778,26 @@ void Unfolder::unfold(const uint64_t* words, int centre_mhz, const std::array<st
     {
         const int8_t* bytes = &m_bytes[4 * antenna * kWords];
         const std::array<const int8_t*, 4> parts = {bytes + 2 * kWords, bytes + 3 * kWords, bytes, bytes + kWords};
-        std::array<int16_t*, 4> samples;
-        for (size_t part = 0; part < 4; part++)
-        {
-            samples[part] = &m_samples[(4 * antenna + part) * (kWords + 2 * kMargin) + kMargin];
-        }
-        std::array<Correction, 2> corrections;
-        double gain = 1.0;
-        levels[antenna] = findCorrections(parts, centre_mhz, corrections, gain);
-        for (size_t part = 0; part < 4; part += 2)
-        {
-            correct(parts[part], parts[part + 1], corrections[part / 2], centre_mhz, samples[part], samples[part + 1]);
-        }
-        for (size_t part = 0; part < 2; part++)
-        {
-            int16_t* to = &m_between[(2 * antenna + part) * (2 * kWords + 2 * kMargin) + kMargin];
-            fillBetween(samples[part], samples[part + 2], to);
-            inputs[2 * antenna + part] = to - kRateBefore;
-            scales[2 * antenna + part] = static_cast<float>(1.0 / (std::max(levels[antenna], 1e-3f) * std::numbers::sqrt2 * gain * kTapScale * kRateScale));
-        }
+        fillAntenna(parts, centre_mhz, antenna, levels[antenna], inputs, scales);
     }
-    const std::array<float*, 4> outputs = {out[0][0], out[0][1], out[1][0], out[1][1]};
-    for (size_t block = 0; block < kOut / kUp; block++)
-    {
-        const int16_t* taps = m_taps.data();
-        fourSamples<0>(inputs, outputs, scales, taps, block);
-        fourSamples<4>(inputs, outputs, scales, taps, block);
-        fourSamples<8>(inputs, outputs, scales, taps, block);
-        fourSamples<12>(inputs, outputs, scales, taps, block);
-        fourSamples<16>(inputs, outputs, scales, taps, block);
-        fourSamples<20>(inputs, outputs, scales, taps, block);
-        fourSamples<24>(inputs, outputs, scales, taps, block);
-    }
+    changeRate<2>(inputs, {out[0][0], out[0][1], out[1][0], out[1][1]}, scales, m_taps.data());
+}
+
+//===================================================================================
+//===================================================================================
+void Unfolder::unfoldOne(const uint64_t* words, int centre_mhz, const std::array<float*, 2>& out, float& level)
+{
+    m_values.resize(4 * kWords);
+    int16_t* values = m_values.data();
+    takeApart(words, values);
+    repairLateSamples(values, centre_mhz);
+    std::array<float, 4> scales = {};
+    std::array<const int16_t*, 4> inputs = {};
+    const std::array<const int16_t*, 4> parts = {values, values + kWords, values + 2 * kWords, values + 3 * kWords};
+    fillAntenna(parts, centre_mhz, 0, level, inputs, scales);
+    changeRate<1>(inputs, {out[0], out[1], nullptr, nullptr}, scales, m_taps.data());
+    // Four times as fine as with 8 bits.
+    level *= 4.0f;
 }
 
 //===================================================================================
@@ -631,6 +832,29 @@ float Unfolder::level(const uint64_t* words, size_t antenna)
     }
     // Of the four, two make one sample.
     return static_cast<float>(std::sqrt(std::max(power, 0.0) / 2));
+}
+
+//===================================================================================
+//===================================================================================
+// From the early samples alone, which have no wrong values. As in level(), an eighth of the words.
+float Unfolder::levelOfOne(const uint64_t* words)
+{
+    LevelSums sums;
+    constexpr size_t kLine = 8;
+    for (size_t first = 0; first < kWords; first += 8 * kLine)
+    {
+        sums.add(words + first, kLine);
+    }
+    return sums.level();
+}
+
+//===================================================================================
+//===================================================================================
+float Unfolder::levelOfFew(const uint64_t* words, size_t count)
+{
+    LevelSums sums;
+    sums.add(words, count);
+    return sums.level();
 }
 
 } // namespace gs::avatar

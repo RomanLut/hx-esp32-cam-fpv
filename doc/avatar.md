@@ -14,7 +14,7 @@ The mode exists thanks to **[AVATAR-OPENRF](https://github.com/Fire18Parrot/AVAT
 
 - 1080p video at 60 frames per second, in H.265, as the VTX sends it.
 - The video comes as good as the link allows, without a setting. An RTL8812BU or RTL8822BU receives everything that the VTX sends: up to 24 Mbit/s with a good signal. When the signal gets weaker or the processor is too busy, the ground station asks the VTX for less at once, so that the picture gets coarser instead of breaking up, and for more again when the signal is good for some seconds.
-- An RTL8812EU can receive only a part of what the VTX sends. The VTX repeats everything then, and about 2 Mbit/s of video are left. The picture is much coarser than in the goggles, mostly in movement.
+- An RTL8812EU receives everything too, but only up to 16 Mbit/s. It uses one antenna at a time, the one with the stronger signal, so an RTL8812BU has the better reception with a weak signal.
 - The OSD of the flight controller is shown. The VTX loses about a quarter of its data in this mode, which the ground station repairs. A text that changes can be incomplete for a second.
 - When a part of a picture is lost on the way, this part shows the picture before for a moment. The recording has the same complete pictures.
 - When the signal is lost, the last picture stays on the screen with a red frame, and the ground station connects again by itself. When you switch the VTX off and on, the picture comes back 10 to 20 seconds later.
@@ -109,7 +109,7 @@ When the picture is bad, *Ground Station Settings -> Debugging -> Toggle Statist
 | Rate changes | ```1 down, 1 up``` | How often the ground station changed the modulation in the last minute | Many: the signal changes a lot |
 | Lost blocks | ```12 of 33480``` | Blocks of video missing in the picture, in the last minute. 100 are about 0.2 seconds | See the next line for the reason |
 | Air/USB/GS | ```12/0/0``` | Blocks that could not be read in the last minute, by the reason: the signal, the USB, and a processor that is too slow. When the VTX sends each block several times, they may not be missing in the picture | USB: use another port or cable, and nothing else on the same hub. GS: close other apps, let the device cool down |
-| Beacons | ```140/s, 0 missed``` | What the ground station sends to the VTX per second, and how many were too late in the last minute. 93 with an RTL8812EU | Many missed: the USB or the processor is too busy |
+| Beacons | ```140/s, 0 missed``` | What the ground station sends to the VTX per second, and how many were too late in the last minute. 93 when the ground station has asked for the least video | Many missed: the USB or the processor is too busy |
 | VTX | ```hears 23 dB, 62 C``` | How clearly the VTX hears the ground station, and its temperature | Below about 5 dB the connection may break: raise *Uplink Power* |
 | Rx/Dec/Shown | ```60/59/58 FPS``` | Pictures per second that were received, that the video decoder gave out, and that reached the display | Fewer received: see the lines above. Fewer decoded: the decoder of the device is too slow. Fewer shown: the display has a lower refresh rate, or the device is too busy |
 | GS load | ```62 %, 7 ms``` | How busy the threads for the radio signal are, and how late the oldest part of the signal came to them | Near 100 %: the ground station chooses less video by itself |

@@ -53,6 +53,7 @@
 #include "gs_spectrum_model.h"
 #include "gs_spectrum_sweep.h"
 #include "gs_wifi_scan_model.h"
+#include "realtek_iq_stream.h"
 #include "settings_storage.h"
 
 using gs::core::TransportKind;
@@ -807,12 +808,14 @@ namespace
 
 //===================================================================================
 //===================================================================================
-// An RTL8812BU in the Avatar mode, with a VTX that is always there and no goggles: first the recordings that listen for
-// those, with nothing in them, then the pieces of the VTX. Packs the banks as realtek_schedule.S and realtek_pieces.S do.
+// An RTL8812BU or RTL8812EU in the Avatar mode, with a VTX that is always there and no goggles: first the recordings that
+// listen for those, with nothing in them, then the pieces of the VTX. Packs the banks as realtek_schedule.S and
+// realtek_pieces.S do. Antenna B of the RTL8812EU receives 5 dB more than A.
 class FakeAvatarReceiver
 {
 public:
-    FakeAvatarReceiver()
+    explicit FakeAvatarReceiver(fakeusb::Chip chip)
+        : m_one_antenna(chip == fakeusb::Chip::Rtl8822E)
     {
         std::mt19937 random(31);
         avatar_test::Conditions conditions;
@@ -823,7 +826,16 @@ public:
             content.number = static_cast<uint8_t>(n);
             content.video.assign(500, static_cast<uint8_t>(n + 1));
             conditions.late_us = 6.5 + (n % 4 >= 2 ? 4 * gs::avatar::kSymbolUs : 0.0);
-            m_pieces.push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random));
+            if (!m_one_antenna)
+            {
+                m_pieces[0].push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random));
+                continue;
+            }
+            for (size_t antenna = 0; antenna < 2; antenna++)
+            {
+                conditions.level = antenna == 0 ? 160.0f : 280.0f;
+                m_pieces[antenna].push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random, gs::avatar::PieceFormat::OneAntenna));
+            }
         }
     }
 
@@ -848,19 +860,33 @@ public:
             m_bank = frame * (m_sends_pieces ? 4 : 2);
             std::this_thread::sleep_until(m_start + std::chrono::microseconds(frame * uint64_t{kFrame} / 5));
             m_steering = fakeusb::steering();
+            if (m_one_antenna && m_sends_pieces)
+            {
+                const fakeusb::WantedReceiver wanted = fakeusb::wantedReceiver();
+                m_antenna = static_cast<size_t>(wanted.antenna);
+                m_steering = (m_steering & 0xff000000) | static_cast<uint32_t>(wanted.antenna) << 16 | static_cast<uint32_t>(wanted.gain_index[1]) << 8 | static_cast<uint32_t>(wanted.gain_index[0]);
+            }
         }
         static const std::vector<uint64_t> s_silence(8192);
-        const auto* bank = reinterpret_cast<const uint8_t*>((m_sends_pieces ? m_pieces[m_bank % m_pieces.size()] : s_silence).data());
+        const auto* bank = reinterpret_cast<const uint8_t*>((m_sends_pieces ? m_pieces[m_antenna][m_bank % 8] : s_silence).data());
         constexpr size_t kLarge = 16352;
         constexpr size_t kHeader = 24;
         constexpr size_t kBank = 65536;
         constexpr size_t kTail = kBank - 4 * kLarge - kHeader;
-        const size_t copied = m_sends_pieces && part == 1 ? 5760 : 0;
+        const size_t copied = m_sends_pieces && part == 1 && !m_one_antenna ? 5760 : 0;
         std::vector<uint8_t> payload;
+        // Adds bytes from a place on the USB side, where the RTL8822E has the first 0x6000 bytes of a bank behind the rest.
+        const auto add = [&](size_t from, size_t size)
+        {
+            for (size_t n = 0; n < size; n++)
+            {
+                payload.push_back(bank[(from + n + (m_one_antenna ? 0x6000 : 0)) % kBank]);
+            }
+        };
+        const auto large = [&](size_t n) { return (n + (m_one_antenna ? 2 : 0)) % 4 * kLarge; };
         if (m_packet < 4)
         {
-            const uint8_t* from = bank + m_packet * kLarge + kHeader;
-            payload.assign(from, from + kLarge - (m_packet == 3 ? copied : 0));
+            add(large(m_packet) + kHeader, kLarge - (m_packet == 3 ? copied : 0));
         }
         else
         {
@@ -870,10 +896,16 @@ public:
             payload.assign(bytes, bytes + sizeof(report));
             for (size_t n = 0; n < 4; n++)
             {
-                payload.insert(payload.end(), bank + n * kLarge, bank + n * kLarge + kHeader);
+                add(large(n), kHeader);
             }
-            payload.insert(payload.end(), bank + kBank - kTail, bank + kBank);
-            payload.insert(payload.end(), bank + kBank - kTail - copied, bank + kBank - kTail);
+            add(kBank - kTail, kTail);
+            add(kBank - kTail - copied, copied);
+            if (m_one_antenna && m_sends_pieces && part == 2)
+            {
+                // The look at the other antenna.
+                const auto* other = reinterpret_cast<const uint8_t*>(m_pieces[1 - m_antenna][m_bank % 8].data()) + kBank / 2;
+                payload.insert(payload.end(), other, other + RealtekIqStream::kProbeWords * sizeof(uint64_t));
+            }
         }
         m_bank += m_packet == 4 ? 1 : 0;
         m_packet = (m_packet + 1) % 5;
@@ -885,7 +917,10 @@ public:
     }
 
 private:
-    std::vector<std::vector<uint64_t>> m_pieces;
+    const bool m_one_antenna;
+    // Of each antenna with the RTL8812EU. The first ones have both with the RTL8812BU.
+    std::array<std::vector<std::vector<uint64_t>>, 2> m_pieces;
+    size_t m_antenna = 0;
     int m_starts = 0;
     bool m_sends_pieces = false;
     std::chrono::steady_clock::time_point m_start;
@@ -896,18 +931,20 @@ private:
 
 }
 
-// With an RTL8812BU: it listens for the goggles, then records all blocks of the VTX, sets the gain of
-// both antennas and sends a beacon in every frame. Unplugging it ends all of that.
-TEST(ModeSwitch, AvatarReceivesAllBlocks)
+//===================================================================================
+//===================================================================================
+// It listens for the goggles, then records all blocks of the VTX, sets the gain of both antennas and sends a beacon in every
+// frame. An RTL8812EU, which records only one of them, takes the better one. Unplugging it ends all of that.
+static void checkAvatarReceivesAllBlocks(fakeusb::Chip chip)
 {
     {
-        FakeAvatarReceiver receiver;
+        FakeAvatarReceiver receiver(chip);
         RunningGs gs(TransportKind::APFPV);
         gs::avatar::Settings settings;
         settings.goggles = 0x11223344;
         settings.vtx = 0x55667788;
         gs::avatar::setSettings(settings);
-        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        fakeusb::setChip(chip);
         fakeusb::setBulkSource([&receiver](int, uint8_t* buffer, int) { return receiver.nextPacket(buffer); });
         REQUIRE(gs.chooseMode(TransportKind::Avatar));
         const int fd = gs.openAdapter();
@@ -923,10 +960,19 @@ TEST(ModeSwitch, AvatarReceivesAllBlocks)
         CHECK(waitUntil([]() { return fakeusb::counters().packets_sent > 200; }, std::chrono::seconds(20)));
         CHECK_EQ(fakeusb::programParameter(80), static_cast<uint32_t>(gs::avatar::piecePlan().first_beacon));
         CHECK(fakeusb::programCanSend());
-        CHECK_EQ(fakeusb::analyzerRate(), 3);
-        // The same level at both antennas, but too much of it.
-        CHECK(fakeusb::gainIndex(0) > gs::avatar::PieceGain::kLeast);
-        CHECK(fakeusb::gainIndex(1) > gs::avatar::PieceGain::kLeast);
+        if (chip == fakeusb::Chip::Rtl8822E)
+        {
+            CHECK(waitUntil([]() { return fakeusb::wantedReceiver().antenna == 1; }));
+            // Its level is too high.
+            CHECK(waitUntil([]() { return fakeusb::wantedReceiver().gain_index[1] > gs::avatar::PieceGain::kLeast; }));
+        }
+        else
+        {
+            CHECK_EQ(fakeusb::analyzerRate(), 3);
+            // The same level at both antennas, but too much of it.
+            CHECK(fakeusb::gainIndex(0) > gs::avatar::PieceGain::kLeast);
+            CHECK(fakeusb::gainIndex(1) > gs::avatar::PieceGain::kLeast);
+        }
         fakeusb::unplug(fd);
         CHECK(waitUntil([&]() { return avatar.videoQuality() == 0.0f; }, std::chrono::seconds(5)));
         fakeusb::setBulkSource(nullptr);
@@ -937,6 +983,9 @@ TEST(ModeSwitch, AvatarReceivesAllBlocks)
     CHECK_EQ(fakeusb::liveRadios(), 0);
     CHECK_EQ(fakeusb::liveContexts(), 0);
 }
+
+TEST(ModeSwitch, AvatarReceivesAllBlocks) { checkAvatarReceivesAllBlocks(fakeusb::Chip::Rtl8822B); }
+TEST(ModeSwitch, AvatarReceivesAllBlocksRtl8812eu) { checkAvatarReceivesAllBlocks(fakeusb::Chip::Rtl8822E); }
 
 // An RTL8812BU that has changed to USB 3 only answers short reads, and stores wrong values while it receives packets. The
 // spectrum gave up at the first recording.

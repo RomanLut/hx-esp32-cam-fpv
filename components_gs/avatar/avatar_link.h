@@ -83,7 +83,7 @@ struct RecordingSlot
 constexpr std::array<RecordingSlot, 4> kRecordingSlots = {{{0, 0}, {0, 3}, {1, 3}, {2, 2}}};
 const RecordingPlan& roundPlan();
 
-// The four blocks of every burst, as pieces of the converters' samples (see Unfolder), which only an RTL8822B can record.
+// The four blocks of every burst, as pieces of the converters' samples, see Unfolder.
 // Each piece is recorded over the one before the last, which has to be sent by then. So the third and the fourth start four
 // symbols late in their blocks. With the third at the start of its block, 47 us were left on average, and 1 of 50 blocks of
 // a real VTX got lost.
@@ -138,6 +138,8 @@ struct LinkSettings
     uint32_t goggles = 0;
     uint32_t vtx = 0;
     VideoMode video = VideoMode::Rounds;
+    // With VideoMode::AllBlocks.
+    PieceFormat pieces = PieceFormat::BothAntennas;
 };
 
 //===================================================================================
@@ -329,9 +331,13 @@ public:
     // realtek_pieces.S. With 0x28 a weak signal was too small for the converters: their own noise covered it, which cost 4 dB.
     static constexpr int kLeast = 0x1c;
 
+    explicit PieceGain(PieceFormat format = PieceFormat::BothAntennas) : m_wanted_level(format == PieceFormat::OneAntenna ? 50.0f : 42.0f) {}
+
     // Level of a piece in units of the converters, and the start of the piece on any clock in fifths of a microsecond.
     // Returns the new index when it should change; the caller then calls changed().
-    std::optional<int> add(uint32_t number, int64_t start, float level);
+    std::optional<int> add(uint32_t number, int64_t start, float level) { return addAt(number, indexAt(start), level); }
+    // The same for a piece whose index the adapter has told, without changed().
+    std::optional<int> addAt(uint32_t number, std::optional<int> recorded_with, float level);
     // The adapter took the new index at some time between these two, on the same clock.
     void changed(int64_t from, int64_t to);
     int index() const { return m_index; }
@@ -348,6 +354,10 @@ private:
     // Nothing if it changed during the piece.
     std::optional<int> indexAt(int64_t start) const;
 
+    // With the 10 bits of the RTL8822E and 4 bits for each carrier, made pieces came out right with 45 to 65. Below that the
+    // noise of the converters is too strong, and above it its wrong values cannot be told from the right ones any more, see
+    // Unfolder.
+    const float m_wanted_level;
     int m_index = kLeast;
     // The newest last. The first one holds from the beginning.
     std::vector<Change> m_changes = {{kLeast, std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::min()}};
@@ -355,6 +365,32 @@ private:
     // The index that would be right for the loudest piece of this frame so far, and for the frame before.
     std::optional<float> m_wanted;
     float m_before = 0.0f;
+};
+
+//===================================================================================
+//===================================================================================
+// For an adapter that records only one antenna at a time and gives a short look at the other one in each frame: sets the gain of
+// both and takes the stronger one. The adapter tells with each piece what it was recorded with.
+class AntennaChoice
+{
+public:
+    struct Change
+    {
+        std::array<std::optional<int>, 2> gains;
+        std::optional<int> antenna;
+    };
+    // A piece of `antenna`, recorded with these indices of the gain, and the level of the other antenna if there was a look at it,
+    // which comes with the third piece of a frame. Returns what should change.
+    Change add(uint32_t number, int antenna, const std::array<int, 2>& gains, float level, std::optional<float> other_level);
+    int antenna() const { return m_antenna; }
+    const PieceGain& gain(size_t antenna) const { return m_gains[antenna]; }
+
+private:
+    std::array<PieceGain, 2> m_gains = {PieceGain(PieceFormat::OneAntenna), PieceGain(PieceFormat::OneAntenna)};
+    // The one that was asked for last.
+    int m_antenna = 0;
+    // By how many dB the other one was stronger lately.
+    float m_lead = 0.0f;
 };
 
 //===================================================================================
@@ -393,6 +429,8 @@ public:
     // No blocks arrive. It begins with kFirst again then.
     void pause();
     int step() const { return m_step; }
+    // Never chooses a better step than this one.
+    void limitTo(int step) { m_most = step; }
     // Whether the threads were the reason for the last worse step, and not lost pieces.
     bool fellBehind() const { return m_fell_behind; }
 
@@ -417,6 +455,7 @@ private:
     std::optional<int> change(int step);
 
     int m_step = kFirst;
+    int m_most = kMost;
     // At the end of the last slot.
     std::optional<Totals> m_before;
     // Since the last change, the newest last.
