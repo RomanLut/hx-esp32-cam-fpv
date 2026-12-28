@@ -15,19 +15,26 @@ namespace gs::avatar
 
 //===================================================================================
 //===================================================================================
-// Puts the blocks back in order and cuts their video into NAL units. Each block comes more than once, and the repeated
-// ones come later than those that follow.
+// Puts the blocks back in order and cuts their video into NAL units. The VTX may send each block more than once, and the
+// repeated ones come later than those that follow.
 class StreamJoiner
 {
 public:
     // A whole NAL unit, without start code.
     std::function<void(const uint8_t* data, size_t size)> on_nal;
+    // The picture has no more slices. A NAL unit is only known to be whole when the next one begins, but the VTX sends a
+    // small one after the last slice of each picture (suffix SEI), mostly in the same block, and its beginning is enough.
+    // Without that, a picture waited until the first slice of the next one was there: 3 to 4 ms, at times 20.
+    std::function<void()> on_picture_end;
     // The messages of a block, once for each block and in order.
     std::function<void(const std::vector<uint8_t>& messages)> on_messages;
     // Before the next messages: blocks are missing, and with them maybe messages.
     std::function<void()> on_lost;
 
     void add(const Block& block);
+    // Whether the VTX sends each block more than once; at first it does. If not, a missing one is lost at once. In
+    // recordings of 45 s, 1 of 1200 missing blocks came later then, and waiting for them held the video up for 21 ms.
+    void setRepeated(bool repeated) { m_repeated = repeated; }
     // To be called when the VTX starts anew, as it counts from another number then.
     void reset();
 
@@ -44,15 +51,19 @@ private:
     };
 
     void join(const std::vector<uint8_t>& video);
+    void lookForPictureEnd(size_t begin);
 
     // Blocks that are missing something before them, by number; the numbers go on where the 8 bits of the VTX start again.
     std::map<int64_t, Waiting> m_waiting;
     int64_t m_next = -1;
     int64_t m_newest = -1;
+    bool m_repeated = true;
     // From the start code of the NAL unit that is not complete yet; empty until one was seen.
     std::vector<uint8_t> m_stream;
     // Where the search for the next start code goes on.
     size_t m_searched = 0;
+    // on_picture_end was called for the unit that is not complete yet.
+    bool m_end_told = false;
     uint64_t m_received = 0;
     uint64_t m_lost = 0;
     uint64_t m_video_bytes = 0;

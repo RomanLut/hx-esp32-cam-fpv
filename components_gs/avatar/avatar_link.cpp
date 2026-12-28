@@ -664,6 +664,14 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
         constexpr uint64_t kMany = 24;
         return change(std::max(kLeast, m_step - (at_once >= kMany ? 2 : 1)));
     }
+    // Of three seconds, so that something else that needs the processor for a moment does not count. The slower modulations
+    // differ too little from each other for that.
+    if (m_step == kMost && m_slots.size() >= static_cast<size_t>(kUsualWait) && load(m_slots.size(), threads) > kMostLoad)
+    {
+        wentWrong();
+        m_fell_behind = true;
+        return change(m_step - 1);
+    }
     constexpr float kClearlyBetterDb = 1.5f;
     if (quality_db > m_tried_db + kClearlyBetterDb)
     {
@@ -716,38 +724,48 @@ uint64_t VideoRate::holes(size_t slots) const
 
 //===================================================================================
 //===================================================================================
+double VideoRate::load(size_t slots, int threads) const
+{
+    double decoding_ms = 0.0;
+    for (size_t n = m_slots.size() - slots; n < m_slots.size(); n++)
+    {
+        decoding_ms += m_slots[n].decoding_ms;
+    }
+    const double slot_ms = static_cast<double>(kSlot) / kPieceStarts.size() * kFrameTicks / kTicksPerUs / 1000;
+    return decoding_ms / (static_cast<double>(slots) * slot_ms * std::max(threads, 1));
+}
+
+//===================================================================================
+//===================================================================================
 // The best one that the signal and the processor should manage, by the newest slots.
 int VideoRate::bestStep(size_t slots, int threads) const
 {
     float mean_db = 0.0f;
     float worst_db = std::numeric_limits<float>::max();
     double failed = 0.0;
-    double decoding_ms = 0.0;
     const auto count = static_cast<double>(slots);
     for (size_t n = m_slots.size() - slots; n < m_slots.size(); n++)
     {
         mean_db += m_slots[n].quality_db / static_cast<float>(slots);
         worst_db = std::min(worst_db, m_slots[n].quality_db);
         failed += static_cast<double>(m_slots[n].failed) / static_cast<double>(kSlot) / count;
-        decoding_ms += m_slots[n].decoding_ms;
     }
-    const double slot_ms = static_cast<double>(kSlot) / kPieceStarts.size() * kFrameTicks / kTicksPerUs / 1000;
-    // The part of the time that the threads are at work. A piece takes 1.15 times as long with modulation 3 as with 2, and up
-    // to 1.3 times as long with 4 as with 3.
-    double load = decoding_ms / (count * slot_ms * std::max(threads, 1));
+    // A piece takes 1.15 times as long with modulation 3 as with 2, and up to 1.3 times as long with 4 as with 3, when the
+    // processor has enough time.
+    double expected_load = load(slots, threads);
     int best = m_step;
     for (int step = m_step + 1; step <= m_most; step++)
     {
         const VideoStep& next = kVideoSteps[static_cast<size_t>(step)];
-        load *= next.modulation == kVideoSteps[static_cast<size_t>(step - 1)].modulation ? 1.0 : next.modulation == kUsualModulation ? 1.3 : 1.15;
+        expected_load *= next.modulation == kVideoSteps[static_cast<size_t>(step - 1)].modulation ? 1.0 : next.modulation == kUsualModulation ? 1.3 : 1.15;
         // What one antenna is not enough for any more takes both.
         const Slot& newest = m_slots.back();
         const bool needs_both = newest.one_antenna_db && *newest.one_antenna_db < next.needed_db;
         // With fewer copies, each block has fewer chances.
         constexpr double kMostHoles = 0.01;
-        constexpr double kMostLoad = 0.8;
+        const double most_load = step == kMost ? kMostExpectedLoad : kMostExpectedOfOthers;
         constexpr float kFadeDb = 1.5f;
-        if (std::pow(failed, next.frames) > kMostHoles || load * (needs_both ? newest.both_take : 1.0f) > kMostLoad || mean_db < next.needed_db || worst_db < next.needed_db - kFadeDb)
+        if (std::pow(failed, next.frames) > kMostHoles || expected_load * (needs_both ? newest.both_take : 1.0f) > most_load || mean_db < next.needed_db || worst_db < next.needed_db - kFadeDb)
         {
             break;
         }

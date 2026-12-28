@@ -38,10 +38,13 @@ constexpr float kLeastPilots = 0.5f;
 constexpr int kFarthestShift = 18;
 // Samples to each side of the place where a symbol is expected to start.
 constexpr size_t kNearStart = 64;
-// Of the error correction, for a channel that was refined and for one that is only as good as the pilots tell. The second
-// one is still refined when that is not enough.
-constexpr int kMostRounds = 25;
-constexpr int kPlainRounds = 12;
+// Of the error correction. A piece lacks a third of each code word, some words more of the bits that matter, and often a
+// single one of 48 needs so many. With 12 to 25 rounds 9 % more blocks of a weak signal were lost, and reading the block in
+// another way took longer than the other rounds.
+constexpr int kMostRounds = 50;
+// Code words that cannot be corrected, until the rest of them is left to the next way of reading the block. With 4 it took
+// longer and got no more blocks through.
+constexpr int kMostBadWords = 2;
 // A quick way that failed so many times in a row is left out for so many blocks.
 constexpr int kMostFailures = 3;
 constexpr int kRest = 16;
@@ -1720,17 +1723,23 @@ void RecordingDecoder::OneAntennaWay::tried(bool worked)
 // Corrects the code words of a block and reads what they hold. The bits that are not sure count as missing at first: with
 // a good signal the checks give those of most words, all words at once. Only the others need a decoder that weighs the
 // bits, which takes much longer for each of them.
-void RecordingDecoder::correct(Block& block, bool refined)
+void RecordingDecoder::correct(Block& block)
 {
     const int words = kWordsPerBit * block.bits_per_carrier;
     const std::vector<BitPlace>& places = placesOf(block.bits_per_carrier);
     const std::vector<uint8_t>& scrambler = scramblerBytes();
     constexpr size_t kInfoBytes = kInfoBits / 8;
-    std::vector<uint8_t> content(static_cast<size_t>(words) * kInfoBytes);
-    uint64_t filled = 0;
+    const uint64_t all_words = ~uint64_t{0} >> (64 - words);
+    if (m_known.place != block.place || m_known.bits_per_carrier != block.bits_per_carrier)
+    {
+        m_known.place = block.place;
+        m_known.bits_per_carrier = block.bits_per_carrier;
+        m_known.right = 0;
+    }
+    std::vector<uint8_t>& content = m_known.content;
+    content.resize(static_cast<size_t>(words) * kInfoBytes);
     if (m_filling_way.pays())
     {
-        const uint64_t all_words = ~uint64_t{0} >> (64 - words);
         takeSigns(static_cast<size_t>(block.bits_per_carrier), static_cast<size_t>(words));
         m_filling.begin(static_cast<size_t>(words));
         // Each line begins with another word.
@@ -1740,16 +1749,29 @@ void RecordingDecoder::correct(Block& block, bool refined)
             const uint64_t sure = turned(m_line_sure[place.line], place.stretch);
             m_filling.set(place.filling, ~sure & all_words, turned(m_line_ones[place.line], place.stretch) & sure);
         }
-        filled = m_filling.correct();
-        m_filling.information(content.data());
+        const uint64_t filled = m_filling.correct();
+        if (m_known.right == 0)
+        {
+            m_filling.information(content.data());
+        }
+        else if ((filled & ~m_known.right) != 0)
+        {
+            m_filled_content.resize(content.size());
+            m_filling.information(m_filled_content.data());
+            for (uint64_t left = filled & ~m_known.right; left != 0; left &= left - 1)
+            {
+                const size_t at = static_cast<size_t>(std::countr_zero(left)) * kInfoBytes;
+                std::copy_n(&m_filled_content[at], kInfoBytes, &content[at]);
+            }
+        }
+        m_known.right |= filled;
         // It costs as much as some words of the other way.
         m_filling_way.tried(std::popcount(filled) * 5 >= words);
     }
-    block.words = std::popcount(filled);
     int failures = 0;
     for (int word = 0; word < words; word++)
     {
-        if ((filled >> word & 1) != 0)
+        if ((m_known.right >> word & 1) != 0)
         {
             continue;
         }
@@ -1770,25 +1792,27 @@ void RecordingDecoder::correct(Block& block, bool refined)
                 bits[place->bit] = from[place->place - static_cast<ptrdiff_t>(part_size)];
             }
         }
-        if (m_ldpc.correct(refined ? kMostRounds : kPlainRounds))
+        if (m_ldpc.correct(kMostRounds))
         {
-            block.words++;
+            m_known.right |= uint64_t{1} << word;
             m_ldpc.information(&content[static_cast<size_t>(word) * kInfoBytes]);
         }
         else
         {
             failures++;
         }
-        // Without a word the others are of no use, and it takes long to find out that words cannot be corrected. But one
-        // that is right tells that the modulation is, so some more are tried.
-        constexpr int kTries = 4;
-        if (failures > 0 && (block.words > 0 || !refined || failures == kTries))
+        // It takes long to find out that a word cannot be corrected, and when there are many, the next way will not get
+        // them all.
+        if (failures == kMostBadWords)
         {
             break;
         }
     }
-    if (block.words == words)
+    block.words = std::popcount(m_known.right);
+    if (m_known.right == all_words)
     {
+        // The next block has none of them.
+        m_known.place = -1;
         for (size_t at = 0; at < content.size(); at++)
         {
             content[at] ^= scrambler[at];
@@ -1842,6 +1866,7 @@ Reception RecordingDecoder::decode(const uint64_t* samples, size_t count, std::o
     Reception result;
     m_antennas = 2;
     m_is_piece = false;
+    m_known.place = -1;
     resample(samples, count, result.levels);
     m_count = m_re[0].size();
     return decodeSamples(std::move(result), offset, std::nullopt);
@@ -1855,6 +1880,7 @@ Reception RecordingDecoder::decodePiece(const uint64_t* words, std::optional<dou
     {
         m_unfolder = std::make_unique<Unfolder>();
     }
+    m_known.place = -1;
     m_antennas = format == PieceFormat::OneAntenna ? 1 : 2;
     for (size_t antenna = 0; antenna < m_antennas; antenna++)
     {
@@ -1887,7 +1913,9 @@ Reception RecordingDecoder::decodePiece(const uint64_t* words, std::optional<dou
     const bool is_known = offset && start;
     if (is_known && m_one_antenna_way.isNext())
     {
+        m_both_left = true;
         Reception quick = readWith(m_one_antenna_way.antenna());
+        m_both_left = false;
         const bool worked = isRead(quick);
         m_one_antenna_way.tried(worked);
         if (worked)
@@ -1898,8 +1926,11 @@ Reception RecordingDecoder::decodePiece(const uint64_t* words, std::optional<dou
     }
     m_unfolder->unfold(words, m_offset_mhz, {{{m_piece_re[0].data(), m_piece_im[0].data()}, {m_piece_re[1].data(), m_piece_im[1].data()}}}, m_piece_scales, result.levels);
     result = decodeSamples(std::move(result), offset, start);
-    // One that has nothing but noise can spoil what the other one receives.
-    if (is_known && result.synced && !isRead(result) && m_rescue_way.pays())
+    // One that has nothing but noise can spoil what the other one receives. Nothing fits then, and the other one alone got
+    // 13 of 20 such pieces through, but only 1 in 40 of the others.
+    constexpr float kSpoiledDb = -6.0f;
+    const bool spoiled = std::any_of(result.blocks.begin(), result.blocks.end(), [](const Block& block) { return block.error_db > kSpoiledDb; });
+    if (is_known && result.synced && !isRead(result) && (spoiled || m_rescue_way.pays()))
     {
         Reception quick = readWith(m_one_antenna_way.antenna());
         const bool worked = isRead(quick);
@@ -2045,7 +2076,7 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
         QuickWay& plain_way = quick ? m_plain_quick_way : m_plain_way;
         const bool plain_pays = plain_way.pays();
         // With a weak signal the other modulations took as long as the right one, for each block that was lost anyway.
-        const bool others_pay = !quick && (!m_asked_bits || m_other_bits_way.pays());
+        const bool others_pay = !quick && (!m_asked_bits || (m_unread_pieces >= kUnreadUntilOthers && m_other_bits_way.pays()));
         bool has_shape = false;
         for (const auto& [bits, refine] : ways)
         {
@@ -2139,13 +2170,19 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
             if (usable > 0)
             {
                 withBits(bits, [this, usable](auto constant) { takeBits<decltype(constant)::value>(usable); });
-                correct(block, refine);
+                correct(block);
             }
             if (!refine)
             {
                 plain_way.tried(block.complete);
                 if (!block.complete)
                 {
+                    if (quick && m_both_left)
+                    {
+                        // Refined, it often comes out right with one antenna, but only word by word: 11 ms on a
+                        // Raspberry Pi 4, and the pictures behind it were late. Both antennas together need 4 ms.
+                        break;
+                    }
                     continue;
                 }
             }
@@ -2165,8 +2202,13 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
         }
         if (best.complete)
         {
+            m_unread_pieces = 0;
             m_last_bits = best.bits_per_carrier;
             m_layout_proven = true;
+        }
+        else if (!quick)
+        {
+            m_unread_pieces++;
         }
         result.blocks.push_back(std::move(best));
     }

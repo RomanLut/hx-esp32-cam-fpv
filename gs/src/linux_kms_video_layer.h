@@ -89,7 +89,7 @@ public:
     // automatic says that followVideo() will be called from now on.
     bool setMode(const DisplayVideoMode& mode, bool automatic);
     // Render thread, like setMode(), before every frame while the refresh rate is on Auto: switches to the rate that suits
-    // the camera. An analog camera (59.94 Hz for NTSC, 50 Hz for PAL) is also kept in step with the display then, where the
+    // the camera. An analog camera (59.94 Hz for NTSC, 50 Hz for PAL) or a Walksnail Avatar one is also kept in step with the display then, where the
     // hardware can do it, which saves up to a refresh of waiting. Returns at once when there is nothing to do.
     void followVideo(const gs::display::LiveVideoRate::Rate& video);
     // The same while the user has chosen a refresh rate: goes back to exactly this rate.

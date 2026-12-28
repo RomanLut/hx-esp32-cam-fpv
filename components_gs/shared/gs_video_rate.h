@@ -196,6 +196,8 @@ public:
         double fps = 0.0;
         // Those of an analog camera are exact: 50, or 60 / 1.001.
         bool analog = false;
+        // The camera keeps its rate exactly and its pictures come evenly: the display can be kept in step with them.
+        bool steady = false;
     };
 
     void esp32Packet(uint32_t frame_number, double time_ms)
@@ -204,10 +206,11 @@ public:
         m_digital.numbered(frame_number, time_ms);
     }
 
-    void openIpcPicture(uint32_t rtp_time)
+    void openIpcPicture(uint32_t rtp_time, bool steady = false)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_digital.stamped(rtp_time);
+        m_steady = steady;
     }
 
     void analogPicture(double time_ms, int lines)
@@ -222,6 +225,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_digital.forget();
         m_analog.forget();
+        m_steady = false;
     }
 
     // Without reception it stays as it was.
@@ -230,15 +234,21 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_analog.hz() != 0)
         {
-            return {m_analog.hz() == 50 ? 50.0 : 60.0 / 1.001, true};
+            return {m_analog.hz() == 50 ? 50.0 : 60.0 / 1.001, true, true};
         }
-        return {m_digital.fps(), false};
+        if (m_steady)
+        {
+            // Such a camera has 30, 50, 60 or 100. The measured value is not exact.
+            return {5.0 * std::round(m_digital.fps() / 5.0), false, m_digital.fps() > 0.0};
+        }
+        return {m_digital.fps(), false, false};
     }
 
 private:
     mutable std::mutex m_mutex;
     DigitalRate m_digital;
     CameraRate m_analog;
+    bool m_steady = false;
 };
 
 //===================================================================================

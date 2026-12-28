@@ -134,6 +134,8 @@ private:
     void setState(State state);
 
     void onNal(const uint8_t* data, size_t size);
+    void onPictureEnd();
+    void assemble(const uint8_t* nal, size_t size);
     void onAccessUnit(gs::openipc::AccessUnit&& unit);
 
     bool startRecording(int fd, const std::string& path) override;

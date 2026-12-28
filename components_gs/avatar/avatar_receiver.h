@@ -35,6 +35,8 @@ public:
     {
         // A NAL unit of the H.265 stream, without start code.
         std::function<void(const uint8_t* data, size_t size)> nal;
+        // The picture has no more slices, see StreamJoiner::on_picture_end.
+        std::function<void()> picture_end;
         // What the flight controller sends: MSP frames, cut anywhere.
         std::function<void(const uint8_t* data, size_t size)> flight_controller;
         // Maybe a part of that is missing before the next one.

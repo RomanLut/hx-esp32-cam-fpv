@@ -321,7 +321,7 @@ void OpenIpcVideoDecoder::submitAccessUnit(const AccessUnit& unit, const AccessU
     // Pictures of a recording have no RTP time.
     if (unit.has_rtp_timestamp)
     {
-        gs::display::liveVideoRate().openIpcPicture(unit.rtp_timestamp);
+        gs::display::liveVideoRate().openIpcPicture(unit.rtp_timestamp, m_spaced);
     }
     const bool configured = m_mpp || m_in_video_chip || m_codec;
     bool first = false;
@@ -626,6 +626,7 @@ bool OpenIpcVideoDecoder::decodeInVideoChip(const AccessUnit& unit, bool first)
 void OpenIpcVideoDecoder::publishHardwarePicture(const std::shared_ptr<LinuxDmabufFrame>& picture, uint32_t frame_id)
 {
     picture->squeezed = m_squeezed;
+    picture->steady = m_spaced;
     const int width = picture->width;
     const int height = picture->height;
     {

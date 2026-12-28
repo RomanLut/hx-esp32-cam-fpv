@@ -120,10 +120,10 @@ The graphs on the left show the last minute, one bar per second: strength of the
 
 ## Raspberry Pi 4
 
-The mode needs a processor clock of 1500 MHz, the usual one of a Raspberry Pi 4. The SD card image of RubyFPV lowers it to 1000 MHz: set `arm_freq=1500` in `/boot/config.txt` and restart, and make sure that the board has a heatsink or a fan. In the test it reached 63 °C.
+The mode needs a processor clock of 1500 MHz, the usual one of a Raspberry Pi 4. The SD card image of RubyFPV lowers it to 1000 MHz: set `arm_freq=1500` in `/boot/config.txt` and restart, and make sure that the board has a heatsink or a fan. In the test it reached 65 °C.
 
-- The video comes with up to 16 Mbit/s, all 60 pictures per second. The ground station also tries 24 Mbit/s from time to time, but the processor does not keep up with that, and it goes back by itself.
-- The display shows 48 to 56 of the 60 pictures: they arrive unevenly, and with a 60 Hz display two of them sometimes fall between two refreshes. The recording has all of them.
+- The video comes with up to 16 Mbit/s, 60 pictures per second. With 24 Mbit/s the processor would have no time left to show them all, so the ground station stays at 16.
+- The display shows 59 of the 60 pictures with a 60 Hz screen, some fewer in the first 10 seconds. The recording has all of them.
 - Lens correction, VR mode and image stabilization were not tested in this mode.
 
 A Radxa has not been tested.

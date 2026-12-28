@@ -716,6 +716,56 @@ TEST(Avatar, JoinsStream)
 
 //===================================================================================
 //===================================================================================
+// The unit after the last slice tells that the picture is complete, before the next picture begins. Its type may be in
+// another block than its start code.
+TEST(Avatar, TellsTheEndOfAPictureAtOnce)
+{
+    const std::vector<uint8_t> slices = {0, 0, 1, 0x02, 1, 0x80, 7, 7, 0, 0, 1, 0x02, 1, 0x40, 9};
+    const std::vector<uint8_t> after = {0, 0, 1, 0x50, 1, 5, 5};
+    for (size_t cut = 0; cut <= after.size(); cut++)
+    {
+        StreamJoiner joiner;
+        std::vector<int> events;
+        joiner.on_nal = [&events](const uint8_t* data, size_t) { events.push_back(data[0] >> 1); };
+        joiner.on_picture_end = [&events] { events.push_back(-1); };
+        for (uint8_t picture = 0; picture < 2; picture++)
+        {
+            events.clear();
+            std::vector<uint8_t> first = slices;
+            first.insert(first.end(), after.begin(), after.begin() + static_cast<ptrdiff_t>(cut));
+            joiner.add(blockWith(static_cast<uint8_t>(2 * picture), first));
+            joiner.add(blockWith(static_cast<uint8_t>(2 * picture + 1), {after.begin() + static_cast<ptrdiff_t>(cut), after.end()}));
+            // The unit itself is only complete with the next picture.
+            CHECK(events == (picture == 0 ? std::vector<int>{1, 1, -1} : std::vector<int>{40, 1, 1, -1}));
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// A missing block does not hold up those behind it when it will not come again.
+TEST(Avatar, WaitsOnlyForBlocksThatAreRepeated)
+{
+    for (const bool repeated : {true, false})
+    {
+        StreamJoiner joiner;
+        int units = 0;
+        joiner.on_nal = [&units](const uint8_t*, size_t) { units++; };
+        joiner.setRepeated(repeated);
+        const std::vector<uint8_t> unit = {0, 0, 1, 0x02, 1, 0x80, 7};
+        joiner.add(blockWith(0, unit));
+        joiner.add(blockWith(2, unit));
+        joiner.add(blockWith(3, unit));
+        CHECK_EQ(joiner.lost(), uint64_t{repeated ? 0u : 1u});
+        CHECK_EQ(units, repeated ? 0 : 1);
+        joiner.add(blockWith(1, unit));
+        CHECK_EQ(joiner.lost(), uint64_t{repeated ? 0u : 1u});
+        CHECK_EQ(units, repeated ? 3 : 1);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 TEST(Avatar, ReadsMessages)
 {
     std::vector<uint8_t> messages = {0, 0, 0, 0, 0x99};
@@ -1807,18 +1857,42 @@ TEST(Avatar, ChoosesTheVideoRate)
         Bench bench;
         bench.totals.one_antenna_db = 17.0f;
         bench.totals.both_take = 1.6f;
-        bench.run(60.0, 24.0f, {6.4, 3.6, 3.2});
+        bench.run(60.0, 24.0f, {5.0, 2.9, 2.6});
         CHECK_EQ(bench.step, 2);
         CHECK_EQ(bench.ups, 1);
         bench.totals.one_antenna_db = 22.0f;
-        bench.run(10.0, 24.0f, {4.0, 3.6, 3.2});
+        bench.run(10.0, 24.0f, {3.3, 2.9, 2.6});
         CHECK_EQ(bench.step, 3);
     }
     // One that looked as if it could does a few times in five minutes.
     {
         Bench bench;
-        bench.run(300.0, 24.0f, {7.5, 3.5, 3.0});
+        bench.run(300.0, 24.0f, {7.5, 2.9, 2.6});
         CHECK(bench.ups >= 3 && bench.ups <= 14);
+    }
+    // No piece waits, but the threads take all cores and leave no time to show the pictures: back after some seconds, and the
+    // next attempts wait longer and longer.
+    {
+        Bench bench;
+        bench.run(3.0, 24.0f, {5.9, 2.9, 2.6});
+        CHECK_EQ(bench.step, 3);
+        bench.run(3.0, 24.0f, {5.9, 2.9, 2.6});
+        CHECK_EQ(bench.step, 2);
+        CHECK(bench.rate.fellBehind());
+        bench.run(294.0, 24.0f, {5.9, 2.9, 2.6});
+        CHECK(bench.ups >= 3 && bench.ups <= 8);
+        CHECK_EQ(bench.left_out, 0);
+    }
+    // As measured on a Raspberry Pi 4, which is not even to try, and on an Oculus Go.
+    {
+        Bench bench;
+        bench.run(120.0, 24.0f, {5.9, 3.8, 3.1});
+        CHECK_EQ(bench.step, 2);
+        CHECK_EQ(bench.ups, 1);
+        Bench go;
+        go.run(120.0, 24.0f, {3.4, 2.7, 2.5});
+        CHECK_EQ(go.step, 3);
+        CHECK(go.ups <= 2);
     }
     // The processor has something else to do for 0.2 s: the threads catch up, and nothing changes.
     {

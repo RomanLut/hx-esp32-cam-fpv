@@ -428,6 +428,14 @@ public:
     // afterwards. Less video would change nothing then, but it would be coarse for 6 to 13 s.
     static constexpr size_t kBacklog = 24;
     static constexpr int kSlotsBehind = 4;
+    // The part of their time that the threads may be at work with the best step. They need all cores for it, as the video
+    // decoder and the display do. A Raspberry Pi 4 left no piece out with 85 %, but showed only 49 to 56 of 60 pictures, and
+    // all 60 with the next step. An Oculus Go shows all of them with 46 %, and showed as few as the other one above 70 %.
+    static constexpr double kMostLoad = 0.7;
+    // What is expected before it is tried: the threads disturb each other, so it gets more than that.
+    static constexpr double kMostExpectedLoad = 0.55;
+    // The same for the others, which only have to keep up: a slower one saves little time.
+    static constexpr double kMostExpectedOfOthers = 0.8;
     // To be called for each piece while blocks arrive. Returns the new step when it should change.
     std::optional<int> add(const Totals& totals, float quality_db, int threads);
     // No blocks arrive. It begins with kFirst again then.
@@ -435,7 +443,8 @@ public:
     int step() const { return m_step; }
     // Never chooses a better step than this one.
     void limitTo(int step) { m_most = step; }
-    // Whether the threads were the reason for the last worse step, and not lost pieces.
+    // Whether the threads were the reason for the last worse step, as they fell behind or had too much to do, and not lost
+    // pieces.
     bool fellBehind() const { return m_fell_behind; }
 
 private:
@@ -456,6 +465,8 @@ private:
     };
     // Sum over the newest ones.
     uint64_t holes(size_t slots) const;
+    // The part of the time that the threads were at work, over the newest ones.
+    double load(size_t slots, int threads) const;
     int bestStep(size_t slots, int threads) const;
     void wentWrong();
     std::optional<int> change(int step);

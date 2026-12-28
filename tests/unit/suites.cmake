@@ -27,6 +27,7 @@ target_sources(gs_unit_tests PRIVATE
     test_lens_correction_cpu.cpp
     test_nv12_picture.cpp
     test_plane_turns.cpp
+    test_scanout_halves.cpp
     test_wifi_scan_model.cpp
     test_fec.cpp
     test_linux_radio_slots.cpp

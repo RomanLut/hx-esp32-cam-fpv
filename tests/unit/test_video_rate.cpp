@@ -126,6 +126,25 @@ TEST(DigitalRate, OpenIpcCameraWithLostPictures)
     }
 }
 
+TEST(LiveVideoRate, SteadyCameraHasARoundRate)
+{
+    gs::display::LiveVideoRate live;
+    uint32_t stamp = 0;
+    for (int n = 0; n < 400; n++)
+    {
+        // As the picture clock of the Avatar mode makes them: not exactly 1500.
+        stamp += 1500 + (n % 5 - 2) * 8;
+        live.openIpcPicture(stamp, true);
+    }
+    CHECK(live.rate().steady);
+    CHECK(!live.rate().analog);
+    CHECK_EQ(live.rate().fps, 60.0);
+    live.openIpcPicture(stamp += 1500, false);
+    CHECK(!live.rate().steady);
+    live.forget();
+    CHECK(!live.rate().steady);
+}
+
 TEST(LiveVideoRate, AnalogUntilTheModeChanges)
 {
     gs::display::LiveVideoRate live;

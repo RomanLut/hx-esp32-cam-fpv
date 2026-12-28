@@ -45,7 +45,7 @@ struct Simulation
             }
             late += wait > 10.0 ? 1 : 0;
             longest = std::max(longest, wait);
-            sync.shown(wait);
+            sync.finished(wait);
         }
     }
 };
@@ -111,7 +111,7 @@ TEST(DisplaySync, KeepsAPalCameraInStepAt50Hz)
             const double done = finished + jitter(random);
             double wait = refresh - done;
             wait += period * std::ceil((kLead - wait) / period);
-            sync.shown(wait);
+            sync.finished(wait);
             if (n > 1500)
             {
                 longest = std::max(longest, wait);
@@ -119,4 +119,68 @@ TEST(DisplaySync, KeepsAPalCameraInStepAt50Hz)
         }
         CHECK(longest < 8.0);
     }
+}
+
+//===================================================================================
+//===================================================================================
+// A Walksnail Avatar VTX on the Raspberry Pi 4: the pictures come unevenly, and a late one is replaced by the next one
+// before it is shown. Such pictures count as well.
+TEST(DisplaySync, LeavesEnoughDistanceForUnevenPictures)
+{
+    constexpr double kPeriod = 1000.0 / 60.0;
+    constexpr double kLead = 4.5;
+    double replaced_with[2] = {};
+    for (const bool all : {false, true})
+    {
+        gs::display::DisplaySync sync(-2000.0, 2000.0, kPeriod, kLead + 0.2);
+        std::mt19937 random(7);
+        std::normal_distribution<double> jitter(0.0, 2.0);
+        double refresh = 5.0;
+        double wait_sum = 0.0;
+        int shown = 0;
+        int replaced = 0;
+        double waiting = -1.0;
+        constexpr int kPictures = 60 * 120;
+        int n = 0;
+        double done = jitter(random) + 100.0;
+        while (n < kPictures)
+        {
+            // The pictures until the next commit; only the last one is shown.
+            refresh += kPeriod / (1.0 + sync.ppm() * 1e-6);
+            std::vector<double> finished;
+            while (n < kPictures && done <= refresh - kLead)
+            {
+                if (waiting >= 0.0)
+                {
+                    finished.push_back(waiting);
+                }
+                waiting = done;
+                n++;
+                done = 100.0 + n * kPeriod * (1.0 + 40e-6) + jitter(random);
+            }
+            if (waiting < 0.0)
+            {
+                continue;
+            }
+            if (n > kPictures / 4)
+            {
+                replaced += static_cast<int>(finished.size());
+                wait_sum += refresh - waiting;
+                shown++;
+            }
+            if (all)
+            {
+                for (const double time : finished)
+                {
+                    sync.finished(refresh - time);
+                }
+            }
+            sync.finished(refresh - waiting);
+            waiting = -1.0;
+        }
+        replaced_with[all ? 1 : 0] = static_cast<double>(replaced) / (shown + replaced);
+        CHECK(wait_sum / shown < 11.0);
+    }
+    CHECK(replaced_with[1] < 0.01);
+    CHECK(replaced_with[1] < 0.7 * replaced_with[0]);
 }

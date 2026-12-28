@@ -48,6 +48,7 @@ extern "C"
 #include "Log.h"
 #include "gs_display_sync.h"
 #include "gs_plane_turns.h"
+#include "gs_scanout_halves.h"
 #include "gs_latency_trace.h"
 #include "gs_lens_correction_cpu.h"
 #include "gs_nv12_picture.h"
@@ -127,8 +128,9 @@ struct VideoBuffer
     std::shared_ptr<const LinuxDmabufFrame> dmabuf;
     uint32_t dmabuf_fb = 0;
 
-    // Analog video: the display can keep in step with it.
     bool analog = false;
+    // The display can keep in step with it: analog and Walksnail Avatar cameras.
+    bool steady = false;
     // The pixels are 4:3 and the picture is to be shown as 16:9.
     bool squeezed = false;
     // The picture is written turned by 180 degrees.
@@ -204,6 +206,9 @@ struct Stats
     uint32_t missed = 0;
     uint32_t failed = 0;
     std::vector<double> last_row_to_display_ms;
+    // Changes of the OSD in place, and the longest copy of a half.
+    uint32_t osd_copies = 0;
+    double osd_copy_ms = 0.0;
 };
 
 }
@@ -236,13 +241,16 @@ struct VideoLayer::Impl
     std::vector<drmModeModeInfo> slower_timings;
     DisplayVideoMode current_mode;
 
-    // Keeps the display in step with an analog camera, see followVideo(). The clock is only open while the display
-    // runs at the rate of a camera.
+    // Keeps the display in step with an analog or a Walksnail Avatar camera, see followVideo(). The clock is only open
+    // while the display runs at the rate of a camera.
     DisplayClock display_clock;
     std::unique_ptr<gs::display::DisplaySync> display_sync;
+    // When the pictures were complete that another one replaced since the last one shown. The sync has to know them: they
+    // are the ones that came too late, and without them it took the pictures for more even than they are.
+    std::vector<TimePoint> replaced_tps;
     // The rate of the camera the clock was opened for, or tried to, and that of the camera now received. 0: none.
     double clock_fps = 0.0;
-    double analog_fps = 0.0;
+    double steady_fps = 0.0;
     // The display runs in the one of slower_timings.
     bool runs_slower = false;
     // Modes the display refused to Auto, the second value is runs_slower.
@@ -315,6 +323,13 @@ struct VideoLayer::Impl
     int osd_screen = -1;
     uint64_t osd_content = 0;  // of the last submitted OSD, 0: not known
     TimePoint osd_submit_tp = {};
+    // Render thread only, see changeOsdInPlace(). The draft is an ordinary texture of the GPU.
+    GLuint osd_draft = 0;
+    GLuint osd_draft_framebuffer = 0;
+    int osd_draft_width = 0;
+    int osd_draft_height = 0;
+    bool osd_in_place = false;
+    double osd_copy_ms = 0.0;  // the last copy of a half
     bool menu_in_use = false;
     std::condition_variable osd_cv;  // osd_screen changed
 
@@ -333,6 +348,9 @@ struct VideoLayer::Impl
     void forgetPicturesLocked(std::vector<std::shared_ptr<const LinuxDmabufFrame>>& released);
     int commitMode(uint32_t mode_blob, const OsdBuffer& picture, int width, int height, uint32_t flags);
     void submitOsd(bool bottom_up);
+    bool canChangeOsdInPlaceLocked() const;
+    bool prepareOsdDraft();
+    void changeOsdInPlace();
     bool planeReadsColumns(uint64_t formats_blob) const;
     bool createVideoBuffer(VideoBuffer& buffer, int width, int height, bool nv12);
     void destroyVideoBuffer(VideoBuffer& buffer);
@@ -361,6 +379,7 @@ struct VideoLayer::Impl
     size_t currentModeIndex() const;
     void openDisplayClockLocked(double fps);
     void keepInStepLocked(const VideoBuffer& buffer, TimePoint vblank);
+    void replaceReadyBufferLocked(int index);
     void logStatsLocked(TimePoint now);
 
     // Lens correction of decoder buffers, on a thread of its own that always takes the newest one. On the decoder's
@@ -968,6 +987,7 @@ bool VideoLayer::Impl::takeVideoBuffer(int& holder, int width, int height, bool 
     buffer.dmabuf_fb = 0;
     buffer.frame_id = frame_id;
     buffer.analog = false;
+    buffer.steady = false;
     buffer.squeezed = squeezed;
     buffer.canvas = canvas;
     buffer.full_range = full_range;
@@ -986,9 +1006,22 @@ void VideoLayer::Impl::queueVideoBufferLocked(int index)
     __sync_synchronize();
     VideoBuffer& buffer = video[static_cast<size_t>(index)];
     buffer.complete_tp = Clock::now();
+    replaceReadyBufferLocked(index);
+}
+
+//===================================================================================
+//===================================================================================
+// The buffer waits for the next vblank. One that still waited is not shown any more.
+void VideoLayer::Impl::replaceReadyBufferLocked(int index)
+{
     if (ready_buffer >= 0)
     {
         stats.dropped++;
+        const VideoBuffer& replaced = video[static_cast<size_t>(ready_buffer)];
+        if (replaced.steady && display_clock.isOpen())
+        {
+            replaced_tps.push_back(replaced.complete_tp);
+        }
     }
     ready_buffer = index;
 }
@@ -1175,7 +1208,7 @@ void VideoLayer::Impl::reportShownLocked(const VideoBuffer& buffer, TimePoint vb
         gs::mcp::noteExternalVideoFrameShown();
     }
     stats.last_row_to_display_ms.push_back(Ms(vblank - buffer.complete_tp).count());
-    if (buffer.analog)
+    if (buffer.steady)
     {
         keepInStepLocked(buffer, vblank);
     }
@@ -1191,11 +1224,12 @@ size_t VideoLayer::Impl::currentModeIndex() const
 
 //===================================================================================
 //===================================================================================
-// Before the display is kept in step with an analog camera: possible only if the mode has the camera's rate, or a
+// Before the display is kept in step with a camera: possible only if the mode has the camera's rate, or a
 // multiple, and the clock can be changed.
 void VideoLayer::Impl::openDisplayClockLocked(double fps)
 {
     display_clock.close();
+    replaced_tps.clear();
     clock_fps = fps;
     const size_t index = currentModeIndex();
     if (fps <= 0.0 || index >= modes.size())
@@ -1216,15 +1250,24 @@ void VideoLayer::Impl::openDisplayClockLocked(double fps)
 
 //===================================================================================
 //===================================================================================
-// Corrects the clock of the display by the time that an analog picture had to wait. Not with a camera of another
+// Corrects the clock of the display by the time that a picture had to wait. Not with a camera of another
 // rate: its pictures wait for a different time each.
 void VideoLayer::Impl::keepInStepLocked(const VideoBuffer& buffer, TimePoint vblank)
 {
-    if (display_clock.isOpen() && analog_fps == clock_fps &&
-        display_sync->shown(Ms(vblank - buffer.complete_tp).count()))
+    if (display_clock.isOpen() && steady_fps == clock_fps)
     {
-        display_clock.set(display_sync->ppm());
+        bool changed = false;
+        for (const TimePoint complete_tp : replaced_tps)
+        {
+            changed |= display_sync->finished(Ms(vblank - complete_tp).count());
+        }
+        changed |= display_sync->finished(Ms(vblank - buffer.complete_tp).count());
+        if (changed)
+        {
+            display_clock.set(display_sync->ppm());
+        }
     }
+    replaced_tps.clear();
 }
 
 //===================================================================================
@@ -1459,6 +1502,10 @@ void VideoLayer::Impl::logStatsLocked(TimePoint now)
             display_clock.set(display_sync->ppm());
         }
         sync = fmt::format(" | sync off by {:.1f} from {:.1f} ms, {:.0f} ppm", display_sync->error(), display_sync->target(), display_sync->ppm());
+    }
+    if (stats.osd_copies > 0)
+    {
+        sync += fmt::format(" | {} OSD in place, up to {:.1f} ms for a half", stats.osd_copies, stats.osd_copy_ms);
     }
     LOGI("KMSLAYER {:.1f}s frames={} dropped={} flips={} missed={} failed={} | "
          "last row>display {:.1f}/{:.1f}/{:.1f}{}",
@@ -1903,7 +1950,7 @@ void VideoLayer::followVideo(const gs::display::LiveVideoRate::Rate& video)
     Impl& impl = *m_impl;
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
-        impl.analog_fps = video.analog ? video.fps : 0.0;
+        impl.steady_fps = video.steady ? video.fps : 0.0;
     }
     const int suitable = gs::display::pickModeForVideo(impl.modes, impl.current_mode.width, impl.current_mode.height, video.fps);
     if (suitable < 0)
@@ -1933,7 +1980,7 @@ void VideoLayer::followVideo(const gs::display::LiveVideoRate::Rate& video)
             return;
         }
     }
-    if (video.analog)
+    if (video.steady)
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
         if (impl.clock_fps != video.fps)
@@ -1955,7 +2002,7 @@ void VideoLayer::keepRate()
         impl.refused.emplace_back(impl.current_mode, false);
     }
     std::lock_guard<std::mutex> lock(impl.mutex);
-    impl.analog_fps = 0.0;
+    impl.steady_fps = 0.0;
     if (impl.clock_fps != 0.0)
     {
         impl.openDisplayClockLocked(0.0);
@@ -2070,11 +2117,24 @@ bool VideoLayer::Impl::switchDisplay(size_t index, bool slower)
 //===================================================================================
 // Picks an OSD buffer that is neither on screen nor committed and binds it for rendering.
 // If the GPU is behind, the oldest queued OSD is rendered over: GL keeps the order.
+// An OSD that will be changed in place is drawn into the draft instead.
 bool VideoLayer::beginOsd()
 {
     Impl& impl = *m_impl;
     {
-        std::lock_guard<std::mutex> lock(impl.mutex);
+        std::unique_lock<std::mutex> lock(impl.mutex);
+        impl.osd_in_place = impl.canChangeOsdInPlaceLocked();
+        if (impl.osd_in_place)
+        {
+            lock.unlock();
+            impl.osd_in_place = impl.prepareOsdDraft();
+            if (impl.osd_in_place)
+            {
+                glBindFramebuffer(GL_FRAMEBUFFER, impl.osd_draft_framebuffer);
+                return true;
+            }
+            lock.lock();
+        }
         impl.osd_rendering = -1;
         for (int i = 0; i < static_cast<int>(kOsdBuffers); i++)
         {
@@ -2127,6 +2187,98 @@ void VideoLayer::Impl::submitOsd(bool bottom_up)
 
 //===================================================================================
 //===================================================================================
+// Whether a new OSD can be written into the buffer on the screen: only where a change of the plane would cost a
+// picture of the video, see PlaneTurns. Nothing else changes that buffer or osd_screen before the render thread
+// submits an OSD.
+bool VideoLayer::Impl::canChangeOsdInPlaceLocked() const
+{
+    return one_plane_per_refresh && enabled.load() && screen_buffer >= 0 && osd_screen >= 0 && osd_pending < 0 && osd_queue.empty() &&
+           !osd[static_cast<size_t>(osd_screen)].bottom_up;
+}
+
+//===================================================================================
+//===================================================================================
+// The draft, in the size of the display.
+bool VideoLayer::Impl::prepareOsdDraft()
+{
+    if (osd_draft != 0 && osd_draft_width == display_width && osd_draft_height == display_height)
+    {
+        return true;
+    }
+    if (osd_draft == 0)
+    {
+        glGenTextures(1, &osd_draft);
+        glGenFramebuffers(1, &osd_draft_framebuffer);
+    }
+    glBindTexture(GL_TEXTURE_2D, osd_draft);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, display_width, display_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, osd_draft_framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, osd_draft, 0);
+    const bool usable = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    osd_draft_width = usable ? display_width : 0;
+    osd_draft_height = usable ? display_height : 0;
+    return usable;
+}
+
+//===================================================================================
+//===================================================================================
+// Copies the draft into the OSD on the screen, each half while the display reads the other one: no line of the OSD is
+// seen half old and half new. The firmware of the Raspberry Pi changes one plane per refresh, so every new OSD as a
+// change of the plane takes a refresh from 60 fps video, 3 to 4 pictures per second in the Avatar mode.
+void VideoLayer::Impl::changeOsdInPlace()
+{
+    using gs::display::ScanoutHalves;
+    // The copies have to start at once when their time has come.
+    glFinish();
+    const GLuint on_screen = osd[static_cast<size_t>(osd_screen)].texture;
+    const double period_ms = Ms(refresh_period).count();
+    const auto position = [&]
+    {
+        TimePoint vblank{};
+        return queryVblank(false, vblank) ? Ms(Clock::now() - vblank).count() / period_ms : 0.0;
+    };
+    const auto copy = [&](ScanoutHalves::Half half)
+    {
+        // Again when the thread woke up too late.
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            const double wait = ScanoutHalves::waitFor(half, position(), osd_copy_ms / period_ms);
+            if (wait <= 0.0)
+            {
+                break;
+            }
+            // A little into the time for it.
+            std::this_thread::sleep_for(Ms((wait + 0.01) * period_ms));
+        }
+        const TimePoint begin = Clock::now();
+        const int middle = display_height / 2;
+        const int from = half == ScanoutHalves::Half::Upper ? 0 : middle;
+        const int rows = half == ScanoutHalves::Half::Upper ? middle : display_height - middle;
+        glBindFramebuffer(GL_FRAMEBUFFER, osd_draft_framebuffer);
+        glBindTexture(GL_TEXTURE_2D, on_screen);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, from, 0, from, display_width, rows);
+        glFinish();
+        return Ms(Clock::now() - begin).count();
+    };
+    const ScanoutHalves::Half first = ScanoutHalves::next(position(), osd_copy_ms / period_ms);
+    osd_copy_ms = copy(first);
+    double longest = osd_copy_ms;
+    osd_copy_ms = copy(first == ScanoutHalves::Half::Upper ? ScanoutHalves::Half::Lower : ScanoutHalves::Half::Upper);
+    longest = std::max(longest, osd_copy_ms);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    std::lock_guard<std::mutex> lock(mutex);
+    osd_submit_tp = Clock::now();
+    stats.osd_copies++;
+    stats.osd_copy_ms = std::max(stats.osd_copy_ms, longest);
+}
+
+//===================================================================================
+//===================================================================================
 // Submits a picture of the GPU path and waits until it is on screen, as SDL's blocking swap
 // does: without the wait the render thread would queue pictures and add latency.
 bool VideoLayer::endPicture(TimePoint& shown)
@@ -2145,8 +2297,8 @@ bool VideoLayer::endPicture(TimePoint& shown)
 
 //===================================================================================
 //===================================================================================
-// Tells whether an OSD with this content need not be drawn. On the Raspberry Pi every new OSD takes a refresh away
-// from 60 fps video, see PlaneTurns, and most pictures of the OSD are equal to the one before.
+// Tells whether an OSD with this content need not be drawn. Most pictures of the OSD are equal to the one before, and
+// a new one costs the render thread more than a refresh on the Raspberry Pi, see changeOsdInPlace().
 bool VideoLayer::osdIsShown(uint64_t content, const VideoLayerLayout& layout) const
 {
     // Contents that are equal by accident, or a texture that changed in place, stay wrong for this long at most.
@@ -2172,7 +2324,14 @@ void VideoLayer::setMenuInUse(bool in_use)
 void VideoLayer::endOsd(const VideoLayerLayout& layout, uint64_t content)
 {
     Impl& impl = *m_impl;
-    impl.submitOsd(false);
+    if (impl.osd_in_place)
+    {
+        impl.changeOsdInPlace();
+    }
+    else
+    {
+        impl.submitOsd(false);
+    }
     std::lock_guard<std::mutex> lock(impl.mutex);
     impl.osd_content = content;
     if (!(impl.layout == layout))
@@ -2337,6 +2496,7 @@ bool VideoLayer::beginAnalog(int width, int height, bool squeezed)
         return false;
     }
     impl.video[static_cast<size_t>(impl.analog_buffer)].analog = true;
+    impl.video[static_cast<size_t>(impl.analog_buffer)].steady = true;
     return true;
 }
 
@@ -2477,6 +2637,7 @@ void VideoLayer::Impl::queueAgain(bool analog)
     std::lock_guard<std::mutex> lock(mutex);
     const int index = std::exchange(again_buffer, -1);
     video[static_cast<size_t>(index)].analog = analog;
+    video[static_cast<size_t>(index)].steady = analog;
     if (enabled.load() && !hide && ready_buffer < 0 && pending_buffer < 0 && screen_buffer >= 0 &&
         video[static_cast<size_t>(screen_buffer)].frame_id == video[static_cast<size_t>(index)].frame_id)
     {
@@ -2497,6 +2658,7 @@ bool VideoLayer::beginAnalogYuv(const gs::YuvPicture& picture, const gs::YuvChan
         return false;
     }
     impl.video[static_cast<size_t>(impl.analog_buffer)].analog = true;
+    impl.video[static_cast<size_t>(impl.analog_buffer)].steady = true;
     impl.analog_yuv = picture;
     impl.analog_change = change;
     return true;
@@ -2649,16 +2811,13 @@ bool VideoLayer::showDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame, uint3
     buffer.color_space = frame->color_space;
     buffer.full_range = frame->full_range;
     buffer.squeezed = frame->squeezed;
+    buffer.steady = frame->steady;
     buffer.dmabuf = std::move(frame);
     buffer.dmabuf_fb = fb;
     buffer.frame_id = frame_id;
     buffer.analog = false;
     buffer.complete_tp = Clock::now();
-    if (impl.ready_buffer >= 0)
-    {
-        impl.stats.dropped++;
-    }
-    impl.ready_buffer = index;
+    impl.replaceReadyBufferLocked(index);
     impl.releaseDmabufSlotsLocked(released);
     impl.removeUnusedDmabufFramebuffersLocked(kDmabufIdleFrames);
     return true;
@@ -2753,6 +2912,7 @@ bool VideoLayer::Impl::showCorrected(const LinuxDmabufFrame& frame, uint32_t fra
         return false;
     }
     VideoBuffer& buffer = video[static_cast<size_t>(corrected_buffer)];
+    buffer.steady = frame.steady;
     // As it was when the buffer was taken: without a canvas the picture goes right into it.
     vr = buffer.canvas.width > 0;
     uint8_t* luma = buffer.map;

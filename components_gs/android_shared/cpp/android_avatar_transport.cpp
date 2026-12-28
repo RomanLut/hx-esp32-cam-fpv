@@ -927,10 +927,11 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
     gs::avatar::BeaconPackets packets(channel.beaconOffsetHz(), packetHeader());
     const gs::avatar::VideoMode mode = videoMode();
     const bool pieces = mode == gs::avatar::VideoMode::AllBlocks;
-    // Longer than the receiver, which fills it.
-    VideoQueue video([this](const std::vector<uint8_t>& nal) { onNal(nal.data(), nal.size()); });
+    // Longer than the receiver, which fills it. An empty one stands for the end of a picture.
+    VideoQueue video([this](const std::vector<uint8_t>& nal) { nal.empty() ? onPictureEnd() : onNal(nal.data(), nal.size()); });
     gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, mode, pieceFormat()}, pieces ? kPieceDecoders : kDecoders,
                                   {[&video](const uint8_t* data, size_t size) { video.add(data, size); },
+                                   [&video] { video.add(nullptr, 0); },
                                    [this](const uint8_t* data, size_t size) { m_telemetry.feed(data, size); },
                                    [this] { m_telemetry.gap(); },
                                    // With pieces they keep all cores of a headset busy, but a beacon must not be late.
@@ -1422,15 +1423,35 @@ void AndroidAvatarTransport::send(IRadio& radio, RealtekIqStream& stream, gs::av
 
 //===================================================================================
 //===================================================================================
-// Completes the pictures for the decoder and the recording. The assembler wants a start code.
+// Completes the pictures for the decoder and the recording.
 void AndroidAvatarTransport::onNal(const uint8_t* data, size_t size)
 {
-    m_repair.push(data, size, [this](const uint8_t* nal, size_t nal_size)
+    // It comes after onPictureEnd(), so the assembler would put it in front of the next picture. No player needs it.
+    constexpr int kSuffixSei = 40;
+    if (size > 0 && ((data[0] >> 1) & 63) == kSuffixSei)
     {
-        m_nal.assign({0, 0, 0, 1});
-        m_nal.insert(m_nal.end(), nal, nal + nal_size);
-        m_assembler.pushNalu(m_nal.data(), m_nal.size(), true);
-    });
+        return;
+    }
+    m_repair.push(data, size, [this](const uint8_t* nal, size_t nal_size) { assemble(nal, nal_size); });
+}
+
+//===================================================================================
+//===================================================================================
+// The decoder gets the picture now and not with the first slice of the next one.
+void AndroidAvatarTransport::onPictureEnd()
+{
+    m_repair.endPicture([this](const uint8_t* nal, size_t nal_size) { assemble(nal, nal_size); });
+    m_assembler.endAccessUnit();
+}
+
+//===================================================================================
+//===================================================================================
+// The assembler wants a start code.
+void AndroidAvatarTransport::assemble(const uint8_t* nal, size_t size)
+{
+    m_nal.assign({0, 0, 0, 1});
+    m_nal.insert(m_nal.end(), nal, nal + size);
+    m_assembler.pushNalu(m_nal.data(), m_nal.size(), true);
 }
 
 //===================================================================================

@@ -61,6 +61,13 @@ Receiver::Receiver(const LinkSettings& settings, int threads, Output output)
             m_output.nal(data, size);
         }
     };
+    m_joiner.on_picture_end = [this]
+    {
+        if (m_output.picture_end)
+        {
+            m_output.picture_end();
+        }
+    };
     m_joiner.on_messages = [this](const std::vector<uint8_t>& messages)
     {
         m_messages.read(messages);
@@ -301,8 +308,10 @@ void Receiver::deliver(const Job& job)
 {
     const Reception& reception = job.reception;
     int64_t call_frame = 0;
+    bool repeated = true;
     {
         const std::lock_guard<std::mutex> lock(m_link_mutex);
+        repeated = !m_pieces || m_status.step.frames > 1;
         m_link.received(job.recording, reception);
         call_frame = m_link.callFrame();
         if (!m_pieces)
@@ -391,6 +400,7 @@ void Receiver::deliver(const Job& job)
         m_call_frame = call_frame;
         m_joiner.reset();
     }
+    m_joiner.setRepeated(repeated);
     for (const Block& block : reception.blocks)
     {
         if (block.complete)

@@ -17,7 +17,7 @@ Measured on 2026-12-28 with a Raspberry Pi 4 (Raspberry Pi OS Buster 32 bit from
 | H.264, 1920x1080 at 60 fps | at the limit: mostly 52 to 58 pictures per second, see below. H.265 is better |
 | Live OpenIPC camera, 30 fps | good |
 | Live OpenIPC camera, 60 fps | every picture is decoded and recorded, but only 47 to 56 per second are shown: they arrive unevenly, see [below](#openipc-mode-live-camera) |
-| Walksnail Avatar VTX, 1080p at 60 fps, with the processor at 1500 MHz | every picture is received and recorded at 16 Mbit/s, but only 48 to 56 per second are shown, see [below](#walksnail-avatar-live-vtx) |
+| Walksnail Avatar VTX, 1080p at 60 fps, with the processor at 1500 MHz | good at 16 Mbit/s: 59 of 60 pictures per second are shown, see [below](#walksnail-avatar-live-vtx) |
 | Image stabilization | **slow**, except for 768x576 recordings: it needs the GPU |
 | Postprocessing (deblocking, dithering) on the GPU | **slow**: leave it on *CPU*, the default on this board |
 
@@ -168,29 +168,31 @@ The time between two pictures was measured with H.265, 1920x1080 at 60 fps, 1942
 
 The decoder needs 6.8 to 9.1 ms and adds nothing to it: the pictures become uneven before it, in the encoder of the camera or on the radio link. This test cannot tell these two apart. The largest 10 % of the pictures arrive about 10 ms later than the small ones.
 
-The display takes one picture at each refresh, every 16.7 ms, and always the newest, for a low latency. When two arrive between two refreshes, the older one is left out, and at another refresh there is no new one. No refresh was missed because the Raspberry Pi was too slow. The OSD needs a refresh for itself from time to time: without it 1 or 2 more pictures per second are shown.
+The display takes one picture at each refresh, every 16.7 ms, and always the newest, for a low latency. When two arrive between two refreshes, the older one is left out, and at another refresh there is no new one. No refresh was missed because the Raspberry Pi was too slow. When this was measured, the OSD also needed a refresh for itself from time to time, which took 1 or 2 pictures per second. It does not any more, but the test was not repeated.
 
 At 30 fps this does not matter, as there are two refreshes for each picture. At 120 fps nearly every refresh has a new picture. A buffer would show all pictures at 60 fps, but adds up to a refresh of latency.
 
 ## Walksnail Avatar, live VTX
 
-Measured with the processor at 1500 MHz, all other tests with 1000 MHz. A VTX with 1080p at 60 fps on 5735 MHz next to the ground station, received with an RTL8822BU adapter on a USB 2 port, screen 1280x720 at 60 Hz, without lens correction. Mean values of two minutes:
+Measured with the processor at 1500 MHz, all other tests with 1000 MHz. A VTX with 1080p at 60 fps on 5735 MHz next to the ground station, received with an RTL8822BU adapter on a USB 2 port, screen 1280x720 at 60 Hz, without lens correction. Mean values of two minutes, where nothing else is said:
 
-| | First version | Now |
-|---|---|---|
-| Video | 5.7 Mbit/s | 16 Mbit/s |
-| Pictures per second received / shown | 60 / 49 to 52 | 60 / 48 to 56 |
-| Pieces of the signal that were left out, once connected | 26 % | none |
-| Blocks lost | not counted | 0.2 % |
-| Time for each piece | 9.5 ms | 3.3 to 4.6 ms |
-| Beacons that were late | 40 to 54 in 10 s | none |
-| Cores | 3.5 | 2.3 |
-| Processor | 58 °C | 63 °C, not throttled |
+| | First version | Second version | Now (50 seconds) |
+|---|---|---|---|
+| Video | 5.7 Mbit/s | 16 Mbit/s | 16 Mbit/s |
+| Pictures per second received / shown | 60 / 49 to 52 | 60 / 48 to 56 | 60 / 59.4 |
+| Time that a complete picture waits for the display | not measured | 18 ms | 10 ms |
+| Pieces of the signal that were left out, once connected | 26 % | none | none |
+| Blocks lost | not counted | 0.2 % | 0.1 % |
+| Time for each piece | 9.5 ms | 3.3 to 4.6 ms | 3.2 ms |
+| Beacons that were late | 40 to 54 in 10 s | none | none |
+| Cores | 3.5 | 2.3 | 2.1 |
+| Processor | 58 °C | 63 °C, not throttled | 65 °C, not throttled |
 
 - The VTX confirms all settings, and starts and stops its own recording.
 - A recording of 8 seconds had 491 pictures, 60 per second. It was played with 60 per second.
-- The ground station sometimes asked for 24 Mbit/s. The processor did not keep up, up to 150 ms of the signal waited, and it went back to 16 Mbit/s without leaving anything out.
-- Pictures that are not shown have the same reason as [with an OpenIPC camera](#why-pictures-are-missing-at-60-fps): two of them came between two refreshes.
+- With 24 Mbit/s the processor just keeps up, but all four cores are full and only 49 to 56 pictures per second are shown. So the ground station stays at 16 Mbit/s, or goes back to it after three seconds.
+- Pictures were missing for three reasons. The OSD took a refresh from the video at each change; now it changes while the display is at another part of the screen. The refreshes and the pictures were not in step; now the pixel clock of the display follows the pictures. And a piece of the signal with errors took up to 47 ms, while all pictures behind it waited; most of the pictures that are still missing are due to that.
+- After connecting it takes about 10 seconds until the display is in step. Until then 50 to 57 pictures per second are shown.
 
 ## Playback of recordings
 

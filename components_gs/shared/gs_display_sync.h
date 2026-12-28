@@ -10,7 +10,7 @@ namespace gs::display
 
 //===================================================================================
 //===================================================================================
-// Keeps the refresh of the display in step with an analog camera: decides how much faster or slower
+// Keeps the refresh of the display in step with an analog or Walksnail Avatar camera: decides how much faster or slower
 // than its nominal rate the display has to run, so that each picture is finished shortly before the
 // display takes the next one. Without it the two drift through each other, and a picture waits for up to
 // a whole refresh.
@@ -24,8 +24,10 @@ public:
     {
     }
 
-    // A picture was shown that had waited so long since it was finished. True when ppm() may have changed.
-    bool shown(double wait_ms)
+    // For every picture, how long after it was finished a refresh came, no matter which one. Also for those that were
+    // never shown because the next one was there first: they are the late ones, and tell how much distance is needed.
+    // True when ppm() may have changed.
+    bool finished(double wait_ms)
     {
         // The difference to the first one, the short way round the refresh. Not to the last mean: half a refresh
         // from there they would fall on both sides.

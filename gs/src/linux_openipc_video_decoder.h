@@ -48,8 +48,9 @@ public:
     Stats stats() const;
     // Whether the pictures to come have 4:3 pixels and are to be shown as 16:9, as in recordings of the Analog mode.
     void setSqueezed(bool squeezed) { m_squeezed = squeezed; }
-    // For the compositor of the Oculus Go only, see the Android decoder. The display loop picks the pictures here.
-    void setSpaced(bool) {}
+    // The camera keeps its rate exactly, as a Walksnail Avatar VTX does. The Android decoder spaces the pictures then,
+    // here the display is kept in step with them.
+    void setSpaced(bool spaced) { m_spaced = spaced; }
     void submitAccessUnit(const AccessUnit& unit, const AccessUnitAssembler& assembler);
 
 private:
@@ -72,6 +73,7 @@ private:
     mutable std::mutex m_stats_mutex;
     std::atomic<bool> m_attached = {false};
     std::atomic<bool> m_squeezed = {false};
+    std::atomic<bool> m_spaced = {false};
     Stats m_stats;
     std::vector<uint8_t> m_parameters;
     bool m_mpp_unavailable = false;

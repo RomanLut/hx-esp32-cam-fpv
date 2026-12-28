@@ -234,7 +234,7 @@ private:
 //===================================================================================
 Receiver::Output outputTo(Video& video)
 {
-    return {[&video](const uint8_t* data, size_t size) { video.add(data, size); }, [](const uint8_t*, size_t) {}, [] {}, [] {}};
+    return {[&video](const uint8_t* data, size_t size) { video.add(data, size); }, {}, [](const uint8_t*, size_t) {}, [] {}, [] {}};
 }
 
 //===================================================================================

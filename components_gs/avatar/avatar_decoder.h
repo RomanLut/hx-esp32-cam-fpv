@@ -243,6 +243,19 @@ private:
     // What m_re and m_im hold, or m_piece_re and m_piece_im. `quick`: only where the burst is expected and only with the last
     // modulation, as there is another way when that fails.
     Reception decodeSamples(Reception result, std::optional<double> offset, std::optional<double> expected, bool quick = false);
+    // With `quick`: both antennas together were not tried yet, and cost less than the refined way with one.
+    bool m_both_left = false;
+    // The code words of a block that came out right so far. Each way of reading it (antennas, refined or not) gets other
+    // words, so the next one only has to find those that are missing.
+    struct KnownWords
+    {
+        int place = -1;
+        int bits_per_carrier = 0;
+        uint64_t right = 0;
+        std::vector<uint8_t> content;
+    };
+    KnownWords m_known;
+    std::vector<uint8_t> m_filled_content;
     // Start of a symbol, and how much the signal is off, within half a carrier.
     float findSymbols(std::optional<size_t> expected, size_t& start, double& offset) const;
     // Of all symbols in m_symbols, first their places and then their spectra.
@@ -267,7 +280,7 @@ private:
     void takeBits(size_t symbols);
     void takeSigns(size_t parts, size_t stretches);
     void takeCarriers(const Symbol& symbol, size_t antenna, int shift, float slope, Carriers& to) const;
-    void correct(Block& block, bool refined);
+    void correct(Block& block);
     static bool readContent(const std::vector<uint8_t>& bits, Block& block);
     // One part of m_quantized after the other.
     const std::vector<BitPlace>& placesOf(int bits_per_carrier);
@@ -322,6 +335,12 @@ private:
     std::optional<int> m_asked_bits;
     // With others than these two.
     QuickWay m_other_bits_way;
+    // Unread pieces in a row after which the VTX may send with another modulation than the one that it was asked for. For
+    // single ones the others never helped in 500 cases, but took a third of the time of a lost block, for which all
+    // pictures behind it had to wait. Before the first one that was read nothing is known, so they are tried at once.
+    static constexpr int kUnreadUntilOthers = 2;
+    // With a signal but without a block that could be read.
+    int m_unread_pieces = kUnreadUntilOthers;
     Layout m_last_layout = Layout::TwoAntennas;
     // A block was complete with it.
     bool m_layout_proven = false;

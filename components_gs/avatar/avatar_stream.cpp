@@ -84,7 +84,8 @@ std::vector<uint8_t> frameWith(const std::vector<uint8_t>& content)
 // A block that is still missing is given up when one arrives that was sent so long after it that no repetition can come.
 void StreamJoiner::add(const Block& block)
 {
-    constexpr int64_t kDepth = 12;
+    // The repeated ones are behind by this many at most.
+    const int64_t depth = m_repeated ? 12 : 1;
     const int64_t number =
         m_newest < 0 ? block.number : m_newest + static_cast<int8_t>(static_cast<uint8_t>(block.number - (m_newest & 255)));
     if (m_next < 0)
@@ -102,7 +103,7 @@ void StreamJoiner::add(const Block& block)
         const auto first = m_waiting.begin();
         if (first->first != m_next)
         {
-            if (m_newest - m_next < kDepth)
+            if (m_newest - m_next < depth)
             {
                 break;
             }
@@ -111,6 +112,7 @@ void StreamJoiner::add(const Block& block)
             m_next = first->first;
             m_stream.clear();
             m_searched = 0;
+            m_end_told = false;
             if (on_lost)
             {
                 on_lost();
@@ -138,6 +140,25 @@ void StreamJoiner::reset()
     m_newest = -1;
     m_stream.clear();
     m_searched = 0;
+    m_end_told = false;
+}
+
+//===================================================================================
+//===================================================================================
+// With the start code of a unit in m_stream, whose type may not be there yet.
+void StreamJoiner::lookForPictureEnd(size_t begin)
+{
+    constexpr size_t kCode = 3;
+    constexpr int kSuffixSei = 40;
+    if (m_end_told || begin + kCode >= m_stream.size() || ((m_stream[begin + kCode] >> 1) & 63) != kSuffixSei)
+    {
+        return;
+    }
+    m_end_told = true;
+    if (on_picture_end)
+    {
+        on_picture_end();
+    }
 }
 
 //===================================================================================
@@ -164,15 +185,24 @@ void StreamJoiner::join(const std::vector<uint8_t>& video)
         {
             end--;
         }
+        if (started)
+        {
+            lookForPictureEnd(begin);
+        }
         if (started && end > begin + kCode && on_nal)
         {
             on_nal(&m_stream[begin + kCode], end - begin - kCode);
         }
         started = true;
         begin = at;
+        m_end_told = false;
         at += kCode - 1;
     }
-    if (!started)
+    if (started)
+    {
+        lookForPictureEnd(begin);
+    }
+    else
     {
         begin = m_stream.size() - std::min<size_t>(m_stream.size(), kCode - 1);
     }
