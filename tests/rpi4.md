@@ -4,7 +4,7 @@ Measured on 2026-12-28 with a Raspberry Pi 4 (Raspberry Pi OS Buster 32 bit from
 
 - **good**: at least 95 % of the pictures of the video reach the display. **slow**: fewer.
 - The number is the pictures shown per second. *Cores* is the processor time of the whole system; the Raspberry Pi 4 has 4 cores.
-- 154 combinations, 107 good and 47 slow. The processor stayed below 68 °C and was never throttled.
+- 154 combinations, 107 good and 47 slow, not counting the test with a live OpenIPC camera. The processor stayed below 68 °C and was never throttled.
 
 ## Summary
 
@@ -15,6 +15,8 @@ Measured on 2026-12-28 with a Raspberry Pi 4 (Raspberry Pi OS Buster 32 bit from
 | H.265 up to 1920x1080 at 60 fps, also with lens correction | good |
 | H.264 up to 1280x720 at 60 fps or 1920x1080 at 30 fps, also with lens correction | good |
 | H.264, 1920x1080 at 60 fps | at the limit: mostly 52 to 58 pictures per second, see below. H.265 is better |
+| Live OpenIPC camera, 30 fps | good |
+| Live OpenIPC camera, 60 fps | every picture is decoded and recorded, but only 47 to 56 per second are shown: they arrive unevenly, see [below](#openipc-mode-live-camera) |
 | Image stabilization | **slow**, except for 768x576 recordings: it needs the GPU |
 | Postprocessing (deblocking, dithering) on the GPU | **slow**: leave it on *CPU*, the default on this board |
 
@@ -52,7 +54,7 @@ Refresh rate *Auto*, which is 50 Hz here. In the *recording* rows the ground sta
 
 ## OpenIPC mode, H.265
 
-Refresh rate 60 Hz. Played from files with 12 Mbit/s: the decoder and the display work as with a live camera, the radio does not.
+Refresh rate 60 Hz. Played from files with 12 Mbit/s: the decoder and the display work as with a live camera, the radio does not. For the radio see [Live camera](#openipc-mode-live-camera).
 
 | Video and settings | Screen 1280x720 | Cores | Screen 1920x1080 | Cores |
 |---|---|---|---|---|
@@ -112,7 +114,62 @@ Played like H.265. The video chip decodes it.
 | 1920x1080, 60 fps, stabilization | **slow**, 8 | 2.3 | **slow**, 8 | 2.4 |
 | 1920x1080, 60 fps, VR + stabilization | **slow**, 8 | 2.4 | **slow**, 8 | 2.4 |
 
-1920x1080 at 60 fps: the chip needs longer for a picture than the time between two, and not always the same. In a playback at 60 fps on a 60 Hz screen it is chance how the pictures fall between the refreshes. When they come just at the time of a refresh, some are too late and are left out. So the normal view gave 57 to 59 in most runs, but also 50 and 36. This was not measured with a live camera.
+1920x1080 at 60 fps: the chip needs longer for a picture than the time between two, and not always the same. In a playback at 60 fps on a 60 Hz screen it is chance how the pictures fall between the refreshes. When they come just at the time of a refresh, some are too late and are left out. So the normal view gave 57 to 59 in most runs, but also 50 and 36. With a live camera 49 to 53 are shown, see the next section.
+
+## OpenIPC mode, live camera
+
+A RunCam WiFiLink (WFB-ng firmware) on channel 161 with 20 MHz, received with an RTL8812BU adapter on a USB 2 port, RSSI about -42 dBm. The camera chooses the bitrate itself (Adaptive Link), mostly 14 to 24 Mbit/s. Refresh rate 60 Hz, 8 to 12 seconds for each number.
+
+The tables show the pictures per second on the display. **Bold**: fewer than 95 % of the pictures that were decoded, or of the refreshes for 120 fps.
+
+Screen 1280x720:
+
+| Video | Decoded | Normal | VR | Lens correction | VR + lens correction | Recording | Stabilization |
+|---|---|---|---|---|---|---|---|
+| H.265, 1920x1080, 60 fps | 57-60 | **56** | **53** | **54** | **52** | **53** | **12** |
+| H.265, 1920x1080, 30 fps | 32 | 32 | 32 | 32 | 32 | 32 | **12** |
+| H.265, 1280x720, 120 fps | 118-119 | **56** | - | 58 | 57 | 57 | **27** |
+| H.265, 1280x720, 60 fps | 59-60 | **48** | **47** | **50** | **54** | **47** | **27** |
+| H.265, 1280x720, 30 fps | 32 | 32 | 32 | 31 | 32 | 32 | **27** |
+| H.264, 1920x1080, 60 fps | 59-60 | **53** | **51** | **50** | **48** | **52** | **8** |
+| H.264, 1920x1080, 30 fps | 32 | 32 | 32 | 32 | 31 | 32 | **11** |
+| H.264, 1280x720, 60 fps | 59-60 | **53** | **52** | **52** | **54** | **53** | **24** |
+| H.264, 1280x720, 30 fps | 32 | 32 | 32 | 31 | 31 | 32 | **26** |
+
+Screen 1920x1080:
+
+| Video | Normal | VR + lens correction |
+|---|---|---|
+| H.265, 1920x1080, 60 fps | **53** | **53** |
+| H.265, 1920x1080, 30 fps | 31 | 31 |
+| H.265, 1280x720, 60 fps | **51** | **54** |
+| H.265, 1280x720, 30 fps | 32 | 30 |
+| H.264, 1920x1080, 60 fps | **49** | **52** |
+| H.264, 1920x1080, 30 fps | 32 | 32 |
+| H.264, 1280x720, 60 fps | **55** | **51** |
+| H.264, 1280x720, 30 fps | 31 | 30 |
+
+- *Decoded* is without stabilization. With 30 fps the camera sends 32 to 33 pictures per second.
+- Lens correction with H.265, 1920x1080 at 60 fps on the 1920x1080 screen needs 2.9 cores, everything else less.
+- The recordings had 59 to 60 pictures per second at 60 fps, 119 at 120 fps and 32 at 30 fps, so practically every picture that was received.
+- 120 fps needs an exposure time of 8 ms on the camera. With its normal 16 ms it sends only 62 pictures per second.
+- With stabilization the bitrate of the camera fell to 0.5 to 4 Mbit/s with 1920x1080 at 60 fps and with 1280x720 at 120 fps, and to 7 Mbit/s with H.265, 1280x720 at 60 fps, so the picture is also coarser. With 30 fps it stayed normal. The cause is not known.
+
+### Why pictures are missing at 60 fps
+
+The time between two pictures was measured with H.265, 1920x1080 at 60 fps, 1942 pictures:
+
+| Time between two pictures | 5 % are below | Median | 5 % are above |
+|---|---|---|---|
+| By the time stamps of the camera | 16.7 ms | 16.7 ms | 16.7 ms |
+| When they reach the decoder | 9.1 ms | 16.7 ms | 25.5 ms |
+| When they leave the decoder | 9.1 ms | 16.7 ms | 25.5 ms |
+
+The decoder needs 6.8 to 9.1 ms and adds nothing to it: the pictures become uneven before it, in the encoder of the camera or on the radio link. This test cannot tell these two apart. The largest 10 % of the pictures arrive about 10 ms later than the small ones.
+
+The display takes one picture at each refresh, every 16.7 ms, and always the newest, for a low latency. When two arrive between two refreshes, the older one is left out, and at another refresh there is no new one. No refresh was missed because the Raspberry Pi was too slow. The OSD needs a refresh for itself from time to time: without it 1 or 2 more pictures per second are shown.
+
+At 30 fps this does not matter, as there are two refreshes for each picture. At 120 fps nearly every refresh has a new picture. A buffer would show all pictures at 60 fps, but adds up to a refresh of latency.
 
 ## Playback of recordings
 
@@ -131,7 +188,8 @@ The MP4 file has the format of a 16:9 recording of the Analog mode (768x576) wit
 
 ## Not measured
 
-- a live OpenIPC or ESP32 camera, together with the radio
+- a live ESP32 camera, together with the radio
+- a live OpenIPC camera with VR + stabilization, except H.265, 1920x1080 at 60 fps on the 1280x720 screen: 12
 - NTSC cameras (60 pictures per second)
 - lens correction of the pictures of an ESP32 camera
 - the Walksnail Avatar mode
