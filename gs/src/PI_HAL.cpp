@@ -406,10 +406,11 @@ bool canCorrectLensOnCpu()
 
 //===================================================================================
 //===================================================================================
-// Whether every picture needs the GPU, or its pixels as RGB: for a warp or the two VR eyes.
+// Whether every picture needs the GPU, or its pixels as RGB: for a warp, or for the two VR eyes where the video layer cannot
+// make them.
 bool isGpuNeeded(bool lens_corrected_by_cpu)
 {
-    return s_groundstation_config.vrMode ||
+    return (s_groundstation_config.vrMode && !gs::kms::videoLayer().supportsVr()) ||
         (!lens_corrected_by_cpu && gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState))) ||
         gs::stabilization::isEnabled() ||
         gs::calibration::isActive();
@@ -417,8 +418,21 @@ bool isGpuNeeded(bool lens_corrected_by_cpu)
 
 //===================================================================================
 //===================================================================================
+// How the video layer places the video.
+gs::kms::VideoLayerLayout videoLayerLayout()
+{
+    gs::kms::VideoLayerLayout layout;
+    layout.screen_aspect = s_groundstation_config.screenAspectRatio;
+    layout.zoom = s_groundstation_config.screenZoom;
+    layout.vr = s_groundstation_config.vrMode;
+    layout.vr_separation = layout.vr ? s_groundstation_config.screenVrSeparation : 0.0f;
+    return layout;
+}
+
+//===================================================================================
+//===================================================================================
 // Whether the video layer can show this frame: not when the picture needs something the
-// display controller cannot do (warps other than canCorrectLensOnCpu(), the two VR eyes, GPU postprocessing, and on a slow processor
+// display controller cannot do (warps other than canCorrectLensOnCpu(), the two VR eyes except on the Raspberry Pi, GPU postprocessing, and on a slow processor
 // sharpness and sharp upscaling of the Analog mode)
 // or is not in a buffer it can read (OpenIPC video decoded to RGB). With Image Flip the video layer turns the pictures
 // it copies; OpenIPC video is not copied, and only the display of the Raspberry Pi can turn it.
@@ -428,7 +442,14 @@ bool canUseVideoLayer()
         s_postprocessingState.postprocessing_location == 0 &&
         (s_postprocessingState.jpeg_deblocking_enabled || s_postprocessingState.adaptive_dithering_level > 0);
     const bool gpu_adjustment = s_decoder.isAnalogFrame() && s_decoder.pictureAdjustment().changesPicture();
-    return s_decoder.isVideoLayerFrame() && !gpu_postprocessing && !gpu_adjustment && !isGpuNeeded(canCorrectLensOnCpu());
+    if (!s_decoder.isVideoLayerFrame() || gpu_postprocessing || gpu_adjustment || isGpuNeeded(canCorrectLensOnCpu()))
+    {
+        return false;
+    }
+    const ImVec2 size = s_decoder.get_video_resolution();
+    // Without a picture there is nothing that would not fit.
+    return !s_groundstation_config.vrMode || size.x <= 0.0f ||
+           gs::kms::videoLayer().fitsVr(videoLayerLayout(), static_cast<int>(size.x), static_cast<int>(size.y), s_decoder.isSqueezed());
 }
 
 //===================================================================================
@@ -1160,9 +1181,8 @@ bool PI_HAL::update_display()
         // The display controller shows the video under this OSD. The clear is a premultiplied
         // black whose alpha dims the video while the menu is open, as the video shader does.
         const float dim = gs::menu::g_osdMenuController.isVisible() ? 1.0f - kRuntimeMenuImageBrightness : 0.0f;
-        gs::kms::VideoLayerLayout layout;
-        layout.screen_aspect = s_groundstation_config.screenAspectRatio;
-        layout.zoom = s_groundstation_config.screenZoom;
+        const gs::kms::VideoLayerLayout layout = videoLayerLayout();
+        s_decoder.renewLayerPicture();
         const uint64_t content = drawDataContent(osd_draw_data, dim, s_groundstation_config.osdFlip);
         // While the layer is on SDL must not swap: without a free OSD buffer skip this OSD.
         if (video_layer.osdIsShown(content, layout) || !video_layer.beginOsd())
@@ -1173,12 +1193,25 @@ bool PI_HAL::update_display()
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0, 0, 0, dim);
         glClear(GL_COLOR_BUFFER_BIT);
-        if (s_groundstation_config.osdFlip)
+        if (layout.vr)
         {
-            rotateDrawData180(osd_draw_data, io.DisplaySize.x, io.DisplaySize.y);
+            // The copy for each eye starts from the mirrored data. OSD Flip turns them, which does not mind the order.
+            mirrorDrawDataVertically(osd_draw_data, io.DisplaySize.y);
+            renderDrawDataWithVrReplication(osd_draw_data,
+                                            io.DisplaySize.x,
+                                            io.DisplaySize.y,
+                                            s_groundstation_config.screenVrSeparation,
+                                            s_groundstation_config.osdFlip);
         }
-        mirrorDrawDataVertically(osd_draw_data, io.DisplaySize.y);
-        ImGui_ImplOpenGL3_RenderDrawData(osd_draw_data);
+        else
+        {
+            if (s_groundstation_config.osdFlip)
+            {
+                rotateDrawData180(osd_draw_data, io.DisplaySize.x, io.DisplaySize.y);
+            }
+            mirrorDrawDataVertically(osd_draw_data, io.DisplaySize.y);
+            ImGui_ImplOpenGL3_RenderDrawData(osd_draw_data);
+        }
         video_layer.endOsd(layout, content);
         // The next GPU-path swap has to report its frame even if the id is unchanged.
         m_impl->has_swapped_video_frame = false;

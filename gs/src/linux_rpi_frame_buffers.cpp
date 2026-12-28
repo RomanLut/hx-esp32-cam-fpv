@@ -13,19 +13,14 @@ extern "C"
 
 #ifdef GS_RPI_VIDEO_DECODER
 #include <dlfcn.h>
-#include <fcntl.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
-#include <cerrno>
-#include <cstring>
 #include <mutex>
 #include <vector>
 #endif
 
 #include "Log.h"
+#include "linux_dma_heap.h"
 
 namespace gs::rpi
 {
@@ -34,17 +29,6 @@ namespace gs::rpi
 namespace
 {
 
-// linux/dma-heap.h, which the headers of Raspberry Pi OS Buster do not have.
-struct DmaHeapAllocation
-{
-    uint64_t length;
-    uint32_t fd;
-    uint32_t fd_flags;
-    uint64_t heap_flags;
-};
-constexpr unsigned long kDmaHeapAllocate = _IOWR('H', 0x0, DmaHeapAllocation);
-// The heap of physically contiguous memory, where decoder and display want their buffers.
-constexpr const char* kHeaps[] = {"/dev/dma_heap/reserved", "/dev/dma_heap/linux,cma"};
 constexpr const char* kDecoderDevice = "/dev/rpivid-hevcmem";
 
 //===================================================================================
@@ -88,10 +72,7 @@ class FrameBuffers;
 // A buffer for one picture, mapped for the CPU.
 struct FrameBuffer
 {
-    int fd = -1;
-    uint64_t id = 0;
-    size_t size = 0;
-    void* pixels = MAP_FAILED;
+    DmaBuffer memory;
     unsigned int handle = 0;
     unsigned int vc_handle = 0;
     unsigned int vc_address = 0;
@@ -109,14 +90,6 @@ FrameBuffer::~FrameBuffer()
     if (handle != 0)
     {
         vcsm().free(handle);
-    }
-    if (pixels != MAP_FAILED)
-    {
-        munmap(pixels, size);
-    }
-    if (fd >= 0)
-    {
-        close(fd);
     }
 }
 
@@ -160,15 +133,8 @@ FrameBuffers::~FrameBuffers()
 // Opens the heap.
 bool FrameBuffers::open()
 {
-    for (const char* heap : kHeaps)
-    {
-        m_heap = ::open(heap, O_RDWR | O_CLOEXEC);
-        if (m_heap >= 0)
-        {
-            return true;
-        }
-    }
-    return false;
+    m_heap = openDmaHeap();
+    return m_heap >= 0;
 }
 
 //===================================================================================
@@ -177,26 +143,16 @@ bool FrameBuffers::open()
 std::unique_ptr<FrameBuffer> FrameBuffers::allocate(size_t size) const
 {
     auto buffer = std::make_unique<FrameBuffer>();
-    const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    buffer->size = (size + page - 1) / page * page;
-    DmaHeapAllocation allocation = {};
-    allocation.length = buffer->size;
-    allocation.fd_flags = O_RDWR | O_CLOEXEC;
-    if (ioctl(m_heap, kDmaHeapAllocate, &allocation) != 0)
+    if (!buffer->memory.allocate(m_heap, size))
     {
-        LOGE("Raspberry Pi decoder: no memory for a picture of {} bytes: {}", buffer->size, std::strerror(errno));
         return nullptr;
     }
-    buffer->fd = static_cast<int>(allocation.fd);
-    struct stat status = {};
-    buffer->id = fstat(buffer->fd, &status) == 0 ? static_cast<uint64_t>(status.st_ino) : 0;
-    buffer->pixels = mmap(nullptr, buffer->size, PROT_READ | PROT_WRITE, MAP_SHARED, buffer->fd, 0);
-    buffer->handle = vcsm().import(buffer->fd, "esp32camfpv");
+    buffer->handle = vcsm().import(buffer->memory.fd, "esp32camfpv");
     buffer->vc_handle = buffer->handle != 0 ? vcsm().vc_handle(buffer->handle) : 0;
     buffer->vc_address = buffer->handle != 0 ? vcsm().vc_address(buffer->handle) : 0;
-    if (buffer->pixels == MAP_FAILED || buffer->vc_handle == 0 || buffer->vc_address == 0)
+    if (buffer->vc_handle == 0 || buffer->vc_address == 0)
     {
-        LOGE("Raspberry Pi decoder: a buffer of {} bytes cannot be shared with it", buffer->size);
+        LOGE("Raspberry Pi decoder: a buffer of {} bytes cannot be shared with it", buffer->memory.size);
         return nullptr;
     }
     return buffer;
@@ -214,7 +170,7 @@ FrameBuffer* FrameBuffers::take(size_t size)
         {
             buffer = std::move(m_free.back());
             m_free.pop_back();
-            if (buffer->size < size || buffer->size > size + (size_t{1} << 17))
+            if (buffer->memory.size < size || buffer->memory.size > size + (size_t{1} << 17))
             {
                 buffer.reset();
             }
@@ -246,7 +202,7 @@ const av_rpi_zc_buf_fn_tab_t kBufferFunctions = {
     [](void* buffer) { static_cast<FrameBuffer*>(buffer)->pool->giveBack(static_cast<FrameBuffer*>(buffer)); },
     [](void* buffer) { return static_cast<FrameBuffer*>(buffer)->handle; },
     [](void* buffer) { return static_cast<FrameBuffer*>(buffer)->vc_handle; },
-    [](void* buffer) { return static_cast<FrameBuffer*>(buffer)->pixels; },
+    [](void* buffer) -> void* { return static_cast<FrameBuffer*>(buffer)->memory.pixels; },
     [](void* buffer) { return static_cast<FrameBuffer*>(buffer)->vc_address; },
 };
 
@@ -320,6 +276,21 @@ bool useHardwareDecoder(AVCodecContext* codec)
 
 //===================================================================================
 //===================================================================================
+// avcodec_free_context() alone does not call releasePool(). The buffers of the closed decoder then stay until the GS
+// ends, 15 MB for 1920x1080, and after a few streams the kernel has no contiguous memory for the next one: no video.
+void closeHardwareDecoder(AVCodecContext* codec)
+{
+    if (codec == nullptr || !av_rpi_zc_in_use(codec))
+    {
+        return;
+    }
+    // The decoder gives its last pictures back first.
+    avcodec_close(codec);
+    av_rpi_zc_uninit2(codec);
+}
+
+//===================================================================================
+//===================================================================================
 bool isHardwareFrame(const AVFrame* frame)
 {
     return frame->format == AV_PIX_FMT_RPI4_8;
@@ -346,8 +317,8 @@ std::shared_ptr<LinuxDmabufFrame> wrapFrame(AVFrame* frame)
         return nullptr;
     }
     auto picture = std::make_shared<LinuxDmabufFrame>();
-    picture->fd = buffer->fd;
-    picture->buffer_id = buffer->id;
+    picture->fd = buffer->memory.fd;
+    picture->buffer_id = buffer->memory.id;
     picture->width = held->width & ~1;
     picture->height = held->height & ~1;
     picture->plane_offsets[1] = static_cast<uint32_t>(held->data[1] - held->data[0]);
@@ -355,7 +326,7 @@ std::shared_ptr<LinuxDmabufFrame> wrapFrame(AVFrame* frame)
     picture->plane_pitches[1] = static_cast<uint32_t>(picture->width);
     // FFmpeg keeps the height of the columns, luma and chroma together, in the last line size.
     picture->column_height = static_cast<uint32_t>(held->linesize[3]);
-    picture->pixels = static_cast<const uint8_t*>(buffer->pixels);
+    picture->pixels = buffer->memory.pixels;
     switch (held->colorspace)
     {
     case AVCOL_SPC_BT709:
@@ -386,6 +357,13 @@ std::shared_ptr<LinuxDmabufFrame> wrapFrame(AVFrame* frame)
 bool useHardwareDecoder(AVCodecContext*)
 {
     return false;
+}
+
+//===================================================================================
+//===================================================================================
+// There is none to close.
+void closeHardwareDecoder(AVCodecContext*)
+{
 }
 
 //===================================================================================

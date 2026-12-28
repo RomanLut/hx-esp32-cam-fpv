@@ -12,7 +12,7 @@
 
 // Work of the CPU on the NV12 pictures of a hardware video decoder or encoder: a full plane of brightness (luma) and one
 // of half the width and height with pairs of colour values (chroma). For the Raspberry Pi 4, whose GPU driver cannot
-// read the buffers of the H.265 decoder.
+// read the buffers of its decoders.
 namespace gs
 {
 
@@ -49,22 +49,25 @@ private:
 
 //===================================================================================
 //===================================================================================
-// A picture as the decoder of the Raspberry Pi 4 writes it ("SAND128"): columns 128 bytes wide, each with its rows of
-// luma and chroma one after the other. Width and height are even.
-struct Nv12Columns
+// A picture as the decoders of the Raspberry Pi 4 write it. The one for H.264 makes whole rows, the one for H.265 columns
+// 128 bytes wide, each with its rows of luma and chroma one after the other ("SAND128"). Width and height are even.
+struct Nv12Picture
 {
     static constexpr int kColumnWidth = 128;
 
     const uint8_t* luma = nullptr;
     const uint8_t* chroma = nullptr;
-    // From a column to the next one, in bytes.
+    // From a row to the next one, in bytes. In columns it is kColumnWidth.
+    size_t stride = 0;
+    // From a column to the next one, in bytes. 0: whole rows.
     size_t column_step = 0;
     int width = 0;
     int height = 0;
 };
 
-// Copies rows of one of the planes, "width" bytes each, to a picture with whole rows.
-void copyColumnRows(const uint8_t* plane, size_t column_step, int width, int first_row, int rows, uint8_t* output, size_t stride);
+// Copies rows of luma, or of chroma, to a picture with whole rows.
+void copyLumaRows(const Nv12Picture& picture, int first_row, int rows, uint8_t* output, size_t stride);
+void copyChromaRows(const Nv12Picture& picture, int first_row, int rows, uint8_t* output, size_t stride);
 
 //===================================================================================
 //===================================================================================
@@ -80,7 +83,7 @@ enum class YuvMatrix : uint8_t
 void convertNv12Row(const uint8_t* luma, const uint8_t* chroma, int width, YuvMatrix matrix, bool full_range, uint8_t* rgb);
 
 // Converts a picture to RGB888 without gaps between the rows.
-void convertToRgb(const Nv12Columns& picture, YuvMatrix matrix, bool full_range, RowWorkers& workers, std::vector<uint8_t>& rgb);
+void convertToRgb(const Nv12Picture& picture, YuvMatrix matrix, bool full_range, RowWorkers& workers, std::vector<uint8_t>& rgb);
 
 // Converts an RGBA picture for a video encoder: BT.601, limited range. Width and height are even. The planes have
 // "stride" bytes from a row to the next one; they are only written, each row from its start to its end: they may be
@@ -100,24 +103,40 @@ public:
     // Output rows a thread makes at a time, of luma.
     static constexpr int kPartRows = 16;
 
-    // Prepares the table for a size and lens; quick when nothing changed. False when there is nothing to correct or the
-    // picture is too large.
-    bool prepare(int width, int height, int output_width, int output_height, const render::LensCorrectionParams& params, RowWorkers& workers);
+    // Prepares the table for pictures of this size and layout and a lens; quick when nothing changed. False when there is
+    // nothing to correct or the picture is too large.
+    bool prepare(const Nv12Picture& picture, int output_width, int output_height, const render::LensCorrectionParams& params, RowWorkers& workers);
 
-    // Writes the corrected picture as NV12. The output is written from the start of a row to its end and never read: it
+    // Writes the corrected picture as NV12. The picture has the layout given to prepare(). The output is written from the start of a row to its end and never read: it
     // may be memory of the display.
-    void correct(const Nv12Columns& picture, bool full_range, uint8_t* luma, uint8_t* chroma, size_t output_stride, RowWorkers& workers);
+    void correct(const Nv12Picture& picture, bool full_range, uint8_t* luma, uint8_t* chroma, size_t output_stride, RowWorkers& workers);
 
 private:
-    // The place of the first of 2x2 source pixels in the copy of the plane (upper 22 bits), and how far the output pixel
-    // is from it to the second row and column, in 1/32 (5 bits each). A pixel from outside of the picture points
-    // to black rows below it. One number for a pixel, because the table is read for every picture: at 60 pictures a
-    // second it takes more of the memory's bandwidth than the picture itself.
-    using SamplePoint = uint32_t;
+    //===================================================================================
+    //===================================================================================
+    // Where an output pixel comes from, in 1/65536 of a pixel of the plane. Can be outside of it.
+    struct Place
+    {
+        int32_t x = 0;
+        int32_t y = 0;
+    };
 
     //===================================================================================
     //===================================================================================
-    // A plane of the picture with whole rows, and the table for it.
+    // Pixels of an output row that are outside of the picture.
+    struct Outside
+    {
+        int begin = 0;
+        int end = 0;
+    };
+
+    //===================================================================================
+    //===================================================================================
+    // The table for a plane of the picture, and a copy of the plane with whole rows if the picture has columns.
+    //
+    // The table has only every 16th pixel of a row, and the ones between are on a straight line: that is less than 0.1
+    // pixels off. With all of them it takes 10 MB for 1920x1080, three times as much as the picture. It is read for each
+    // picture, and the memory of a Raspberry Pi 4 is not fast enough for that while its video chip decodes.
     struct Plane
     {
         int channels = 1;
@@ -127,13 +146,19 @@ private:
         int output_height = 0;
         size_t stride = 0;
         std::vector<uint8_t> pixels;
-        std::vector<SamplePoint> points;
+        std::vector<Place> places;
+        size_t row_places = 0;
+        // By row; mostly none, or one at each side.
+        std::vector<std::vector<Outside>> outside;
     };
 
     void buildRow(Plane& plane, int row) const;
+    static void findPoints(const Plane& plane, int row, uint32_t* points);
 
     int m_width = 0;
     int m_height = 0;
+    size_t m_source_stride = 0;
+    size_t m_source_column_step = 0;
     render::LensCorrectionParams m_params;
     Plane m_luma;
     Plane m_chroma;

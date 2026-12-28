@@ -50,6 +50,7 @@ void calculateLensCorrectedRow(float normalized_y,
                                float aspect,
                                const LensCorrectionParams& params,
                                int width,
+                               int count,
                                float* sample_x,
                                float* sample_y);
 }

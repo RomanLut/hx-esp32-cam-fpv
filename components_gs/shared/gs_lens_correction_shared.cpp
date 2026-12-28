@@ -169,12 +169,13 @@ bool sameLensCorrection(const LensCorrectionParams& a, const LensCorrectionParam
 
 //===================================================================================
 //===================================================================================
-// calculateLensCorrectedSampleCoord() for the centres of the "width" pixels of an output row. That one is
-// too slow to call for each pixel of a picture.
+// calculateLensCorrectedSampleCoord() for the centres of the first "count" pixels of an output row that is "width" pixels
+// wide; there can be more of them, and they go on behind it. That one is too slow to call for each pixel of a picture.
 void calculateLensCorrectedRow(float normalized_y,
                                float aspect,
                                const LensCorrectionParams& params,
                                int width,
+                               int count,
                                float* sample_x,
                                float* sample_y)
 {
@@ -187,7 +188,7 @@ void calculateLensCorrectedRow(float normalized_y,
     const float y = (normalized_y - cy) / fy;
     const float pixels = static_cast<float>(width);
     // Without a branch or a conversion the compiler makes vector code of it.
-    for (int column = 0; column < width; column++)
+    for (int column = 0; column < count; column++)
     {
         const float x = ((static_cast<float>(column) + 0.5f) / pixels - cx) / fx;
         const float r2 = x * x + y * y;

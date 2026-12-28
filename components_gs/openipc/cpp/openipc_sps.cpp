@@ -20,6 +20,9 @@ constexpr int64_t kMaxDimension = 16384;
 constexpr uint32_t kPixels4To3 = 14;
 constexpr uint32_t kPixelsAsWritten = 255;
 
+// Most pictures that an H.264 decoder stores.
+constexpr uint32_t kMaxPictures = 16;
+
 //===================================================================================
 //===================================================================================
 // Applies the cropping and checks the result.
@@ -37,9 +40,11 @@ bool finishSize(const BitReader& reader, int64_t width, int64_t height, int64_t 
 
 //===================================================================================
 //===================================================================================
-// H.264 seq_parameter_set_data (7.3.2.1.1) up to the cropping.
-bool readH264(BitReader& reader, SpsPictureSize& out)
+// H.264 seq_parameter_set_data (7.3.2.1.1) up to the cropping. Of the info it fills what is there.
+bool readH264(BitReader& reader, H264StreamInfo& info)
 {
+    SpsPictureSize& out = info.size;
+    bool eight_bits = true;
     const uint32_t profile = reader.bits(8);
     reader.skip(16);  // constraint flags, level_idc
     reader.ue();      // seq_parameter_set_id
@@ -66,8 +71,9 @@ bool readH264(BitReader& reader, SpsPictureSize& out)
         {
             separate_planes = reader.flag();
         }
-        reader.ue();    // bit_depth_luma_minus8
-        reader.ue();    // bit_depth_chroma_minus8
+        const uint32_t luma_bits = reader.ue();
+        const uint32_t chroma_bits = reader.ue();
+        eight_bits = luma_bits == 0 && chroma_bits == 0;
         reader.skip(1); // qpprime_y_zero_transform_bypass_flag
         if (reader.flag())
         {
@@ -115,7 +121,7 @@ bool readH264(BitReader& reader, SpsPictureSize& out)
             reader.se();  // offset_for_ref_frame
         }
     }
-    reader.ue();     // max_num_ref_frames
+    info.reference_pictures = static_cast<int>(std::min(reader.ue(), kMaxPictures));
     reader.skip(1);  // gaps_in_frame_num_value_allowed_flag
     const int64_t width_mbs = static_cast<int64_t>(reader.ue()) + 1;
     const int64_t height_units = static_cast<int64_t>(reader.ue()) + 1;
@@ -127,6 +133,7 @@ bool readH264(BitReader& reader, SpsPictureSize& out)
     reader.skip(1);  // direct_8x8_inference_flag
     int64_t crop_x = 0;
     int64_t crop_y = 0;
+    info.simple = eight_bits && chroma_format == 1 && frames_only;
     const int field_factor = frames_only ? 1 : 2;
     if (reader.flag())
     {
@@ -137,6 +144,7 @@ bool readH264(BitReader& reader, SpsPictureSize& out)
         const int64_t right = reader.ue();
         const int64_t top = reader.ue();
         const int64_t bottom = reader.ue();
+        info.simple = info.simple && left == 0 && top == 0;
         crop_x = (left + right) * unit_x;
         crop_y = (top + bottom) * unit_y;
     }
@@ -145,7 +153,7 @@ bool readH264(BitReader& reader, SpsPictureSize& out)
 
 //===================================================================================
 //===================================================================================
-// Reads on after readH264(): the pixel shape in the VUI parameters (E.1.1).
+// Reads on behind vui_parameters_present_flag: the pixel shape (E.1.1).
 void readPixelShape(BitReader& reader, SpsPictureSize& out)
 {
     static constexpr std::array<std::pair<int, int>, 17> kShapes = {{{1, 1}, {1, 1}, {12, 11}, {10, 11}, {16, 11}, {40, 33},
@@ -153,8 +161,8 @@ void readPixelShape(BitReader& reader, SpsPictureSize& out)
                                                                      {64, 33}, {160, 99}, {4, 3}, {3, 2}, {2, 1}}};
     out.pixel_width = 1;
     out.pixel_height = 1;
-    // vui_parameters_present_flag, aspect_ratio_info_present_flag
-    if (!reader.flag() || !reader.flag())
+    // aspect_ratio_info_present_flag
+    if (!reader.flag())
     {
         return;
     }
@@ -170,6 +178,64 @@ void readPixelShape(BitReader& reader, SpsPictureSize& out)
         out.pixel_width = pixel.first;
         out.pixel_height = pixel.second;
     }
+}
+
+//===================================================================================
+//===================================================================================
+// hrd_parameters (E.1.2): nothing in it is needed.
+void skipHrd(BitReader& reader)
+{
+    const uint32_t count = reader.ue() + 1;
+    reader.skip(8);  // bit_rate_scale, cpb_size_scale
+    for (uint32_t i = 0; i < count && reader.ok(); i++)
+    {
+        reader.ue();     // bit_rate_value_minus1
+        reader.ue();     // cpb_size_value_minus1
+        reader.skip(1);  // cbr_flag
+    }
+    reader.skip(20);  // lengths of the delays and of time_offset
+}
+
+//===================================================================================
+//===================================================================================
+// Reads on behind vui_parameters_present_flag up to bitstream_restriction_flag (E.1.1).
+void readVui(BitReader& reader, H264StreamInfo& info)
+{
+    readPixelShape(reader, info.size);
+    if (reader.flag())  // overscan_info_present_flag
+    {
+        reader.skip(1);
+    }
+    if (reader.flag())  // video_signal_type_present_flag
+    {
+        reader.skip(3);  // video_format
+        info.full_range = reader.flag();
+        if (reader.flag())  // colour_description_present_flag
+        {
+            reader.skip(16);  // colour_primaries, transfer_characteristics
+            info.matrix = static_cast<int>(reader.bits(8));
+        }
+    }
+    if (reader.flag())  // chroma_loc_info_present_flag
+    {
+        reader.ue();
+        reader.ue();
+    }
+    if (reader.flag())  // timing_info_present_flag
+    {
+        reader.skip(65);
+    }
+    const bool nal_hrd = reader.flag();
+    if (nal_hrd)
+    {
+        skipHrd(reader);
+    }
+    const bool vcl_hrd = reader.flag();
+    if (vcl_hrd)
+    {
+        skipHrd(reader);
+    }
+    reader.skip(nal_hrd || vcl_hrd ? 2 : 1);  // low_delay_hrd_flag, pic_struct_present_flag
 }
 
 //===================================================================================
@@ -204,6 +270,17 @@ public:
             zeros = byte == 0 ? zeros + 1 : 0;
             out.push_back(byte);
         }
+    }
+
+    // Exp-Golomb code, ue(v), of a number below 65535.
+    void ue(uint32_t value)
+    {
+        int length = 1;
+        while (((value + 1) >> length) != 0)
+        {
+            length++;
+        }
+        bits(value + 1, 2 * length - 1);
     }
 
 private:
@@ -274,11 +351,16 @@ bool readSpsPictureSize(const uint8_t* data, size_t size, bool h265, SpsPictureS
     BitReader reader(data + header, size - header);
     if (!h265)
     {
-        if (!readH264(reader, out))
+        H264StreamInfo info;
+        if (!readH264(reader, info))
         {
             return false;
         }
-        readPixelShape(reader, out);
+        if (reader.flag())  // vui_parameters_present_flag
+        {
+            readPixelShape(reader, info.size);
+        }
+        out = info.size;
         return true;
     }
     SpsPictureSize coded;
@@ -297,8 +379,8 @@ std::vector<uint8_t> withWidePixels(const uint8_t* data, size_t size)
         return {};
     }
     BitReader reader(data + header, size - header);
-    SpsPictureSize picture;
-    if (!readH264(reader, picture))
+    H264StreamInfo info;
+    if (!readH264(reader, info))
     {
         return {};
     }
@@ -346,6 +428,108 @@ std::vector<uint8_t> withWidePixels(const uint8_t* data, size_t size)
     std::vector<uint8_t> out(data, data + header);
     writer.append(out);
     return out;
+}
+
+//===================================================================================
+//===================================================================================
+// bitstream_restriction (E.1.1) is the last part of the SPS.
+bool readH264StreamInfo(const uint8_t* data, size_t size, H264StreamInfo& out)
+{
+    out = {};
+    const size_t header = AccessUnitAssembler::startCodeSize(data, size) + 1;
+    if (size <= header)
+    {
+        return false;
+    }
+    BitReader reader(data + header, size - header);
+    if (!readH264(reader, out))
+    {
+        return false;
+    }
+    if (!reader.flag())  // vui_parameters_present_flag
+    {
+        return reader.ok();
+    }
+    readVui(reader, out);
+    if (reader.flag())  // bitstream_restriction_flag
+    {
+        reader.skip(1);  // motion_vectors_over_pic_boundaries_flag
+        for (int i = 0; i < 4; i++)
+        {
+            reader.ue();  // the largest picture, block and motion vector
+        }
+        out.reordered = static_cast<int>(std::min(reader.ue(), kMaxPictures));
+        reader.ue();  // max_dec_frame_buffering
+    }
+    return reader.ok();
+}
+
+//===================================================================================
+//===================================================================================
+// Everything before the last part stays as it is.
+std::vector<uint8_t> withoutReordering(const uint8_t* data, size_t size)
+{
+    H264StreamInfo info;
+    if (!readH264StreamInfo(data, size, info) || info.reordered)
+    {
+        return std::vector<uint8_t>(data, data + size);
+    }
+    const size_t header = AccessUnitAssembler::startCodeSize(data, size) + 1;
+    BitReader reader(data + header, size - header);
+    readH264(reader, info);
+    size_t kept = reader.position();
+    const bool has_vui = reader.flag();
+    if (has_vui)
+    {
+        readVui(reader, info);
+        kept = reader.position();
+    }
+    BitWriter writer;
+    BitReader copy(data + header, size - header);
+    for (size_t at = 0; at < kept; at++)
+    {
+        writer.bits(copy.bits(1), 1);
+    }
+    if (!has_vui)
+    {
+        writer.bits(1, 1);  // vui_parameters_present_flag
+        // No pixel shape, overscan, signal type, chroma location, timing, NAL HRD, VCL HRD and picture structure.
+        writer.bits(0, 8);
+    }
+    writer.bits(1, 1);  // bitstream_restriction_flag
+    writer.bits(1, 1);  // motion_vectors_over_pic_boundaries_flag
+    writer.ue(0);       // max_bytes_per_pic_denom: no limit
+    writer.ue(0);       // max_bits_per_mb_denom: no limit
+    writer.ue(15);      // log2_max_mv_length_horizontal, as without this part
+    writer.ue(15);      // log2_max_mv_length_vertical
+    writer.ue(0);       // max_num_reorder_frames
+    writer.ue(static_cast<uint32_t>(std::max(info.reference_pictures, 1)));  // max_dec_frame_buffering
+    writer.bits(1, 1);  // rbsp_stop_one_bit
+    std::vector<uint8_t> out(data, data + header);
+    writer.append(out);
+    return out;
+}
+
+//===================================================================================
+//===================================================================================
+// slice_header (7.3.3) begins with first_mb_in_slice and slice_type.
+bool isH264BSlice(const uint8_t* data, size_t size)
+{
+    const size_t start = AccessUnitAssembler::startCodeSize(data, size);
+    if (size <= start + 1)
+    {
+        return false;
+    }
+    const int type = data[start] & 0x1f;
+    if (type != 1 && type != 5)
+    {
+        return false;
+    }
+    constexpr size_t kEnough = 12;
+    BitReader reader(data + start + 1, std::min(size - start - 1, kEnough));
+    reader.ue();
+    const uint32_t slice = reader.ue();
+    return reader.ok() && slice % 5 == 1;
 }
 
 //===================================================================================

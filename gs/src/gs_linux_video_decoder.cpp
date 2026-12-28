@@ -987,7 +987,7 @@ size_t gs_linux_video_decoder::lock_output()
         m_texture_external = false;
         uploaded = true;
     }
-    else if (output.dmabuf && output.dmabuf->column_height == 0)
+    else if (output.dmabuf && output.dmabuf->pixels == nullptr)
     {
         // Calibration capture of these frames runs on the decoder thread (no RGB here).
         uploaded = importDmabufOutput(output);
@@ -1126,7 +1126,7 @@ bool gs_linux_video_decoder::uploadRgbOutput(Output& output)
 //===================================================================================
 //===================================================================================
 // Makes RGB of a decoder buffer of the Raspberry Pi 4, for everything the display cannot do itself (VR mode, stabilization,
-// calibration). The GPU driver of its system (Mesa 19) cannot read a picture in columns.
+// calibration). The GPU driver of its system (Mesa 19) cannot read a picture in columns, as the H.265 decoder makes it.
 void gs_linux_video_decoder::convertDmabufOutput(Output& output)
 {
     const LinuxDmabufFrame& frame = *output.dmabuf;
@@ -1134,14 +1134,8 @@ void gs_linux_video_decoder::convertDmabufOutput(Output& output)
     {
         m_impl->convert_workers = std::make_unique<gs::RowWorkers>(2);
     }
-    gs::Nv12Columns picture;
-    picture.luma = frame.pixels;
-    picture.chroma = frame.pixels + frame.plane_offsets[1];
-    picture.column_step = static_cast<size_t>(frame.column_height) * gs::Nv12Columns::kColumnWidth;
-    picture.width = frame.width;
-    picture.height = frame.height;
     frame.beginCpuRead();
-    gs::convertToRgb(picture, static_cast<gs::YuvMatrix>(frame.color_space), frame.full_range, *m_impl->convert_workers, output.rgb_data);
+    gs::convertToRgb(frame.picture(), static_cast<gs::YuvMatrix>(frame.color_space), frame.full_range, *m_impl->convert_workers, output.rgb_data);
     frame.endCpuRead();
 }
 
@@ -1371,6 +1365,35 @@ bool gs_linux_video_decoder::showKeptPicture()
 void gs_linux_video_decoder::forgetKeptPicture()
 {
     m_impl->kept_picture.reset();
+}
+
+//===================================================================================
+//===================================================================================
+// The newest output is the picture on the screen, or a newer one follows and there is nothing to do.
+void gs_linux_video_decoder::renewLayerPicture()
+{
+    if (!m_has_uploaded_frame || m_impl->locked_outputs.empty())
+    {
+        return;
+    }
+    const Output& output = *m_impl->locked_outputs.back();
+    gs::kms::VideoLayer& layer = gs::kms::videoLayer();
+    if (!layer.needsNewCopy(output.frame_id))
+    {
+        return;
+    }
+    if (output.dmabuf)
+    {
+        layer.showDmabuf(output.dmabuf, output.frame_id);
+    }
+    else if (output.yuv)
+    {
+        layer.copyYuvAgain(*output.yuv, output.yuv_change, output.analog, output.frame_id);
+    }
+    else if (!output.adjustment.changesPicture() && !output.external)
+    {
+        layer.copyRgbAgain(output.rgb_data.data(), static_cast<int>(output.width), static_cast<int>(output.height), output.squeezed, output.analog, output.frame_id);
+    }
 }
 
 //===================================================================================

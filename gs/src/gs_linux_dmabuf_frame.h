@@ -6,6 +6,8 @@
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 
+#include "gs_nv12_picture.h"
+
 // DRM fourcc of the decoder's 8-bit 4:2:0 output: a full-size Y plane followed by an
 // interleaved half-size UV plane ('NV12', as drm_fourcc.h defines it).
 constexpr uint32_t kDrmFormatNv12 = 0x3231564Eu;
@@ -14,8 +16,8 @@ constexpr uint32_t kDrmFormatNv12 = 0x3231564Eu;
 //===================================================================================
 // A decoded YUV picture in a hardware decoder's DMA buffer, sampled by the GPU in place
 // (EGL dma-buf import as a GL_TEXTURE_EXTERNAL_OES texture) instead of being converted
-// to RGB and uploaded. One in columns (Raspberry Pi 4) can only be read by the display and
-// the CPU. owner keeps the decoder's buffer alive: the decoder must not
+// to RGB and uploaded. One with "pixels" (Raspberry Pi 4) is only for the display and the
+// CPU. owner keeps the decoder's buffer alive: the decoder must not
 // reuse it while any frame copy exists, and the renderer holds a frame until the GPU
 // has finished the draws that read it.
 struct LinuxDmabufFrame
@@ -59,6 +61,19 @@ struct LinuxDmabufFrame
     void endCpuRead() const
     {
         syncCpu(DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+    }
+
+    // The buffer for the functions of gs_nv12_picture.h. Only with "pixels".
+    gs::Nv12Picture picture() const
+    {
+        gs::Nv12Picture result;
+        result.luma = pixels + plane_offsets[0];
+        result.chroma = pixels + plane_offsets[1];
+        result.stride = column_height != 0 ? static_cast<size_t>(gs::Nv12Picture::kColumnWidth) : plane_pitches[0];
+        result.column_step = static_cast<size_t>(column_height) * gs::Nv12Picture::kColumnWidth;
+        result.width = width;
+        result.height = height;
+        return result;
     }
 
 private:

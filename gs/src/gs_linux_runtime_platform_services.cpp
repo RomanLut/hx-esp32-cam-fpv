@@ -13,6 +13,7 @@
 #include "cpu_temp.h"
 #include "utils/utils.h"
 #include "gpio_buttons.h"
+#include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
 #include "gs_linux_runtime.h"
 #include "gs_runtime_config.h"
@@ -232,7 +233,8 @@ void LinuxRuntimePlatformServices::setVsync(bool enabled)
 
 //===================================================================================
 //===================================================================================
-// Exits the Linux application: stops recording, powers the radios down, then leaves.
+// Exits the Linux application: stops recording and playback, powers the radios down, then leaves.
+// A hardware decoder must have ended its stream before the process is gone (LinuxH264Decoder).
 // Runs on the main thread only (signals are turned into a request the main loop
 // serves), because stopping Devourer takes locks and joins threads.
 // Uses _Exit so "Exit to shell" and signal shutdown do not raise SIGABRT or dump core;
@@ -243,6 +245,10 @@ void LinuxRuntimePlatformServices::exitApp()
     if (s_recordingsStorage->isRecording())
     {
         s_recordingsStorage->toggleRecording(0, 0, "exit_app");
+    }
+    if (s_playbackManager != nullptr)
+    {
+        s_playbackManager->stopPlayback();
     }
     getLinuxTransportManager().shutdown();
     gs::linux_gpu_clock::restore();

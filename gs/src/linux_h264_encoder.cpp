@@ -3,7 +3,6 @@
 #include <fcntl.h>
 #include <linux/videodev2.h>
 #include <poll.h>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -17,6 +16,7 @@
 #include "Log.h"
 #include "gs_nv12_picture.h"
 #include "gs_yuv_picture.h"
+#include "linux_v4l2.h"
 
 namespace gs
 {
@@ -24,8 +24,8 @@ namespace gs
 namespace
 {
 
-// The driver numbers its devices from 0 on, the ones of the Raspberry Pi 4 are 10 to 16 and 18.
-constexpr int kMaxDevices = 64;
+using v4l2::control;
+
 // Pictures under way in the encoder: it works on one while the next ones wait.
 constexpr int kPictureBuffers = 4;
 constexpr int kStreamBuffers = 4;
@@ -33,65 +33,6 @@ constexpr int kStreamBuffers = 4;
 constexpr int kTimeoutMs = 5000;
 // Bits for a pixel. An analog picture has noise that never repeats; the edges stay clean with this.
 constexpr double kBitsPerPixel = 0.5;
-
-//===================================================================================
-//===================================================================================
-// ioctl that goes on after a signal.
-int control(int fd, unsigned long request, void* argument)
-{
-    int result = 0;
-    do
-    {
-        result = ioctl(fd, request, argument);
-    } while (result < 0 && errno == EINTR);
-    return result;
-}
-
-//===================================================================================
-//===================================================================================
-// Reports whether the device offers a format on one of its two sides.
-bool hasFormat(int fd, v4l2_buf_type side, uint32_t format)
-{
-    v4l2_fmtdesc description = {};
-    description.type = side;
-    while (control(fd, VIDIOC_ENUM_FMT, &description) == 0)
-    {
-        if (description.pixelformat == format)
-        {
-            return true;
-        }
-        description.index++;
-    }
-    return false;
-}
-
-//===================================================================================
-//===================================================================================
-// Finds a device that makes H.264 of NV12 pictures; empty without one.
-std::string findDevice()
-{
-    for (int i = 0; i < kMaxDevices; i++)
-    {
-        const std::string path = "/dev/video" + std::to_string(i);
-        const int fd = open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0)
-        {
-            continue;
-        }
-        v4l2_capability capability = {};
-        constexpr uint32_t kNeeded = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
-        const bool found = control(fd, VIDIOC_QUERYCAP, &capability) == 0 && (capability.device_caps & kNeeded) == kNeeded &&
-                           hasFormat(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, V4L2_PIX_FMT_NV12) &&
-                           hasFormat(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, V4L2_PIX_FMT_H264);
-        close(fd);
-        if (found)
-        {
-            LOGI("H.264 encoder: {} ({})", path, reinterpret_cast<const char*>(capability.card));
-            return path;
-        }
-    }
-    return {};
-}
 
 //===================================================================================
 //===================================================================================
@@ -587,7 +528,7 @@ void LinuxH264Encoder::release()
 // Looks for the device once.
 std::unique_ptr<IVideoEncoder> createLinuxH264Encoder()
 {
-    std::string path = findDevice();
+    std::string path = v4l2::findCodec(V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_H264, "H.264 encoder");
     return path.empty() ? nullptr : std::make_unique<LinuxH264Encoder>(std::move(path));
 }
 

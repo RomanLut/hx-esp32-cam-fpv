@@ -795,6 +795,64 @@ TEST(OpenIpcMp4, ReadsThePictureSizeFromTheSps)
     }
 }
 
+// What the hardware decoder of the Raspberry Pi 4 has to be told about a stream.
+TEST(OpenIpcMp4, ReadsAndChangesTheReorderingInTheSps)
+{
+    // x264: 2 reordered pictures, 4 stored ones and limited range. 720p of it is above.
+    const std::vector<uint8_t> tells = {0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50, 0x05, 0xbb, 0x01, 0x10,
+                                        0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0xc0, 0xf1, 0x83,
+                                        0x19, 0x60};
+    H264StreamInfo info;
+    REQUIRE(readH264StreamInfo(tells.data(), tells.size(), info));
+    CHECK_EQ(info.size.width, 1280);
+    CHECK_EQ(info.size.height, 720);
+    CHECK(info.simple);
+    CHECK_EQ(info.matrix, 2);
+    REQUIRE(info.reordered.has_value());
+    CHECK_EQ(*info.reordered, 2);
+    CHECK_EQ(info.reference_pictures, 4);
+    CHECK(withoutReordering(tells.data(), tells.size()) == tells);
+
+    // 768x576 without VUI parameters, and with the pixel shape as the only one.
+    const std::vector<uint8_t> silent = {0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1e, 0xf4, 0x06, 0x00, 0x93, 0x20};
+    for (const std::vector<uint8_t>& sps : {silent, withWidePixels(silent.data(), silent.size())})
+    {
+        H264StreamInfo before;
+        REQUIRE(readH264StreamInfo(sps.data(), sps.size(), before));
+        CHECK(!before.reordered.has_value());
+        const std::vector<uint8_t> changed = withoutReordering(sps.data(), sps.size());
+        CHECK(changed.size() > sps.size());
+        CHECK(std::equal(silent.begin(), silent.begin() + 8, changed.begin()));
+        H264StreamInfo after;
+        REQUIRE(readH264StreamInfo(changed.data(), changed.size(), after));
+        REQUIRE(after.reordered.has_value());
+        CHECK_EQ(*after.reordered, 0);
+        CHECK_EQ(after.reference_pictures, before.reference_pictures);
+        CHECK_EQ(after.size.width, 768);
+        CHECK_EQ(after.size.height, 576);
+        CHECK_EQ(after.size.pixel_width, before.size.pixel_width);
+        CHECK_EQ(after.simple, before.simple);
+        CHECK(withoutReordering(changed.data(), changed.size()) == changed);
+    }
+
+    // Cut anywhere: no read past the end, and never changed.
+    for (size_t length = 0; length < 13; length++)
+    {
+        const std::vector<uint8_t> cut(silent.begin(), silent.begin() + static_cast<std::ptrdiff_t>(length));
+        CHECK(!readH264StreamInfo(cut.data(), cut.size(), info) || length == 12);
+    }
+    CHECK(withoutReordering(silent.data(), 8) == std::vector<uint8_t>(silent.begin(), silent.begin() + 8));
+
+    // first_mb_in_slice 0 and slice_type: 5 (P), 6 (B), 1 (B), 7 (I).
+    const auto isB = [](std::vector<uint8_t> slice) { return isH264BSlice(slice.data(), slice.size()); };
+    CHECK(!isB({0, 0, 1, 0x41, 0x9a, 0x24, 0x6c}));
+    CHECK(isB({0, 0, 1, 0x01, 0x9e, 0x41, 0x78}));
+    CHECK(isB({0, 0, 0, 1, 0x01, 0xa8, 0x41, 0x78}));
+    CHECK(!isB({0, 0, 1, 0x65, 0x88, 0x84, 0x00}));
+    CHECK(!isB({0, 0, 1, 0x67, 0x9e, 0x41, 0x78}));
+    CHECK(!isB({0, 0, 1, 0x01}));
+}
+
 // A recording of the Analog mode tells the players that its pixels are 4:3. The other parameters stay.
 TEST(OpenIpcMp4, WritesThePixelShapeIntoTheSps)
 {

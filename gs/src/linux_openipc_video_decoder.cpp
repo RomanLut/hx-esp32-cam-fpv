@@ -26,6 +26,7 @@ extern "C"
 #include "gs_video_stabilization_shared.h"
 #include "gs_yuv_picture.h"
 #include "linux_rpi_frame_buffers.h"
+#include "openipc_sps.h"
 #include "Log.h"
 
 namespace gs::openipc
@@ -47,6 +48,34 @@ YuvMatrix yuvMatrix(const AVFrame& frame)
     case AVCOL_SPC_BT2020_CL: return YuvMatrix::Bt2020;
     default: return frame.height >= 720 ? YuvMatrix::Bt709 : YuvMatrix::Bt601;
     }
+}
+
+//===================================================================================
+//===================================================================================
+// The same from the matrix_coefficients of an H.264 stream.
+LinuxDmabufFrame::ColorSpace colorSpace(const H264StreamInfo& stream)
+{
+    switch (stream.matrix)
+    {
+    case 1: return LinuxDmabufFrame::ColorSpace::Bt709;
+    case 4:
+    case 5:
+    case 6: return LinuxDmabufFrame::ColorSpace::Bt601;
+    case 9:
+    case 10: return LinuxDmabufFrame::ColorSpace::Bt2020;
+    default: return stream.size.height >= 720 ? LinuxDmabufFrame::ColorSpace::Bt709 : LinuxDmabufFrame::ColorSpace::Bt601;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Marks an access unit for the latency measurement. It is all there when the decoder gets it.
+void markDecodeStart(uint32_t frame_id)
+{
+    const Clock::time_point start = Clock::now();
+    gs::latency::markVideoPart(frame_id, start, start);
+    gs::latency::markFrameComplete(frame_id, start);
+    gs::latency::markDecodeStart(frame_id, start);
 }
 
 //===================================================================================
@@ -250,6 +279,13 @@ void OpenIpcVideoDecoder::detach()
 void OpenIpcVideoDecoder::releaseCodec()
 {
     m_mpp.reset();
+    // Its thread publishes pictures until then.
+    if (m_in_video_chip)
+    {
+        m_video_chip->close();
+        m_in_video_chip = false;
+    }
+    gs::rpi::closeHardwareDecoder(m_codec);
     avcodec_free_context(&m_codec);
     av_frame_free(&m_frame);
     sws_freeContext(m_scale);
@@ -287,30 +323,39 @@ void OpenIpcVideoDecoder::submitAccessUnit(const AccessUnit& unit, const AccessU
     {
         gs::display::liveVideoRate().openIpcPicture(unit.rtp_timestamp);
     }
-    const bool configured = m_mpp || m_codec;
+    const bool configured = m_mpp || m_in_video_chip || m_codec;
     bool first = false;
     if (unit.keyframe && assembler.hasParameterSets() &&
         (!configured || unit.h265 != stats().h265 || m_parameters != assembler.parameterSets()))
     {
         releaseCodec();
         m_parameters = assembler.parameterSets();
-        if (!openMpp(unit.h265) && !openFfmpeg(unit.h265))
+        if (!openMpp(unit.h265) && (unit.h265 || !openVideoChip(assembler.sps())) && !openFfmpeg(unit.h265))
         {
             return;
         }
         std::lock_guard<std::mutex> stats_lock(m_stats_mutex);
         m_stats.h265 = unit.h265;
         m_stats.configured = true;
-        m_stats.backend = m_mpp ? std::string("Rockchip MPP") : std::string("FFmpeg ") + m_codec->codec->name;
+        m_stats.backend = m_mpp ? std::string("Rockchip MPP") : m_in_video_chip ? std::string("Raspberry Pi H.264") : std::string("FFmpeg ") + m_codec->codec->name;
         first = true;
     }
-    if ((!m_mpp && !m_codec) || stats().h265 != unit.h265)
+    if ((!m_mpp && !m_in_video_chip && !m_codec) || stats().h265 != unit.h265)
     {
         return;
     }
     if (m_mpp)
     {
         decodeMpp(unit, first);
+    }
+    else if (m_in_video_chip)
+    {
+        if (!decodeInVideoChip(unit, first))
+        {
+            LOGW("OpenIPC H.264 is decoded on the CPU from the next keyframe on");
+            m_video_chip_unavailable = true;
+            releaseCodec();
+        }
     }
     else
     {
@@ -371,11 +416,8 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
         return;
     }
     std::memcpy(packet->data, unit.data.data(), unit.data.size());
-    const uint32_t frame_id = ++m_ffmpeg_units;
-    const Clock::time_point start = Clock::now();
-    gs::latency::markVideoPart(frame_id, start, start);
-    gs::latency::markFrameComplete(frame_id, start);
-    gs::latency::markDecodeStart(frame_id, start);
+    const uint32_t frame_id = ++m_units;
+    markDecodeStart(frame_id);
     const int result = avcodec_send_packet(m_codec, packet);
     av_packet_free(&packet);
     if (result < 0)
@@ -394,7 +436,10 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
         }
         if (hardware)
         {
-            publishHardwarePicture(frame_id);
+            if (const std::shared_ptr<LinuxDmabufFrame> picture = gs::rpi::wrapFrame(m_frame))
+            {
+                publishHardwarePicture(picture, frame_id);
+            }
             continue;
         }
         const int w = m_frame->width;
@@ -485,15 +530,101 @@ void OpenIpcVideoDecoder::setScaleColours()
 
 //===================================================================================
 //===================================================================================
-// Publishes m_frame, a picture in the buffer of the Raspberry Pi's decoder, without a copy: the display shows it, or
-// the renderer makes RGB of it if the video layer is off.
-void OpenIpcVideoDecoder::publishHardwarePicture(uint32_t frame_id)
+// Opens the H.264 decoder of a Raspberry Pi's video chip. False without one and for streams that it cannot decode.
+bool OpenIpcVideoDecoder::openVideoChip(const std::vector<uint8_t>& sps)
 {
-    const std::shared_ptr<LinuxDmabufFrame> picture = gs::rpi::wrapFrame(m_frame);
-    if (picture == nullptr)
+    if (m_video_chip_unavailable)
     {
-        return;
+        return false;
     }
+    if (m_video_chip == nullptr)
+    {
+        m_video_chip = createLinuxH264Decoder();
+        m_video_chip_unavailable = m_video_chip == nullptr;
+    }
+    H264StreamInfo stream;
+    if (m_video_chip == nullptr || !readH264StreamInfo(sps.data(), sps.size(), stream) || !stream.simple)
+    {
+        return false;
+    }
+    const bool reordered = m_parameters == m_reordered_parameters;
+    m_reordering_known = stream.reordered || reordered;
+    const int held_back = stream.reordered.value_or(reordered ? 16 : 0);
+    const auto publish = [this, color_space = colorSpace(stream), full_range = stream.full_range](const std::shared_ptr<LinuxDmabufFrame>& picture, uint32_t id)
+    {
+        picture->color_space = color_space;
+        picture->full_range = full_range;
+        publishHardwarePicture(picture, id);
+    };
+    if (!m_video_chip->open(stream.size.width, stream.size.height, held_back, publish))
+    {
+        return false;
+    }
+    m_in_video_chip = true;
+    LOGI("OpenIPC video uses the Raspberry Pi's H.264 decoder: {}x{}, {} pictures held back", stream.size.width, stream.size.height, held_back);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Gives an access unit to the video chip. The first one gets the parameter sets in front, in case the keyframe has none.
+//
+// If the stream does not tell how many pictures are reordered, the chip holds back 5, which is 87 ms at 60 pictures a
+// second. Cameras do not reorder, so the SPS is changed to say that. If there are B pictures after all, they are out of
+// order until the next keyframe.
+bool OpenIpcVideoDecoder::decodeInVideoChip(const AccessUnit& unit, bool first)
+{
+    const uint32_t frame_id = ++m_units;
+    markDecodeStart(frame_id);
+    if (!m_reordering_known)
+    {
+        // Pictures between keyframes have next to nothing in front of their first slice.
+        constexpr size_t kBeginning = 256;
+        bool reordered = false;
+        splitAnnexB(unit.data.data(), unit.keyframe ? 0 : std::min(unit.data.size(), kBeginning), [&reordered](const uint8_t* nalu, size_t size)
+        {
+            reordered = reordered || isH264BSlice(nalu, size);
+        });
+        if (reordered)
+        {
+            LOGW("OpenIPC H.264 has B pictures and does not tell it");
+            m_reordered_parameters = m_parameters;
+            m_parameters.clear();
+            m_reordering_known = true;
+        }
+    }
+    if (!unit.keyframe)
+    {
+        return m_video_chip->decode(unit.data.data(), unit.data.size(), false, frame_id);
+    }
+    std::vector<uint8_t> data;
+    data.reserve(m_parameters.size() + unit.data.size() + 64);
+    const auto add = [this, &data](const uint8_t* nalu, size_t size)
+    {
+        constexpr int kSps = 7;
+        if (!m_reordering_known && AccessUnitAssembler::nalType(nalu, size, false) == kSps)
+        {
+            const std::vector<uint8_t> sps = withoutReordering(nalu, size);
+            data.insert(data.end(), sps.begin(), sps.end());
+            return;
+        }
+        data.insert(data.end(), nalu, nalu + size);
+    };
+    if (first)
+    {
+        splitAnnexB(m_parameters.data(), m_parameters.size(), add);
+    }
+    splitAnnexB(unit.data.data(), unit.data.size(), add);
+    return m_video_chip->decode(data.data(), data.size(), true, frame_id);
+}
+
+//===================================================================================
+//===================================================================================
+// Publishes a picture in the buffer of a decoder of the Raspberry Pi without a copy: the display shows it, or the
+// renderer makes RGB of it if the video layer is off. Runs on the thread of the video chip or, for H.265, on the
+// session worker.
+void OpenIpcVideoDecoder::publishHardwarePicture(const std::shared_ptr<LinuxDmabufFrame>& picture, uint32_t frame_id)
+{
     picture->squeezed = m_squeezed;
     const int width = picture->width;
     const int height = picture->height;
@@ -510,12 +641,10 @@ void OpenIpcVideoDecoder::publishHardwarePicture(uint32_t frame_id)
     if (gs::stabilization::isEnabled())
     {
         const size_t luma_size = static_cast<size_t>(width) * height;
-        const size_t column_step = static_cast<size_t>(picture->column_height) * Nv12Columns::kColumnWidth;
         m_rgb.resize(luma_size * 3 / 2);
         picture->beginCpuRead();
-        copyColumnRows(picture->pixels, column_step, width, 0, height, m_rgb.data(), static_cast<size_t>(width));
-        copyColumnRows(picture->pixels + picture->plane_offsets[1], column_step, width, 0, height / 2,
-                       m_rgb.data() + luma_size, static_cast<size_t>(width));
+        copyLumaRows(picture->picture(), 0, height, m_rgb.data(), static_cast<size_t>(width));
+        copyChromaRows(picture->picture(), 0, height / 2, m_rgb.data() + luma_size, static_cast<size_t>(width));
         picture->endCpuRead();
         stabilizationAnalysisSize(width, height, analysis_width, analysis_height);
         m_analysis_scale = sws_getCachedContext(m_analysis_scale, width, height, AV_PIX_FMT_NV12,

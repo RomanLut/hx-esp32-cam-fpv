@@ -8,3 +8,5 @@ VR mode is configured from the OSD menu:
 
 - ```Menu -> GS Screen -> VR Mode -> VR Mode``` enables or disables side-by-side rendering. 
 - ```Menu -> GS Screen -> VR Mode -> Stereo Separation``` adjust horisontal images positions.
+
+On the Raspberry Pi 4 the display makes the two images without the GPU, so VR mode is about as fast as the normal view. Image stabilization still needs the GPU there and is slow. So is lens correction in the Analog mode.

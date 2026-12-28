@@ -242,9 +242,11 @@ Stream | Trials | min | **median** | mean | max | median with lens correction en
 1280x720 60 fps  | 68 | 34.5 ms | **49.3 ms** | 50.0 ms | 88.9 ms | 52.8 ms
 1280x720 120 fps | 71 | 33.9 ms | **43.5 ms** | 44.4 ms | 71.2 ms | 48.1 ms
 
-H.265 is decoded by the video chip of the Raspberry Pi 4 (about 6 ms for a 1920x1080 picture, 3.5 ms for 1280x720), and the pictures go to the screen without the GPU. Lens correction runs on the CPU. This needs the *libavcodec-dev* package of Raspberry Pi OS, which contains the hardware decoder; with another one the GS decodes on the CPU, at only about 15 fps with 1920x1080.
+H.265 is decoded in the hardware of the Raspberry Pi 4 (about 6 ms for a 1920x1080 picture, 3.5 ms for 1280x720), and the pictures go to the screen without the GPU. Lens correction runs on the CPU. H.265 needs the *libavcodec-dev* package of Raspberry Pi OS, which contains the hardware decoder; with another one the GS decodes on the CPU, at only about 15 fps with 1920x1080.
 
-Image stabilization and VR mode use the GPU. With a 1920x1080 stream they show only 13-14 fps on the Raspberry Pi 4: use 1280x720 with them.
+H.264 is decoded by another part of the chip, also up to 1920x1080 at 60 fps, but it takes longer: about 11 ms for a 1280x720 picture and 23 ms for 1920x1080. For the lowest latency set the camera to H.265.
+
+Image stabilization uses the GPU. With a 1920x1080 stream it shows only 11-14 fps on the Raspberry Pi 4: use 1280x720 with it. VR mode does not use the GPU and shows 1920x1080 at 60 fps. More combinations: [tests/rpi4.md](/tests/rpi4.md).
 
 The largest values come from lost packets: the camera saw only the LED in the dark and sent about one packet per picture, so repairing a lost packet took several pictures. The camera settings were the same as in the Radxa test above. Latency at the full bitrate was not measured; larger pictures take longer to send and to decode.
 

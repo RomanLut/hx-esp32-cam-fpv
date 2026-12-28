@@ -22,6 +22,7 @@ target_sources(gs_unit_tests PRIVATE
     test_display_sync.cpp
     test_video_rate.cpp
     test_screen_texture_map.cpp
+    test_vr_canvas.cpp
     test_turned_rows.cpp
     test_lens_correction_cpu.cpp
     test_nv12_picture.cpp
@@ -49,6 +50,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/gs_mp4_playback.cpp
     ${GS_SHARED}/gs_compositor_pacer.cpp
     ${GS_SHARED}/gs_video_layout_shared.cpp
+    ${GS_SHARED}/gs_vr_canvas.cpp
     ${GS_SHARED}/gs_lens_correction_cpu.cpp
     ${GS_SHARED}/gs_lens_correction_shared.cpp
     ${GS_SHARED}/gs_nv12_picture.cpp

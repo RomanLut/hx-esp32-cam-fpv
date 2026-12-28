@@ -23,6 +23,8 @@ struct SDL_Window;
 // correct the lens: for the JPEG decoder's rows two threads can do that instead of the copy, and a decoder buffer that
 // the CPU can read is corrected into a scanout buffer.
 // Radxa ZERO 3 (RK3566): video on Esmart0, OSD on the primary plane SDL used.
+// VR mode on the Raspberry Pi: the CPU copies every picture twice, side by side, see VrCanvas. The settings of the VR mode
+// are part of that copy, so a picture that stays on the screen has to be copied again when they change.
 //
 // While active, this module owns the display: a presenter thread wakes shortly before each
 // vblank and commits the newest video buffer and the newest finished OSD together (a CRTC
@@ -41,10 +43,13 @@ struct VideoLayerLayout
 {
     ScreenAspectRatio screen_aspect = ScreenAspectRatio::LETTERBOX;
     float zoom = 1.0f;
+    // A picture for each eye, moved towards the middle by this share of half the screen.
+    bool vr = false;
+    float vr_separation = 0.0f;
 
     bool operator==(const VideoLayerLayout& other) const
     {
-        return screen_aspect == other.screen_aspect && zoom == other.zoom;
+        return screen_aspect == other.screen_aspect && zoom == other.zoom && vr == other.vr && vr_separation == other.vr_separation;
     }
 };
 
@@ -70,6 +75,10 @@ public:
     // Render thread: the lens correction of the pictures that begin from now on, of the JPEG decoder and in decoder
     // buffers the CPU can read.
     void setLensCorrection(const gs::render::LensCorrectionParams& params);
+    // Render thread: whether the layer can show the VR mode at all, and with these settings a picture of this size (squeezed:
+    // 4:3 pixels for 16:9). Otherwise the GPU has to.
+    bool supportsVr() const;
+    bool fitsVr(const VideoLayerLayout& layout, int width, int height, bool squeezed) const;
 
     // Modes of 1280x720 and 1920x1080 the display offers; empty when the mode cannot be changed.
     const std::vector<DisplayVideoMode>& modes() const;
@@ -128,12 +137,18 @@ public:
     // take it.
     bool showYuv(const gs::YuvPicture& picture, uint32_t frame_id);
 
+    // Render thread: whether the picture on the screen was copied for other VR settings than the present ones, and no newer
+    // one follows. Then one of the next two makes a new copy, or showDmabuf().
+    bool needsNewCopy(uint32_t frame_id) const;
+    void copyRgbAgain(const uint8_t* pixels, int width, int height, bool squeezed, bool analog, uint32_t frame_id);
+    void copyYuvAgain(const gs::YuvPicture& picture, const gs::YuvChange& change, bool analog, uint32_t frame_id);
+
     // Any thread: whether the layer can show this decoder buffer (the plane reads NV12, has
     // the stream's YUV conversion and can turn it if Image Flip is on, and the display driver refused no buffer so far).
     bool supportsDmabuf(const LinuxDmabufFrame& frame) const;
     // Decoder output thread: shows a complete decoder buffer at the next vblank and keeps it
-    // until another frame has replaced it on screen. With lens correction the corrected copy is shown, and the call
-    // takes until it is made. False when the layer does not take it.
+    // until another frame has replaced it on screen. With lens correction or in the VR mode another thread makes a copy that
+    // is shown. False when the layer does not take it.
     bool showDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame, uint32_t frame_id);
 
 private:

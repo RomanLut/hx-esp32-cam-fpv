@@ -77,6 +77,9 @@ public:
     void keepExternalPicture();
     bool showKeptPicture();
     void forgetKeptPicture();
+    // Render thread: gives the KMS video layer the picture on the screen again if it needs another copy of it, because the
+    // settings of the VR mode changed and no new picture comes.
+    void renewLayerPicture();
 
     // Whether the current picture is shown as 16:9 and not as 4:3.
     bool isAspect16x9();

@@ -17,6 +17,10 @@ namespace gs::rpi
 // copy. False when this board or this build has no such decoder; then nothing is changed.
 bool useHardwareDecoder(AVCodecContext* codec);
 
+// Before avcodec_free_context() of every decoder: closes one that useHardwareDecoder() has set up and frees its buffers,
+// except those of pictures still in use. Does nothing to other decoders.
+void closeHardwareDecoder(AVCodecContext* codec);
+
 // Whether the picture was made by the hardware, so that wrapFrame() can be used.
 bool isHardwareFrame(const AVFrame* frame);
 

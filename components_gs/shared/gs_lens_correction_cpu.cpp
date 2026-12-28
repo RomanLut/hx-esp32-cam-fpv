@@ -94,7 +94,7 @@ void CpuLensCorrector::buildTable()
     int rows_needed = 0;
     for (int row = 0; row < m_height; row++)
     {
-        calculateLensCorrectedRow((static_cast<float>(row) + 0.5f - window_top) / window_height, aspect, m_params, m_width,
+        calculateLensCorrectedRow((static_cast<float>(row) + 0.5f - window_top) / window_height, aspect, m_params, m_width, m_width,
                                   sample_x.data(), sample_y.data());
         SamplePoint* points = m_points.data() + static_cast<size_t>(row) * width;
         for (size_t column = 0; column < width; column++)

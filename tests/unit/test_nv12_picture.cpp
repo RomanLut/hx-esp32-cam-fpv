@@ -12,7 +12,7 @@
 namespace
 {
 
-using gs::Nv12Columns;
+using gs::Nv12Picture;
 using gs::Nv12LensCorrector;
 using gs::RowWorkers;
 using gs::YuvMatrix;
@@ -26,9 +26,14 @@ struct TestPicture
     int width = 0;
     int height = 0;
     std::vector<uint8_t> columns;
-    Nv12Columns view;
+    Nv12Picture view;
     std::vector<uint8_t> luma;
     std::vector<uint8_t> chroma;
+    // The same as the view, of "luma" and "chroma".
+    Nv12Picture rows() const
+    {
+        return {luma.data(), chroma.data(), static_cast<size_t>(width), 0, width, height};
+    }
 };
 
 //===================================================================================
@@ -74,6 +79,7 @@ TestPicture makePicture(int width, int height)
     }
     picture.view.luma = picture.columns.data();
     picture.view.chroma = picture.columns.data() + static_cast<size_t>(luma_rows) * 128;
+    picture.view.stride = 128;
     picture.view.column_step = static_cast<size_t>(column_rows) * 128;
     picture.view.width = width;
     picture.view.height = height;
@@ -132,11 +138,17 @@ void checkCorrection(int width, int height, int output_width, int output_height,
     const TestPicture picture = makePicture(width, height);
     RowWorkers workers(2);
     Nv12LensCorrector corrector;
-    CHECK(corrector.prepare(width, height, output_width, output_height, lens, workers));
     const size_t stride = static_cast<size_t>(output_width) + 24;
     std::vector<uint8_t> luma(stride * output_height, 77);
     std::vector<uint8_t> chroma(stride * output_height / 2, 77);
+    // Whole rows are read where they are, columns from a copy.
+    CHECK(corrector.prepare(picture.rows(), output_width, output_height, lens, workers));
+    corrector.correct(picture.rows(), full_range, luma.data(), chroma.data(), stride, workers);
+    const std::vector<uint8_t> luma_from_rows = luma;
+    const std::vector<uint8_t> chroma_from_rows = chroma;
+    CHECK(corrector.prepare(picture.view, output_width, output_height, lens, workers));
     corrector.correct(picture.view, full_range, luma.data(), chroma.data(), stride, workers);
+    CHECK(luma == luma_from_rows && chroma == chroma_from_rows);
     const double aspect = static_cast<double>(width) / height;
     double worst = 0.0;
     int wrong = 0;
@@ -213,9 +225,16 @@ TEST(Nv12, ColumnsBecomeRows)
     {
         const TestPicture picture = makePicture(width, 50);
         std::vector<uint8_t> copy(static_cast<size_t>(width) * 50);
-        gs::copyColumnRows(picture.view.luma, picture.view.column_step, width, 0, 17, copy.data(), static_cast<size_t>(width));
-        gs::copyColumnRows(picture.view.luma, picture.view.column_step, width, 17, 33, copy.data() + 17 * width, static_cast<size_t>(width));
-        CHECK(copy == picture.luma);
+        for (const Nv12Picture& view : {picture.view, picture.rows()})
+        {
+            std::fill(copy.begin(), copy.end(), 0);
+            gs::copyLumaRows(view, 0, 17, copy.data(), static_cast<size_t>(width));
+            gs::copyLumaRows(view, 17, 33, copy.data() + 17 * width, static_cast<size_t>(width));
+            CHECK(copy == picture.luma);
+            std::fill(copy.begin(), copy.end(), 0);
+            gs::copyChromaRows(view, 0, 25, copy.data(), static_cast<size_t>(width));
+            CHECK(std::equal(picture.chroma.begin(), picture.chroma.end(), copy.begin()));
+        }
     }
 }
 
@@ -264,6 +283,9 @@ TEST(Nv12, IsConvertedToRgb)
     RowWorkers workers(2);
     std::vector<uint8_t> rgb;
     gs::convertToRgb(picture.view, YuvMatrix::Bt709, false, workers, rgb);
+    std::vector<uint8_t> from_rows;
+    gs::convertToRgb(picture.rows(), YuvMatrix::Bt709, false, workers, from_rows);
+    CHECK(rgb == from_rows);
     CHECK_EQ(rgb.size(), static_cast<size_t>(392 * 70 * 3));
     std::vector<uint8_t> row(392 * 3);
     for (int y = 0; y < 70; y++)
@@ -471,7 +493,8 @@ TEST(Nv12, LensCorrectionRefusesWhatItCannotDo)
     Nv12LensCorrector corrector;
     LensCorrectionParams off = makeLens(-0.3f, 0.0f);
     off.enabled = false;
-    CHECK(!corrector.prepare(1280, 720, 1280, 720, off, workers));
-    CHECK(!corrector.prepare(3840, 2160, 1280, 720, makeLens(-0.3f, 0.0f), workers));
-    CHECK(corrector.prepare(1920, 1088, 1280, 720, makeLens(-0.3f, 0.0f), workers));
+    const auto rows = [](int width, int height) { return Nv12Picture{nullptr, nullptr, static_cast<size_t>(width), 0, width, height}; };
+    CHECK(!corrector.prepare(rows(1280, 720), 1280, 720, off, workers));
+    CHECK(!corrector.prepare(rows(3840, 2160), 1280, 720, makeLens(-0.3f, 0.0f), workers));
+    CHECK(corrector.prepare(rows(1920, 1088), 1280, 720, makeLens(-0.3f, 0.0f), workers));
 }

@@ -20,7 +20,7 @@ wsl -d Ubuntu -- sh tests/unit/run_host_tests.sh OpenIpcMp4  # name filter
 | `test_openipc_access_unit.cpp` | H.264/H.265 access unit assembly, keyframes, parameter sets, RTP timestamps, size limit |
 | `test_openipc_config.cpp` | OpenIPC settings defaults (including the lens profile and the APFPV access point), range clamping, OSD layout reset |
 | `test_openipc_telemetry.cpp` | MSP DisplayPort OSD, MAVLink decoding (battery voltage/current, unknown current hidden, RC/radio RSSI) and virtual OSD layout, protocol detection and MSP -> MAVLink takeover |
-| `test_openipc_mp4.cpp` | MP4 recorder and fragmented MP4 reader round trip (real H.265 parameter sets), RTP-timed samples, frame interval per recording, a new file when the stream parameters change (resolution), the end of a recording when the codec changes or the last picture cannot be written, picture size from the SPS (H.264 and H.265), truncated files, header duration patching (boxes too short for their version are left untouched) |
+| `test_openipc_mp4.cpp` | MP4 recorder and fragmented MP4 reader round trip (real H.265 parameter sets), RTP-timed samples, frame interval per recording, a new file when the stream parameters change (resolution), the end of a recording when the codec changes or the last picture cannot be written, picture size from the SPS (H.264 and H.265), what an H.264 SPS tells about reordered pictures and how the GS changes it for the Raspberry Pi 4, truncated files, header duration patching (boxes too short for their version are left untouched) |
 | `test_openipc_playback_pacing.cpp` | MP4 playback: pacing at 1x, faster speeds and pause, single steps, stop |
 | `test_playback_speed.cpp` | Playback speed bounds: the speed table, no reverse for MP4, an ended MP4 staying at 0x, errors |
 | `test_openipc_camera_control.cpp` | Tunnel TCP client against a scripted camera on its own thread (request/reply, lost SYN, request and reply segments, end at Content-Length, refusal, timeout, cancel); majestic config.json parsing, setting bodies, HTTP requests and replies, Basic auth; the camera password order, wrong and unreachable cases, a change read back, a change the camera ignored; the APFPV firmware's controls (settings each API takes, air_man_ap video modes, the flip page) against a fake camera |
@@ -29,7 +29,7 @@ wsl -d Ubuntu -- sh tests/unit/run_host_tests.sh OpenIpcMp4  # name filter
 | `test_video_rate.cpp` | The camera's rate for the refresh rate Auto (Linux GS): telling PAL from NTSC, ESP32 and OpenIPC cameras with lost pictures, no reception, a camera that starts again |
 | `test_screen_texture_map.cpp` | Placing decoder video on the headset screen without the renderer (direct video): letterbox, stretch, crop, zoom, codec padding rows, Image Flip |
 | `test_turned_rows.cpp` | Image Flip without the GPU (Radxa): turning the rows of a picture, for every width |
-| `test_nv12_picture.cpp` | Lens correction of OpenIPC pictures on the processor (Raspberry Pi 4): the column layout of the hardware decoder, colors, lens correction compared with the formula of the video shader, sharing the work between threads |
+| `test_nv12_picture.cpp` | Lens correction of OpenIPC pictures on the processor (Raspberry Pi 4): the layouts of the hardware decoders for H.265 (columns) and H.264 (rows), colors, lens correction compared with the formula of the video shader, sharing the work between threads |
 | `test_plane_turns.cpp` | OSD and video on the Raspberry Pi display: never both in one refresh, an empty refresh after both had to be sent together, the longest wait of the OSD |
 | `test_recordings.cpp` | AVI recordings cut off by a crash: size and frame rate in the header from the first frame on, every whole frame played, files of older versions with the numbers of another recording; a full storage, a failed write, flush or close ends the recording with a report; files of the same second, repeated frames at the end of the index (in `gs_mode_switch_tests`) |
 | `test_mode_switch.cpp` | Switching the GS mode, without a camera or a USB adapter: every mode to every other with and without a receiving adapter, many switches in one session, an adapter unplugged before the switch, the saved mode, leaving the Analog mode while a USB transfer is being submitted, the last good analog picture that stays when the camera goes away, on another channel and without the adapter, and is marked as an old one, the high detail with and without USB 3, also when it does not work; a step that hangs ends the run with its name |
@@ -170,3 +170,7 @@ items on screen; `Gs.select()` navigates by the `[*]` marker for that reason.
 ## Avatar with half the samples (`tests/avatar_fold`)
 
 A recorder, a link with a real VTX and an offline test for receiving the whole video of a Walksnail Avatar VTX over USB 2, with 10 MS/s instead of 20. See [its README](/tests/avatar_fold/README.md).
+
+## Raspberry Pi 4 (`tests/rpi4.md`)
+
+Which modes and settings of the ground station are fast enough on a Raspberry Pi 4, on a 1280x720 and a 1920x1080 screen: [results](/tests/rpi4.md).

@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <dirent.h>
@@ -52,6 +53,7 @@ extern "C"
 #include "gs_nv12_picture.h"
 #include "gs_turned_rows.h"
 #include "gs_video_layout_shared.h"
+#include "gs_vr_canvas.h"
 #include "linux_display_clock.h"
 
 namespace gs::kms
@@ -70,6 +72,8 @@ constexpr auto kPictureTimeout = std::chrono::milliseconds(200);
 // A decoder buffer's framebuffer is removed after this many frames without use (the decoder
 // freed its pool, e.g. for a new resolution). Decoders cycle through ~5-20 buffers.
 constexpr uint64_t kDmabufIdleFrames = 120;
+// Of the buffer with both eyes. 1920x1080 needs it at full size, 1280x720 at 50 % zoom.
+constexpr int kMostCanvasWidth = 3840;
 
 using Ms = std::chrono::duration<double, std::milli>;
 
@@ -112,6 +116,12 @@ struct VideoBuffer
     int height = 0;
     bool nv12 = false;
 
+    // VR mode: where the two copies of the picture are. The width above is that of the canvas then.
+    gs::render::VrCanvas canvas;
+    // The canvas, and its range of the luma, around whose pictures the buffer is black already.
+    gs::render::VrCanvas black_around;
+    bool black_full_range = false;
+
     // Decoder frame shown instead of the RGB buffer, and its framebuffer (owned by
     // Impl::dmabuf_fbs). Holding the frame keeps the decoder from writing to its buffer.
     std::shared_ptr<const LinuxDmabufFrame> dmabuf;
@@ -132,6 +142,9 @@ struct VideoBuffer
     // All rows written / sent to the display.
     TimePoint complete_tp = {};
     TimePoint commit_tp = {};
+
+    // The columns of the picture that is copied into it.
+    int pictureWidth() const { return canvas.width > 0 ? canvas.frame_width : width; }
 };
 
 //===================================================================================
@@ -275,6 +288,7 @@ struct VideoLayer::Impl
     int analog_buffer = -1;   // being filled by analogRowsReady()
     int corrected_buffer = -1;  // being filled by showCorrected()
     int yuv_buffer = -1;      // being filled by showYuv()
+    int again_buffer = -1;    // being filled by copyRgbAgain() or copyYuvAgain()
     int ready_buffer = -1;    // newest complete frame, not shown yet
     int pending_buffer = -1;  // committed, flip not done
     int screen_buffer = -1;
@@ -323,7 +337,9 @@ struct VideoLayer::Impl
     bool createVideoBuffer(VideoBuffer& buffer, int width, int height, bool nv12);
     void destroyVideoBuffer(VideoBuffer& buffer);
     int freeSlotLocked() const;
-    bool takeVideoBuffer(int& holder, int width, int height, bool nv12, uint32_t frame_id);
+    gs::render::VrCanvas vrCanvas(const VideoLayerLayout& layout, int width, int height, bool squeezed) const;
+    bool takeVideoBuffer(int& holder, int width, int height, bool squeezed, bool nv12, bool full_range, uint32_t frame_id);
+    void queueAgain(bool analog);
     void discardUncorrectedLocked(std::vector<std::shared_ptr<const LinuxDmabufFrame>>& released);
     void nv12Thread();
     bool takeYuvBuffer(int& holder, const gs::YuvPicture& picture, uint32_t frame_id);
@@ -358,6 +374,7 @@ struct VideoLayer::Impl
     // Only for the thread.
     gs::Nv12LensCorrector nv12_corrector;
     std::unique_ptr<gs::RowWorkers> nv12_workers;
+    std::vector<uint8_t> nv12_planes;  // the picture for the VR mode
 
     // Last member: its threads write to the buffers above, so they are joined first.
     gs::render::CpuLensCorrector lens_corrector;
@@ -848,7 +865,7 @@ int VideoLayer::Impl::freeSlotLocked() const
     for (int i = 0; i < static_cast<int>(kVideoBuffers); i++)
     {
         if (i != ready_buffer && i != pending_buffer && i != screen_buffer && i != hiding_buffer &&
-            i != decode_buffer && i != analog_buffer && i != corrected_buffer && i != yuv_buffer)
+            i != decode_buffer && i != analog_buffer && i != corrected_buffer && i != yuv_buffer && i != again_buffer)
         {
             return i;
         }
@@ -858,20 +875,61 @@ int VideoLayer::Impl::freeSlotLocked() const
 
 //===================================================================================
 //===================================================================================
-// Reserves a free scanout buffer of the right size for a new frame. "holder" is decode_buffer,
-// analog_buffer, corrected_buffer or yuv_buffer: it is set before the lock is released, because the start of a playback and the last
-// analog picture can ask for a buffer at the same moment. It is -1 when there is none.
-bool VideoLayer::Impl::takeVideoBuffer(int& holder, int width, int height, bool nv12, uint32_t frame_id)
+// The shape that a picture has on the screen.
+static float shownAspect(int width, int height, bool squeezed)
+{
+    return squeezed || static_cast<float>(width) / static_cast<float>(height) > 1.4f ? 16.0f / 9.0f : 4.0f / 3.0f;
+}
+
+//===================================================================================
+//===================================================================================
+// The canvas of a picture. Without the VR mode, and when the display could not read it, its width is 0.
+gs::render::VrCanvas VideoLayer::Impl::vrCanvas(const VideoLayerLayout& settings, int width, int height, bool squeezed) const
+{
+    if (!settings.vr || width <= 0 || height <= 0)
+    {
+        return {};
+    }
+    const gs::render::VrCanvas canvas = gs::render::buildVrCanvas(display_width, display_height, settings.screen_aspect, settings.zoom,
+                                                                  settings.vr_separation, width, height, shownAspect(width, height, squeezed));
+    return canvas.width <= kMostCanvasWidth ? canvas : gs::render::VrCanvas{};
+}
+
+//===================================================================================
+//===================================================================================
+// Fills a buffer with black. The luma of black depends on its range.
+static void makeBlack(VideoBuffer& buffer, bool full_range)
+{
+    const size_t luma_size = static_cast<size_t>(buffer.pitch) * static_cast<size_t>(buffer.height);
+    std::memset(buffer.map, buffer.nv12 && !full_range ? 16 : 0, luma_size);
+    if (buffer.nv12)
+    {
+        std::memset(buffer.map + luma_size, 128, luma_size / 2);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Reserves a free scanout buffer of the right size for a new frame, in the VR mode for its canvas. "holder" is decode_buffer,
+// analog_buffer, corrected_buffer, yuv_buffer or again_buffer: it is set before the lock is released, because the start of a
+// playback and the last analog picture can ask for a buffer at the same moment. It is -1 when there is none.
+bool VideoLayer::Impl::takeVideoBuffer(int& holder, int width, int height, bool squeezed, bool nv12, bool full_range, uint32_t frame_id)
 {
     int index = -1;
+    gs::render::VrCanvas canvas;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        index = freeSlotLocked();
+        canvas = vrCanvas(layout, width, height, squeezed);
+        index = layout.vr && canvas.width == 0 ? -1 : freeSlotLocked();
         holder = index;
     }
     if (index < 0)
     {
         return false;
+    }
+    if (canvas.width > 0)
+    {
+        width = canvas.width;
     }
     VideoBuffer& buffer = video[static_cast<size_t>(index)];
     if (buffer.width != width || buffer.height != height || buffer.nv12 != nv12)
@@ -893,13 +951,26 @@ bool VideoLayer::Impl::takeVideoBuffer(int& holder, int width, int height, bool 
         }
         std::swap(buffer, fresh);
     }
+    if (canvas.width == 0)
+    {
+        buffer.black_around = {};
+    }
+    else if (!(buffer.black_around == canvas) || buffer.black_full_range != full_range)
+    {
+        // Only once: the copies always cover the same places.
+        makeBlack(buffer, full_range);
+        buffer.black_around = canvas;
+        buffer.black_full_range = full_range;
+    }
     std::lock_guard<std::mutex> lock(mutex);
     // A decoder frame dropped by hideVideo() may still sit in the slot.
     buffer.dmabuf.reset();
     buffer.dmabuf_fb = 0;
     buffer.frame_id = frame_id;
     buffer.analog = false;
-    buffer.squeezed = false;
+    buffer.squeezed = squeezed;
+    buffer.canvas = canvas;
+    buffer.full_range = full_range;
     // For the whole picture, also when the setting changes in the middle of it.
     buffer.turned = image_flip.load();
     buffer.rotated = false;
@@ -1045,23 +1116,24 @@ bool VideoLayer::Impl::queryVblank(bool wait_next, TimePoint& vblank) const
 // Where a frame goes on the screen: the same letterbox, zoom and 800x456 -> 800x450 row
 // trim as the GPU path (PI_HAL drawVideoInViewport), clipped to the screen because a plane
 // cannot start outside it.
+// In the VR mode the canvas has the columns, and only the rows are left to place.
 Placement VideoLayer::Impl::place(const VideoBuffer& buffer) const
 {
+    const bool vr = !buffer.dmabuf && buffer.canvas.width > 0;
     const int frame_width = buffer.dmabuf ? buffer.dmabuf->width : buffer.width;
     const int frame_height = buffer.dmabuf ? buffer.dmabuf->height : buffer.height;
-    const float frame_aspect = static_cast<float>(frame_width) / static_cast<float>(frame_height);
-    const float video_aspect = frame_aspect > 1.4f || buffer.squeezed ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const float video_aspect = shownAspect(frame_width, frame_height, buffer.squeezed);
     const gs::render::RectI rect = gs::render::buildLetterboxedRect(
         0, 0, display_width, display_height, video_aspect, layout.screen_aspect);
     const float center_x = static_cast<float>(rect.x1 + rect.x2) * 0.5f;
     const float center_y = static_cast<float>(rect.y1 + rect.y2) * 0.5f;
-    const float width = static_cast<float>(rect.x2 - rect.x1) * layout.zoom;
-    const float height = static_cast<float>(rect.y2 - rect.y1) * layout.zoom;
-    const float left = center_x - width * 0.5f;
-    const float top = center_y - height * 0.5f;
+    const float width = vr ? static_cast<float>(buffer.canvas.screen_width) : static_cast<float>(rect.x2 - rect.x1) * layout.zoom;
+    const float height = vr ? buffer.canvas.height : static_cast<float>(rect.y2 - rect.y1) * layout.zoom;
+    const float left = vr ? static_cast<float>(buffer.canvas.screen_x) : center_x - width * 0.5f;
+    const float top = vr ? buffer.canvas.top : center_y - height * 0.5f;
 
     const gs::render::DisplayFrameWindow window =
-        gs::render::getDisplayFrameWindow(frame_width, frame_height);
+        gs::render::getDisplayFrameWindow(buffer.dmabuf ? frame_width : buffer.pictureWidth(), frame_height);
     const float window_top = std::round((buffer.turned ? 1.0f - window.v_bottom : window.v_top) * static_cast<float>(frame_height));
     const float window_height = static_cast<float>(window.visible_height);
 
@@ -2125,15 +2197,25 @@ void VideoLayer::hideVideo()
 //===================================================================================
 //===================================================================================
 // Copies one row of a picture. A turned picture is filled from its last row on.
+// In the VR mode the visible part of it goes to both eyes.
 static void copyRow(VideoBuffer& buffer, const uint8_t* from, int row)
 {
-    if (buffer.turned)
+    const gs::render::VrCanvas& canvas = buffer.canvas;
+    const bool vr = canvas.width > 0;
+    const int width = vr ? canvas.eye_width : buffer.width;
+    uint8_t* to = buffer.map + static_cast<size_t>(buffer.turned ? buffer.height - 1 - row : row) * buffer.pitch;
+    for (int eye = 0; eye < (vr ? 2 : 1); eye++)
     {
-        copyTurnedRow(from, buffer.map + static_cast<size_t>(buffer.height - 1 - row) * buffer.pitch, static_cast<size_t>(buffer.width));
-    }
-    else
-    {
-        std::memcpy(buffer.map + static_cast<size_t>(row) * buffer.pitch, from, static_cast<size_t>(buffer.width) * 3);
+        uint8_t* place = to + 3 * canvas.eye_x[eye];
+        if (buffer.turned)
+        {
+            // The first column that is visible is the last one of the part.
+            copyTurnedRow(from + 3 * (buffer.pictureWidth() - width - canvas.frame_x[eye]), place, static_cast<size_t>(width));
+        }
+        else
+        {
+            std::memcpy(place, from + 3 * canvas.frame_x[eye], static_cast<size_t>(width) * 3);
+        }
     }
 }
 
@@ -2147,7 +2229,7 @@ bool VideoLayer::beginFrame(uint32_t frame_id, int width, int height, int stride
     {
         return false;
     }
-    if (!impl.takeVideoBuffer(impl.decode_buffer, width, height, false, frame_id))
+    if (!impl.takeVideoBuffer(impl.decode_buffer, width, height, false, false, true, frame_id))
     {
         return false;
     }
@@ -2249,13 +2331,12 @@ bool VideoLayer::beginAnalog(int width, int height, bool squeezed)
 {
     Impl& impl = *m_impl;
     impl.analog_rows = 0;
-    if (!active() || !impl.takeVideoBuffer(impl.analog_buffer, width, height, false, 0))
+    if (!active() || !impl.takeVideoBuffer(impl.analog_buffer, width, height, squeezed, false, true, 0))
     {
         abortAnalog();
         return false;
     }
     impl.video[static_cast<size_t>(impl.analog_buffer)].analog = true;
-    impl.video[static_cast<size_t>(impl.analog_buffer)].squeezed = squeezed;
     return true;
 }
 
@@ -2268,7 +2349,7 @@ void VideoLayer::analogRowsReady(const uint8_t* pixels, int rows)
     if (impl.analog_buffer >= 0)
     {
         VideoBuffer& buffer = impl.video[static_cast<size_t>(impl.analog_buffer)];
-        copyRows(buffer, pixels, static_cast<size_t>(buffer.width) * 3, impl.analog_rows, rows);
+        copyRows(buffer, pixels, static_cast<size_t>(buffer.pictureWidth()) * 3, impl.analog_rows, rows);
     }
 }
 
@@ -2277,16 +2358,15 @@ void VideoLayer::analogRowsReady(const uint8_t* pixels, int rows)
 // Reserves a buffer for a picture in planes. The display controller turns it for Image Flip.
 bool VideoLayer::Impl::takeYuvBuffer(int& holder, const gs::YuvPicture& picture, uint32_t frame_id)
 {
-    if (!takeVideoBuffer(holder, picture.width, picture.height, true, frame_id))
+    if (!takeVideoBuffer(holder, picture.width, picture.height, picture.squeezed, true, picture.full_range, frame_id))
     {
         return false;
     }
     VideoBuffer& buffer = video[static_cast<size_t>(holder)];
+    // The two eyes of the VR mode change places then, but they mirror each other and show the same.
     buffer.rotated = std::exchange(buffer.turned, false);
-    buffer.squeezed = picture.squeezed;
     // The same order in both.
     buffer.color_space = static_cast<LinuxDmabufFrame::ColorSpace>(picture.matrix);
-    buffer.full_range = picture.full_range;
     return true;
 }
 
@@ -2295,7 +2375,113 @@ bool VideoLayer::Impl::takeYuvBuffer(int& holder, const gs::YuvPicture& picture,
 // Copies rows of a picture into its buffer. Both are even, or the end.
 static void copyYuvRows(VideoBuffer& buffer, const gs::YuvPicture& picture, int from, int to, const gs::YuvChange& change)
 {
-    gs::copyYuvRows(picture, from, to, change, buffer.map, buffer.map + static_cast<size_t>(buffer.pitch) * static_cast<size_t>(buffer.height), buffer.pitch);
+    uint8_t* const chroma = buffer.map + static_cast<size_t>(buffer.pitch) * static_cast<size_t>(buffer.height);
+    const gs::render::VrCanvas& canvas = buffer.canvas;
+    if (canvas.width == 0)
+    {
+        gs::copyYuvRows(picture, from, to, change, buffer.map, chroma, buffer.pitch);
+        return;
+    }
+    for (int eye = 0; eye < 2; eye++)
+    {
+        gs::YuvPicture part = picture;
+        part.width = canvas.eye_width;
+        part.luma += canvas.frame_x[eye];
+        part.chroma += picture.chroma_v != nullptr ? canvas.frame_x[eye] / 2 : canvas.frame_x[eye];
+        part.chroma_v += picture.chroma_v != nullptr ? canvas.frame_x[eye] / 2 : 0;
+        gs::copyYuvRows(part, from, to, change, buffer.map + canvas.eye_x[eye], chroma + canvas.eye_x[eye], buffer.pitch);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Only with the display driver of the Raspberry Pi. There the copy of a 768x576 picture into a texture takes 48-72 ms with
+// busy decoder threads, and the GPU needs only 2.4 ms for both eyes. The Radxa ZERO 3 copies faster, and its GPU reads the
+// buffers of the decoder in place; the canvas was not tried on its display.
+bool VideoLayer::supportsVr() const
+{
+    return m_impl->ready.load() && m_impl->one_plane_per_refresh;
+}
+
+//===================================================================================
+//===================================================================================
+// A large picture with a small zoom needs a canvas that is too wide.
+bool VideoLayer::fitsVr(const VideoLayerLayout& layout, int width, int height, bool squeezed) const
+{
+    return m_impl->vrCanvas(layout, width, height, squeezed).width > 0;
+}
+
+//===================================================================================
+//===================================================================================
+// A picture for which the canvas has no place does not count: the GPU shows it.
+bool VideoLayer::needsNewCopy(uint32_t frame_id) const
+{
+    const Impl& impl = *m_impl;
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    if (!impl.enabled.load() || impl.hide || impl.ready_buffer >= 0 || impl.pending_buffer >= 0 || impl.screen_buffer < 0)
+    {
+        return false;
+    }
+    const VideoBuffer& buffer = impl.video[static_cast<size_t>(impl.screen_buffer)];
+    if (buffer.frame_id != frame_id)
+    {
+        return false;
+    }
+    if (buffer.dmabuf)
+    {
+        return impl.layout.vr;
+    }
+    const gs::render::VrCanvas wanted = impl.vrCanvas(impl.layout, buffer.pictureWidth(), buffer.height, buffer.squeezed);
+    return !(buffer.canvas == wanted) && (wanted.width > 0 || !impl.layout.vr);
+}
+
+//===================================================================================
+//===================================================================================
+// The lens of JPEG video is corrected on the way from the decoder. That is over for this picture, so it stays as it is.
+void VideoLayer::copyRgbAgain(const uint8_t* pixels, int width, int height, bool squeezed, bool analog, uint32_t frame_id)
+{
+    Impl& impl = *m_impl;
+    {
+        std::lock_guard<std::mutex> lock(impl.mutex);
+        if (!analog && gs::render::isLensCorrectionEnabled(impl.lens))
+        {
+            return;
+        }
+    }
+    if (impl.takeVideoBuffer(impl.again_buffer, width, height, squeezed, false, true, frame_id))
+    {
+        int copied = 0;
+        copyRows(impl.video[static_cast<size_t>(impl.again_buffer)], pixels, static_cast<size_t>(width) * 3, copied, height);
+        impl.queueAgain(analog);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The same for a picture in planes.
+void VideoLayer::copyYuvAgain(const gs::YuvPicture& picture, const gs::YuvChange& change, bool analog, uint32_t frame_id)
+{
+    Impl& impl = *m_impl;
+    if (supportsYuv(picture.matrix, picture.full_range) && impl.takeYuvBuffer(impl.again_buffer, picture, frame_id))
+    {
+        copyYuvRows(impl.video[static_cast<size_t>(impl.again_buffer)], picture, 0, picture.height, change);
+        impl.queueAgain(analog);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Shows the new copy, unless a newer picture came meanwhile.
+void VideoLayer::Impl::queueAgain(bool analog)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    const int index = std::exchange(again_buffer, -1);
+    video[static_cast<size_t>(index)].analog = analog;
+    if (enabled.load() && !hide && ready_buffer < 0 && pending_buffer < 0 && screen_buffer >= 0 &&
+        video[static_cast<size_t>(screen_buffer)].frame_id == video[static_cast<size_t>(index)].frame_id)
+    {
+        queueVideoBufferLocked(index);
+    }
 }
 
 //===================================================================================
@@ -2396,8 +2582,16 @@ void VideoLayer::abortAnalog()
 //===================================================================================
 //===================================================================================
 // Rockchip's display has full range only for BT.601: other full range streams stay on the GPU path.
+// For the VR mode the CPU has to read the buffer.
 bool VideoLayer::supportsDmabuf(const LinuxDmabufFrame& frame) const
 {
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (m_impl->layout.vr && frame.pixels == nullptr)
+        {
+            return false;
+        }
+    }
     return m_impl->ready.load() && m_impl->video_plane_nv12 && !m_impl->dmabuf_refused.load() &&
            (!m_impl->image_flip.load() || m_impl->video_plane.rotate_180) &&
            frame.drm_format == kDrmFormatNv12 &&
@@ -2419,7 +2613,7 @@ bool VideoLayer::showDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame, uint3
     // Dropped after the lock (declared first).
     std::vector<std::shared_ptr<const LinuxDmabufFrame>> released;
     std::lock_guard<std::mutex> lock(impl.mutex);
-    if (frame->pixels != nullptr && frame->column_height != 0 && gs::render::isLensCorrectionEnabled(impl.lens))
+    if (frame->pixels != nullptr && (impl.layout.vr || gs::render::isLensCorrectionEnabled(impl.lens)))
     {
         if (impl.nv12_waiting != nullptr)
         {
@@ -2472,7 +2666,7 @@ bool VideoLayer::showDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame, uint3
 
 //===================================================================================
 //===================================================================================
-// Forgets the decoder buffer that waits for lens correction, and the result of the one in work.
+// Forgets the decoder buffer that waits for lens correction or the VR mode, and the result of the one in work.
 void VideoLayer::Impl::discardUncorrectedLocked(std::vector<std::shared_ptr<const LinuxDmabufFrame>>& released)
 {
     nv12_discards++;
@@ -2484,7 +2678,7 @@ void VideoLayer::Impl::discardUncorrectedLocked(std::vector<std::shared_ptr<cons
 
 //===================================================================================
 //===================================================================================
-// Corrects the newest decoder buffer, again and again. Runs until the process ends, like the presenter.
+// Corrects or copies the newest decoder buffer, again and again. Runs until the process ends, like the presenter.
 void VideoLayer::Impl::nv12Thread()
 {
     pthread_setname_np(pthread_self(), "gs-lens");
@@ -2509,15 +2703,33 @@ void VideoLayer::Impl::nv12Thread()
 //===================================================================================
 //===================================================================================
 // Corrects the lens of a decoder buffer into a scanout buffer that waits for the next vblank. A picture larger than the
-// display is made as large as the display: that is all one can see, and less to calculate.
+// display is made as large as the display, for the VR mode as large as an eye sees it: there is no more to see, and less to
+// calculate. In the VR mode it is made in the cached memory first, because it is read twice then. A picture with whole rows that needs no correction is there already.
 bool VideoLayer::Impl::showCorrected(const LinuxDmabufFrame& frame, uint32_t frame_id, const gs::render::LensCorrectionParams& params,
                                      uint32_t discards)
 {
+    const bool correct = gs::render::isLensCorrectionEnabled(params);
+    bool vr = false;
+    int visible_width = display_width;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        vr = layout.vr;
+        if (const gs::render::VrCanvas canvas = vr ? vrCanvas(layout, frame.width, frame.height, frame.squeezed) : gs::render::VrCanvas{}; canvas.width > 0)
+        {
+            visible_width = std::clamp(frame.width * canvas.screen_width / canvas.width, 320, display_width);
+        }
+    }
+    if (!correct && !vr)
+    {
+        // The VR mode ended meanwhile. The next picture needs no copy.
+        return false;
+    }
+    const gs::Nv12Picture picture = frame.picture();
     int width = frame.width;
     int height = frame.height;
-    if (width > display_width)
+    if (correct && width > visible_width)
     {
-        width = display_width & ~1;
+        width = visible_width & ~1;
         height = (frame.height * width / frame.width) & ~1;
     }
     if (nv12_workers == nullptr)
@@ -2525,25 +2737,67 @@ bool VideoLayer::Impl::showCorrected(const LinuxDmabufFrame& frame, uint32_t fra
         // With the calling thread three of the four cores: the radio has work too.
         nv12_workers = std::make_unique<gs::RowWorkers>(2);
     }
-    if (!nv12_corrector.prepare(frame.width, frame.height, width, height, params, *nv12_workers) ||
-        !takeVideoBuffer(corrected_buffer, width, height, true, frame_id))
+    if (correct && !nv12_corrector.prepare(picture, width, height, params, *nv12_workers))
+    {
+        return false;
+    }
+    gs::YuvPicture result;
+    result.width = width;
+    result.height = height;
+    result.squeezed = frame.squeezed;
+    // The same order in both.
+    result.matrix = static_cast<gs::YuvMatrix>(frame.color_space);
+    result.full_range = frame.full_range;
+    if (!takeYuvBuffer(corrected_buffer, result, frame_id))
     {
         return false;
     }
     VideoBuffer& buffer = video[static_cast<size_t>(corrected_buffer)];
-    buffer.turned = false;
-    buffer.rotated = image_flip.load();
-    buffer.color_space = frame.color_space;
-    buffer.full_range = frame.full_range;
-    gs::Nv12Columns picture;
-    picture.luma = frame.pixels;
-    picture.chroma = frame.pixels + frame.plane_offsets[1];
-    picture.column_step = static_cast<size_t>(frame.column_height) * gs::Nv12Columns::kColumnWidth;
-    picture.width = frame.width;
-    picture.height = frame.height;
+    // As it was when the buffer was taken: without a canvas the picture goes right into it.
+    vr = buffer.canvas.width > 0;
+    uint8_t* luma = buffer.map;
+    size_t stride = buffer.pitch;
+    const bool in_place = vr && !correct && picture.column_step == 0;
+    if (in_place)
+    {
+        result.luma = picture.luma;
+        result.chroma = picture.chroma;
+        result.luma_stride = picture.stride;
+        result.chroma_stride = picture.stride;
+    }
+    else if (vr)
+    {
+        nv12_planes.resize(gs::planesSize(width, height));
+        luma = nv12_planes.data();
+        stride = static_cast<size_t>(width);
+        result.luma = luma;
+        result.chroma = luma + stride * static_cast<size_t>(height);
+        result.luma_stride = stride;
+        result.chroma_stride = stride;
+    }
+    uint8_t* const chroma = luma + stride * static_cast<size_t>(height);
     frame.beginCpuRead();
-    nv12_corrector.correct(picture, frame.full_range, buffer.map, buffer.map + static_cast<size_t>(buffer.pitch) * static_cast<size_t>(height),
-                           buffer.pitch, *nv12_workers);
+    if (correct)
+    {
+        nv12_corrector.correct(picture, frame.full_range, luma, chroma, stride, *nv12_workers);
+    }
+    // Rows of a part, even.
+    constexpr int kPart = 32;
+    const int parts = (height + kPart - 1) / kPart;
+    if (!correct && !in_place)
+    {
+        nv12_workers->run(parts, [&](int part)
+        {
+            const int from = part * kPart;
+            const int rows = std::min(kPart, height - from);
+            gs::copyLumaRows(picture, from, rows, luma + stride * static_cast<size_t>(from), stride);
+            gs::copyChromaRows(picture, from / 2, rows / 2, chroma + stride * static_cast<size_t>(from / 2), stride);
+        });
+    }
+    if (vr)
+    {
+        nv12_workers->run(parts, [&](int part) { copyYuvRows(buffer, result, part * kPart, std::min((part + 1) * kPart, height), {}); });
+    }
     frame.endCpuRead();
     std::lock_guard<std::mutex> lock(mutex);
     const int index = corrected_buffer;

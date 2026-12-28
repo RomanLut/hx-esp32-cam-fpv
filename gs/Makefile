@@ -51,6 +51,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_nv12_picture.cpp \
 	../components_gs/shared/gs_yuv_picture.cpp \
 	../components_gs/shared/gs_video_layout_shared.cpp \
+	../components_gs/shared/gs_vr_canvas.cpp \
 	../components_gs/shared/gs_video_shader_renderer.cpp \
 	../components_gs/shared/gs_jpeg_dct_postprocessing.cpp \
 	src/gs_linux_bootstrap.cpp \
@@ -83,7 +84,10 @@ SRCS := src/main.cpp \
 	src/linux_kms_present_tracker.cpp \
 	src/linux_kms_video_layer.cpp \
 	src/linux_display_clock.cpp \
+	src/linux_v4l2.cpp \
+	src/linux_dma_heap.cpp \
 	src/linux_h264_encoder.cpp \
+	src/linux_h264_decoder.cpp \
 	src/gs_linux_gpu_clock.cpp \
 	../components_gs/shared/gs_latency_trace.cpp \
 	../components_gs/shared/gs_jpeg_stream_decoder.cpp \
