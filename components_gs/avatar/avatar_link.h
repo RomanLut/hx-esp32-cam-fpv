@@ -279,6 +279,8 @@ public:
     // Level of a recording at the stronger antenna. Returns the new index when it should change.
     std::optional<int> add(float level);
     int index() const { return m_index; }
+    // How strong a signal of this level is, whatever the gain: the index that would give it the level wanted, in dB.
+    float strengthOf(float level) const;
 
 private:
     int m_index = kFirst;
@@ -298,8 +300,9 @@ private:
 class PieceGain
 {
 public:
-    // The adapter still sends its own packets with this one, and antenna B often needs less than GainControl::kLeast.
-    static constexpr int kLeast = 0x28;
+    // The adapter has no more gain below this one, and still sends its own packets with it, see stop_due in
+    // realtek_pieces.S. With 0x28 a weak signal was too small for the converters: their own noise covered it, which cost 4 dB.
+    static constexpr int kLeast = 0x1c;
 
     // Level of a piece in units of the converters, and the start of the piece on any clock in fifths of a microsecond.
     // Returns the new index when it should change; the caller then calls changed().
@@ -307,6 +310,8 @@ public:
     // The adapter took the new index at some time between these two, on the same clock.
     void changed(int64_t from, int64_t to);
     int index() const { return m_index; }
+    // How strong the signal was in the last frame: the index that would give it the level wanted, in steps of 1 dB.
+    float strength() const { return m_before; }
 
 private:
     struct Change

@@ -117,6 +117,10 @@ public:
     // Reception::burst_start; the signal is found faster then, and also when that is wrong.
     Reception decodePiece(const uint64_t* words, std::optional<double> offset, std::optional<double> start);
 
+    // Bits for each carrier that the VTX was asked to send. Blocks that cannot be read are rarely tried with others then.
+    // Not for a VTX that changes them from burst to burst.
+    void expectBits(int bits_per_carrier) { m_asked_bits = bits_per_carrier; }
+
     // Symbols that a block needs to be tried.
     static constexpr int kSymbolsNeeded = 8;
 
@@ -224,6 +228,9 @@ private:
     std::vector<int8_t> m_lines;
     std::array<std::vector<BitPlace>, 3> m_places;
     int m_last_bits = kMostBits;
+    std::optional<int> m_asked_bits;
+    // With others than these two.
+    QuickWay m_other_bits_way;
     Layout m_last_layout = Layout::TwoAntennas;
     // A block was complete with it.
     bool m_layout_proven = false;

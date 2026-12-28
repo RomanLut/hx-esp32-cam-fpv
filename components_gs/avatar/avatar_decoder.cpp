@@ -1792,10 +1792,13 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
         // and the other modulations. When nearly every block needs it, trying without is only lost time.
         const std::array<std::pair<int, bool>, 4> ways = {{{m_last_bits, false}, {m_last_bits, true}, {m_last_bits == 6 ? 4 : 6, true}, {m_last_bits == 2 ? 4 : 2, true}}};
         const bool plain_pays = m_plain_way.pays();
+        // With a weak signal the other modulations took as long as the right one, for each block that was lost anyway.
+        const bool others_pay = !m_asked_bits || m_other_bits_way.pays();
         bool has_shape = false;
         for (const auto& [bits, refine] : ways)
         {
-            if (!refine && !plain_pays)
+            const bool other = bits != m_last_bits && bits != m_asked_bits;
+            if ((!refine && !plain_pays) || (other && !others_pay))
             {
                 continue;
             }
@@ -1862,6 +1865,10 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
                 {
                     continue;
                 }
+            }
+            if (other)
+            {
+                m_other_bits_way.tried(block.words > 0);
             }
             if (bits == m_last_bits || block.words > best.words)
             {

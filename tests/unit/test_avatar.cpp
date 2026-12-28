@@ -430,6 +430,48 @@ TEST(Avatar, GoesOnAfterBadBlocks)
 
 //===================================================================================
 //===================================================================================
+// The modulation that the VTX was asked for is tried with every block that cannot be read otherwise, also after many bad
+// blocks. Another one still is from time to time.
+TEST(Avatar, ReadsBlocksWithTheBitsAskedFor)
+{
+    std::mt19937 random(14);
+    RecordingDecoder decoder(10);
+    std::optional<double> offset;
+    const auto read = [&](int bits, double noise_db)
+    {
+        avatar_test::Conditions conditions;
+        conditions.noise_db = noise_db;
+        const avatar_test::Content content = makeContent(1, 900, random);
+        const std::vector<uint64_t> recording = avatar_test::makeRecording(content, 1, bits, conditions, random);
+        const Reception reception = decoder.decode(recording.data(), kUsedSamples, offset);
+        offset = reception.synced ? std::optional(reception.offset) : offset;
+        return reception.blocks.size() == 1 && reception.blocks[0].complete;
+    };
+    decoder.expectBits(6);
+    CHECK(read(6, 25.0));
+    for (int n = 0; n < 8; n++)
+    {
+        CHECK(!read(6, 9.0));
+    }
+    decoder.expectBits(2);
+    CHECK(read(2, 15.0));
+    decoder.expectBits(4);
+    CHECK(read(4, 20.0));
+    // Fewer than the others are left out for.
+    for (int n = 0; n < 4; n++)
+    {
+        CHECK(!read(4, 5.0));
+    }
+    int tries = 1;
+    while (tries < 40 && !read(2, 15.0))
+    {
+        tries++;
+    }
+    CHECK(tries > 1 && tries < 25);
+}
+
+//===================================================================================
+//===================================================================================
 TEST(Avatar, FindsNothingInNoise)
 {
     std::mt19937 random(2);
@@ -959,6 +1001,8 @@ TEST(Avatar, SetsGain)
     }
     CHECK_EQ(changes, 0);
     CHECK(gain.index() > 0x3c + 7 && gain.index() < 0x3c + 16);
+    CHECK(std::abs(gain.strengthOf(200.0f) - static_cast<float>(gain.index())) < 0.01f);
+    CHECK(std::abs(gain.strengthOf(20.0f) - static_cast<float>(gain.index() - 20)) < 0.01f);
 }
 
 //===================================================================================
@@ -1000,6 +1044,8 @@ TEST(Avatar, SetsGainForPieces)
         frame(10.0f);
     }
     CHECK_EQ(gain.index(), PieceGain::kLeast);
+    frame(10.0f);
+    CHECK(std::abs(gain.strength() - 10.0f) < 0.1f);
 }
 
 //===================================================================================

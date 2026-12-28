@@ -33,6 +33,8 @@ constexpr double kTicksPerSample = 0.25;
 constexpr double kFrame = 35815.275;
 // The signal is so far above the frequency of the adapter.
 int s_centre_mhz = 0;
+// What the VTX was asked for, or 0.
+int s_asked_bits = 0;
 
 //===================================================================================
 //===================================================================================
@@ -93,6 +95,10 @@ std::vector<Reception> decodeAll(const std::vector<Piece>& pieces, double& offse
     std::vector<Reception> results(pieces.size());
     onAllCores(pieces.size(), [] { return Decoder(); }, [&](Decoder& own, size_t n)
     {
+        if (s_asked_bits != 0)
+        {
+            own.decoder->expectBits(s_asked_bits);
+        }
         results[n] = own.decoder->decodePiece(pieces[n].words, own.offset, std::nullopt);
         if (results[n].synced)
         {
@@ -379,6 +385,7 @@ int main(int argc, char** argv)
     if (argc > 3 && mode != "make")
     {
         s_centre_mhz = atoi(argv[3]);
+        s_asked_bits = argc > 4 ? atoi(argv[4]) : 0;
     }
     if (mode == "find")
     {
@@ -397,6 +404,6 @@ int main(int argc, char** argv)
         s_centre_mhz = argc > 8 ? atoi(argv[8]) : 0;
         return make(argv[2], static_cast<size_t>(atoi(argv[3])), atoi(argv[4]), atof(argv[5]), atof(argv[6]), argc > 7 ? atof(argv[7]) : 26.0);
     }
-    fprintf(stderr, "pieces find|decode|list <file> [MHz of the signal above the frequency of the adapter: 0]\npieces make <file> <frames> <bits: 2, 4, 6> <noise dB> <start in us after block 0> [level: 26] [MHz: 0]\n");
+    fprintf(stderr, "pieces find|decode|list <file> [MHz of the signal above the frequency of the adapter: 0] [bits the VTX was asked for]\npieces make <file> <frames> <bits: 2, 4, 6> <noise dB> <start in us after block 0> [level: 26] [MHz: 0]\n");
     return 2;
 }

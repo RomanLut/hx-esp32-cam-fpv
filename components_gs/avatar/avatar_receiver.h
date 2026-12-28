@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -84,6 +85,9 @@ public:
         bool in_step = false;
         // Distance of the signal from its noise in dB, over the last recordings; 0 without a signal.
         float quality_db = 0.0f;
+        // Of the blocks lately, at each antenna, see GainControl::strengthOf(). Not with VideoMode::AllBlocks: there
+        // PieceGain has it.
+        std::array<float, 2> strength_db = {};
         int bits_per_carrier = 0;
         // What the VTX is asked for, with VideoMode::AllBlocks.
         int modulation = VideoRate::kFirst;

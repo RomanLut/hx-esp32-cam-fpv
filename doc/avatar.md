@@ -51,13 +51,14 @@ Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/d
 ## Status line
 
 * ```5735 MHz``` Channel
+* ```-52/-55dBm``` Strength of the signal at antennas A and B, within about 3 dB. Red when both are below -80 dBm. Not shown with an RTL8812EU
 * ```1080p 60 FPS``` Height of the picture and pictures received per second. A red ```No video``` means that the VTX is not received
 * ```2.0 Mbit/s``` Video received
 * ```VTX 49 C``` Temperature of the VTX
 
 A message below the status line shows what the ground station is waiting for, for example ```Pairing: switch on the goggles and the VTX``` or ```Walksnail Avatar needs an RTL8812BU, RTL8822BU or RTL8812EU adapter```.
 
-The bar in the bottom left corner shows how clear the signal is, and gets shorter when parts of the video are lost.
+The bar in the bottom left corner shows the quality of the link. It is full when the signal is clear enough for the best video. It gets shorter when the signal gets weaker or is disturbed, and when parts of the video are lost; it is empty when a quarter of them is.
 
 ## Good to know
 

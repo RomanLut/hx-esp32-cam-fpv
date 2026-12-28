@@ -49,6 +49,10 @@ constexpr int kFailedSends = 20;
 constexpr auto kStatusPeriod = std::chrono::milliseconds(1000);
 constexpr auto kLogPeriod = std::chrono::seconds(10);
 constexpr int64_t kNoVideoMs = 1000;
+// From the strengths of PieceGain and GainControl to dBm at the antenna, for the RTL8822B. Measured with the noise that is
+// there without a VTX, which is known: -98 dBm in 40 MHz or -101 dBm in 20 MHz, and about 6 dB that the adapter adds.
+constexpr float kPieceDbm = -107.0f;
+constexpr float kRecordingDbm = -109.5f;
 
 // Listening: a beacon of 937 us is found when a few of its symbols are in the 819 us of a recording. In so many steps all
 // places in a frame had their turn, and each is looked at in so many frames, as goggles that are connected send a beacon
@@ -421,6 +425,13 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAvatarTransport::overlayChips() 
         chips.push_back({"No video", true});
         return chips;
     }
+    if (m_rates.dbm)
+    {
+        // As in the OpenIPC modes. The better antenna decides.
+        constexpr float kWeakDbm = -80.0f;
+        const auto [a, b] = *m_rates.dbm;
+        chips.push_back({std::to_string(std::lround(a)) + "/" + std::to_string(std::lround(b)) + "dBm", std::max(a, b) < kWeakDbm});
+    }
     const int height = m_decoder.stats().height;
     chips.push_back({(height > 0 ? std::to_string(height) + "p " : std::string()) + std::to_string(std::lround(m_rates.pictures)) + " FPS", false});
     const long tenths = std::lround(m_rates.megabits * 10.0f);
@@ -434,8 +445,8 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAvatarTransport::overlayChips() 
 
 //===================================================================================
 //===================================================================================
-// From the distance of the signal to its noise: with 5 dB the slowest video just gets through, with 25 dB the fastest.
-// Lost blocks show in the picture whatever the reason.
+// From the distance of the signal to its noise: with 6 dB the slowest video just gets through, with 20 dB the fastest.
+// Lost blocks show in the picture whatever the reason, and one with a quarter of them missing is of no use.
 float AndroidAvatarTransport::videoQuality() const
 {
     const std::lock_guard<std::mutex> lock(m_status_mutex);
@@ -443,10 +454,10 @@ float AndroidAvatarTransport::videoQuality() const
     {
         return 0.0f;
     }
-    constexpr float kLeastDb = 5.0f;
-    constexpr float kBestDb = 25.0f;
+    constexpr float kLeastDb = 6.0f;
+    constexpr float kBestDb = 20.0f;
     const float quality = std::clamp((m_status.quality_db - kLeastDb) / (kBestDb - kLeastDb), 0.0f, 1.0f);
-    return std::min(quality, 1.0f - std::min(1.0f, m_rates.lost * 5.0f));
+    return std::min(quality, 1.0f - std::min(1.0f, m_rates.lost * 4.0f));
 }
 
 //===================================================================================
@@ -864,6 +875,8 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
     const gs::avatar::RecordingPlan& plan = pieces ? gs::avatar::piecePlan() : gs::avatar::roundPlan();
     Recordings recordings(stream, pieces);
     std::array<gs::avatar::PieceGain, 2> piece_gains;
+    // Of the last tenth of a second.
+    std::array<float, 2> strengths = {};
     // From the start of a piece until this thread has it.
     int64_t longest_delay = 0;
     uint32_t damaged = 0;
@@ -901,6 +914,8 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
                 damaged += gs::avatar::isPieceDamaged(recording->place.number, report.start, report.sent) ? 1 : 0;
                 for (size_t antenna = 0; antenna < piece_gains.size(); antenna++)
                 {
+                    constexpr float kSmoothing = 0.02f;
+                    strengths[antenna] += kSmoothing * (piece_gains[antenna].strength() - strengths[antenna]);
                     if (const std::optional<int> gain = piece_gains[antenna].add(recording->place.number, recorded, gs::avatar::Unfolder::level(words, antenna)))
                     {
                         const int64_t from = sending.now().value_or(recorded);
@@ -961,6 +976,12 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         {
             LOGI("Avatar: asking the VTX for modulation {} now, quality {:.1f} dB", status.modulation, status.quality_db);
         }
+        if (m_chip == RealtekIqChip::Rtl8822B)
+        {
+            // The RTL8812EU was not measured.
+            rates.dbm = pieces ? std::array{strengths[0] + kPieceDbm, strengths[1] + kPieceDbm}
+                               : std::array{status.strength_db[0] + kRecordingDbm, status.strength_db[1] + kRecordingDbm};
+        }
         before = status;
         pictures = pictures_now;
         {
@@ -980,6 +1001,10 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             if (status.receiving && status.vtx)
             {
                 LOGI("Avatar: the VTX has {:.1f} V and {:.0f} C, and hears the beacons at {:.1f} dB", status.vtx->volts, status.vtx->celsius, status.vtx->snr_db);
+            }
+            if (rates.dbm)
+            {
+                LOGI("Avatar: {:.1f} dBm at antenna A, {:.1f} dBm at B", (*rates.dbm)[0], (*rates.dbm)[1]);
             }
             logged = status;
             sent = sending.sent;

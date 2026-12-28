@@ -463,9 +463,8 @@ std::optional<int> GainControl::add(float level)
     }
     const auto high = m_levels.begin() + kEnough * 3 / 4;
     std::nth_element(m_levels.begin(), high, m_levels.end());
-    constexpr float kWanted = 200.0f;
     constexpr float kTolerance = 2.5f;
-    const float too_high_db = 20.0f * std::log10(std::max(*high, 1.0f) / kWanted);
+    const float too_high_db = strengthOf(*high) - static_cast<float>(m_index);
     m_levels.clear();
     const int index = std::clamp(m_index + static_cast<int>(std::lround(too_high_db * 0.7f)), kLeast, kMost);
     if (std::abs(too_high_db) < kTolerance || index == m_index)
@@ -476,6 +475,15 @@ std::optional<int> GainControl::add(float level)
     m_old = kUnderWay;
     m_index = index;
     return index;
+}
+
+//===================================================================================
+//===================================================================================
+// One step of the gain is 1 dB.
+float GainControl::strengthOf(float level) const
+{
+    constexpr float kWanted = 200.0f;
+    return static_cast<float>(m_index) + 20.0f * std::log10(std::max(level, 1.0f) / kWanted);
 }
 
 //===================================================================================

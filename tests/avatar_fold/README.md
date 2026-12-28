@@ -338,9 +338,40 @@ The VTX follows the modulation that a beacon asks for (byte 7 of the message) at
 
 `VideoRate` chooses between the three by the blocks that fail, the pieces left out, the quality of the signal and how busy the threads are.
 
-Not done: a weak signal from a real VTX on the Go.
+With the antennas in foil, 28 December 2026: 8 Mbit/s, 70 to 1427 blocks lost and up to 920 pieces left out in 10 seconds of about 5600, 5 to 7 ms for a piece. Two things were wrong:
+
+- **The gain stopped at 0x28**, and was there on both antennas. The noise from the antenna was smaller than that of the converters then, which costs about 4 dB. It goes to 0x1c now, the highest gain of the adapter. The beacons still leave on time: 3 late and 4 missed of 1603.
+- **Every block that could not be read was tried with two other modulations as well.** Now those get a turn only from time to time, unless the VTX was asked for them. With computed pieces of 2 bits and 5 dB, where 123 of 400 cannot be read, a piece takes 1.7 ms of a core of the PC in place of 1.95, and the same blocks come out right.
+
+The same test with both changes, the foil not in exactly the same place, 10 seconds each:
+
+| Signal at antenna A / B | Video | Blocks lost of about 5600 | Pictures per second |
+| --- | --- | --- | --- |
+| -46 / -49 dBm, no foil | 24.4 Mbit/s | | 60 |
+| -71 / -77 dBm | 8.2 Mbit/s | 0 to 10 | 60 |
+| -77 / -83 dBm | | 645 | 18 |
+| below about -80 / -86 dBm | none | | |
+
+Without a VTX the level of the pieces is that of the noise: with gain 0x1c the strength is 15.2 at antenna A and 14.1 at B, which must be about -92 dBm: -98 dBm in 40 MHz, and about 6 dB that the adapter adds. The dBm in the status line come from that. The recordings at 20 MS/s gave 14.7 and 14.1 for -95 dBm in 20 MHz.
 
 `link` read the size of the packet memory before the recorder had shared it out. On the Go that took all beacons for missed; now it waits for the first piece.
+
+### Beacons that stay in the adapter
+
+28 December 2026, on the Go. After a restart of the VTX there was sometimes no video for minutes. The adapter went on recording and took new beacons, but the first two stayed in its packet memory and none left: every few minutes for some seconds, once for five minutes and once for twelve.
+
+- Bit 0 of register 0x0f58 tells when the OFDM part believes that it receives something. It did in 1.6 to 15 % of all looks, although the packet detection is off (bit 1 of 0x0838) and there was no VTX. Nearly all of these receptions began right where the recorder goes on after a pause (bit 29 of 0x0808): 0.5, 2.1 and 3.4 ms after the start of the frame. **The pause stops the OFDM part in the middle of its work, and what it finds when it goes on looks like a packet.** Usually the next pause ends that. When it does not, the beacons wait.
+- It is not the check for a busy channel, not the wait that other packets ask for (0x0650), and not the grant between Bluetooth and Wi-Fi. All of those were as always.
+- Resetting the baseband (bit 0 of register 0x0002) from the computer freed the adapter at once in 16 of 17 cases; the last one took several resets. Switching the packet detection on for a moment did only when it took 6 ms.
+- Now the program in the adapter does that in every frame after the last piece, still during the pause, and lets the OFDM part go on within the reset. The receptions are down to 0.1 % of the looks, with none at the opening for the beacons.
+- The chip's processor has the registers below 0x0100 at 0xb8600000, not at 0xb8640000 like the others. Two versions of the reset that wrote to the wrong place did nothing, and there was no error.
+- Reading registers all the time from the computer delays the pieces: 500 to 2000 of 5590 are damaged in 10 seconds then, in place of about 10. Compare versions without it.
+
+For twelve minutes without a VTX, 73794 beacons left on time, 15 a frame late, and 32 were missed, never more than 4 in ten seconds. The ten minutes with the version before had three hold-ups of 100 to 300 beacons, and that one already switched the packet detection for a moment in every frame. The recordings are as good as before: 8 to 21 of 5590 pieces damaged in ten seconds, and the same level of noise.
+
+With a VTX that was just switched on, the video came by itself: 60 pictures per second and up to 24 Mbit/s, and of about 1400 beacons in ten seconds none was missed most of the time. That was one start only.
+
+This may also be what held the beacons back with Bluetooth switched on, see above. That is not tested.
 
 ## The ground station's receiver
 
@@ -359,7 +390,6 @@ With the RTL8812BU and beacons, without a VTX, `link usb` for 40 seconds: 5 of 2
 
 ## Not known yet
 
-- How the ground station does with a weak signal and *Video Quality: High*.
 - How `full` does on a Raspberry Pi 4, whose USB is slower.
 - Whether Bluetooth also was the reason why about one block in ten failed in the recordings before, also at 20 MS/s.
 - Range: a weak signal was only computed.

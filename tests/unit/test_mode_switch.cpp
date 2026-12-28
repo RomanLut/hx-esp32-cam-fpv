@@ -915,6 +915,12 @@ TEST(ModeSwitch, AvatarReceivesAllBlocks)
         REQUIRE(fd >= 0);
         const AndroidAvatarTransport& avatar = gs.manager().avatarTransport();
         CHECK(waitUntil([&]() { return avatar.videoQuality() > 0.5f; }, std::chrono::seconds(60)));
+        // The strength of the signal is there as soon as there are pictures, right after the channel.
+        CHECK(waitUntil([&]()
+                        {
+                            const std::vector<gs::imgui::ExternalLinkChip> chips = avatar.overlayChips();
+                            return chips.back().text == "No video" || (chips.size() > 1 && chips[1].text.ends_with("dBm"));
+                        }));
         CHECK(waitUntil([]() { return fakeusb::counters().packets_sent > 200; }, std::chrono::seconds(20)));
         CHECK_EQ(fakeusb::programParameter(80), static_cast<uint32_t>(gs::avatar::piecePlan().first_beacon));
         CHECK(fakeusb::programCanSend());

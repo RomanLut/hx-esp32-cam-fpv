@@ -53,6 +53,10 @@
     .equ    P_REQUESTS, 92
     .equ    P_WORDS, 43
     .equ    REG_RUN, 0x808
+    # Registers below 0x100 are at another address than the others. Writing this one at $16 does nothing.
+    .equ    SYSTEM_PAGE, 0xb860
+    .equ    REG_BASEBAND, 0x02  # bit 0 is 0 during a reset
+    .equ    RESET, 20           # so many microseconds
     .equ    S_EVENT, 88         # the next one of P_EVENTS
     .equ    S_HIT, 268          # the recorder was paused or went on since the last packet
     .equ    S_LATE, 92          # how late the latest one was, the most since the last report
@@ -451,9 +455,30 @@ stop_due:
     sw      $2, S_ON($sp)
     # The pause switches the whole OFDM part of the chip off. A packet that should leave then hangs until the next
     # recording, and goes out at the same time as the burst of the VTX.
+    # After a pause the OFDM part often believes that it receives something, also with its packet detection off. Usually the
+    # next pause ends that, but not always. No beacon leaves then: for seconds every few minutes, once for 12 minutes. So
+    # it is reset while it is paused, and goes on during the reset. The recorder needs nothing until the next
+    # frame, and the gate opens 0.5 ms later.
+    lui     $5, SYSTEM_PAGE
+    lbu     $2, REG_BASEBAND($5)
+    li      $3, 1
+    or      $2, $3
+    xor     $2, $3
+    sb      $2, REG_BASEBAND($5)
     lw      $2, S_P+P_EVENTS+12($sp)
     nop
     sw      $2, REG_RUN($16)
+    lw      $4, REG_CLOCK($16)
+    nop
+1:  lw      $2, REG_CLOCK($16)
+    nop
+    subu    $2, $2, $4
+    slti    $2, RESET
+    btnez   1b
+    nop
+    lbu     $2, REG_BASEBAND($5)
+    or      $2, $3
+    sb      $2, REG_BASEBAND($5)
     b       service
 
 gate_due:

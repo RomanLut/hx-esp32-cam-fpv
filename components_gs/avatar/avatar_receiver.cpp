@@ -15,6 +15,14 @@ namespace
 constexpr size_t kMostWaiting = 12;
 constexpr size_t kMostPiecesWaiting = 24;
 
+//===================================================================================
+//===================================================================================
+// Bits for each carrier with a value of BeaconContent::modulation.
+constexpr int bitsOf(int modulation)
+{
+    return 2 * (modulation - 1);
+}
+
 } // namespace
 
 //===================================================================================
@@ -197,13 +205,16 @@ void Receiver::work()
             m_waiting.pop_front();
         }
         std::optional<double> offset;
+        int modulation = 0;
         {
             const std::lock_guard<std::mutex> lock(m_link_mutex);
             offset = m_link.offset();
+            modulation = m_status.modulation;
         }
         const auto start = std::chrono::steady_clock::now();
         if (m_pieces)
         {
+            decoder.expectBits(bitsOf(modulation));
             std::optional<double>& expected = starts[job->recording.number % starts.size()];
             job->reception = decoder.decodePiece(job->samples.data(), offset, expected);
             expected = job->reception.synced ? std::optional(job->reception.burst_start) : std::nullopt;
@@ -264,6 +275,16 @@ void Receiver::deliver(const Job& job)
         }
         m_status.decoding_ms += job.decoding_ms;
         m_status.with_signal += reception.synced ? 1 : 0;
+        if (!m_pieces && !reception.blocks.empty())
+        {
+            for (size_t antenna = 0; antenna < reception.levels.size(); antenna++)
+            {
+                constexpr float kSmoothing = 0.05f;
+                float& smooth = m_status.strength_db[antenna];
+                const float strength = m_gain.strengthOf(reception.levels[antenna]);
+                smooth += (m_status.quality_db == 0.0f ? 1.0f : kSmoothing) * (strength - smooth);
+            }
+        }
         for (const Block& block : reception.blocks)
         {
             constexpr float kSmoothing = 0.05f;
@@ -392,6 +413,7 @@ void Receiver::askFor(int modulation)
 {
     const std::lock_guard<std::mutex> lock(m_link_mutex);
     m_link.askFor(modulation);
+    m_status.modulation = modulation;
     m_rate_fixed = true;
 }
 

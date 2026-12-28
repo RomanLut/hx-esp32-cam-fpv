@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -98,6 +99,8 @@ private:
         float megabits = 0.0f;
         // Share of the blocks.
         float lost = 0.0f;
+        // At each antenna, when it is known what the levels of the adapter mean.
+        std::optional<std::array<float, 2>> dbm;
     };
     // What the thread that sends and the one that collects share.
     struct Sending;
