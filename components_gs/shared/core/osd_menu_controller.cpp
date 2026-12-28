@@ -5235,8 +5235,8 @@ void OSDMenuController::drawAvatarPictureFormatMenu()
         const gs::avatar::PictureFormat& format = gs::avatar::kPictureFormats[static_cast<size_t>(i)];
         if (this->drawMenuItem(format.name().c_str(), i))
         {
-            // The same again would only stop the video.
-            if (gs::avatar::vtxReport().format != format)
+            // The same again would only stop the video. The Linux GS is built as C++17, which makes no != of ==.
+            if (!(gs::avatar::vtxReport().format == format))
             {
                 gs::avatar::askVtx({format, std::nullopt});
             }
