@@ -637,11 +637,15 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
                                                     static_cast<float>(picture.x2 - picture.x1), static_cast<float>(picture.y2 - picture.y1)},
                                                    s_groundstation_config.screenZoom, overlay_width, display_size.y);
             }
-            s_flightOSD.draw(static_cast<int>(overlay_width),
-                             static_cast<int>(display_size.y),
-                             frame_ui.flight_osd_is_16x9 ? 16 : 4,
-                             frame_ui.flight_osd_is_16x9 ? 9 : 3,
-                             static_cast<int>(frame_ui.screen_mode));
+            // Its values are those of the last connection, not of the file.
+            if (s_playbackManager == nullptr || !s_playbackManager->status().active)
+            {
+                s_flightOSD.draw(static_cast<int>(overlay_width),
+                                 static_cast<int>(display_size.y),
+                                 frame_ui.flight_osd_is_16x9 ? 16 : 4,
+                                 frame_ui.flight_osd_is_16x9 ? 9 : 3,
+                                 static_cast<int>(frame_ui.screen_mode));
+            }
 
             //------------------------------------------------
             gs::imgui::TopOverlayData input = {};

@@ -6,6 +6,8 @@ Playback lets the GS open recorded video files from local GS storage and replay 
 
 While the *Playback* menu is open or a file plays, the GS receives nothing, in every mode. All of the processor is free for the playback then. A running GS recording ends when you open the menu. When you leave the menu, the GS connects again, which takes a few seconds. The ESP32 APFPV mode keeps the Wi-Fi connection to the camera, only the video stops.
 
+The flight OSD is hidden while a file plays: it would show the values of the last connection.
+
 All ground stations play both kinds of recordings:
 
 * AVI files, recorded in the ESP32 and Analog modes

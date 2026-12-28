@@ -1748,7 +1748,11 @@ void GsVideoRenderer::drawOverlayLocked()
                                                                           m_direct_video ? direct_height : m_frame_height, m_screen_mode);
             gs::imgui::drawStalledPictureFrame(*ImGui::GetWindowDrawList(), {quad.x, quad.y, quad.width, quad.height}, m_zoom, overlay_width, overlay_height);
         }
-        s_flightOSD.draw(static_cast<int>(overlay_width), m_surface_height, m_frame_width, m_frame_height, m_screen_mode);
+        // Its values are those of the last connection, not of the file.
+        if (s_playbackManager == nullptr || !s_playbackManager->status().active)
+        {
+            s_flightOSD.draw(static_cast<int>(overlay_width), m_surface_height, m_frame_width, m_frame_height, m_screen_mode);
+        }
         // The Wi-Fi scan and spectrum modes have no link: the link status would be meaningless
         // and cover the graph, which shows the transport message itself.
         const bool show_link_overlays = !gs::core::isMeasurementTransportKind(currentTransportKind());
