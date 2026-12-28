@@ -133,7 +133,7 @@ The 800x456 video mode is drawn as 800x450 (3 rows trimmed at the top and at the
 
 # Refresh rate
 
-**Ground Station Settings... → Display Settings... → Screen... → Refresh rate** switches the Go display between 60 Hz (default) and 72 Hz. At 72 Hz video reaches the eye about 5 ms sooner, but 30 fps video no longer divides the refresh rate evenly: frames are shown for two and three refreshes in turn, which can look like slight judder. Choose the one you prefer.
+**Ground Station Settings... → Display Settings... → Screen... → Refresh rate** sets the Go display to 60 Hz (default), 72 Hz or Auto. At 72 Hz video reaches the eye about 5 ms sooner, but 30 fps video no longer divides the refresh rate evenly: frames are shown for two and three refreshes in turn, which can look like slight judder. Choose the one you prefer. **Auto** uses 72 Hz for live video, and 60 Hz while the *Playback* menu is open or a recording plays, so that recordings with 60 or 30 fps play evenly.
 
 The **Display** line at the bottom of the same page shows the rate in use. **fast path** after it means that the video goes to the display without the extra drawing step of the ground station, which gives the lowest latency. Lens correction and image stabilization need that step and switch the fast path off.
 

@@ -6,12 +6,14 @@
 #include "core/osd_menu_common.h"
 #include "core/transport_manager.h"
 #include "core/transport_manager_base.h"
+#include "gs_display_mode.h"
 #include "gs_recordings_storage.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_platform_services.h"
 #include "gs_runtime_state.h"
 #include "gs_shared_runtime.h"
 #include "settings_storage.h"
+#include <algorithm>
 #include <thread>
 
 namespace
@@ -381,6 +383,19 @@ void setReceptionPaused(bool paused)
 bool isReceptionPaused()
 {
     return s_reception_paused.load();
+}
+
+//===================================================================================
+//===================================================================================
+float headsetRefreshRateHz()
+{
+    const int count = std::min(s_headsetDisplayInfo.refreshRateCount.load(std::memory_order_acquire), HeadsetDisplayInfo::kMaxRefreshRates);
+    float rates[HeadsetDisplayInfo::kMaxRefreshRates] = {};
+    for (int i = 0; i < count; i++)
+    {
+        rates[i] = s_headsetDisplayInfo.refreshRatesHz[i].load(std::memory_order_relaxed);
+    }
+    return gs::display::headsetRefreshRate(rates, count, s_groundstation_config.screenVrRefreshHz, isReceptionPaused());
 }
 
 //===================================================================================

@@ -2878,7 +2878,7 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
 #if defined(GS_HEADSET)
     // Shown only when the headset runtime publishes more than one display refresh rate
     // (Oculus Go: 60 / 72 Hz, Quest 2: 60 / 72 / 80 / 90 / 120 Hz). Left/Right step through
-    // the rates, Enter cycles them.
+    // the rates and Auto, which comes after them; Enter cycles them.
     [[maybe_unused]] bool refresh_focused = false;
     {
         float rates[HeadsetDisplayInfo::kMaxRefreshRates] = {};
@@ -2891,8 +2891,9 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         if (rate_count > 1)
         {
             // The saved rate may not be one this headset offers; show the nearest.
-            int current = 0;
-            for (int i = 1; i < rate_count; i++)
+            const int automatic = rate_count;
+            int current = gs_config.screenVrRefreshHz == 0 ? automatic : 0;
+            for (int i = 1; i < rate_count && current != automatic; i++)
             {
                 if (std::fabs(rates[i] - gs_config.screenVrRefreshHz) < std::fabs(rates[current] - gs_config.screenVrRefreshHz))
                 {
@@ -2906,7 +2907,7 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
             {
                 if (isMenuAdjustIncreasePressed())
                 {
-                    selected = std::min(current + 1, rate_count - 1);
+                    selected = std::min(current + 1, automatic);
                     this->keyHandled = true;
                     refresh_handled = true;
                 }
@@ -2918,12 +2919,20 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
                 }
             }
             char buf[256];
-            sprintf(buf, "<>Refresh rate: %d Hz##vr_refresh", static_cast<int>(std::lround(rates[selected])));
+            const auto rateOf = [&](int index) { return index == automatic ? 0 : static_cast<int>(std::lround(rates[index])); };
+            if (selected == automatic)
+            {
+                snprintf(buf, sizeof(buf), "<>Refresh rate: Auto##vr_refresh");
+            }
+            else
+            {
+                snprintf(buf, sizeof(buf), "<>Refresh rate: %d Hz##vr_refresh", rateOf(selected));
+            }
             if ( this->drawMenuItem( buf, item) )
             {
-                selected = (current + 1) % rate_count;
+                selected = (current + 1) % (automatic + 1);
             }
-            const int selected_hz = static_cast<int>(std::lround(rates[selected]));
+            const int selected_hz = rateOf(selected);
             if (selected_hz != gs_config.screenVrRefreshHz)
             {
                 gs_config.screenVrRefreshHz = selected_hz;
@@ -4024,8 +4033,7 @@ struct OpenIpcCameraChoice
 
 //===================================================================================
 //===================================================================================
-// How the menu shows a value: bitrates in Mbit/s (majestic's kbit/s are 1024-based,
-// 0 is automatic), codecs in capitals.
+// How the menu shows a value: codecs in capitals.
 static std::string openIpcCameraValueLabel(OpenIpcCameraSetting setting, const std::string& value)
 {
     if (setting == OpenIpcCameraSetting::Bitrate)

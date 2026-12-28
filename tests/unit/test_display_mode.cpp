@@ -57,3 +57,23 @@ TEST(DisplayMode, AutoShowsPicturesEvenly)
     CHECK_EQ(rate(1280, 720, 0.0), 0);
     CHECK_EQ(rate(1280, 720, 7.0), 0);
 }
+
+TEST(DisplayMode, HeadsetAutoIsEvenForRecordings)
+{
+    using gs::display::headsetRefreshRate;
+    const float go[] = {60.0f, 72.0f};
+    const float quest[] = {60.0f, 72.0f, 80.0f, 90.0f, 120.0f};
+    const float odd[] = {72.0f, 90.0f};
+    CHECK_EQ(headsetRefreshRate(go, 2, 0, false), 72.0f);
+    CHECK_EQ(headsetRefreshRate(go, 2, 0, true), 60.0f);
+    CHECK_EQ(headsetRefreshRate(quest, 5, 0, false), 120.0f);
+    CHECK_EQ(headsetRefreshRate(quest, 5, 0, true), 120.0f);
+    // Without an even one the fastest.
+    CHECK_EQ(headsetRefreshRate(odd, 2, 0, true), 90.0f);
+    // A chosen rate stays, or the nearest one.
+    CHECK_EQ(headsetRefreshRate(go, 2, 72, true), 72.0f);
+    CHECK_EQ(headsetRefreshRate(go, 2, 60, false), 60.0f);
+    CHECK_EQ(headsetRefreshRate(go, 2, 120, true), 72.0f);
+    // No headset.
+    CHECK_EQ(headsetRefreshRate(nullptr, 0, 0, true), 0.0f);
+}

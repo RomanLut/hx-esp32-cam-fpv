@@ -120,7 +120,7 @@ struct TGroundstationConfig
     float screenVrCurvatureAngleDeg = 55.0f; // 30...85 degrees, central angle of cylinder
     uint8_t screenVrPassthroughLevel = 0; // 0=Off, 1..7 = 2%,5%,10%,20%,50%,75%,100% opacity (Oculus passthrough)
     float screenVrTiltDeg = 0.0f; // -45...+45 degrees, pitch of virtual screen (Oculus)
-    // Headset display refresh rate, one of HeadsetDisplayInfo::refreshRatesHz (Oculus Go:
+    // Headset display refresh rate, 0 = Auto (headsetRefreshRateHz) or one of HeadsetDisplayInfo::refreshRatesHz (Oculus Go:
     // 60/72, Quest 2: 60/72/80/90/120). The default comes from the app's CMake
     // (GS_HEADSET_DEFAULT_REFRESH_HZ: 120 on the Quest), else 60 (Go).
     int screenVrRefreshHz = GS_HEADSET_DEFAULT_REFRESH_HZ;

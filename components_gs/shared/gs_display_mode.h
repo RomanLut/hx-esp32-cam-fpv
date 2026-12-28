@@ -98,4 +98,31 @@ inline int pickModeForVideo(const std::vector<DisplayVideoMode>& modes, int widt
     return best;
 }
 
+//===================================================================================
+//===================================================================================
+// The refresh rate of a headset display, of those it offers: the one nearest to the setting. 0 is Auto: the fastest, as the
+// live video is seen soonest there, and while the user looks at recordings the fastest one that shows 60 and 30 pictures
+// per second evenly. At 72 Hz every fifth picture of a recording stays twice as long.
+inline float headsetRefreshRate(const float* rates_hz, int count, int setting_hz, bool recordings)
+{
+    constexpr double kUsualPictures = 60.0;
+    constexpr double kTolerance = 0.01;
+    float best = 0.0f;
+    bool best_even = false;
+    for (int i = 0; i < count; i++)
+    {
+        const float rate = rates_hz[i];
+        const float wanted = static_cast<float>(setting_hz);
+        const bool even = recordings && rate >= 59.0f && showsEvenly(rate, kUsualPictures, kTolerance);
+        const bool better = setting_hz > 0 ? std::fabs(rate - wanted) < std::fabs(best - wanted)
+                                           : even != best_even ? even : rate > best;
+        if (i == 0 || better)
+        {
+            best = rate;
+            best_even = even;
+        }
+    }
+    return best;
+}
+
 }

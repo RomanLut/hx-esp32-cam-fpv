@@ -284,7 +284,8 @@ void SettingsStorage::loadGroundStationConfig()
         std::string& temp = (*this)["gs"]["vr_refresh_hz"];
         if (!temp.empty())
         {
-            s_groundstation_config.screenVrRefreshHz = std::clamp(std::atoi(temp.c_str()), 30, 240);
+            const int rate = std::atoi(temp.c_str());
+            s_groundstation_config.screenVrRefreshHz = rate == 0 ? 0 : std::clamp(rate, 30, 240);
         }
     }
 

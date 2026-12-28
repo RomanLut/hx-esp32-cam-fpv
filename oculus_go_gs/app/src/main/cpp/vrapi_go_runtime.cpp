@@ -43,6 +43,7 @@
 #include "android_external_video.h"
 #include "android_jni_shared.h"
 #include "headset_compositor_bridge.h"
+#include "gs_runtime_config.h"
 #include "gs_shared_state.h"
 #include "gs_video_layout_shared.h"
 #include "gs_latency_trace.h"
@@ -1205,7 +1206,8 @@ void GoVrApiRuntime::leaveVrMode()
 //===================================================================================
 // Applies the Screen menu "Refresh rate" (s_groundstation_config.screenVrRefreshHz) when it
 // differs from the rate last requested in this VR mode session. Read every frame like the
-// other VR settings; a rate the headset does not offer is replaced by the nearest one.
+// other VR settings; a rate the headset does not offer is replaced by the nearest one, and
+// Auto depends on what is shown (headsetRefreshRateHz).
 // The late latch follows the new rate by itself (AdaptiveLatchLead measures the period).
 void GoVrApiRuntime::applyRefreshRateSetting()
 {
@@ -1214,16 +1216,7 @@ void GoVrApiRuntime::applyRefreshRateSetting()
     {
         return;
     }
-    const float wanted_hz = static_cast<float>(s_groundstation_config.screenVrRefreshHz);
-    float requested_hz = s_headsetDisplayInfo.refreshRatesHz[0].load(std::memory_order_relaxed);
-    for (int i = 1; i < std::min(rate_count, HeadsetDisplayInfo::kMaxRefreshRates); i++)
-    {
-        const float rate_hz = s_headsetDisplayInfo.refreshRatesHz[i].load(std::memory_order_relaxed);
-        if (std::fabs(rate_hz - wanted_hz) < std::fabs(requested_hz - wanted_hz))
-        {
-            requested_hz = rate_hz;
-        }
-    }
+    const float requested_hz = headsetRefreshRateHz();
     if (requested_hz == m_refresh_hz_applied)
     {
         return;
