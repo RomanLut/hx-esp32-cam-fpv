@@ -17,6 +17,7 @@ target_sources(gs_unit_tests PRIVATE
     test_menu_keyboard.cpp
     test_playback_speed.cpp
     test_compositor_pacer.cpp
+    test_picture_spacer.cpp
     test_display_mode.cpp
     test_display_sync.cpp
     test_video_rate.cpp
@@ -60,6 +61,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/gs_analog_search.cpp
     ${GS_SHARED}/gs_analog_statistics.cpp
     ${GS_SHARED}/gs_latency_trace.cpp
+    ${GS_SHARED}/gs_picture_spacer.cpp
     ${GS_SHARED}/gs_avatar_settings.cpp
     ${GS_SHARED}/gs_avatar_statistics.cpp
     ${GS_SHARED}/gs_spectrum_dsp.cpp

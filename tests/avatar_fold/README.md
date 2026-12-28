@@ -428,6 +428,19 @@ With the RTL8812BU and beacons, without a VTX, `link usb` for 40 seconds: 5 of 2
 | Before, 19 to 22 dB | 0 to 48 | 0 to 28 | 8 to 24, changing |
 | Now, 22 to 23 dB, 100 seconds | 0 to 6, together 21 of 55400 | 0 | 24 for 80 seconds, then 16 to 24 |
 
+## Pictures that are never seen
+
+The Oculus Go received 60 pictures per second, but showed 42 to 57 of them at 72 Hz. In recordings, the pictures come from the air evenly, 14 to 20 ms apart. In the headset, the way through the decoders and the codec takes 8 to 16 ms for most pictures and more than 44 ms for some, so two pictures can come within one refresh. The compositor then takes only the newer one.
+
+`PictureSpacer` holds such a picture until a refresh after the one before. Switched on and off every 10 seconds, with the VTX on, 5 periods each:
+
+| | Shown of 60 | Held on average |
+| --- | --- | --- |
+| At once | 49.8 | 0 |
+| Spaced | 57.3 | 2 ms |
+
+What is left depends on heat: in another run, 56 to 59 were shown in the first minute, then 49 to 51. The time for each piece rose from 4.7 to 6.3 ms, although the clock still read 1.59 GHz. After the run the processor was at 97 to 101 °C, and its hardware limiter (`LLM_cp10`, `LLM_cp11`) was active at times. The priority of the piece decoders (-4, 0 or 4; the codec's threads have -2) made no difference.
+
 ## Not known yet
 
 - How `full` does on a Raspberry Pi 4, whose USB is slower.

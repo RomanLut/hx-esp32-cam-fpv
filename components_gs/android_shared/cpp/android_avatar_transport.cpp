@@ -387,6 +387,7 @@ void AndroidAvatarTransport::activate()
     // The font of the mode before may be another one.
     pendingOsdFontReload();
     m_screen_lent = false;
+    m_decoder.setSpaced(true);
     m_decoder.attach();
     if (s_recordingsStorage != nullptr)
     {

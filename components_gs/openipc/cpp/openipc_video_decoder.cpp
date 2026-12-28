@@ -9,6 +9,7 @@
 
 #include "Log.h"
 #include "gs_latency_trace.h"
+#include "gs_picture_spacer.h"
 #include "mcp/gs_mcp_server.h"
 
 namespace gs::openipc
@@ -429,6 +430,7 @@ OpenIpcVideoDecoder::Stats OpenIpcVideoDecoder::stats() const
 // Ends on a fatal codec error; the owner replaces the codec (codecFailed()).
 void OpenIpcVideoDecoder::runOutput(AMediaCodec* codec, RenderGate gate)
 {
+    gs::render::PictureSpacer spacer;
     while (!m_output_stop.load())
     {
         AMediaCodecBufferInfo info = {};
@@ -439,6 +441,18 @@ void OpenIpcVideoDecoder::runOutput(AMediaCodec* codec, RenderGate gate)
             if (render && gate)
             {
                 render = gate(info.presentationTimeUs, m_output_stop);
+            }
+            const bool spaced = render && !gate && m_spaced.load() && gs::video::isDirectVideo();
+            if (spaced)
+            {
+                // The time of a live picture is the one when the codec got it. The wait is about one refresh at most.
+                const int64_t now = nowUs();
+                const int64_t release = spacer.releaseTime(info.presentationTimeUs, now, gs::video::directVideoRefreshUs());
+                if (release > now)
+                {
+                    std::this_thread::sleep_for(std::chrono::microseconds(release - now));
+                }
+                spacer.onReleased(nowUs());
             }
             const media_status_t released = AMediaCodec_releaseOutputBuffer(codec, static_cast<size_t>(index), render);
             if (released != AMEDIA_OK)

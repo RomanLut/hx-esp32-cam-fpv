@@ -1320,6 +1320,7 @@ void GoVrApiRuntime::renderFrame()
     const double display_time = vrapi_GetPredictedDisplayTime(m_ovr, m_frame_index);
     // Consecutive predicted display times are one refresh apart (60 or 72 Hz).
     const double refresh_period_s = vrapi_GetPredictedDisplayTime(m_ovr, m_frame_index + 1) - display_time;
+    gs::video::setDirectVideoRefreshUs(static_cast<int64_t>(refresh_period_s * 1e6));
     const double frame_start_vr = vrapi_GetTimeInSeconds();
     m_latch.tick(&m_java, frame_start_vr);
     applyRefreshRateSetting();

@@ -47,6 +47,8 @@ public:
     Stats stats() const;
     // Whether the pictures to come have 4:3 pixels and are to be shown as 16:9, as in recordings of the Analog mode.
     void setSqueezed(bool squeezed) { m_squeezed = squeezed; }
+    // For the compositor of the Oculus Go only, see the Android decoder. The display loop picks the pictures here.
+    void setSpaced(bool) {}
     void submitAccessUnit(const AccessUnit& unit, const AccessUnitAssembler& assembler);
 
 private:

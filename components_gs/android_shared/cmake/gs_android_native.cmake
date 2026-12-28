@@ -178,6 +178,7 @@ function(gs_add_android_native_library)
         ${CG}/shared/gs_video_renderer.cpp
         ${CG}/shared/gs_compositor_pacer.cpp
         ${CG}/shared/gs_latency_trace.cpp
+        ${CG}/shared/gs_picture_spacer.cpp
         ${CG}/imgui/imgui.cpp
         ${CG}/imgui/imgui_draw.cpp
         ${CG}/imgui/imgui_tables.cpp

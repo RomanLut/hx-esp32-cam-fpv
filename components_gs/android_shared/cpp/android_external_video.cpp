@@ -44,6 +44,7 @@ std::atomic<bool> s_renderer_direct_active = {false};
 ANativeWindow* s_renderer_direct_window = nullptr;
 std::condition_variable s_renderer_returned;
 std::atomic<float> s_direct_brightness = {1.0f};
+std::atomic<int64_t> s_direct_refresh_us = {0};
 std::function<void()> s_renderer_wake;
 // Atomics, not s_registry_mutex: the decoder output thread reports the size, and a
 // consumer detach joins that thread while holding s_registry_mutex.
@@ -399,6 +400,22 @@ void setDirectVideoAllowed(bool allowed)
 bool isDirectVideo()
 {
     return s_direct_active.load() || s_renderer_direct_active.load();
+}
+
+//===================================================================================
+//===================================================================================
+// Stores the time from one display refresh to the next.
+void setDirectVideoRefreshUs(int64_t refresh_us)
+{
+    s_direct_refresh_us.store(refresh_us);
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the time from one display refresh to the next, or 0 when it is not known.
+int64_t directVideoRefreshUs()
+{
+    return s_direct_refresh_us.load();
 }
 
 //===================================================================================
