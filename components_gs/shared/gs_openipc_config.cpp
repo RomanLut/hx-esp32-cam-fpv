@@ -87,7 +87,6 @@ void sanitizeOpenIpcConfig(OpenIpcConfig& config)
 {
     config.wifi_channel = std::clamp(config.wifi_channel, 1, 177);
     config.bandwidth_mhz = config.bandwidth_mhz >= 40 ? 40 : 20;
-    config.tx_power = std::clamp(config.tx_power, 1, 63);
     config.tx_mcs = std::clamp(config.tx_mcs, 0, 7);
     if (config.apfpv_adapter < 0 || config.apfpv_adapter > OpenIpcConfig::kApfpvAdapterCount)
     {

@@ -7,6 +7,8 @@ set(GS_COMPONENTS_COMMON_DIR ${ROOT}/components/common)
 set(USB ${GS}/android_shared)
 set(DEVOURER_LIBRARY_ONLY ON)
 set(BUILD_SHARED_LIBS OFF)
+# Devourer builds every Realtek family by default, but the MediaTek MT7612U only on request.
+set(DEVOURER_MT7612U ON CACHE BOOL "" FORCE)
 # NEON on 32-bit ARM, and a pass of the compiler that makes wrong code there: see gs/Makefile.
 if(CMAKE_SYSTEM_PROCESSOR STREQUAL "armv7l")
     add_compile_options(-march=armv7-a -mfpu=neon-vfpv4 -fno-auto-inc-dec)
@@ -15,13 +17,11 @@ add_subdirectory(${USB}/devourer devourer EXCLUDE_FROM_ALL)
 
 include(${GS}/openipc/cmake/openipc.cmake)
 target_include_directories(openipc_pixelpilot PRIVATE ${GS} ${GS}/shared)
-# Only claim USB IDs for the RTL families enabled in this build. Share the
-# explicit product list with Android so unrelated USB devices are never probed.
+# Only claim USB IDs of the chip families enabled in this build (Realtek and MT7612U).
+# Share the explicit product list with Android so unrelated USB devices are never probed.
 set(allowlist ${USB}/java/com/esp32camfpv/gscommon/RtlUsbDeviceAllowlist.kt)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${allowlist})
 file(READ ${allowlist} devices)
-string(FIND "${devices}" "val MT7612U_DEVICE_IDS" end_rtl)
-string(SUBSTRING "${devices}" 0 ${end_rtl} devices)
 function(gs_write_usb_ids text file)
     string(REGEX MATCHALL "0x[0-9A-Fa-f]+ to 0x[0-9A-Fa-f]+" ids "${text}")
     string(REPLACE " to 0x" "" ids "${ids}")
@@ -40,6 +40,12 @@ foreach(chip RTL8822B RTL8812E)
 endforeach()
 gs_write_usb_ids("${sampling_devices}" sampling_usb_ids.inc)
 configure_file(${GS_PIXELPILOT_DIR}/app/src/main/assets/gs.key ${CMAKE_CURRENT_BINARY_DIR}/gs.key COPYONLY)
+# Devourer loads the MT7612U firmware from files when it opens the adapter. The copies in
+# /lib/firmware/mediatek are compressed on most distributions, and Devourer cannot read those.
+foreach(firmware mt7662.bin mt7662_rom_patch.bin)
+    configure_file(${USB}/assets/mt7612u_firmware/${firmware}
+                   ${CMAKE_CURRENT_BINARY_DIR}/mt7612u_firmware/${firmware} COPYONLY)
+endforeach()
 
 # The Walksnail Avatar mode; the Spectrum mode finds its transmitters with the decoder of it. The flags as on Android.
 set(avatar_signal

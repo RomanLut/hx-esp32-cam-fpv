@@ -1013,7 +1013,8 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::Search: this->drawConnectMenu(config); break;
         case OSDMenuId::SearchMode: this->drawSearchModeMenu(config); break;
         case OSDMenuId::SearchRun: this->drawSearchRunMenu(config); break;
-        case OSDMenuId::GSTxPower: this->drawGSTxPowerMenu(config); break;
+        case OSDMenuId::GSTxPower: this->drawGSTxPowerMenu(config, 1); break;
+        case OSDMenuId::GSTxPower2: this->drawGSTxPowerMenu(config, 2); break;
         case OSDMenuId::GSTxInterface: this->drawGSTxInterfaceMenu(config); break;
         case OSDMenuId::OpenIpcApfpvAdapter: this->drawOpenIpcApfpvAdapterMenu(); break;
         case OSDMenuId::GSApfpvInterface: this->drawGSApfpvInterfaceMenu(config); break;
@@ -2116,11 +2117,11 @@ void OSDMenuController::drawMavlinkBaudrateMenu(Ground2Air_Config_Packet& config
 
 //===================================================================================
 //===================================================================================
-// Draws the ground station TX power selection menu.
-void OSDMenuController::drawGSTxPowerMenu(Ground2Air_Config_Packet& config)
+// Draws the TX power selection menu of one adapter.
+void OSDMenuController::drawGSTxPowerMenu(Ground2Air_Config_Packet& config, int adapter)
 {
-    auto& gs_config = s_groundstation_config;
-    this->drawMenuTitle( "Menu -> Tx Power" );
+    int& power = s_groundstation_config.txPower.of(adapter);
+    this->drawMenuTitle( adapter == 1 ? "Menu -> Adapter 1 TX Power" : "Menu -> Adapter 2 TX Power" );
 
     bool bExit = false;
 
@@ -2130,9 +2131,9 @@ void OSDMenuController::drawGSTxPowerMenu(Ground2Air_Config_Packet& config)
         sprintf(buf, "%d", i + gs::menu::kMinTxPower);
         if ( this->drawMenuItem( buf, i, true) )
         {
-            if ( gs_config.txPower != (i + gs::menu::kMinTxPower) )
+            if ( power != (i + gs::menu::kMinTxPower) )
             {
-                gs_config.txPower = ( i + gs::menu::kMinTxPower );
+                power = ( i + gs::menu::kMinTxPower );
                 s_settingsStorage.saveGroundStationConfig();
                 s_RuntimePlatformServices->applyGroundStationTxPower(config);
             }
@@ -2146,17 +2147,39 @@ void OSDMenuController::drawGSTxPowerMenu(Ground2Air_Config_Packet& config)
     }
 }
 
+//===================================================================================
+//===================================================================================
+// The same setting as a row of the OpenIPC pages, changed with Left and Right. Returns whether the key was used: Left
+// does not leave the page then.
+bool OSDMenuController::drawTxPowerItem(int item_index, int adapter)
+{
+    int& power = s_groundstation_config.txPower.of(adapter);
+    const int before = power;
+    const bool adjusted = this->adjustSelectedValue(item_index, power, gs::menu::kMinTxPower, gs::menu::kMaxTxPower);
+    if (power != before)
+    {
+        s_settingsStorage.saveGroundStationConfig();
+        if (s_transport != nullptr)
+        {
+            applyGSTxPowerToTransport(*s_transport);
+        }
+    }
+    char buf[48];
+    snprintf(buf, sizeof(buf), "<>Adapter %d TX Power: %d##tx_power%d", adapter, power, adapter);
+    this->drawMenuItem(buf, item_index);
+    return adjusted;
+}
 
 //===================================================================================
 //===================================================================================
-// Draws the RAW transport TX interface selection menu (esp32 RAW Wifi settings and the
-// OpenIPC WFB-ng Link page).
+// Draws the menu that chooses the adapter to transmit with (esp32 RAW and Avatar Wifi settings and the
+// OpenIPC WFB-ng Link page). In the Avatar mode it receives as well.
 void OSDMenuController::drawGSTxInterfaceMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
     this->drawMenuTitle( gs::core::isOpenIpcTransportKind(currentTransportKind())
-                             ? "Link and Wifi Settings -> RAW TX Interface"
-                             : "GS Settings -> RAW TX Interface" );
+                             ? "Link and Wifi Settings -> TX Adapter"
+                             : "GS Settings -> TX Adapter" );
 
     bool saveAndExit = false;
 
@@ -3930,10 +3953,11 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
         item_index++;
     }
 
-    if (gs_config.transportKind == gs::core::TransportKind::RawBroadcast)
+    if (gs_config.transportKind == gs::core::TransportKind::RawBroadcast ||
+        gs_config.transportKind == gs::core::TransportKind::Avatar)
     {
         char buf[256];
-        sprintf(buf, "RAW TX Interface: %s##1", adapterDisplayName(gs_config.txInterface).c_str());
+        sprintf(buf, "TX Adapter: %s##1", adapterDisplayName(gs_config.txInterface).c_str());
         if ( this->drawMenuChoiceItem( buf, item_index) )
         {
             int index = gs_config.txInterface == "auto" ? 0 : -1;
@@ -3970,13 +3994,17 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
 
     if (!s_transport || s_transport->supportsTxPowerControl())
     {
-        char buf[256];
-        sprintf(buf, "TX Power: %d##2", gs_config.txPower);
-        if ( this->drawMenuChoiceItem( buf, item_index) )
+        for (const int adapter : {1, 2})
         {
-            this->goToChoices( OSDMenuId::GSTxPower, gs_config.txPower - gs::menu::kMinTxPower);
+            const int power = gs_config.txPower.of(adapter);
+            char buf[48];
+            snprintf(buf, sizeof(buf), "Adapter %d TX Power: %d##tx_power%d", adapter, power, adapter);
+            if ( this->drawMenuChoiceItem( buf, item_index) )
+            {
+                this->goToChoices( adapter == 1 ? OSDMenuId::GSTxPower : OSDMenuId::GSTxPower2, power - gs::menu::kMinTxPower);
+            }
+            item_index++;
         }
-        item_index++;
     }
 
     item_index = this->drawTelemetryLinkItems(item_index);
@@ -4691,7 +4719,12 @@ void OSDMenuController::drawPlaybackMenu(Ground2Air_Config_Packet& /*config*/)
             }
         }
         drawLargeGapIfTallScreen();
+#if defined(GS_VOLUME_BUTTONS)
+        // The Oculus Go has no AIR REC button: its R key is Vol+ held for 5 s. A shorter hold plays the file.
+        this->drawStatus("Hold Vol+ 5 s: Delete file");
+#else
         this->drawStatus("AIR REC: Delete file");
+#endif
 
         {
             const auto gs_storage = s_recordingsStorage->groundStorageStatus();
@@ -5108,36 +5141,19 @@ void OSDMenuController::drawAvatarMainMenu()
         return;
     }
 
-    gs::avatar::Settings settings = gs::avatar::settings();
-    const gs::avatar::Settings before = settings;
-    // The VTX sends no video without hearing the ground station all the time.
-    using Power = gs::avatar::Settings::Power;
-    const char* power = settings.power == Power::Low ? "Low" : settings.power == Power::Medium ? "Medium" : "High";
-    snprintf(buf, sizeof(buf), "Uplink Power: %s##avatar_power", power);
-    if (this->drawMenuItem(buf, 1))
-    {
-        settings.power = settings.power == Power::High ? Power::Low : static_cast<Power>(static_cast<int>(settings.power) + 1);
-    }
-
-    if (settings != before)
-    {
-        gs::avatar::setSettings(settings);
-        s_settingsStorage.saveGroundStationConfig();
-    }
-
-    if (this->drawMenuItem("Picture...##avatar_picture", 2))
+    if (this->drawMenuItem("Picture...##avatar_picture", 1))
     {
         this->goForward(OSDMenuId::AvatarPicture, 0);
         return;
     }
 
-    if (this->drawMenuItem("VTX Settings...##avatar_vtx", 3))
+    if (this->drawMenuItem("VTX Settings...##avatar_vtx", 2))
     {
         this->goForward(OSDMenuId::AvatarVtx, 0);
         return;
     }
 
-    if (this->drawMenuItem("Ground Station Settings...##avatar_gs", 4))
+    if (this->drawMenuItem("Ground Station Settings...##avatar_gs", 3))
     {
         this->goForward(OSDMenuId::GSSettings, 0);
         return;
@@ -5173,10 +5189,6 @@ bool OSDMenuController::drawAvatarVtxSettings(gs::avatar::VtxSetting::Page page,
             continue;
         }
         const int chosen = avatarChoice(settings, setting);
-    if (this->drawMenuItem("Reset to Defaults##avatar_reset", item, true))
-    {
-        settings.resetVtxValues(page);
-    }
         const int last = static_cast<int>(setting.choices.size()) - 1;
         int next = chosen;
         const bool pressed = this->adjustSelectedValue(item, next, 0, last);
@@ -5190,6 +5202,10 @@ bool OSDMenuController::drawAvatarVtxSettings(gs::avatar::VtxSetting::Page page,
             settings.vtx_values[setting.number] = setting.choices[static_cast<size_t>(next)].value;
         }
         item++;
+    }
+    if (this->drawMenuItem("Reset to Defaults##avatar_reset", item, true))
+    {
+        settings.resetVtxValues(page);
     }
     if (settings != before)
     {
@@ -5534,10 +5550,10 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
     }
 
     // The adapter that transmits (uplink, adaptive link, telemetry); all adapters receive.
-    // The same GS setting as the RAW TX Interface of the esp32 RAW mode.
+    // The same GS setting as the TX Adapter of the esp32 RAW and Avatar modes.
     {
         const std::string& tx_interface = s_groundstation_config.txInterface;
-        snprintf(buf, sizeof(buf), "RAW TX Interface: %s##openipc_tx_interface", adapterDisplayName(tx_interface).c_str());
+        snprintf(buf, sizeof(buf), "TX Adapter: %s##openipc_tx_interface", adapterDisplayName(tx_interface).c_str());
         if (this->drawMenuChoiceItem(buf, 0))
         {
             const std::vector<std::string> interfaces = copyCurrentTransportInterfaces();
@@ -5564,21 +5580,11 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
         commitOpenIpcConfig();
     }
 
-    bool adjusted = false;
-    const int old_tx_power = oc.tx_power;
-    if (adjustSelectedValue(3, oc.tx_power, gs::menu::kMinTxPower, gs::menu::kMaxTxPower))
-    {
-        adjusted = true;
-        if (oc.tx_power != old_tx_power)
-        {
-            commitOpenIpcConfig();
-        }
-    }
-    snprintf(buf, sizeof(buf), "<>TX Power: %d##openipc_txp", oc.tx_power);
-    this->drawMenuItem(buf, 3);
+    bool adjusted = this->drawTxPowerItem(3, 1);
+    adjusted |= this->drawTxPowerItem(4, 2);
 
     const int old_tx_mcs = oc.tx_mcs;
-    if (adjustSelectedValue(4, oc.tx_mcs, 0, 7))
+    if (adjustSelectedValue(5, oc.tx_mcs, 0, 7))
     {
         adjusted = true;
         if (oc.tx_mcs != old_tx_mcs)
@@ -5587,18 +5593,18 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
         }
     }
     snprintf(buf, sizeof(buf), "<>TX MCS: %d##openipc_mcs", oc.tx_mcs);
-    this->drawMenuItem(buf, 4);
+    this->drawMenuItem(buf, 5);
 
     // What the GS sends; the camera's STBC and LDPC are on Camera Settings -> Link.
     snprintf(buf, sizeof(buf), "GS TX STBC: %s##openipc_stbc", oc.tx_stbc ? "On" : "Off");
-    if (this->drawMenuItem(buf, 5))
+    if (this->drawMenuItem(buf, 6))
     {
         oc.tx_stbc = !oc.tx_stbc;
         commitOpenIpcConfig();
     }
 
     snprintf(buf, sizeof(buf), "GS TX LDPC: %s##openipc_ldpc", oc.tx_ldpc ? "On" : "Off");
-    if (this->drawMenuItem(buf, 6))
+    if (this->drawMenuItem(buf, 7))
     {
         oc.tx_ldpc = !oc.tx_ldpc;
         commitOpenIpcConfig();
@@ -5652,13 +5658,12 @@ void OSDMenuController::drawOpenIpcApfpvAdapterMenu()
 
 //===================================================================================
 //===================================================================================
-// APFPV link settings: the station adapter, its TX power, the channel width, whether a lost
+// APFPV link settings: the station adapter, the TX power of both, the channel width, whether a lost
 // camera is looked for on every channel, the SSID and the join state.
 void OSDMenuController::drawOpenIpcApfpvLinkRows()
 {
     auto& oc = s_openipcConfig;
     char buf[96];
-    bool adjusted = false;
 
     const std::string adapter = OpenIpcConfig::apfpvAdapterLabel(oc.apfpv_adapter);
     snprintf(buf, sizeof(buf), "APFPV Adapter: %s##openipc_apfpv_adapter", adapter.c_str());
@@ -5668,28 +5673,19 @@ void OSDMenuController::drawOpenIpcApfpvLinkRows()
         return;
     }
 
-    const int old_tx_power = oc.tx_power;
-    if (adjustSelectedValue(1, oc.tx_power, gs::menu::kMinTxPower, gs::menu::kMaxTxPower))
-    {
-        adjusted = true;
-        if (oc.tx_power != old_tx_power)
-        {
-            commitOpenIpcConfig();
-        }
-    }
-    snprintf(buf, sizeof(buf), "<>GS TX Power: %d##openipc_apfpv_txp", oc.tx_power);
-    this->drawMenuItem(buf, 1);
+    bool adjusted = this->drawTxPowerItem(1, 1);
+    adjusted |= this->drawTxPowerItem(2, 2);
 
     // The station follows the camera's channel width up to this.
     snprintf(buf, sizeof(buf), "Max Width: %d MHz##openipc_apfpv_width", oc.apfpv_max_width_mhz);
-    if (this->drawMenuItem(buf, 2))
+    if (this->drawMenuItem(buf, 3))
     {
         oc.apfpv_max_width_mhz = oc.apfpv_max_width_mhz >= 80 ? 20 : oc.apfpv_max_width_mhz * 2;
         commitOpenIpcConfig();
     }
 
     snprintf(buf, sizeof(buf), "Full Scan on Loss: %s##openipc_apfpv_scan", oc.apfpv_full_scan ? "On" : "Off");
-    if (this->drawMenuItem(buf, 3))
+    if (this->drawMenuItem(buf, 4))
     {
         oc.apfpv_full_scan = !oc.apfpv_full_scan;
         commitOpenIpcConfig();

@@ -1754,11 +1754,18 @@ void GsVideoRenderer::drawOverlayLocked()
             s_flightOSD.draw(static_cast<int>(overlay_width), m_surface_height, m_frame_width, m_frame_height, m_screen_mode);
         }
         // The Wi-Fi scan and spectrum modes have no link: the link status would be meaningless
-        // and cover the graph, which shows the transport message itself.
+        // and cover the graph, which shows the transport message itself. A hot GS is still told.
         const bool show_link_overlays = !gs::core::isMeasurementTransportKind(currentTransportKind());
-        if (show_link_overlays && s_groundstation_config.osdTopStatusLine)
+        if (s_groundstation_config.osdTopStatusLine)
         {
-            gs::imgui::drawTopOverlayStatus(m_overlay_input, overlay_width);
+            if (show_link_overlays)
+            {
+                gs::imgui::drawTopOverlayStatus(m_overlay_input, overlay_width);
+            }
+            else
+            {
+                gs::imgui::drawMeasurementOverlayStatus(m_overlay_input, overlay_width);
+            }
         }
         if (show_link_overlays)
         {
@@ -1777,6 +1784,7 @@ void GsVideoRenderer::drawOverlayLocked()
         }
         drawPlaybackProgressOverlay(overlay_width, static_cast<float>(m_surface_height));
         drawMenuLocked();
+        followPlaybackMenuLocked();
         gs::stabilization::drawStabilizationRoiOverlay(0.0f,
                                                        overlay_width,
                                                        overlay_width,
@@ -1784,7 +1792,6 @@ void GsVideoRenderer::drawOverlayLocked()
                                                        m_frame_width,
                                                        m_frame_height,
                                                        m_screen_mode,
-        followPlaybackMenuLocked();
                                                        m_zoom);
         gs::calibration::drawCalibrationOverlay(overlay_width, static_cast<float>(m_surface_height));
     }

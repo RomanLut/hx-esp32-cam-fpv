@@ -63,6 +63,13 @@ public:
     void process() override;
     bool receive(void* data, size_t& size, bool& restored_by_fec) override;
     std::string getTransportMessage() const override;
+    void setTxPower(const gs::core::TxPowers& powers) override;
+    bool init(const gs::core::RXDescriptor& rx_descriptor, const gs::core::TXDescriptor& tx_descriptor) override;
+    // The TX Adapter of the menu. It also receives.
+    void setTxInterface(const std::string& interface) override;
+    int chosenAdapter() const override { return m_chosen_adapter; }
+    bool supportsNetworkInterfaceStatus() const override { return false; }
+    std::vector<std::string> copyInterfaceStatusLines() const override;
 
     // Status chips and the 0..1 signal quality gauge for the top overlay.
     std::vector<gs::imgui::ExternalLinkChip> overlayChips() const;
@@ -116,9 +123,11 @@ private:
     void pair(IRadio& radio, RealtekIqStream& stream);
     void listen(RealtekIqStream& stream, const gs::avatar::Channel& channel, const Heard& heard);
     void receiveVtx(IRadio& radio, RealtekIqStream& stream, const gs::avatar::Channel& channel, const gs::avatar::Settings& settings);
-    void collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings);
+    void collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings, int power);
     void send(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, gs::avatar::BeaconPackets& packets, Sending& sending);
-    void setPower(IRadio& radio, gs::avatar::Settings::Power power);
+    // That of the adapter in use.
+    int wantedPower() const { return m_tx_powers.load().of(adapterSlot()); }
+    void applyPower(IRadio& radio, int power);
     static gs::avatar::Receiver::VtxSettings vtxSettingsOf(const gs::avatar::Settings& settings, const gs::avatar::VtxRequests& requests);
     // Whether the settings still ask for the same link.
     bool isWanted(const gs::avatar::Settings& settings) const;
@@ -147,8 +156,11 @@ private:
     gs::openipc::RecordingFiles m_recording_files{*this};
     std::atomic<bool> m_screen_lent = {false};
 
-    // By the control thread. The driver's own power for this adapter and channel.
-    int m_full_power = 0;
+    // Those of the menu.
+    std::atomic<int> m_chosen_adapter = {0};
+    std::atomic<gs::core::TxPowers> m_tx_powers = {gs::core::TxPowers{}};
+
+    // By the control thread.
     RealtekIqChip m_chip = RealtekIqChip::Rtl8822E;
     int m_tuned_mhz = 0;
 

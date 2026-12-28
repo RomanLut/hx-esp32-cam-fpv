@@ -654,13 +654,13 @@ const TESTS = [
     },
     {
         name: 'openipc-link-status',
-        description: 'Link page: RAW TX Interface first, link id, no counter lines; Statistics: key loaded (no decrypt flood), adaptive-link uplink sending',
+        description: 'Link page: TX Adapter first, link id, no counter lines; Statistics: key loaded (no decrypt flood), adaptive-link uplink sending',
         firmware: 'wfb',
         run: async (s) =>
         {
             await s.setMode(OPENIPC);
             const menu = await s.gs.goto(...LINK_PAGE);
-            assert(/RAW TX Interface: \S/.test(menu.lines[0]), `first row "${menu.lines[0]}"`);
+            assert(/TX Adapter: \S/.test(menu.lines[0]), `first row "${menu.lines[0]}"`);
             assert(Gs.value(menu, 'Link ID') === '7669206', `Link ID ${Gs.value(menu, 'Link ID')}`);
             // The menu keeps short lines; the counters are on the Statistics overlay.
             assert(/^(20|40) MHz$/.test(Gs.value(menu, 'GS Bandwidth') || ''), `GS Bandwidth "${Gs.value(menu, 'GS Bandwidth')}"`);
@@ -1405,7 +1405,7 @@ const TESTS = [
                 const menu = await s.gs.enter('APFPV Adapter');
                 assert(menu.visible && menu.title.includes('APFPV Adapter'), 'adapter menu did not open');
                 assert(previous && Gs.selectedLine(menu) === Gs.findLine(menu, previous), 'wrong adapter highlighted');
-                const label = slot ? 'RTL Adapter ' + slot : 'Auto';
+                const label = slot ? 'Wifi Adapter ' + slot : 'Auto';
                 await s.gs.enter(label);
                 await s.gs.waitFor('APFPV adapter setting', async () =>
                 {

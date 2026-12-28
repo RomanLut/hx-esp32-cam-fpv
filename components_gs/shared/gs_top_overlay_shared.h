@@ -61,8 +61,8 @@ struct TopOverlayData
     bool test_record = false;
     std::string test_record_alert;
     bool hq_dvr = false;
-    int gs_thermal_status = 0;
-    float gs_temp_celsius = 0.0f;
+    int gs_thermal_status = 0;      // Android: PowerManager.THERMAL_STATUS_*; 0 on Linux
+    float gs_temp_celsius = 0.0f;   // Linux: processor temperature
     int battery_percent = -1;   // -1 = unknown (Android-only)
     bool osd_font_error = false;
     uint32_t video_received_packet_count = 0;
@@ -79,5 +79,6 @@ struct TopOverlayData
 };
 
 void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width);
+void drawMeasurementOverlayStatus(const TopOverlayData& input, float overlay_width);
 void drawLinkQualityGauges(const TopOverlayData& input, float overlay_width, float overlay_height);
 }

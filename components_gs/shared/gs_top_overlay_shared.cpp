@@ -28,6 +28,11 @@ constexpr float kLinkGaugeHeight = 16.0f;
 constexpr float kLinkGaugeBorderWidth = 3.0f;
 constexpr float kLinkGaugeInnerGap = 1.0f;
 constexpr float kLinkGaugeScreenMargin = 3.0f;
+// Where the processor of a Linux GS begins to throttle (Raspberry Pi 4: exactly here).
+constexpr float kGsTemperatureChipC = 80.0f;
+// Values of Android's PowerManager.THERMAL_STATUS_*.
+constexpr int kThermalStatusSevere = 3;
+constexpr int kThermalStatusCritical = 4;
 
 //===================================================================================
 //===================================================================================
@@ -108,6 +113,22 @@ float drawOverlayChipStrip(const std::vector<OverlayChipSpec>& chips,
 
 //===================================================================================
 //===================================================================================
+// Adds the temperature warnings of the GS device, the same in every GS mode. Linux measures its
+// processor; Android reports a severity instead, and its gs_temp_celsius is only that number.
+void appendGsTemperatureChips(const TopOverlayData& input, std::vector<OverlayChipSpec>& chips)
+{
+    if (input.gs_temp_celsius >= kGsTemperatureChipC)
+    {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "GS:%02dC", static_cast<int>(input.gs_temp_celsius + 0.5f));
+        chips.push_back({buf, true, 110.0f});
+    }
+    if (input.gs_thermal_status == kThermalStatusSevere) chips.push_back({"GS HOT", true, 0.0f});
+    if (input.gs_thermal_status >= kThermalStatusCritical) chips.push_back({"GS OVERHEAT!", true, 0.0f});
+}
+
+//===================================================================================
+//===================================================================================
 // Draws one transparent link-quality gauge with a white border and squared lime fill response.
 void drawLinkQualityGauge(float x, float y, float quality, bool fill_from_right)
 {
@@ -184,12 +205,12 @@ void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width)
             std::snprintf(buf, sizeof(buf), "BAT:%d%%", input.battery_percent);
             chips.push_back({buf, input.battery_percent < 30, 0.0f});
         }
+        if (input.air_record) chips.push_back({"AIR REC", true, 0.0f});
         if (input.gs_record) chips.push_back({"GS REC", true, 0.0f});
         if (!input.gs_record_alert.empty()) chips.push_back({input.gs_record_alert, true, 0.0f});
         if (input.test_record) chips.push_back({"TEST REC", true, 0.0f});
         if (!input.test_record_alert.empty()) chips.push_back({input.test_record_alert, true, 0.0f});
-        if (input.gs_thermal_status == 3) chips.push_back({"GS HOT", true, 0.0f});
-        if (input.gs_thermal_status >= 4) chips.push_back({"GS OVERHEAT!", true, 0.0f});
+        appendGsTemperatureChips(input, chips);
         if (input.osd_font_error) chips.push_back({"Displayport OSD Font Unexpected Format!", true, 0.0f});
         const float external_horizontal_margin = kTopOverlayHorizontalMargin + additional_margin_px;
         const float external_top_margin = kTopOverlayVerticalMargin + additional_margin_px;
@@ -205,12 +226,9 @@ void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width)
         return;
     }
     std::string air_link_text;
-        if (input.air_record) chips.push_back({"AIR REC", true, 0.0f});
     std::string gs_link_text;
     std::string throughput_text;
-    std::string gs_temp_text;
     std::string air_temp_text;
-    bool show_gs_temp = false;
     bool show_air_temp = false;
 
     if (input.spectator) chips.push_back({"SPECTATOR", false, 135.0f, true});
@@ -246,12 +264,6 @@ void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width)
     std::snprintf(buf, sizeof(buf), "%.1fMb", input.throughput_mbps);
     throughput_text = buf;
 
-    if (input.gs_temp_celsius >= 80.0f)
-    {
-        std::snprintf(buf, sizeof(buf), "GS:%02dC", static_cast<int>(input.gs_temp_celsius + 0.5f));
-        show_gs_temp = true;
-        gs_temp_text = buf;
-    }
     if (input.air_stats_valid && input.air_temperature >= 110)
     {
         std::snprintf(buf, sizeof(buf), "Air:%02dC", input.air_temperature);
@@ -303,9 +315,7 @@ void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width)
     if (input.gs_record) chips.push_back({"GS REC", true, 0.0f});
     if (!input.gs_record_alert.empty()) chips.push_back({input.gs_record_alert, true, 0.0f});
     if (input.hq_dvr) chips.push_back({"HQ DVR", true, 0.0f});
-    if (show_gs_temp && !gs_temp_text.empty()) chips.push_back({gs_temp_text, true, 110.0f});
-    if (input.gs_thermal_status == 3) chips.push_back({"GS HOT", true, 0.0f});
-    if (input.gs_thermal_status >= 4) chips.push_back({"GS OVERHEAT!", true, 0.0f});
+    appendGsTemperatureChips(input, chips);
     if (show_air_temp && !air_temp_text.empty()) chips.push_back({air_temp_text, true, 137.0f});
     if (input.air_overheat) chips.push_back({"OVERHEAT!", true, 0.0f});
     if (input.now - input.incompatible_firmware_time < std::chrono::milliseconds(5000)) chips.push_back({"Incompatible Air Unit firmware. Please update!", true, 0.0f});
@@ -323,6 +333,19 @@ void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width)
                              overlay_width,
                              horizontal_margin);
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Draws the only status that also matters in the measurement modes (Wi-Fi scan, spectrum): a hot
+// GS. Their screens keep just enough room for one row above their title, so the OSD margin does
+// not move it down: it would cover the title.
+void drawMeasurementOverlayStatus(const TopOverlayData& input, float overlay_width)
+{
+    std::vector<OverlayChipSpec> chips;
+    appendGsTemperatureChips(input, chips);
+    const float additional_margin = static_cast<float>(std::clamp<int>(s_groundstation_config.osdMargin, 0, 32));
+    drawOverlayChipStrip(chips, kTopOverlayVerticalMargin, overlay_width, kTopOverlayHorizontalMargin + additional_margin);
 }
 
 //===================================================================================

@@ -136,16 +136,15 @@ void SettingsStorage::loadGroundStationConfig()
     }
 
     {
-        std::string& temp = (*this)["gs"]["tx_power"];
-        const int tx_power = std::atoi(temp.c_str());
-        if ((tx_power >= gs::menu::kMinTxPower) && (tx_power <= gs::menu::kMaxTxPower))
+        const auto power = [this](const char* key, int otherwise)
         {
-            s_groundstation_config.txPower = tx_power;
-        }
-        else
-        {
-            s_groundstation_config.txPower = gs::menu::kDefaultTxPower;
-        }
+            const int value = std::atoi((*this)["gs"][key].c_str());
+            return value >= gs::menu::kMinTxPower && value <= gs::menu::kMaxTxPower ? value : otherwise;
+        };
+        gs::core::TxPowers& powers = s_groundstation_config.txPower;
+        powers.adapter1 = power("tx_power", gs::menu::kDefaultTxPower);
+        // An older version had one value for both.
+        powers.adapter2 = power("tx_power_2", powers.adapter1);
     }
 
     {
@@ -385,8 +384,6 @@ void SettingsStorage::loadGroundStationConfig()
         avatar.channel_mhz = known ? channel : avatar.channel_mhz;
         avatar.goggles = static_cast<uint32_t>(std::strtoul((*this)["gs"]["avatar_goggles"].c_str(), nullptr, 16));
         avatar.vtx = static_cast<uint32_t>(std::strtoul((*this)["gs"]["avatar_vtx"].c_str(), nullptr, 16));
-        const std::string& power = (*this)["gs"]["avatar_power"];
-        avatar.power = power.empty() ? avatar.power : static_cast<gs::avatar::Settings::Power>(std::clamp(std::atoi(power.c_str()), 0, 2));
         for (const auto& [name, section] : *this)
         {
             if (name.rfind(kAvatarVtxSection, 0) == 0)
@@ -583,7 +580,8 @@ void SettingsStorage::saveGroundStationConfig()
         std::to_string(s_postprocessingState.pipeline_mode == PostprocessingState::PipelineMode::RGB565 ? 0 : 1);
     (*this)["gs"].remove("postprocessing_jpeg_deblocking_level");
     (*this)["gs"].remove("postprocessing_adaptive_dithering");
-    (*this)["gs"]["tx_power"] = std::to_string((int)s_groundstation_config.txPower);
+    (*this)["gs"]["tx_power"] = std::to_string(s_groundstation_config.txPower.adapter1);
+    (*this)["gs"]["tx_power_2"] = std::to_string(s_groundstation_config.txPower.adapter2);
     (*this)["gs"]["tx_interface"] = s_groundstation_config.txInterface;
     (*this)["gs"]["apfpv_interface"] = s_groundstation_config.apfpvInterface;
     (*this)["gs"]["telemetry_uart"] = s_groundstation_config.telemetryUart;
@@ -606,9 +604,9 @@ void SettingsStorage::saveGroundStationConfig()
         (*this)["gs"]["avatar_channel"] = std::to_string(avatar.channel_mhz);
         (*this)["gs"]["avatar_goggles"] = hexId(avatar.goggles);
         (*this)["gs"]["avatar_vtx"] = hexId(avatar.vtx);
-        (*this)["gs"]["avatar_power"] = std::to_string(static_cast<int>(avatar.power));
-        // An older version had it, the link chooses the video by itself now.
+        // An older version had them: the link chooses the video by itself now, and tx_power counts for this mode too.
         (*this)["gs"].remove("avatar_more_video");
+        (*this)["gs"].remove("avatar_power");
         for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
         {
             (*this)["gs"].remove(setting.key);
@@ -782,7 +780,6 @@ void SettingsStorage::loadOpenIpcConfig()
         config.link_id = static_cast<uint32_t>(std::strtoul(section["link_id"].c_str(), nullptr, 10));
     }
     readIniBool(section, "fec_adaptation", config.fec_adaptation);
-    readIniInt(section, "tx_power", config.tx_power);
     readIniInt(section, "tx_mcs", config.tx_mcs);
     readIniBool(section, "tx_stbc", config.tx_stbc);
     readIniBool(section, "tx_ldpc", config.tx_ldpc);
@@ -914,7 +911,8 @@ void SettingsStorage::saveOpenIpcConfig()
     section["bandwidth_mhz"] = std::to_string(config.bandwidth_mhz);
     section["link_id"] = std::to_string(config.link_id);
     section["fec_adaptation"] = std::to_string(config.fec_adaptation ? 1 : 0);
-    section["tx_power"] = std::to_string(config.tx_power);
+    // An older version had it, the TX power of [gs] counts for all modes now.
+    section.remove("tx_power");
     section["tx_mcs"] = std::to_string(config.tx_mcs);
     section["tx_stbc"] = std::to_string(config.tx_stbc ? 1 : 0);
     section["tx_ldpc"] = std::to_string(config.tx_ldpc ? 1 : 0);

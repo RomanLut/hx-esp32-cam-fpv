@@ -20,6 +20,9 @@
 namespace
 {
 
+// The settings file has these names, so they stay as they are.
+const std::string kAdapterPrefix = "RTL USB Adapter ";
+
 std::atomic<bool> s_selected_transport_reconnect_pending = false;
 std::atomic<bool> s_selected_transport_reconnect_worker_running = false;
 std::atomic<bool> s_transport_reconnect_pause_requested = false;
@@ -148,7 +151,7 @@ void initializeGroundStationConfigDefaults(uint16_t gs_device_id)
     s_groundstation_config.wifi_channel = DEFAULT_WIFI_CHANNEL_2_4GHZ;
     s_groundstation_config.wifiBand = DEFAULT_GS_WIFI_BAND;
     s_groundstation_config.screenAspectRatio = ScreenAspectRatio::LETTERBOX;
-    s_groundstation_config.txPower = gs::menu::kDefaultTxPower;
+    s_groundstation_config.txPower = {gs::menu::kDefaultTxPower, gs::menu::kDefaultTxPower};
     s_groundstation_config.vsync = true;
     s_groundstation_config.txInterface = "auto";
     s_groundstation_config.apfpvInterface = "auto";
@@ -469,19 +472,31 @@ std::vector<std::string> copyCurrentTransportInterfaces()
 
 //===================================================================================
 //===================================================================================
-// Returns the name the menus show for an interface: "RTL Adapter N" for a USB adapter. The
-// settings file and the transports keep "RTL USB Adapter N", so saved choices stay valid.
-std::string adapterDisplayName(const std::string& interface)
+std::string adapterName(int number)
 {
-    const std::string stored_prefix = "RTL USB Adapter ";
-    return interface.rfind(stored_prefix, 0) == 0 ? "RTL Adapter " + interface.substr(stored_prefix.size())
-                                                  : interface;
+    return kAdapterPrefix + std::to_string(number);
 }
 
 //===================================================================================
 //===================================================================================
-// Applies the selected GS TX interface and the mode's TX power to the active transport
-// (Linux sets the power on the TX interface only).
+int adapterNumber(const std::string& interface)
+{
+    return interface.rfind(kAdapterPrefix, 0) == 0 ? std::atoi(interface.c_str() + kAdapterPrefix.size()) : 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Returns the name the menus show for an interface: "Wifi Adapter N" for a USB adapter. The
+// settings file and the transports keep "RTL USB Adapter N", so saved choices stay valid.
+std::string adapterDisplayName(const std::string& interface)
+{
+    const int number = adapterNumber(interface);
+    return number != 0 ? "Wifi Adapter " + std::to_string(number) : interface;
+}
+
+//===================================================================================
+//===================================================================================
+// Applies the selected GS TX interface and the TX power to the active transport.
 void applySelectedTxInterfaceToTransport()
 {
     std::lock_guard<std::mutex> transport_lock(s_transport_mutex);
@@ -498,8 +513,5 @@ void applySelectedTxInterfaceToTransport()
         s_transport->setTxInterface(s_groundstation_config.txInterface);
     }
 
-    // The OpenIPC modes keep their own TX power.
-    s_transport->setTxPower(gs::core::isOpenIpcTransportKind(s_groundstation_config.transportKind)
-                                ? s_openipcConfig.tx_power
-                                : s_groundstation_config.txPower);
+    s_transport->setTxPower(s_groundstation_config.txPower);
 }

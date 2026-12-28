@@ -51,12 +51,12 @@ The Linux GS is out of scope. No audio.
   hidden, and air-unit keys (air recording, resolution cycling) do nothing. Its Wifi and
   UART Settings... (esp32 band, TX power and interfaces) is replaced in the OpenIPC modes
   by Link and Wifi Settings... and Telemetry.... Link and Wifi Settings holds the GS
-  side of the camera link: in WFB-ng mode RAW TX Interface (the one adapter that
+  side of the camera link: in WFB-ng mode TX Adapter (the one adapter that
   transmits, all adapters receive; the same GS setting as in the esp32 RAW mode, "auto"
   is the first adapter, and a failed send is retried on another adapter),
   GS Bandwidth (20/40 MHz; must match the width set on the camera), FEC Adaptation, the
-  TX power/MCS and GS TX STBC/LDPC of the uplink, the link id and a short
-  status (key error, adapters and RSSI); in APFPV mode APFPV Adapter, GS TX Power, Max Width
+  TX power of each adapter (the same two values in all modes), MCS and GS TX STBC/LDPC of the uplink, the link id and a short
+  status (key error, adapters and RSSI); in APFPV mode APFPV Adapter, TX Power of each adapter, Max Width
   (20/40/80 MHz, the widest the station accepts), Full Scan on Loss
   (sweep all channels when the camera is not where it was), the SSID and the join
   state. The main menu shows the same short status. Telemetry... has Telemetry UART,
@@ -281,7 +281,7 @@ devourer device the raw transport owns.
 
 - Ground Station Settings > Link and Wifi Settings > APFPV Adapter selects the USB
   slot for both TX and RX. `apfpv_adapter` saves Auto (0, slot 1), 1 or 2
-  independently of RAW TX Interface. The GS assigns slots by USB vendor and product
+  independently of TX Adapter. The GS assigns slots by USB vendor and product
   ID, then by device name for identical radios. It keeps slots across USB resets
   during a switch. Unplugging or replacing radios can change their numbering.
   A missing selected slot waits for an adapter. Changing

@@ -49,26 +49,22 @@ TEST(OpenIpcConfig, SanitizeClampsRanges)
     OpenIpcConfig config;
     config.wifi_channel = 0;
     config.bandwidth_mhz = 30;
-    config.tx_power = 0;
     config.tx_mcs = 9;
     config.osd[0].x = 100;
     config.osd[0].y = -3;
     sanitizeOpenIpcConfig(config);
     CHECK_EQ(config.wifi_channel, 1);
     CHECK_EQ(config.bandwidth_mhz, 20);
-    CHECK_EQ(config.tx_power, 1);
     CHECK_EQ(config.tx_mcs, 7);
     CHECK_EQ(config.osd[0].x, 52);
     CHECK_EQ(config.osd[0].y, 0);
 
     config.wifi_channel = 200;
     config.bandwidth_mhz = 80;
-    config.tx_power = 99;
     config.tx_mcs = -1;
     sanitizeOpenIpcConfig(config);
     CHECK_EQ(config.wifi_channel, 177);
     CHECK_EQ(config.bandwidth_mhz, 40);
-    CHECK_EQ(config.tx_power, 63);
     CHECK_EQ(config.tx_mcs, 0);
 }
 

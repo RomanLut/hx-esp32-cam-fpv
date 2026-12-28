@@ -282,7 +282,6 @@ void OpenIpcApfpvTransport::deactivate()
     m_raw.setFrameMode(AndroidRawBroadcastTransport::FrameMode::Esp32Raw);
     m_raw.setInitialChannelOverride(0);
     m_raw.setChannelWidthMhz(20);
-    m_raw.setTxPower(s_groundstation_config.txPower);
 }
 
 //===================================================================================
@@ -337,7 +336,7 @@ bool OpenIpcApfpvTransport::runStation(int slot,
         channel.ChannelOffset = 0;
         channel.ChannelWidth = CHANNEL_WIDTH_20;
         device.InitWrite(channel);
-        device.SetTxPower(static_cast<uint8_t>(s_openipcConfig.tx_power));
+        device.SetTxPower(static_cast<uint8_t>(s_groundstation_config.txPower.of(slot)));
         // The chip ACKs every unicast frame to our MAC within SIFS, which a userspace
         // stack never could; without it the AP retries each frame to us.
         devourer::MacAddr mac;
@@ -501,10 +500,11 @@ void OpenIpcApfpvTransport::startStationLocked(const StaConfig& config)
     }
     // The device stays valid: the runner clears it only under m_restart_mutex.
     auto fresh = std::make_shared<StaLink>(device, config);
-    fresh->requestTxPower(s_openipcConfig.tx_power);
     fresh->start();
     {
         std::lock_guard<std::mutex> lock(m_rx_mutex);
+        // Together with the hand-over: setTxPower() finds no station before it, and a change would be lost.
+        fresh->requestTxPower(s_groundstation_config.txPower.of(m_station_slot));
         m_station = std::move(fresh);
     }
     std::lock_guard<std::mutex> lock(m_bssid_mutex);
@@ -908,12 +908,18 @@ bool OpenIpcApfpvTransport::requestOpenIpcCameraChannel(int channel)
 //===================================================================================
 //===================================================================================
 // TX power of the station's frames (association, ARP, keepalive, camera requests).
-void OpenIpcApfpvTransport::setTxPower(int txPower)
+void OpenIpcApfpvTransport::setTxPower(const gs::core::TxPowers& powers)
 {
-    const std::shared_ptr<StaLink> sta = station();
+    std::shared_ptr<StaLink> sta;
+    int slot = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_rx_mutex);
+        sta = m_station;
+        slot = m_station_slot;
+    }
     if (sta)
     {
-        sta->requestTxPower(txPower);
+        sta->requestTxPower(powers.of(slot));
     }
 }
 
@@ -986,7 +992,6 @@ void OpenIpcApfpvTransport::applyConfig()
     {
         return;
     }
-    setTxPower(s_openipcConfig.tx_power);
     m_session.telemetry().setConfig(s_openipcConfig);
     bool switch_adapter = false;
     {

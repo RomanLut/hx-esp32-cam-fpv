@@ -6,6 +6,7 @@
 #include "../../components/common/Clock.h"
 #include "core/gs_session_core.h"
 #include "core/transport_kind.h"
+#include "core/tx_powers.h"
 #include "packets.h"
 
 // Default Screen menu "Refresh rate" (TGroundstationConfig::screenVrRefreshHz); headset
@@ -96,7 +97,7 @@ struct TGroundstationConfig
     int wifi_channel;  // 1...13
     uint8_t wifiBand = DEFAULT_GS_WIFI_BAND; // GS_WIFI_BAND_*
     ScreenAspectRatio screenAspectRatio;
-    int txPower; //MIN_TX_POWER...MAX_TX_POWER
+    gs::core::TxPowers txPower; // kMinTxPower...kMaxTxPower
     bool stats;
     bool osdTopStatusLine = true;
     bool osdRcLqGauge = true;

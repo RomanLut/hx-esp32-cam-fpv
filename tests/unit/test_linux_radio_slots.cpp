@@ -25,9 +25,9 @@ TEST(LinuxRadioSlots, StartsEmptyAndTakesCardsThatCome)
 
     slots.update({{"1-1.2", 6}, {"1-1.3", 5}});
     CHECK(slots.update({{"1-1.2", 6}, {"1-1.3", 5}}));
-    // The first card keeps its number.
-    CHECK(slots.ports() == Ports({"1-1.3", "1-1.2"}));
-    CHECK_EQ(slots.slotOf("1-1.2"), 2u);
+    // In the order of the ports, as after a start with both.
+    CHECK(slots.ports() == Ports({"1-1.2", "1-1.3"}));
+    CHECK_EQ(slots.slotOf("1-1.2"), 1u);
     CHECK_EQ(slots.slotOf("1-1.4"), 0u);
     // Two are enough.
     slots.update({{"1-1.2", 6}, {"1-1.3", 5}, {"1-1.4", 7}});
@@ -98,4 +98,20 @@ TEST(LinuxRadioSlots, NamedPortsOnly)
     slots.update({{"1-1.2", 5}});
     CHECK(!slots.update({{"1-1.2", 5}}));
     CHECK(slots.ports() == Ports({"1-1.1"}));
+}
+
+// A slow card in the first port: the numbers are those of a start with both, not in the order they were found.
+TEST(LinuxRadioSlots, LateCardGetsTheNumberOfItsPort)
+{
+    LinuxRadioSlots slots;
+    slots.select({"1-1.10"}, true);
+    slots.update({{"1-1.10", 5}});
+    CHECK_EQ(slots.slotOf("1-1.10"), 1u);
+    slots.update({{"1-1.2", 6}, {"1-1.10", 5}});
+    slots.update({{"1-1.2", 6}, {"1-1.10", 5}});
+    CHECK_EQ(slots.slotOf("1-1.2"), 1u);
+    CHECK_EQ(slots.slotOf("1-1.10"), 2u);
+    // From now on they keep them.
+    slots.update({{"1-1.10", 5}});
+    CHECK_EQ(slots.slotOf("1-1.10"), 2u);
 }

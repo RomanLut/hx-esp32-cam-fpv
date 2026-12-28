@@ -21,6 +21,7 @@
 #include "gs_latency_trace.h"
 #include "gs_openipc_config.h"
 #include "gs_playback_manager.h"
+#include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "realtek_iq_chip.h"
 #include "realtek_iq_stream.h"
@@ -388,6 +389,40 @@ AndroidAvatarTransport::~AndroidAvatarTransport()
 
 //===================================================================================
 //===================================================================================
+// The adapters are offered in the menu by their numbers.
+bool AndroidAvatarTransport::init(const gs::core::RXDescriptor& rx_descriptor, const gs::core::TXDescriptor& tx_descriptor)
+{
+    const bool ok = AndroidWifiScanTransport::init(rx_descriptor, tx_descriptor);
+    m_rx_descriptor.interfaces = {adapterName(1), adapterName(2)};
+    return ok;
+}
+
+//===================================================================================
+//===================================================================================
+// Whoever opens the adapters asks for the choice again and again, and changes the adapter then. The setting itself counts:
+// "auto" comes here as the first adapter, which may not be able to receive a VTX.
+void AndroidAvatarTransport::setTxInterface(const std::string& /* interface */)
+{
+    m_chosen_adapter = adapterNumber(s_groundstation_config.txInterface);
+}
+
+//===================================================================================
+//===================================================================================
+// Shows in the menu which adapter is in use: that may be another one than the chosen one.
+std::vector<std::string> AndroidAvatarTransport::copyInterfaceStatusLines() const
+{
+    const std::shared_ptr<IRadio> radio = openRadio();
+    if (!radio)
+    {
+        return {"No adapter in use"};
+    }
+    const int slot = adapterSlot();
+    const std::string name = slot != 0 ? adapterDisplayName(adapterName(slot)) : "Third Wifi adapter";
+    return {name + ": " + radio->GetAdapterCaps().chip_name + " (TX)"};
+}
+
+//===================================================================================
+//===================================================================================
 void AndroidAvatarTransport::activate()
 {
     m_assembler.reset();
@@ -403,6 +438,9 @@ void AndroidAvatarTransport::activate()
     // The font of the mode before may be another one.
     pendingOsdFontReload();
     m_screen_lent = false;
+    // Changing the mode does not call setTxPower().
+    setTxPower(s_groundstation_config.txPower);
+    setTxInterface(s_groundstation_config.txInterface);
     m_decoder.setSpaced(true);
     m_decoder.attach();
     if (s_recordingsStorage != nullptr)
@@ -668,7 +706,6 @@ void AndroidAvatarTransport::controlLoop()
     {
         m_tuned_mhz = 0;
         tune(*radio, channelOf(gs::avatar::settings().channel_mhz));
-        m_full_power = std::max<int>(0, radio->GetTxPowerState().ofdm_index);
         // Nothing is sent before the goggles are known to be off, but the driver could do it by itself.
         radio->SetTxPower(0);
         m_chip = *chip;
@@ -874,7 +911,6 @@ bool AndroidAvatarTransport::isWanted(const gs::avatar::Settings& settings) cons
 {
     gs::avatar::Settings now = gs::avatar::settings();
     // These can change at any time.
-    now.power = settings.power;
     now.vtx_values = settings.vtx_values;
     return now == settings && !controlStopRequested() && !gs::avatar::pairingWanted();
 }
@@ -935,7 +971,8 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
         return;
     }
     setState(State::Receiving);
-    setPower(radio, settings.power);
+    const int power = wantedPower();
+    applyPower(radio, power);
     const auto start = [&]
     {
         if (pieces)
@@ -965,7 +1002,7 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
                                                        sending.failed = true;
                                                    }
                                                });
-                           collect(radio, stream, receiver, sending, settings);
+                           collect(radio, stream, receiver, sending, settings, power);
                        }
                        // The last beacon has to leave the adapter.
                        std::this_thread::sleep_for(std::chrono::microseconds(3 * kFrameTicks / kTicksPerUs));
@@ -975,30 +1012,26 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
 
 //===================================================================================
 //===================================================================================
-// A step is 0.25 dB. The VTX hears the lowest power in the same room, and the driver's own one is the most that the
-// adapter is made for.
-void AndroidAvatarTransport::setPower(IRadio& radio, gs::avatar::Settings::Power power)
+// Called by the menu. Only the control thread may use the radio, it takes the new power within kSettingsPeriod.
+void AndroidAvatarTransport::setTxPower(const gs::core::TxPowers& powers)
 {
-    int index = 0;
-    switch (power)
-    {
-    case gs::avatar::Settings::Power::Low:
-        break;
-    case gs::avatar::Settings::Power::Medium:
-        index = m_full_power / 2;
-        break;
-    case gs::avatar::Settings::Power::High:
-        index = m_full_power;
-        break;
-    }
-    LOGI("Avatar: sending power {} of {}", index, m_full_power);
-    radio.SetTxPower(static_cast<uint8_t>(index));
+    m_tx_powers = powers;
+}
+
+//===================================================================================
+//===================================================================================
+// Sets the power of the beacons that the VTX needs all the time. A step is 0.5 dB with an RTL8822B and 0.25 dB with an
+// RTL8822E. The VTX hears even 0 in the same room.
+void AndroidAvatarTransport::applyPower(IRadio& radio, int power)
+{
+    LOGI("Avatar: sending power {} on adapter {}", power, adapterSlot());
+    radio.SetTxPower(static_cast<uint8_t>(power));
 }
 
 //===================================================================================
 //===================================================================================
 // Hands the recordings to the decoders, and does what they say about the time and the gain of the next ones.
-void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings)
+void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings, int power)
 {
     const bool pieces = videoMode() == gs::avatar::VideoMode::AllBlocks;
     const gs::avatar::RecordingPlan& plan = pieces ? gs::avatar::piecePlan() : gs::avatar::roundPlan();
@@ -1022,7 +1055,6 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
     uint32_t second_sent = 0;
     uint32_t second_missed = 0;
     uint64_t decoded_pictures = m_decoder.stats().decoded_frames;
-    gs::avatar::Settings::Power power = settings.power;
     gs::avatar::Receiver::Status before;
     gs::avatar::Receiver::Status logged;
     uint32_t pictures = m_pictures;
@@ -1048,10 +1080,10 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
                 break;
             }
             const gs::avatar::Settings wanted = gs::avatar::settings();
-            if (wanted.power != power)
+            if (const int wanted_power = wantedPower(); wanted_power != power)
             {
-                power = wanted.power;
-                setPower(radio, power);
+                power = wanted_power;
+                applyPower(radio, power);
             }
             requests = gs::avatar::waitingRequests();
             vtx_settings = vtxSettingsOf(wanted, requests);

@@ -95,7 +95,7 @@ std::string AndroidWifiScanTransport::getTransportMessage() const
 //===================================================================================
 // Opens the USB Wi-Fi adapter (any devourer-supported chip) on the given file
 // descriptor and starts the receive thread, which accumulates per-frame airtime.
-bool AndroidWifiScanTransport::startUsbAdapter(int fd)
+bool AndroidWifiScanTransport::startUsbAdapter(int fd, int slot)
 {
     if (fd < 0)
     {
@@ -111,6 +111,7 @@ bool AndroidWifiScanTransport::startUsbAdapter(int fd)
         return false;
     }
     stopUsbAdapterLocked();
+    m_adapter_slot = slot;
 
     libusb_set_option(nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
     if (libusb_init(&m_libusb_context) < 0)

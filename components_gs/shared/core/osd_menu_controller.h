@@ -206,7 +206,8 @@ private:
     void drawGSLensCorrectionCoefficientsMenu(Ground2Air_Config_Packet& config);
     void drawOSDFontMenu(Ground2Air_Config_Packet& config);
     void drawConnectMenu(Ground2Air_Config_Packet& config);
-    void drawGSTxPowerMenu(Ground2Air_Config_Packet& config);
+    void drawGSTxPowerMenu(Ground2Air_Config_Packet& config, int adapter);
+    bool drawTxPowerItem(int item_index, int adapter);
     void drawGSTxInterfaceMenu(Ground2Air_Config_Packet& config);
     void drawGSApfpvInterfaceMenu(Ground2Air_Config_Packet& config);
     void drawGSTelemetryMenu(Ground2Air_Config_Packet& config);

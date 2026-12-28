@@ -47,6 +47,9 @@ void advanceSelectedTransportSearchOrConnect(Ground2Air_Config_Packet& config,
 void cancelSelectedTransportSearchOrConnect();
 bool isSelectedTransportConnected();
 std::vector<std::string> copyCurrentTransportInterfaces();
+// Name of a USB adapter in the settings file, by its number from 1, and the number of such a name: 0 for "auto" and others.
+std::string adapterName(int number);
+int adapterNumber(const std::string& interface);
 std::string adapterDisplayName(const std::string& interface);
 void applySelectedTxInterfaceToTransport();
 

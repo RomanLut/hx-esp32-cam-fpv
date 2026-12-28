@@ -5,7 +5,7 @@ This instruction describes steps for running Ground Station software on Ubuntu d
 
 ## Notebook 
 
-ESP32 RAW Broadcast, OpenIPC and Wi-Fi scan use a supported Realtek USB adapter through Devourer. ESP32 APFPV uses a managed Linux network interface.
+ESP32 RAW Broadcast, OpenIPC and Wi-Fi scan use a [supported USB adapter](/README.md#supported-network-cards) through Devourer. ESP32 APFPV uses a managed Linux network interface.
 
 If you want to run software on the existing system, just skip following steps untill "Install required packages".
 

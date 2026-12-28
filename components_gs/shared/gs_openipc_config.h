@@ -56,7 +56,6 @@ struct OpenIpcConfig
     int bandwidth_mhz = 20;
     uint32_t link_id = 7669206;
     bool fec_adaptation = true;
-    int tx_power = 30;
     int tx_mcs = 1;
     bool tx_stbc = false;
     bool tx_ldpc = false;
@@ -73,7 +72,7 @@ struct OpenIpcConfig
     int apfpv_adapter = 0;
     static std::string apfpvAdapterLabel(int slot)
     {
-        return slot == 0 ? "Auto" : "RTL Adapter " + std::to_string(slot);
+        return slot == 0 ? "Auto" : "Wifi Adapter " + std::to_string(slot);
     }
     int apfpvStationSlot() const
     {

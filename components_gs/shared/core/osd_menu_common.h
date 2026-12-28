@@ -43,6 +43,7 @@ enum class OSDMenuId
     SearchMode,
     SearchRun,
     GSTxPower,
+    GSTxPower2,
     GSTxInterface,
     GSApfpvInterface,
     OpenIpcApfpvAdapter,

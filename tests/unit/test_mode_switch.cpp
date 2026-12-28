@@ -209,7 +209,7 @@ public:
             const TransportKind kind = m_manager->activeKind();
             if (gs::core::usesOwnAdapterTransport(kind))
             {
-                opened = m_manager->activeMeasurementTransport()->startUsbAdapter(fd);
+                opened = m_manager->activeMeasurementTransport()->startUsbAdapter(fd, 1);
             }
             else if (kind == TransportKind::RawBroadcast || gs::core::isOpenIpcTransportKind(kind))
             {
@@ -2268,12 +2268,14 @@ TEST(ModeSwitch, AvatarSettingsAreSavedForEachVtx)
     s_settingsStorage["gs"]["avatar_vtx"] = "00005678";
     s_settingsStorage["gs"]["avatar_saturation"] = "8";
     s_settingsStorage["gs"]["avatar_noise_3d"] = "77";
+    s_settingsStorage["gs"]["avatar_power"] = "2";
     s_settingsStorage.loadGroundStationConfig();
     CHECK((gs::avatar::settings().vtx_values == std::map<uint8_t, int>{{3, 8}}));
     s_settingsStorage.saveGroundStationConfig();
     reload();
     CHECK((gs::avatar::settings().vtx_values == std::map<uint8_t, int>{{3, 8}}));
     CHECK(!s_settingsStorage["gs"].has("avatar_saturation"));
+    CHECK(!s_settingsStorage["gs"].has("avatar_power"));
     gs::avatar::setSettings({});
     s_settingsStorage.saveGroundStationConfig();
 }
@@ -2288,7 +2290,7 @@ TEST(ModeSwitch, AdapterStartRacesWithLeavingTheMode)
             REQUIRE(gs.chooseMode(TransportKind::Spectrum));
             AndroidWifiScanTransport* transport = gs.manager().activeMeasurementTransport();
             REQUIRE(transport != nullptr);
-            std::thread start([transport, round]() { transport->startUsbAdapter(100 + round); });
+            std::thread start([transport, round]() { transport->startUsbAdapter(100 + round, 1); });
             std::this_thread::sleep_for(std::chrono::microseconds(round * 300));
             CHECK(gs.chooseMode(TransportKind::APFPV));
             start.join();
@@ -2494,7 +2496,107 @@ TEST(ModeSwitch, ChoosingTheActiveModeKeepsItsAdapter)
     checkNoViolations("same mode");
 }
 
-// The RAW TX Interface menu lists copyCurrentTransportInterfaces(). In OpenIPC WFB-ng mode
+// Each adapter has its own value, the same in all modes and from its start on. The ESP32 RAW mode used that of the
+// driver until the menu was opened.
+TEST(ModeSwitch, EachAdapterHasItsTxPowerInAllModes)
+{
+    RunningGs gs(TransportKind::WifiChannelScan);
+    gs::core::TxPowers powers = {20, 40};
+    int fd = 0;
+    const auto check = [&](TransportKind kind, bool both, const char* when)
+    {
+        const auto matches = [&]()
+        {
+            return fakeusb::txPower(fd) == powers.adapter1 && (!both || fakeusb::txPower(fd + 1) == powers.adapter2);
+        };
+        if (!waitUntil(matches))
+        {
+            test::reportFailure(__FILE__, __LINE__, modeName(kind) + " " + when + ": power " + std::to_string(fakeusb::txPower(fd)) + ", " + std::to_string(fakeusb::txPower(fd + 1)));
+        }
+    };
+    for (TransportKind kind : {TransportKind::RawBroadcast, TransportKind::OpenIpcWfb, TransportKind::OpenIpcApfpv, TransportKind::RawBroadcast})
+    {
+        // As changed in a mode before this one.
+        powers = {powers.adapter1 + 1, powers.adapter2 + 1};
+        s_groundstation_config.txPower = powers;
+        REQUIRE(gs.chooseMode(kind));
+        fd = gs.openAdapter();
+        REQUIRE(fd >= 0);
+        // The station runs on one adapter only.
+        const bool both = kind != TransportKind::OpenIpcApfpv;
+        REQUIRE(!both || gs.openSecondAdapter());
+        check(kind, both, "at its start");
+        powers = {powers.adapter1 + 1, powers.adapter2 + 1};
+        s_groundstation_config.txPower = powers;
+        applyGSTxPowerToTransport(*s_transport);
+        check(kind, both, "after a change");
+    }
+    checkNoViolations("TX power");
+}
+
+// A file of an older version has one value for both adapters.
+TEST(ModeSwitch, TxPowersAreSaved)
+{
+    RunningGs gs(TransportKind::WifiChannelScan);
+    const gs::core::TxPowers before = s_groundstation_config.txPower;
+    s_groundstation_config.txPower = {12, 50};
+    s_settingsStorage.saveGroundStationConfig();
+    s_groundstation_config.txPower = {};
+    s_settingsStorage.clear();
+    s_settingsStorage.read();
+    s_settingsStorage.loadGroundStationConfig();
+    CHECK_EQ(s_groundstation_config.txPower.adapter1, 12);
+    CHECK_EQ(s_groundstation_config.txPower.adapter2, 50);
+    s_settingsStorage["gs"].remove("tx_power_2");
+    s_settingsStorage.loadGroundStationConfig();
+    CHECK_EQ(s_groundstation_config.txPower.adapter2, 12);
+    s_groundstation_config.txPower = before;
+    s_settingsStorage.saveGroundStationConfig();
+}
+
+// The second adapter may open first, for example when the first one was reset. "auto" still transmits on the first.
+TEST(ModeSwitch, AdapterOneTransmitsWhenItOpensLast)
+{
+    RunningGs gs(TransportKind::RawBroadcast);
+    s_groundstation_config.txInterface = "auto";
+    REQUIRE(gs.openSecondAdapter());
+    AndroidRawBroadcastTransport& raw = gs.manager().rawBroadcastTransport();
+    REQUIRE(raw.startUsbAdapter(150, true, 1) == AndroidRawBroadcastTransport::UsbAdapterStartResult::Started);
+    const bool first_sends = waitUntil([&raw]()
+    {
+        const auto lines = raw.copyInterfaceStatusLines();
+        return std::find(lines.begin(), lines.end(), "Wifi Adapter 1: available (TX)") != lines.end();
+    });
+    CHECK(first_sends);
+    checkNoViolations("order");
+}
+
+// The menu offers two adapters, and whoever opens one asks for the choice.
+TEST(ModeSwitch, AvatarUsesTheChosenAdapter)
+{
+    RunningGs gs(TransportKind::WifiChannelScan);
+    const auto choice = [&gs]() { return gs.manager().activeMeasurementTransport()->chosenAdapter(); };
+    CHECK_EQ(choice(), 0);
+    s_groundstation_config.txInterface = "RTL USB Adapter 2";
+    REQUIRE(gs.chooseMode(TransportKind::Avatar));
+    CHECK_EQ(choice(), 2);
+    const std::vector<std::string> names = {"RTL USB Adapter 1", "RTL USB Adapter 2"};
+    CHECK(waitUntil([&names]() { return copyCurrentTransportInterfaces() == names; }));
+    for (const auto& [setting, number] : {std::pair{names[0], 1}, std::pair{names[1], 2}, std::pair{std::string("auto"), 0}})
+    {
+        s_groundstation_config.txInterface = setting;
+        applySelectedTxInterfaceToTransport();
+        CHECK_EQ(choice(), number);
+    }
+    fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+    REQUIRE(gs.openAdapter() >= 0);
+    const std::vector<std::string> lines = s_transport->copyInterfaceStatusLines();
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0].rfind("Wifi Adapter 1: RTL8822B", 0) == 0);
+    checkNoViolations("chosen adapter");
+}
+
+// The TX Adapter menu lists copyCurrentTransportInterfaces(). In OpenIPC WFB-ng mode
 // that list was empty, so the menu offered only "auto".
 TEST(ModeSwitch, TxAdapterCanBeChosenInTheModesThatTransmitRaw)
 {

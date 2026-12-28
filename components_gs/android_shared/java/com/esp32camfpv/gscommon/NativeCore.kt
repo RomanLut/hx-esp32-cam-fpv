@@ -275,7 +275,10 @@ object NativeCore {
     external fun stopRawBroadcastUsb(handle: Long)
     external fun isRawBroadcastUsbRunning(handle: Long): Boolean
     external fun getRawBroadcastUsbAdapterCount(handle: Long): Int
-    external fun startWifiScanUsb(handle: Long, fd: Int): Boolean
+    // Number of the adapter chosen for the active mode that opens only one, 0 = the most suitable one.
+    external fun getChosenAdapter(handle: Long): Int
+    // slot: number of the adapter in the menu, 0 for a third one.
+    external fun startWifiScanUsb(handle: Long, fd: Int, slot: Int): Boolean
     external fun stopWifiScanUsb(handle: Long)
     external fun isWifiScanUsbRunning(handle: Long): Boolean
     external fun setVideoUdpOutput(handle: Long, addr: String, port: Int): Boolean

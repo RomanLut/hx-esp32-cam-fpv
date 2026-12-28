@@ -70,30 +70,6 @@ const fs::path kModprobeBlacklist = "/run/modprobe.d/esp32camfpv-devourer.conf";
 
 //===================================================================================
 //===================================================================================
-// Splits a sysfs USB port name such as "5-1.10" into numbers so "5-1.2" sorts before
-// "5-1.10" and adapter numbers follow the physical port order.
-std::vector<int> portSortKey(const std::string& port)
-{
-    std::vector<int> key;
-    int value = 0;
-    for (char c : port)
-    {
-        if (c >= '0' && c <= '9')
-        {
-            value = value * 10 + (c - '0');
-        }
-        else
-        {
-            key.push_back(value);
-            value = 0;
-        }
-    }
-    key.push_back(value);
-    return key;
-}
-
-//===================================================================================
-//===================================================================================
 // Lists the interface directories of one USB device, e.g. 5-1.2/5-1.2:1.0.
 std::vector<fs::path> usbInterfaces(const std::string& port)
 {
@@ -630,6 +606,8 @@ struct LinuxTransportManager::Impl
         int fd;
         std::string port;
         unsigned address;
+        // The number it was opened with, 0 for a third radio.
+        int slot;
     };
     std::vector<OpenRadio> descriptors;
     // The radios ESP32 APFPV was started with, with their network interfaces.
@@ -685,8 +663,9 @@ struct LinuxTransportManager::Impl
     }
 
     void resolvePorts(const gs::core::RXDescriptor& rx, const gs::core::TXDescriptor& tx);
-    std::vector<std::string> portsFor(TransportKind kind) const;
-    std::vector<std::string> portsToOpen(TransportKind kind) const;
+    std::vector<std::string> portsFor(TransportKind kind);
+    bool isChosen(TransportKind kind, const std::string& port);
+    std::vector<std::string> portsToOpen(TransportKind kind);
     bool isRefused(const UsbRadioAddress& radio) const;
     AndroidWifiScanTransport* measuringTransport(TransportKind kind);
     bool isRunning(TransportKind kind, const OpenRadio& radio);
@@ -736,8 +715,8 @@ void LinuxTransportManager::Impl::resolvePorts(const gs::core::RXDescriptor& rx,
 //===================================================================================
 // USB ports a mode may open, the preferred one first. The spectrum, analog video and Walksnail Avatar need an RTL8822B or
 // RTL8822E. That may be an adapter the other modes do not use: they take the first two, and a ground
-// station with two good receivers may have it as the third.
-std::vector<std::string> LinuxTransportManager::Impl::portsFor(TransportKind kind) const
+// station with two good receivers may have it as the third. The one chosen in the menu comes first when it is suitable.
+std::vector<std::string> LinuxTransportManager::Impl::portsFor(TransportKind kind)
 {
     std::vector<std::string> usable = slots.ports();
     if (!needsSamples(kind))
@@ -766,14 +745,25 @@ std::vector<std::string> LinuxTransportManager::Impl::portsFor(TransportKind kin
         }
     }
     std::stable_partition(usable.begin(), usable.end(), suitable);
+    std::stable_partition(usable.begin(), usable.end(), [&](const std::string& port) { return suitable(port) && isChosen(kind, port); });
     return usable;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the radio of the port is the one that the user chose for a mode that uses only one.
+bool LinuxTransportManager::Impl::isChosen(TransportKind kind, const std::string& port)
+{
+    const AndroidWifiScanTransport* const measuring = measuringTransport(kind);
+    return measuring != nullptr && measuring->chosenAdapter() != 0 &&
+           static_cast<int>(slots.slotOf(port)) == measuring->chosenAdapter();
 }
 
 //===================================================================================
 //===================================================================================
 // Ports with a radio that the mode should open now. The modes with a driver of their own use
 // one radio: they get a list to try in this order while none is open.
-std::vector<std::string> LinuxTransportManager::Impl::portsToOpen(TransportKind kind) const
+std::vector<std::string> LinuxTransportManager::Impl::portsToOpen(TransportKind kind)
 {
     std::vector<std::string> closed;
     if (gs::core::usesOwnAdapterTransport(kind) && !descriptors.empty())
@@ -928,9 +918,11 @@ void LinuxTransportManager::Impl::handOver(TransportKind kind,
 //===================================================================================
 //===================================================================================
 // Use a custom WFB key when supplied, otherwise the packaged PixelPilot default.
+// The MT7612U firmware is copied next to that key by the build (gs/radio/CMakeLists.txt).
 LinuxTransportManager::LinuxTransportManager() : m_impl(std::make_unique<Impl>())
 {
     AndroidRawBroadcastTransport::setUsbLockDirectory("/tmp");
+    AndroidRawBroadcastTransport::setMt7612uFirmwareDirectory("build/usb/mt7612u_firmware");
     gs::openipc::OpenIpcWfbTransport::setKeyPath(fs::exists("gs.key") ? "gs.key" : "build/usb/gs.key");
     // The playback of a recording has the screen for itself.
     const auto screen_is_taken = []() { return s_playbackManager != nullptr && s_playbackManager->status().active; };
@@ -1113,8 +1105,9 @@ void LinuxTransportManager::openRadios(const std::vector<std::string>& ports)
             m_impl->refused.push_back({port, radio->address});
             continue;
         }
-        const bool started = measuring != nullptr ? measuring->startUsbAdapter(fd) :
-            m_impl->raw.startUsbAdapter(fd, false, static_cast<int>(m_impl->slots.slotOf(port))) ==
+        const int slot = static_cast<int>(m_impl->slots.slotOf(port));
+        const bool started = measuring != nullptr ? measuring->startUsbAdapter(fd, slot) :
+            m_impl->raw.startUsbAdapter(fd, false, slot) ==
                 AndroidRawBroadcastTransport::UsbAdapterStartResult::Started;
         if (!started)
         {
@@ -1123,7 +1116,7 @@ void LinuxTransportManager::openRadios(const std::vector<std::string>& ports)
             m_impl->refused.push_back({port, radio->address});
             continue;
         }
-        m_impl->descriptors.push_back({fd, port, radio->address});
+        m_impl->descriptors.push_back({fd, port, radio->address, slot});
         LOGI("Devourer opened {} (USB port {})", radio->path, port);
         if (measuring != nullptr)
         {
@@ -1184,8 +1177,6 @@ void LinuxTransportManager::followRadios()
 
 //===================================================================================
 //===================================================================================
-//===================================================================================
-//===================================================================================
 // Closes the radios as if they were unplugged. After the pause followRadios() finds them again. ESP32 APFPV has none open:
 // it keeps its Wi-Fi connection and pauses by itself.
 void LinuxTransportManager::pauseRadios()
@@ -1196,6 +1187,8 @@ void LinuxTransportManager::pauseRadios()
     }
 }
 
+//===================================================================================
+//===================================================================================
 // Closes the radios that left the bus or stopped working and opens the ones that came, while the
 // mode and the other radio go on.
 void LinuxTransportManager::followDevourerRadios()
@@ -1211,16 +1204,22 @@ void LinuxTransportManager::followDevourerRadios()
         {
             LOGW("The radio at USB port {} was unplugged", open_radio.port);
         }
+        else if (static_cast<int>(m_impl->slots.slotOf(open_radio.port)) != open_radio.slot)
+        {
+            // It opens again with its new number: the TX power belongs to that.
+            close_it = true;
+        }
         else if (!m_impl->isRunning(kind, open_radio))
         {
             close_it = true;
         }
-        else if (needsSamples(kind) && !radio->gives_samples)
+        else if (needsSamples(kind))
         {
             // These modes open any radio when there is no suitable one, to say what is wrong with
-            // it. A suitable one replaces it.
+            // it. A suitable one replaces it, and the one chosen in the menu replaces any other.
             const auto better = radioAtPort(m_impl->portsFor(kind).front());
-            close_it = better && better->gives_samples && m_impl->slots.isSettled({better->port, better->address}) &&
+            close_it = better && better->port != open_radio.port &&
+                       (!radio->gives_samples || m_impl->isChosen(kind, better->port)) && better->gives_samples && m_impl->slots.isSettled({better->port, better->address}) &&
                        !m_impl->isRefused({better->port, better->address});
         }
         if (!close_it)

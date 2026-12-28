@@ -43,7 +43,7 @@ public:
     bool receive(void* data, size_t& size, bool& restoredByFEC) override;
 
     void setChannel(int ch) override;
-    void setTxPower(int txPower) override; //MIN_TX_POWER...MAX_TX_POWER
+    void setTxPower(const gs::core::TxPowers& powers) override;
     void setMonitorMode(const std::vector<std::string> interfaces) override;
 
     void setTxInterface(const std::string& interface) override;

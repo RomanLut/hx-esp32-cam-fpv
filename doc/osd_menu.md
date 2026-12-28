@@ -33,8 +33,8 @@ The following elements appear only when needed:
 * ```AIR REC``` Air unit is recording video to SD card
 * ```GS REC``` GS is recording video
 * ```HQ DVR``` HQ DVR mode enabled
-* ```GS:90C``` GS CPU temperature is 80°C or higher. Throttling and degraded performance may occur
-* ```GS HOT```, ```GS OVERHEAT!``` The GS device reports a high or critical temperature (Android and headsets only)
+* ```GS:90C``` GS CPU temperature is 80°C or higher. Throttling and degraded performance may occur (Linux GS only, in all GS modes)
+* ```GS HOT```, ```GS OVERHEAT!``` The GS device is hot and runs slower, or is close to switching off (Android 10 or newer and headsets, in all GS modes). On Oculus Go: the front panel reaches 48°C or 51°C; at 53°C the headset switches off
 * ```Air:112C``` Air unit temperature is 110°C or higher (overheat)
 * ```Incompatible Air Unit firmware. Please update!``` Air unit and GS versions do not match (Linux GS only)
 * ```Displayport OSD Font Unexpected Format!``` The selected OSD font file can not be used
@@ -57,7 +57,7 @@ The following elements appear only when needed:
 * ```Lost 3``` APFPV mode: packets lost, counted from the start of the session
 * ```Air:87C``` Camera temperature is 85°C or higher
 * ```OVERHEAT!``` Camera temperature is 100°C or higher
-* ```BAT:75%```, ```GS REC```, ```GS HOT```, ```GS OVERHEAT!``` and the OSD font warning are the same as for the ESP32 air unit
+* ```BAT:75%```, ```GS REC```, ```GS:90C```, ```GS HOT```, ```GS OVERHEAT!``` and the OSD font warning are the same as for the ESP32 air unit
 
 ### Walksnail Avatar
 

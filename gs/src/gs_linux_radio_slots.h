@@ -19,11 +19,16 @@ struct UsbRadioAddress
     }
 };
 
+// Order of the ports, and so of the adapter numbers: "5-1.2" comes before "5-1.10".
+std::vector<int> portSortKey(const std::string& port);
+
 //===================================================================================
 //===================================================================================
 // Which USB ports the ground station takes its radios from. Slot N is "RTL USB Adapter N"
 // in the menu. A slot belongs to a port, so a radio keeps its number while the other one is
 // unplugged, and gets it back when it returns to its socket.
+// Until both slots are taken, their radios are in the order of the ports, whichever was found first:
+// the numbers are the same after every start.
 //
 // update() is called regularly with the radios on the bus. A radio counts as settled when the
 // previous call saw it too: sysfs shows a device before its interfaces are there and before

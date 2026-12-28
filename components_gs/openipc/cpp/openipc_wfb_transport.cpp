@@ -121,7 +121,6 @@ void OpenIpcWfbTransport::activate()
                                frame.adapter_index);
     });
     m_raw.activate();
-    m_raw.setTxPower(s_openipcConfig.tx_power);
     // Adapters still open from a previous OpenIPC activation keep running; retune them.
     m_raw.setChannel(s_openipcConfig.wifi_channel);
     // Frames are sent through the raw transport's TX adapter.
@@ -148,11 +147,9 @@ void OpenIpcWfbTransport::deactivate()
     m_camera_control->reset();
     endDeactivate();
     m_raw.setFrameMode(AndroidRawBroadcastTransport::FrameMode::Esp32Raw);
-    // The esp32 RAW mode's radio settings: its channel comes from the GS config again,
-    // and its TX power replaces the OpenIPC one on the next adapter start.
+    // The esp32 RAW mode's radio settings: its channel comes from the GS config again.
     m_raw.setInitialChannelOverride(0);
     m_raw.setChannelWidthMhz(20);
-    m_raw.setTxPower(s_groundstation_config.txPower);
 }
 
 //===================================================================================
@@ -320,9 +317,9 @@ void OpenIpcWfbTransport::setChannel(int ch)
 //===================================================================================
 //===================================================================================
 // Sets the adapters' TX power (used for tunnel/adaptive-link frames).
-void OpenIpcWfbTransport::setTxPower(int txPower)
+void OpenIpcWfbTransport::setTxPower(const gs::core::TxPowers& powers)
 {
-    m_raw.setTxPower(txPower);
+    m_raw.setTxPower(powers);
 }
 
 //===================================================================================
@@ -380,7 +377,6 @@ void OpenIpcWfbTransport::applyConfig()
     {
         m_raw.setChannel(s_openipcConfig.wifi_channel);
     }
-    m_raw.setTxPower(s_openipcConfig.tx_power);
     m_session.telemetry().setConfig(s_openipcConfig);
     // Another link id is another camera, with its own OSD font and camera settings.
     pendingOsdFontReload();

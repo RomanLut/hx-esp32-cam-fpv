@@ -108,7 +108,7 @@ void drawModeStatsPanel(const FullscreenStatsSnapshot& snapshot)
         {
             row(stats_row.name.c_str(), stats_row.value.c_str());
         }
-        // 0 when the platform reports no CPU temperature (Oculus Go).
+        // 0 when the platform reports no CPU temperature.
         char temperature[16] = "-";
         if (snapshot.cpu_temp_c > 0)
         {

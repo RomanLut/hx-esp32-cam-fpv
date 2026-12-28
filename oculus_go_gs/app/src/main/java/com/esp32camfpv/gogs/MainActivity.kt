@@ -32,6 +32,7 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
     private var vrApiStarted = false
     private var nativeHandle = 0L
     private var nativeStateSync: GsNativeStateSync? = null
+    private val thermalMonitor = GoThermalMonitor()
 
     //===================================================================================
     //===================================================================================
@@ -91,7 +92,8 @@ class MainActivity : GsActivityBase(), SurfaceHolder.Callback
         val stateSync = GsNativeStateSync(
             nativeHandle = nativeHandle,
             buildInfo = NativeCore.getBuildInfo(),
-            thermalStatusProvider = { currentThermalStatusValue() },
+            // Android 7 has no PowerManager thermal status.
+            thermalStatusProvider = { thermalMonitor.status() },
             batteryPercentProvider = { currentBatteryPercentValue() }
         )
         stateSync.start { exitFromRuntimeMenu() }

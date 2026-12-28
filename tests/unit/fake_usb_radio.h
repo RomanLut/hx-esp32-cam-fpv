@@ -28,6 +28,8 @@ struct Counters
 // Forgets the violations, counters and unplugged adapters of the previous test.
 void reset();
 Counters counters();
+// What the last SetTxPower() set on the adapter behind fd, -1 = nothing since reset().
+int txPower(int fd);
 // Radios and libusb contexts that exist now. 0 of both once every adapter is stopped.
 int liveRadios();
 int liveContexts();

@@ -223,7 +223,7 @@ object RtlUsbDeviceAllowlist {
     fun givesSamples(device: UsbDevice): Boolean =
         (device.vendorId to device.productId) in RTL8822B_DEVICE_IDS + RTL8812E_DEVICE_IDS
 
-    // The one that can also record at set times and send in between, for the Walksnail Avatar mode.
+    // The one that the Walksnail Avatar mode takes first when none is chosen. All that give samples work there.
     fun keepsSchedule(device: UsbDevice): Boolean =
         (device.vendorId to device.productId) in RTL8812E_DEVICE_IDS
 }

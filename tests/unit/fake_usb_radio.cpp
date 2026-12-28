@@ -7,6 +7,7 @@
 #include <cstring>
 #include <deque>
 #include <ios>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -78,6 +79,7 @@ int s_live_contexts = 0;
 std::atomic<int> s_bring_up_ms = {0};
 std::atomic<fakeusb::Chip> s_chip = {fakeusb::Chip::Rtl8812A};
 std::atomic<int> s_noise_channel = {0};
+std::map<int, int> s_tx_powers;
 fakeusb::BulkSource s_bulk_source;
 std::atomic<int> s_bulk_submit_ms = {0};
 fakeusb::RecordingSource s_recording_source;
@@ -203,9 +205,11 @@ public:
         s_counters.channel_changes++;
     }
 
-    void SetTxPower(uint8_t) override
+    void SetTxPower(uint8_t power) override
     {
         registerWrite("SetTxPower");
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_tx_powers[m_handle->fd] = power;
     }
 
     bool SetAckResponder(const devourer::MacAddr&) override
@@ -333,6 +337,7 @@ void reset()
     s_bring_up_ms = 0;
     s_chip = Chip::Rtl8812A;
     s_noise_channel = 0;
+    s_tx_powers.clear();
     s_bulk_source = nullptr;
     s_bulk_submit_ms = 0;
     s_recording_source = nullptr;
@@ -402,6 +407,15 @@ void setRecordingSource(RecordingSource source)
 {
     std::lock_guard<std::mutex> lock(s_mutex);
     s_recording_source = std::move(source);
+}
+
+//===================================================================================
+//===================================================================================
+int txPower(int fd)
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    const auto it = s_tx_powers.find(fd);
+    return it != s_tx_powers.end() ? it->second : -1;
 }
 
 //===================================================================================

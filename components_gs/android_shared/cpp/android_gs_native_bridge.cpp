@@ -1997,11 +1997,28 @@ Java_com_esp32camfpv_gscommon_NativeCore_getRawBroadcastUsbAdapterCount(JNIEnv* 
         native_handle->transport_manager.rawBroadcastTransport().activeUsbAdapterCount());
 }
 
+//===================================================================================
+//===================================================================================
+// Number of the adapter that the user chose for the active mode that opens only one, 0 = the most suitable one.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_getChosenAdapter(JNIEnv* /* env */, jobject /* thiz */, jlong handle)
+{
+    NativeHandle* native_handle = fromJLong(handle);
+    if (native_handle == nullptr)
+    {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(native_handle->mutex);
+    const AndroidWifiScanTransport* transport = native_handle->transport_manager.activeMeasurementTransport();
+    return transport != nullptr ? transport->chosenAdapter() : 0;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_esp32camfpv_gscommon_NativeCore_startWifiScanUsb(JNIEnv* /* env */,
                                                            jobject /* thiz */,
                                                            jlong handle,
-                                                           jint fd)
+                                                           jint fd,
+                                                           jint slot)
 {
     NativeHandle* native_handle = fromJLong(handle);
     if (native_handle == nullptr)
@@ -2015,7 +2032,7 @@ Java_com_esp32camfpv_gscommon_NativeCore_startWifiScanUsb(JNIEnv* /* env */,
         transport = native_handle->transport_manager.activeMeasurementTransport();
     }
 
-    return transport != nullptr && transport->startUsbAdapter(fd) ? JNI_TRUE : JNI_FALSE;
+    return transport != nullptr && transport->startUsbAdapter(fd, slot) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL

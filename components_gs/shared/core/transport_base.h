@@ -45,7 +45,7 @@ public:
     }
     void cancelMenuSearchOrConnect() override {}
     void setChannel(int /* ch */) override {}
-    void setTxPower(int /* txPower */) override {}
+    void setTxPower(const TxPowers& /* powers */) override {}
     void setMonitorMode(const std::vector<std::string> /* interfaces */) override {}
     void setTxInterface(const std::string& /* interface */) override {}
     const RXDescriptor& getRXDescriptor() const override

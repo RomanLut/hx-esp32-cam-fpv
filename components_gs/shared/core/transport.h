@@ -11,6 +11,7 @@
 #include "gs_stats.h"
 #include "packet_filter.h"
 #include "structures.h"
+#include "tx_powers.h"
 
 namespace gs::core
 {
@@ -75,7 +76,7 @@ public:
     virtual std::vector<std::string> copyInterfaceModels() const { return {}; }
 
     virtual void setChannel(int ch) = 0;
-    virtual void setTxPower(int txPower) = 0;
+    virtual void setTxPower(const TxPowers& powers) = 0;
     virtual void setMonitorMode(const std::vector<std::string> interfaces) = 0;
     virtual void setTxInterface(const std::string& interface) = 0;
 

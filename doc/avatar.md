@@ -35,9 +35,10 @@ The IDs are saved and shown below *Pair...*. To use another VTX, pair again.
 ## Settings
 
 * *Search & Connect -> Channel*: 5735, 5770, 5805 or 5839 MHz. Choose the channel that the goggles and the VTX are set to.
-* *Uplink Power: Low / Medium / High*: how strongly the ground station transmits. It does not change the power of the VTX. When the VTX is far away, too little power ends the video although its own signal would still be good.
 * *Picture...*: the settings of the camera, see [Picture](#picture).
 * *VTX Settings...*: power, standby and how the VTX itself records, see [VTX Settings](#vtx-settings).
+* *Ground Station Settings -> Wifi and UART Settings -> TX Adapter: auto / Wifi Adapter 1 / Wifi Adapter 2*: which adapter this mode uses when two are connected, to receive and to transmit. The line at the bottom of the page shows the one in use. *auto* takes a suitable one. When the chosen one is missing or does not work with this mode, a suitable one is used as well. ESP32 RAW and OpenIPC WFB-ng use the same setting for the adapter that transmits.
+* *Ground Station Settings -> Wifi and UART Settings -> Adapter 1 TX Power / Adapter 2 TX Power: 5 to 63*: how strongly each USB adapter of the ground station transmits, 45 until you change it. All modes use the same two values. The number is a step of the chip and no unit, so the same number can be more power with another adapter. It does not change the power of the VTX. When the VTX is far away, too little power ends the video although its own signal would still be good. Very high values can distort the signal of some adapters, and then the VTX hears it worse: compare the line *VTX* in the [Statistics](#statistics).
 
 Lens correction, image stabilization and the other display settings are in *Ground Station Settings*, as in every mode.
 
@@ -110,7 +111,7 @@ When the picture is bad, *Ground Station Settings -> Debugging -> Toggle Statist
 | Lost blocks | ```12 of 33480``` | Blocks of video missing in the picture, in the last minute. 100 are about 0.2 seconds | See the next line for the reason |
 | Air/USB/GS | ```12/0/0``` | Blocks that could not be read in the last minute, by the reason: the signal, the USB, and a processor that is too slow. When the VTX sends each block several times, they may not be missing in the picture | USB: use another port or cable, and nothing else on the same hub. GS: close other apps, let the device cool down |
 | Beacons | ```140/s, 0 missed``` | What the ground station sends to the VTX per second, and how many were too late in the last minute. 93 when the ground station has asked for the least video | Many missed: the USB or the processor is too busy |
-| VTX | ```hears 23 dB, 62 C``` | How clearly the VTX hears the ground station, and its temperature | Below about 5 dB the connection may break: raise *Uplink Power* |
+| VTX | ```hears 23 dB, 62 C``` | How clearly the VTX hears the ground station, and its temperature | Below about 5 dB the connection may break: raise the *TX Power* of the adapter |
 | Rx/Dec/Shown | ```60/59/58 FPS``` | Pictures per second that were received, that the video decoder gave out, and that reached the display | Fewer received: see the lines above. Fewer decoded: the decoder of the device is too slow. Fewer shown: the display has a lower refresh rate, or the device is too busy |
 | GS load | ```62 %, 7 ms``` | How busy the threads for the radio signal are, and how late the oldest part of the signal came to them | Near 100 %: the ground station chooses less video by itself |
 | GS Temperature | ```58C``` | Temperature of the ground station | |
@@ -133,5 +134,3 @@ A Radxa has not been tested.
 - The mode needs almost all of what USB 2 can carry. Do not connect other devices that send much data to the same hub.
 - An RTL8822BU also has Bluetooth. When a computer uses it, the video is disturbed. An RTL8812BU has none.
 - The range is not known, neither that of the video nor that of the uplink. Check it on the ground, and do not fly farther than you can without video.
-- On the Oculus Go, a transmitting VTX and the adapter close to the headset slow down its own Wi-Fi.
-- The mode replaces the program inside the adapter while it runs. It is held in memory only: choosing another mode or unplugging the adapter restores the normal one.

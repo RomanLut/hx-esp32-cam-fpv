@@ -21,6 +21,30 @@ bool hasPort(const std::vector<UsbRadioAddress>& radios, const std::string& port
 
 //===================================================================================
 //===================================================================================
+// Splits a sysfs USB port name such as "5-1.10" into numbers so "5-1.2" sorts before
+// "5-1.10" and adapter numbers follow the physical port order.
+std::vector<int> portSortKey(const std::string& port)
+{
+    std::vector<int> key;
+    int value = 0;
+    for (char c : port)
+    {
+        if (c >= '0' && c <= '9')
+        {
+            value = value * 10 + (c - '0');
+        }
+        else
+        {
+            key.push_back(value);
+            value = 0;
+        }
+    }
+    key.push_back(value);
+    return key;
+}
+
+//===================================================================================
+//===================================================================================
 // Sets the ports of the session's first radios.
 void LinuxRadioSlots::select(std::vector<std::string> ports, bool take_new_ports)
 {
@@ -64,7 +88,11 @@ bool LinuxRadioSlots::update(const std::vector<UsbRadioAddress>& present)
             }
             else if (m_ports.size() < kCount)
             {
-                m_ports.push_back(radio.port);
+                const auto next = std::find_if(m_ports.begin(), m_ports.end(), [&](const std::string& port)
+                {
+                    return portSortKey(radio.port) < portSortKey(port);
+                });
+                m_ports.insert(next, radio.port);
                 changed = true;
             }
         }

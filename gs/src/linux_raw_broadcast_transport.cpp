@@ -1595,10 +1595,10 @@ void LinuxRawBroadcastTransport::setChannel(int ch)
 
 //===================================================================================
 //===================================================================================
-void LinuxRawBroadcastTransport::setTxPower(int txPower)
+void LinuxRawBroadcastTransport::setTxPower(const gs::core::TxPowers& powers)
 {
     //iw dev wlan1 set txpower fixed -4500
-    std::string s = fmt::format("iw dev {} set txpower fixed {}", m_tx_descriptor.interface, -(txPower * 100) );
+    std::string s = fmt::format("iw dev {} set txpower fixed {}", m_tx_descriptor.interface, -(powers.adapter1 * 100) );
     LOGI("Setting TX power with command: {}", s);
     runShellCommand(s);
 }

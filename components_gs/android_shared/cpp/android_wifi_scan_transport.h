@@ -25,7 +25,7 @@ struct libusb_device_handle;
 // adds the airtime to an atomic counter that consumeReceivedPacketCount() reads and
 // resets after each dwell.  Channel switching uses SetMonitorChannel() on the device.
 //
-// The transport must be activated via startUsbAdapter(fd) after init(), exactly
+// The transport must be activated via startUsbAdapter() after init(), exactly
 // like AndroidRawBroadcastTransport. Worker threads are owned and joined during
 // teardown because Android USB hot-unplug can invalidate libusb/device state at
 // any time; detached threads here would race freed state and crash the app.
@@ -40,10 +40,13 @@ public:
     void deactivate() override;
     std::string getTransportMessage() const override;
 
-    // Open the USB Wi-Fi adapter on the given USB file descriptor.
-    bool startUsbAdapter(int fd);
+    // Open the USB Wi-Fi adapter on the given USB file descriptor. `slot` is its number in the menu, 0 for a third one.
+    bool startUsbAdapter(int fd, int slot);
     void stopUsbAdapter();
     bool isUsbAdapterRunning() const;
+    // Number of the adapter that the user chose for the mode, 0 = the most suitable one. A chosen adapter that is missing or
+    // cannot do it is replaced by the most suitable one too.
+    virtual int chosenAdapter() const { return 0; }
     int  activeUsbFd() const;
 
 protected:
@@ -68,6 +71,7 @@ protected:
     virtual void controlLoop();
 
     bool controlStopRequested() const { return m_chSwitchStop.load(std::memory_order_relaxed); }
+    int adapterSlot() const { return m_adapter_slot; }
     // The radio once its bring-up is over, nullptr before and after an unplug.
     std::shared_ptr<IRadio> readyRadio() const;
     // The radio also before that.
@@ -103,6 +107,7 @@ private:
     // Devourer's exclusive per-adapter lock file, held from claim until teardown.
     std::shared_ptr<devourer::UsbDeviceLock> m_usb_lock;
     int                         m_active_usb_fd   = -1;
+    std::atomic<int>            m_adapter_slot    = {0};
     std::atomic<int>            m_nextChannel     = {0};
     // Counts the requests, so that asking for the same channel again is answered too.
     std::atomic<uint32_t>       m_channelRequest  = {0};

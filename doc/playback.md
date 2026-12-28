@@ -29,5 +29,5 @@ A Raspberry Pi 4 decodes H.265 and H.264 up to 1920x1080 at 60 fps in its video 
 | `Left` | Decrease playback speed. |
 | `Right` | Increase playback speed. |
 | `Space` | Pause/resume. When paused, step forward one frame. |
-| `AIR REC` / `R` | Stop playback and open delete confirmation for the selected/playing file. |
+| `AIR REC` / `R` (Oculus Go: hold **Volume +** for 5 seconds) | Stop playback and open delete confirmation for the selected/playing file. |
 | `GS REC` / `G` | No action in the Playback menu or during playback. |

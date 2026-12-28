@@ -269,6 +269,9 @@ void AndroidRawBroadcastTransport::activate()
 {
     m_activate_time = Clock::now();
     m_active = true;
+    // Changing the mode does not call setTxPower(), and another mode may have changed the value. Without it the
+    // adapters would keep the driver's own power.
+    setTxPower(s_groundstation_config.txPower);
 }
 
 //===================================================================================
@@ -499,13 +502,12 @@ void AndroidRawBroadcastTransport::setChannel(int ch)
 
 //===================================================================================
 //===================================================================================
-// Queues TX power on each adapter control worker without blocking the GS menu thread.
-void AndroidRawBroadcastTransport::setTxPower(int txPower)
+// Queues the TX power of each adapter on its control worker without blocking the GS menu thread.
+void AndroidRawBroadcastTransport::setTxPower(const gs::core::TxPowers& powers)
 {
-    const int requested_power = std::clamp(txPower, 0, 63);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_tx_power = static_cast<uint8_t>(requested_power);
+        m_tx_powers = powers;
         for (const std::shared_ptr<UsbAdapter>& adapter : m_usb_adapters)
         {
             if (adapter->device && !adapter->should_stop.load())
@@ -514,7 +516,7 @@ void AndroidRawBroadcastTransport::setTxPower(int txPower)
                 // control transfer here deadlocks when the libusb event thread is in
                 // an RX callback waiting for that mutex. The adapter worker runs after
                 // the menu update releases it and owns all live control-plane I/O.
-                adapter->requested_tx_power.store(requested_power);
+                adapter->requested_tx_power.store(powers.of(static_cast<int>(adapter->index) + 1));
             }
         }
     }
@@ -685,8 +687,8 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             return UsbAdapterStartResult::Failed;
         }
         adapter->fd = fd;
-        // A pinned slot keeps the adapter's menu number when another adapter fails to
-        // open or opens out of order (Android APFPV reserves slots before a USB reset, so
+        // A pinned slot keeps the adapter's menu number, and with it the TX power, when another adapter fails to
+        // open or opens out of order (Android reserves slots before a USB reset, so
         // a replacement node may open late; Linux numbers adapters by USB port).
         adapter->index = slot >= 1 && slot <= static_cast<int>(kAndroidRawAdapterCount)
                              ? static_cast<size_t>(slot - 1)
@@ -797,20 +799,19 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
         const devourer::AdapterCaps caps = adapter->device->GetAdapterCaps();
         adapter->generation = caps.generation;
         adapter->model = usbAdapterModel(caps, adapter->usb_handle);
-        if (m_tx_power > 0)
+        const int tx_power = m_tx_powers.of(static_cast<int>(adapter->index) + 1);
+        LOGI("Starting adapter {} with TX power {}", adapter->index, tx_power);
+        try
         {
-            try
-            {
-                // Before the bring-up the driver only stores the value, so this needs no turn on the
-                // hub. Waiting for one here, with m_mutex held, would hang the GS when the other
-                // adapter is stuck in a control sequence.
-                adapter->device->SetTxPower(m_tx_power);
-            }
-            catch (const std::exception& e)
-            {
-                LOGE("SetTxPower threw on fd={}: {}", fd, e.what());
-                adapter->device.reset();
-            }
+            // Before the bring-up the driver only stores the value, so this needs no turn on the
+            // hub. Waiting for one here, with m_mutex held, would hang the GS when the other
+            // adapter is stuck in a control sequence.
+            adapter->device->SetTxPower(static_cast<uint8_t>(tx_power));
+        }
+        catch (const std::exception& e)
+        {
+            LOGE("SetTxPower threw on fd={}: {}", fd, e.what());
+            adapter->device.reset();
         }
         if (adapter->device)
         {
@@ -819,8 +820,8 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
                 resetTxAssemblerLocked();
                 m_tx_block_packets.clear();
             }
-            adapter->requested_tx_power.store(m_tx_power);
-            adapter->applied_tx_power.store(m_tx_power);
+            adapter->requested_tx_power.store(tx_power);
+            adapter->applied_tx_power.store(tx_power);
             // The channel and width Init() tunes to, set before the adapter is published:
             // a setChannel()/setChannelWidthMhz() from now on finds the adapter and its
             // request is applied by the channel worker after Init(), not overwritten here.
@@ -841,7 +842,10 @@ AndroidRawBroadcastTransport::UsbAdapterStartResult AndroidRawBroadcastTransport
             // Station mode owns bring-up and channel changes through StaLink.
             adapter->split_init &= m_frame_mode.load() != FrameMode::OpenIpcStation;
             adapter->channel_change_ready_time = Clock::now() + std::chrono::seconds(1);
-            m_usb_adapters.push_back(adapter);
+            // By number, not in the order they opened: "auto" transmits on the first one.
+            const auto next = std::find_if(m_usb_adapters.begin(), m_usb_adapters.end(),
+                                           [&adapter](const std::shared_ptr<UsbAdapter>& other) { return other->index > adapter->index; });
+            m_usb_adapters.insert(next, adapter);
         }
     }
     if (!adapter->device)

@@ -23,7 +23,8 @@ The MT7612U backend loads its firmware (`mt7662.bin`, `mt7662_rom_patch.bin`) fr
 a directory at runtime. The files come from linux-firmware (`mediatek/`, licence
 `LICENSES/LICENCE.ralink-a-mediatek-company-firmware`) and live in
 `components_gs/android_shared/assets/mt7612u_firmware`; `GsActivityBase` copies
-them to the app files dir and passes that path through `DeviceConfig`.
+them to the app files dir and passes that path through `DeviceConfig`. The Linux GS
+build (`gs/radio/CMakeLists.txt`) copies them to `gs/build/usb/mt7612u_firmware`.
 
 ## Local patches
 

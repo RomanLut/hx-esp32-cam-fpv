@@ -40,7 +40,7 @@ public:
     void cancelMenuSearchOrConnect() override;
 
     void setChannel(int ch) override;
-    void setTxPower(int txPower) override;
+    void setTxPower(const gs::core::TxPowers& powers) override;
     int get_input_dBm() const override;
     std::string getTransportMessage() const override;
 

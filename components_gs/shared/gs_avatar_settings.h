@@ -77,14 +77,6 @@ struct Settings
     // The goggles that the VTX was bound with, and the VTX itself. 0 is not known yet.
     uint32_t goggles = 0;
     uint32_t vtx = 0;
-    // Power of the beacons that the VTX needs all the time.
-    enum class Power
-    {
-        Low,
-        Medium,
-        High,
-    };
-    Power power = Power::Medium;
     // The value for each of vtxSettings() that was changed here for this VTX, by its number.
     std::map<uint8_t, int> vtx_values;
     // The same of the other ones that were paired before, by their ID: they get theirs back when they are paired again.
@@ -97,7 +89,7 @@ struct Settings
     bool isPaired() const { return goggles != 0 && vtx != 0; }
     bool operator==(const Settings& other) const
     {
-        return channel_mhz == other.channel_mhz && goggles == other.goggles && vtx == other.vtx && power == other.power && vtx_values == other.vtx_values;
+        return channel_mhz == other.channel_mhz && goggles == other.goggles && vtx == other.vtx && vtx_values == other.vtx_values;
     }
     bool operator!=(const Settings& other) const { return !(*this == other); }
 };

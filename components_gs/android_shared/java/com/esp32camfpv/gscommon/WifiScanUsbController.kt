@@ -72,13 +72,13 @@ class WifiScanUsbController(
                     activity.lifecycleScope.launch(Dispatchers.Main) {
                         syncMutex.withLock {
                             UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
-                            permissionRequestPendingDeviceName = null
                             permissionDeniedDeviceName =
                                 if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
                                     null
                                 } else {
-                                    intent.getUsbDevice()?.deviceName ?: findSupportedAdapter()?.deviceName
+                                    intent.getUsbDevice()?.deviceName ?: permissionRequestPendingDeviceName
                                 }
+                            permissionRequestPendingDeviceName = null
                             usbTopologyChanged = true
                         }
                         requestVrFocusRecovery("wifiScanUsbPermissionResult")
@@ -222,7 +222,10 @@ class WifiScanUsbController(
             }
 
             measuringTransportKind = activeTransportKind
-            val targetDevice = findSupportedAdapter()
+            val chosenNumber = withContext(Dispatchers.Default) {
+                NativeCore.getChosenAdapter(handle)
+            }
+            val targetDevice = findSupportedAdapter(chosenNumber)
             if (targetDevice == null) {
                 UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
                 updateState(ControllerState.NO_ADAPTER, "No supported RTL adapter detected")
@@ -299,8 +302,11 @@ class WifiScanUsbController(
                 return
             }
 
+            // The number that the adapter has in the modes that use two of them. 0 = it is a third one.
+            val permittedDevices = usbManager.deviceList.values.filter { usbManager.hasPermission(it) }
+            val slot = UsbAdapterNumbers.of(permittedDevices, keepWhenAlone = true)[targetDevice.deviceName] ?: 0
             val started = withContext(Dispatchers.Default) {
-                NativeCore.startWifiScanUsb(handle, connection.fileDescriptor)
+                NativeCore.startWifiScanUsb(handle, connection.fileDescriptor, slot)
             }
             if (!started) {
                 connection.close()
@@ -315,17 +321,23 @@ class WifiScanUsbController(
         }
     }
 
-    // The spectrum and the analog mode need an RTL8822B or RTL8822E, Avatar the latter, so of several adapters they take
+    // The spectrum, analog and Avatar modes need an RTL8822B or RTL8822E, so of several adapters they take
     // such a one, also when it is plugged in later. Without one they still get another adapter: the
-    // screen then says which chip is needed. Between two that suit, the name decides.
-    private fun findSupportedAdapter(): UsbDevice? {
-        val supported = usbManager.deviceList.values.filter { RtlUsbDeviceAllowlist.isSupported(it) }
+    // screen then says which chip is needed. The one chosen in the menu comes first when it suits, then the
+    // order of the numbers decides.
+    private fun findSupportedAdapter(chosenNumber: Int): UsbDevice? {
+        val supported = UsbAdapterNumbers.inOrder(usbManager.deviceList.values)
+        if (chosenNumber != 0) {
+            val numbers = UsbAdapterNumbers.of(supported, keepWhenAlone = true)
+            supported.firstOrNull { numbers[it.deviceName] == chosenNumber && RtlUsbDeviceAllowlist.givesSamples(it) }
+                ?.let { return it }
+        }
         val suits: (UsbDevice) -> Boolean = when (measuringTransportKind) {
             NativeCore.TRANSPORT_SPECTRUM, NativeCore.TRANSPORT_ANALOG -> RtlUsbDeviceAllowlist::givesSamples
             NativeCore.TRANSPORT_AVATAR -> RtlUsbDeviceAllowlist::keepsSchedule
             else -> return supported.firstOrNull()
         }
-        return supported.minWithOrNull(compareBy<UsbDevice> { !suits(it) }.thenBy { it.deviceName })
+        return supported.firstOrNull(suits) ?: supported.firstOrNull()
     }
 
     private fun requestPermission(device: UsbDevice) {

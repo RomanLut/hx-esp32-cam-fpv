@@ -97,7 +97,8 @@ class RawBroadcastUsbController(
     }
 
     private val reenumeratingAdapters = mutableListOf<ReenumeratingAdapter>()
-    private val stationSlots = mutableMapOf<String, Int>()
+    // Number of each adapter in the menu, by its USB name.
+    private val adapterSlots = mutableMapOf<String, Int>()
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -409,35 +410,41 @@ class RawBroadcastUsbController(
 
             // A bad second adapter must not tear down a healthy first adapter on every poll.
             // Preserve working connections and retry only devices missing from the native set.
-            // A warm Go radio can return under a new USB name and open last. Reserve
-            // APFPV slots before resetting either radio, then transfer each slot to
-            // the replacement node. RAW and WFB keep their native open order.
-            val apfpv = activeTransportKind == NativeCore.TRANSPORT_OPENIPC_APFPV
-            if (apfpv)
+            // A warm Go radio can return under a new USB name and open last. Reserve the
+            // slots before resetting either radio, then transfer each slot to the
+            // replacement node: every mode numbers the adapters in the same order, because
+            // the TX power and the choice of the TX adapter belong to the number.
+            val numbers = UsbAdapterNumbers.of(
+                permittedTargetDevices,
+                keepWhenAlone = activeTransportKind != NativeCore.TRANSPORT_OPENIPC_APFPV
+            )
+            if (reenumeratingAdapters.isEmpty())
             {
-                if (activeDeviceNames.isEmpty() && reenumeratingAdapters.isEmpty() &&
-                    stationSlots.keys != targetDeviceNames)
+                // The adapter that comes first can appear last, also after power-on. The other one is
+                // running with its number then, and starts again with its own.
+                if (UsbAdapterNumbers.areDifferent(permittedTargetDevices) &&
+                    activeDeviceNames.any { adapterSlots[it] != numbers[it] })
                 {
-                    stationSlots.clear()
+                    stopCurrentAdapterSync(handle)
                 }
-                stationSlots.keys.retainAll(targetDeviceNames + reenumeratingAdapters.map { it.resetDeviceName })
-                val ordered = permittedTargetDevices.sortedWith(compareBy({ it.vendorId }, { it.productId }, { it.deviceName }))
-                for (device in ordered)
+                if (activeDeviceNames.isEmpty())
                 {
-                    if (device.deviceName in stationSlots || reenumeratingAdapters.any { it.isReplacement(device) })
-                    {
-                        continue
-                    }
-                    val free = (1..MAX_RAW_BROADCAST_ADAPTERS).firstOrNull { it !in stationSlots.values }
-                    if (free != null)
-                    {
-                        stationSlots[device.deviceName] = free
-                    }
+                    adapterSlots.clear()
                 }
             }
-            else
+            adapterSlots.keys.retainAll(targetDeviceNames + reenumeratingAdapters.map { it.resetDeviceName })
+            for (device in permittedTargetDevices)
             {
-                stationSlots.clear()
+                if (device.deviceName in adapterSlots || reenumeratingAdapters.any { it.isReplacement(device) })
+                {
+                    continue
+                }
+                val free = (listOfNotNull(numbers[device.deviceName]) + (1..UsbAdapterNumbers.COUNT))
+                    .firstOrNull { it !in adapterSlots.values }
+                if (free != null)
+                {
+                    adapterSlots[device.deviceName] = free
+                }
             }
             val startedConnections = activeConnections.toMutableList()
             val startedDeviceNames = activeDeviceNames.toMutableSet()
@@ -455,15 +462,12 @@ class RawBroadcastUsbController(
                 val reenumerated = reenumeratingAdapters.firstOrNull { it.isReplacement(targetDevice) }
                 reenumerated?.let {
                     reenumeratingAdapters.remove(it)
-                    stationSlots.remove(it.resetDeviceName)?.let { slot ->
-                        stationSlots[targetDevice.deviceName] = slot
+                    adapterSlots.remove(it.resetDeviceName)?.let { slot ->
+                        adapterSlots[targetDevice.deviceName] = slot
                     }
                 }
-                val stationSlot = stationSlots[targetDevice.deviceName] ?: 0
-                if (apfpv)
-                {
-                    Log.i(LOG_TAG, "APFPV slot $stationSlot USB ${targetDevice.vendorId}:${targetDevice.productId} ${targetDevice.deviceName}")
-                }
+                val slot = adapterSlots[targetDevice.deviceName] ?: 0
+                Log.i(LOG_TAG, "Adapter $slot USB ${targetDevice.vendorId}:${targetDevice.productId} ${targetDevice.deviceName}")
                 // Snapshot before the reset: the re-enumerated node can already be listed by
                 // the time the native call returns, and it must not count as pre-existing.
                 val deviceNamesBeforeStart = usbManager.deviceList.keys.toSet()
@@ -472,7 +476,7 @@ class RawBroadcastUsbController(
                         handle,
                         connection.fileDescriptor,
                         reenumerated == null,
-                        stationSlot
+                        slot
                     )
                 }
                 if (startResult == NativeCore.RAW_USB_START_REENUMERATING) {
@@ -511,9 +515,7 @@ class RawBroadcastUsbController(
     }
 
     private fun findSupportedAdapters(): List<UsbDevice> {
-        return usbManager.deviceList.values.filter { device ->
-            RtlUsbDeviceAllowlist.isSupported(device)
-        }.sortedBy { device -> device.deviceName }.take(MAX_RAW_BROADCAST_ADAPTERS)
+        return UsbAdapterNumbers.inOrder(usbManager.deviceList.values).take(UsbAdapterNumbers.COUNT)
     }
 
     private fun requestPermission(device: UsbDevice) {
@@ -583,6 +585,5 @@ class RawBroadcastUsbController(
     private companion object {
         const val LOG_TAG = "RawBroadcastUsb"
         const val PERMISSION_OWNER = "raw-broadcast"
-        const val MAX_RAW_BROADCAST_ADAPTERS = 2
     }
 }

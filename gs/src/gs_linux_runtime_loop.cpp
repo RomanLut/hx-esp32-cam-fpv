@@ -723,11 +723,19 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
 
             // Wi-Fi Scan renders its own full-screen channel graph. RAW link status
             // and link-quality gauges are meaningless there and obscure the graph.
+            // A hot GS is still told.
             const bool show_link_overlays =
                 !gs::core::isMeasurementTransportKind(currentTransportKind());
-            if (show_link_overlays && s_groundstation_config.osdTopStatusLine)
+            if (s_groundstation_config.osdTopStatusLine)
             {
-                gs::imgui::drawTopOverlayStatus(input, overlay_width);
+                if (show_link_overlays)
+                {
+                    gs::imgui::drawTopOverlayStatus(input, overlay_width);
+                }
+                else
+                {
+                    gs::imgui::drawMeasurementOverlayStatus(input, overlay_width);
+                }
             }
             if (show_link_overlays)
             {
@@ -818,6 +826,10 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
         {
             handleRenderHotkeys(config, ignore_keys);
         }
+        // Not before both, the menu and the keys of a playback: the end of a playback and the opening of the page after it are
+        // one step then.
+        setReceptionPaused(gs::menu::g_osdMenuController.isPlaybackPageOpen() ||
+                           (s_playbackManager != nullptr && s_playbackManager->status().active));
         processPendingRestart(argv);
         processPendingWifiChannelChange();
 
@@ -826,10 +838,6 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             pendingOsdFontReload();
         }
 
-        // Not before both, the menu and the keys of a playback: the end of a playback and the opening of the page after it are
-        // one step then.
-        setReceptionPaused(gs::menu::g_osdMenuController.isPlaybackPageOpen() ||
-                           (s_playbackManager != nullptr && s_playbackManager->status().active));
         // The flight OSD is drawn by this render callback's thread.
         const std::optional<std::string> reloaded_font = processPendingOsdFontReload(config);
         if (reloaded_font.has_value())

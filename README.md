@@ -269,7 +269,7 @@ ESP32 APFPV mode does not use Devourer: it uses the built-in Wi-Fi on Android an
 
 **Recommended card:** for 5.8 GHz, one **RTL8812EU** card is enough: it has high output power and works with the spectrum analyzer, analog video and Walksnail Avatar. It does not receive 2.4 GHz.
 
-**Recommended combination for both bands:** one **RTL8812BU / RTL8822BU** card for the spectrum analyzer, plus one card with high output power, such as [Comfast CF-912AC](/doc/wifi_cards.md#comfast-cf-912ac-rtl8812au) (RTL8812AU). In ESP32 RAW Broadcast and OpenIPC WFB-ng modes both cards receive video, and the one selected in *RAW TX Interface* transmits: select the high-power card there.
+**Recommended combination for both bands:** one **RTL8812BU / RTL8822BU** card for the spectrum analyzer, plus one card with high output power, such as [Comfast CF-912AC](/doc/wifi_cards.md#comfast-cf-912ac-rtl8812au) (RTL8812AU). In ESP32 RAW Broadcast and OpenIPC WFB-ng modes both cards receive video, and the one selected in *TX Adapter* transmits: select the high-power card there.
 
 **If you also want to use RubyFPV** (dualboot SD card): of the tested cards below, RubyFPV supports only the **RTL8812AU / RTL8811AU / RTL8821AU** and **RTL8812EU** cards, not RTL8812BU / RTL8822BU. Of these, only the RTL8812EU also works with the spectrum analyzer and analog video. The best choice is **two RTL8812EU cards**. They do not receive 2.4 GHz, so the ESP32 air unit has to be an **ESP32-C5**.
 
@@ -286,8 +286,6 @@ The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU**, **RT
 
 On Radxa, Raspberry Pi and Linux, cards can be plugged in or swapped while the ground station is running, and it also starts without a card.
 
-Support for the untested cards is not mature in Devourer and has bugs. Please use tested cards.
-
 Untested cards:
 
 | Network card | 2.4GHz | 5.8GHz |
@@ -301,14 +299,14 @@ Untested cards:
 | RTL8731BU / RTL8733BU | ? | ? |
 | RTL8852BU / RTL8832BU (Wi-Fi 6) | ? | ? |
 | RTL8852CU / RTL8832CU (Wi-Fi 6) | ? | ? |
-| MT7612U / MT7662U (MediaTek), Android and Oculus only | ? | ? |
+| MT7612U / MT7662U (MediaTek) | ? | + |
 
 ? The chipset itself (e.g. RTL8822BU, RTL8812BU, RTL8821CU) supports both 2.4 GHz and 5 GHz, but the finished hardware may not implement both bands.
 
 <details>
 <summary>Adapter models (recognized USB IDs)</summary>
 
-Only adapters marked **Tested** were checked. Other models are listed because their USB ID is in the supported list. MT7612U adapters work only with the Android and Oculus apps.
+Only adapters marked **Tested** were checked. Other models are listed because their USB ID is in the supported list.
 
 | Adapter | Chipset | USB ID | Tested |
 |---------|---------|:------:|:------:|

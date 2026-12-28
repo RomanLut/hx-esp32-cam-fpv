@@ -90,7 +90,7 @@ public:
     void send(const void* data, size_t size, bool flush) override;
     bool receive(void* data, size_t& size, bool& restoredByFEC) override;
     void setChannel(int ch) override;
-    void setTxPower(int txPower) override;
+    void setTxPower(const gs::core::TxPowers& powers) override;
     void setTxInterface(const std::string& interface) override;
     size_t get_data_rate() const override;
     int get_input_dBm() const override;
@@ -262,7 +262,7 @@ private:
     std::vector<std::shared_ptr<UsbAdapter>> m_usb_adapters;
     Clock::time_point m_last_adapter_transition_time = Clock::time_point::min();
     gs::core::TxFecBlockEncoder m_tx_fec_encoder;
-    uint8_t m_tx_power = 0;
+    gs::core::TxPowers m_tx_powers;
     // Steady-clock epoch, not time_point::min(): now - min() overflows.
     std::atomic<Clock::time_point::rep> m_last_rx_packet_tp {0};
     size_t m_packet_header_offset = 0;
