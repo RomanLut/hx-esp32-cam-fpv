@@ -1347,16 +1347,15 @@ void AndroidAvatarTransport::send(IRadio& radio, RealtekIqStream& stream, gs::av
 
 //===================================================================================
 //===================================================================================
-// The assembler wants a start code.
+// Completes the pictures for the decoder and the recording. The assembler wants a start code.
 void AndroidAvatarTransport::onNal(const uint8_t* data, size_t size)
 {
-    if (!m_slice_filter.keep(data, size))
+    m_repair.push(data, size, [this](const uint8_t* nal, size_t nal_size)
     {
-        return;
-    }
-    m_nal.assign({0, 0, 0, 1});
-    m_nal.insert(m_nal.end(), data, data + size);
-    m_assembler.pushNalu(m_nal.data(), m_nal.size(), true);
+        m_nal.assign({0, 0, 0, 1});
+        m_nal.insert(m_nal.end(), nal, nal + nal_size);
+        m_assembler.pushNalu(m_nal.data(), m_nal.size(), true);
+    });
 }
 
 //===================================================================================

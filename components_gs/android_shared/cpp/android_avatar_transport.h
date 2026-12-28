@@ -21,9 +21,9 @@
 #include "gs_recordings_storage.h"
 #include "gs_top_overlay_shared.h"
 #include "openipc_access_unit.h"
+#include "openipc_h265_repair.h"
 #include "openipc_mp4_recorder.h"
 #include "openipc_recording_files.h"
-#include "openipc_sps.h"
 #include "openipc_telemetry.h"
 #include "realtek_iq_chip.h"
 #if defined(__ANDROID__)
@@ -135,7 +135,7 @@ private:
     // By the thread that hands on the video.
     gs::openipc::AccessUnitAssembler m_assembler;
     std::vector<uint8_t> m_nal;
-    gs::openipc::H265SliceFilter m_slice_filter;
+    gs::openipc::H265PictureRepair m_repair;
     gs::avatar::PictureClock m_picture_clock;
     std::atomic<uint32_t> m_pictures = {0};
     std::atomic<int64_t> m_last_picture_ms = {0};

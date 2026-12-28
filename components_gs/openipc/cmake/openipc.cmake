@@ -115,6 +115,7 @@ set(GS_OPENIPC_GLUE_SOURCES
     ${GS_OPENIPC_DIR}/cpp/openipc_wfb_frame.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_wfb_link.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_access_unit.cpp
+    ${GS_OPENIPC_DIR}/cpp/openipc_h265_repair.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_sps.cpp
     $<$<BOOL:${ANDROID}>:${GS_OPENIPC_DIR}/cpp/openipc_video_decoder.cpp>
     ${GS_OPENIPC_DIR}/cpp/openipc_telemetry.cpp

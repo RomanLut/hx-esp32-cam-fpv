@@ -8,6 +8,8 @@
 namespace gs::openipc
 {
 
+class BitReader;
+
 //===================================================================================
 //===================================================================================
 // Picture size that a sequence parameter set describes, after cropping.
@@ -65,34 +67,8 @@ std::vector<uint8_t> withoutReordering(const uint8_t* data, size_t size);
 // Whether an H.264 slice NAL unit (with or without its start code) belongs to a picture that can refer to later ones (B).
 bool isH264BSlice(const uint8_t* data, size_t size);
 
-//===================================================================================
-//===================================================================================
-// Leaves out the slices of H.265 pictures whose first slice was lost, for a link that can lose any part of the stream.
-// Without that slice, the next ones look like more of the picture before. The hardware decoder of the Oculus Go
-// (Snapdragon 821) stops for 100 to 200 ms at such a mixture, and also at a picture without its beginning. A picture
-// that only lacks later slices is no problem.
-class H265SliceFilter
-{
-public:
-    // A NAL unit without start code. False: it does not belong to the picture that was begun.
-    bool keep(const uint8_t* data, size_t size);
-
-private:
-    bool readSps(const uint8_t* data, size_t size);
-    bool readPps(const uint8_t* data, size_t size);
-
-    // Where the number of the picture is in a slice header.
-    bool m_sps_known = false;
-    bool m_pps_known = false;
-    bool m_separate_planes = false;
-    bool m_dependent_slices = false;
-    bool m_output_flag = false;
-    int m_extra_bits = 0;
-    int m_address_bits = 0;
-    int m_order_bits = 0;
-
-    std::optional<uint32_t> m_picture;
-    bool m_kept = false;
-};
+// H.265 seq_parameter_set_rbsp (7.3.2.2.1) after the NAL header, up to the conformance window. coded gets the size before
+// cropping. False when it is damaged.
+bool readH265SpsSize(BitReader& reader, SpsPictureSize& shown, SpsPictureSize& coded, bool& separate_planes);
 
 }

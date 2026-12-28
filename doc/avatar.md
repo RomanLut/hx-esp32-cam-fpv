@@ -16,6 +16,7 @@ The mode exists thanks to **[AVATAR-OPENRF](https://github.com/Fire18Parrot/AVAT
 - The video comes as good as the link allows, without a setting. An RTL8812BU or RTL8822BU receives everything that the VTX sends: up to 24 Mbit/s with a good signal. When the signal gets weaker or the processor is too busy, the ground station asks the VTX for less at once, so that the picture gets coarser instead of breaking up, and for more again when the signal is good for some seconds.
 - An RTL8812EU can receive only a part of what the VTX sends. The VTX repeats everything then, and about 2 Mbit/s of video are left. The picture is much coarser than in the goggles, mostly in movement.
 - The OSD of the flight controller is shown. The VTX loses about a quarter of its data in this mode, which the ground station repairs. A text that changes can be incomplete for a second.
+- When a part of a picture is lost on the way, this part shows the picture before for a moment. The recording has the same complete pictures.
 - When the signal is lost, the last picture stays on the screen with a red frame, and the ground station connects again by itself. When you switch the VTX off and on, the picture comes back 10 to 20 seconds later.
 - There is no sound. The VTX is bound and its channel is set with its goggles. The settings of its camera can be changed [here](#picture) as well.
 

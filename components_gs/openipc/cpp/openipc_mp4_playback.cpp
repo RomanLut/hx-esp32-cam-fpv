@@ -15,6 +15,7 @@
 #include "Log.h"
 #include "openipc_access_unit.h"
 #include "openipc_fmp4_reader.h"
+#include "openipc_h265_repair.h"
 #include "openipc_mp4_recorder.h"
 #include "openipc_playback_gate.h"
 #include "openipc_sps.h"
@@ -171,6 +172,21 @@ std::string OpenIpcMp4Playback::playMp4(const std::string& path, const Mp4Playba
     }
     LOGI("MP4 playback started: {} ({} ms)", path, total_ms);
 
+    // Recordings of a link can have gaps in their pictures, where the decoder would stop for a while. New ones have
+    // none, as the pictures are completed on reception. A picture that is missing completely has no time in the file, and the decoder does without it.
+    H265PictureRepair repair(false);
+    std::vector<uint8_t> repaired;
+    const H265PictureRepair::Sink keep_repaired = [&repaired](const uint8_t* nal, size_t size)
+    {
+        repaired.insert(repaired.end(), {0, 0, 0, 1});
+        repaired.insert(repaired.end(), nal, nal + size);
+    };
+    const bool repairs = use_reader && reader.isH265();
+    if (repairs)
+    {
+        repair.pushAnnexB(reader.parameterSets().data(), reader.parameterSets().size(), keep_repaired);
+    }
+
     std::vector<uint8_t> sample(AccessUnitAssembler::kMaxAccessUnitBytes);
     FragmentedMp4Reader::Sample fragment_sample;
     bool input_done = false;
@@ -192,6 +208,14 @@ std::string OpenIpcMp4Playback::playMp4(const std::string& path, const Mp4Playba
             data = fragment_sample.data.data();
             size = fragment_sample.data.size();
             pts_us = fragment_sample.pts_us;
+            if (repairs && !input_done)
+            {
+                repaired.clear();
+                repair.pushAnnexB(data, size, keep_repaired);
+                repair.endPicture(keep_repaired);
+                data = repaired.data();
+                size = repaired.size();
+            }
         }
         else
         {
@@ -259,10 +283,11 @@ std::string OpenIpcMp4Playback::playMp4(const std::string& path, const Mp4Playba
         LOGE("MP4 playback of {} stopped: {} after {} samples", path, error, samples);
         return error;
     }
-    LOGI("MP4 playback finished: {} ({} samples, {} rejected, in {} ms via {}: reading {} ms, decoder input wait {} ms)",
+    LOGI("MP4 playback finished: {} ({} samples, {} rejected, {} slices replaced, in {} ms via {}: reading {} ms, decoder input wait {} ms)",
          path,
          samples,
          rejected,
+         repair.replacedSlices(),
          (nowUs() - started_us) / 1000,
          use_reader ? "fragment reader" : "extractor",
          read_us / 1000,

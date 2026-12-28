@@ -16,6 +16,7 @@
 
 #include "openipc_access_unit.h"
 #include "openipc_fmp4_reader.h"
+#include "openipc_h265_repair.h"
 #include "openipc_mp4_recorder.h"
 #include "openipc_sps.h"
 
@@ -1153,13 +1154,17 @@ TEST(OpenIpcMp4, ACodecChangeEndsTheRecordingBetweenTwoFilesToo)
 
 //===================================================================================
 //===================================================================================
+// The parameter sets of a Walksnail Avatar VTX.
+const std::vector<uint8_t> kAvatarSps = {0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00,
+    0x03, 0x00, 0x96, 0xa0, 0x03, 0xc0, 0x80, 0x10, 0xe5, 0x96, 0xb9, 0x24, 0xc9, 0xae, 0x59, 0xcd,
+    0x40, 0x40, 0x40, 0x41, 0x00, 0x00, 0x03, 0x00, 0x0a, 0x00, 0x00, 0x03, 0x02, 0x58, 0x08};
+const std::vector<uint8_t> kAvatarPps = {0x44, 0x01, 0xe0, 0x7e, 0xb0, 0x26, 0x40};
+
+//===================================================================================
+//===================================================================================
 // The start of the slices of a Walksnail Avatar VTX: a keyframe and two pictures after it, 1st, 2nd, 9th and 17th slice.
 TEST(OpenIpcMp4, LeavesOutSlicesWithoutTheirPicture)
 {
-    const std::vector<uint8_t> sps = {0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00,
-        0x03, 0x00, 0x96, 0xa0, 0x03, 0xc0, 0x80, 0x10, 0xe5, 0x96, 0xb9, 0x24, 0xc9, 0xae, 0x59, 0xcd,
-        0x40, 0x40, 0x40, 0x41, 0x00, 0x00, 0x03, 0x00, 0x0a, 0x00, 0x00, 0x03, 0x02, 0x58, 0x08};
-    const std::vector<uint8_t> pps = {0x44, 0x01, 0xe0, 0x7e, 0xb0, 0x26, 0x40};
     const std::vector<uint8_t> message = {0x4e, 0x01, 0x05, 0x19};
     using Picture = std::vector<std::vector<uint8_t>>;
     const Picture key = {
@@ -1177,13 +1182,19 @@ TEST(OpenIpcMp4, LeavesOutSlicesWithoutTheirPicture)
         {0x02, 0x01, 0x41, 0xe4, 0x05, 0x71, 0x02, 0x98},
         {0x02, 0x01, 0x4f, 0x04, 0x05, 0x71, 0x02, 0x98},
         {0x02, 0x01, 0x5e, 0x04, 0x05, 0x71, 0x02, 0x98}};
-    H265SliceFilter filter;
-    const auto keeps = [&filter](const std::vector<uint8_t>& nal) { return filter.keep(nal.data(), nal.size()); };
+    H265PictureRepair repair;
+    const auto keeps = [&repair](const std::vector<uint8_t>& nal)
+    {
+        std::vector<std::vector<uint8_t>> out;
+        repair.push(nal.data(), nal.size(), [&out](const uint8_t* data, size_t size) { out.emplace_back(data, data + size); });
+        CHECK(out.empty() || (out.size() == 1 && out[0] == nal));
+        return !out.empty();
+    };
 
     // Without the parameter sets nothing is known.
     CHECK(keeps(second[1]));
-    CHECK(keeps(sps));
-    CHECK(keeps(pps));
+    CHECK(keeps(kAvatarSps));
+    CHECK(keeps(kAvatarPps));
     // The stream starts in the middle of a picture.
     CHECK(!keeps(second[2]));
     for (const Picture& picture : {key, second, third})
@@ -1206,6 +1217,152 @@ TEST(OpenIpcMp4, LeavesOutSlicesWithoutTheirPicture)
     CHECK(!keeps(second[3]));
     CHECK(keeps(third[3]));
     // Too short.
-    CHECK(!filter.keep(third[0].data(), 2));
-    CHECK(!filter.keep(third[0].data(), 3));
+    CHECK(!keeps({third[0].begin(), third[0].begin() + 2}));
+    CHECK(!keeps({third[0].begin(), third[0].begin() + 3}));
+}
+
+//===================================================================================
+//===================================================================================
+// The start of a slice of the same VTX: 17 slices, one per row of 30 blocks. Picture 0 is the keyframe.
+std::vector<uint8_t> avatarSlice(int picture, int row)
+{
+    const int block = row * 30;
+    if (picture == 0)
+    {
+        // 011 for an I slice after the number of the first block, then the filters and the quantizer. Two coded bytes.
+        if (row == 0)
+        {
+            return {0x26, 0x01, 0xaf, 0x15, 0x80, 0xa1, 0x6b};
+        }
+        return {0x26, 0x01, static_cast<uint8_t>(0x20 | (block >> 5)), static_cast<uint8_t>((block & 31) << 3 | 3), 0xc5, 0x60, 0xad, 0xf8};
+    }
+    const auto address = static_cast<uint8_t>(block >> 4);
+    const auto low = static_cast<uint8_t>((block & 15) << 4);
+    // The number has 8 bits, after 010 for a P slice; then 1 for the set of reference pictures of the SPS, 0 for the first
+    // one, 1 for motion of the picture before.
+    if (row == 0)
+    {
+        return {0x02, 0x01, static_cast<uint8_t>(0xd0 | (picture >> 5)), static_cast<uint8_t>((picture << 3) | 5), 0xc4, 0x11, 0x80};
+    }
+    return {0x02, 0x01, static_cast<uint8_t>(0x40 | address), static_cast<uint8_t>(low | 4), static_cast<uint8_t>((picture << 1) | 1), 0x71, 0x04, 0x60};
+}
+
+//===================================================================================
+//===================================================================================
+// Slices and pictures that a link has lost are replaced. A decoder (ffmpeg) showed the expected ones as exact copies of the
+// picture before.
+TEST(OpenIpcMp4, ReplacesLostSlices)
+{
+    using Slices = std::vector<std::vector<uint8_t>>;
+    constexpr int kRows = 17;
+    H265PictureRepair repair;
+    Slices out;
+    const H265PictureRepair::Sink sink = [&out](const uint8_t* data, size_t size) { out.emplace_back(data, data + size); };
+    const auto push = [&](const std::vector<uint8_t>& nal) { repair.push(nal.data(), nal.size(), sink); };
+    const auto pushPicture = [&](int picture, const std::vector<int>& lost)
+    {
+        for (int row = 0; row < kRows; row++)
+        {
+            if (std::find(lost.begin(), lost.end(), row) == lost.end())
+            {
+                push(avatarSlice(picture, row));
+            }
+        }
+    };
+    push(kAvatarSps);
+    push(kAvatarPps);
+    // Nothing tells yet that there is one slice per row.
+    pushPicture(0, {5});
+    pushPicture(1, {3});
+    pushPicture(2, {});
+    CHECK_EQ(repair.replacedSlices(), 0u);
+
+    // In the middle, then the last one: noticed at the next picture.
+    out.clear();
+    pushPicture(3, {3, 16});
+    pushPicture(4, {});
+    CHECK_EQ(repair.replacedSlices(), 2u);
+    REQUIRE(out.size() == 2 * kRows);
+    CHECK(out[2] == avatarSlice(3, 2));
+    CHECK(out[3] == (std::vector<uint8_t>{0x02, 0x01, 0x45, 0xa4, 0x07, 0x41, 0x38, 0xc1, 0x80, 0x00, 0xc9, 0x80}));
+    CHECK(out[4] == avatarSlice(3, 4));
+    // Lower than the others.
+    CHECK(out[16] == (std::vector<uint8_t>{0x02, 0x01, 0x5e, 0x04, 0x07, 0x41, 0x38, 0xc1, 0x80, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x4a, 0xc0}));
+    CHECK(out[17] == avatarSlice(4, 0));
+
+    // The first ones. A message after the picture comes after what is missing at its end.
+    out.clear();
+    pushPicture(5, {0, 1, 15, 16});
+    const std::vector<uint8_t> message = {0x50, 0x01, 0x05, 0x11};
+    push(message);
+    REQUIRE(out.size() == kRows + 1);
+    CHECK(out[0] == (std::vector<uint8_t>{0x02, 0x01, 0xd0, 0x2d, 0x04, 0xe0, 0xc1, 0x80, 0x00, 0xc9, 0x80}));
+    CHECK(out[2] == avatarSlice(5, 2));
+    CHECK(out[17] == message);
+
+    // A whole picture.
+    out.clear();
+    pushPicture(7, {});
+    REQUIRE(out.size() == 2 * kRows);
+    CHECK(out[17] == avatarSlice(7, 0));
+    // The one after the keyframe, which stays as it is.
+    out.clear();
+    pushPicture(0, {});
+    pushPicture(2, {});
+    REQUIRE(out.size() == 3 * kRows);
+    CHECK(out[0] == avatarSlice(0, 0));
+    CHECK(out[16] == avatarSlice(0, 16));
+    CHECK(out[34] == avatarSlice(2, 0));
+
+    // A damaged keyframe becomes picture 3, and the ones after it go on from there.
+    out.clear();
+    pushPicture(0, {4});
+    pushPicture(1, {});
+    REQUIRE(out.size() == 2 * kRows);
+    CHECK(out[0] == (std::vector<uint8_t>{0x02, 0x01, 0xd8, 0x1c, 0xc5, 0x60, 0xa1, 0x6b}));
+    CHECK(out[4] == (std::vector<uint8_t>{0x02, 0x01, 0x47, 0x84, 0x07, 0x01, 0x38, 0xc1, 0x80, 0x00, 0xc9, 0x80}));
+    CHECK(out[17] == avatarSlice(4, 0));
+    CHECK(out[33] == avatarSlice(4, 16));
+    // A missing one becomes a copy, and so does the next picture.
+    out.clear();
+    pushPicture(2, {});
+    REQUIRE(out.size() == kRows);
+    CHECK(out[0] == avatarSlice(5, 0));
+    out.clear();
+    pushPicture(1, {});
+    REQUIRE(out.size() == 2 * kRows);
+    CHECK(out[17] == avatarSlice(7, 0));
+    // The next good one ends that.
+    out.clear();
+    pushPicture(0, {});
+    pushPicture(1, {});
+    REQUIRE(out.size() == 2 * kRows);
+    CHECK(out[0] == avatarSlice(0, 0));
+    CHECK(out[17] == avatarSlice(1, 0));
+
+    // Not after a longer gap: that is another part of the stream.
+    out.clear();
+    pushPicture(40, {});
+    CHECK(out.size() == kRows);
+    // A slice that comes twice.
+    push(avatarSlice(40, 7));
+    CHECK(out.size() == kRows);
+
+    // Without whole pictures, for a file.
+    H265PictureRepair slices_only(false);
+    out.clear();
+    for (const auto& nal : {kAvatarSps, kAvatarPps})
+    {
+        slices_only.push(nal.data(), nal.size(), sink);
+    }
+    for (const int picture : {0, 1, 3})
+    {
+        for (int row = 0; row < kRows; row++)
+        {
+            const std::vector<uint8_t> nal = avatarSlice(picture, row);
+            slices_only.push(nal.data(), nal.size(), sink);
+        }
+        slices_only.endPicture(sink);
+    }
+    CHECK(out.size() == 2 + 3 * kRows);
 }

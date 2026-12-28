@@ -6,6 +6,7 @@
 
 #include "openipc_access_unit.h"
 #include "openipc_bit_reader.h"
+#include "openipc_bit_writer.h"
 
 namespace gs::openipc
 {
@@ -238,60 +239,12 @@ void readVui(BitReader& reader, H264StreamInfo& info)
     reader.skip(nal_hrd || vcl_hrd ? 2 : 1);  // low_delay_hrd_flag, pic_struct_present_flag
 }
 
-//===================================================================================
-//===================================================================================
-// Puts bits together to the payload of a NAL unit.
-class BitWriter
-{
-public:
-    void bits(uint32_t value, int count)
-    {
-        for (int i = count - 1; i >= 0; i--)
-        {
-            if (m_count++ % 8 == 0)
-            {
-                m_data.push_back(0);
-            }
-            m_data.back() = static_cast<uint8_t>(m_data.back() | (((value >> i) & 1) << (7 - (m_count - 1) % 8)));
-        }
-    }
-
-    // Appends the payload with the emulation prevention bytes (00 00 -> 00 00 03).
-    void append(std::vector<uint8_t>& out) const
-    {
-        int zeros = 0;
-        for (const uint8_t byte : m_data)
-        {
-            if (zeros >= 2 && byte <= 3)
-            {
-                out.push_back(3);
-                zeros = 0;
-            }
-            zeros = byte == 0 ? zeros + 1 : 0;
-            out.push_back(byte);
-        }
-    }
-
-    // Exp-Golomb code, ue(v), of a number below 65535.
-    void ue(uint32_t value)
-    {
-        int length = 1;
-        while (((value + 1) >> length) != 0)
-        {
-            length++;
-        }
-        bits(value + 1, 2 * length - 1);
-    }
-
-private:
-    std::vector<uint8_t> m_data;
-    size_t m_count = 0;
-};
+}
 
 //===================================================================================
 //===================================================================================
 // H.265 seq_parameter_set_rbsp (7.3.2.2.1) up to the conformance window. coded gets the size before cropping.
-bool readH265(BitReader& reader, SpsPictureSize& out, SpsPictureSize& coded, bool& separate_planes)
+bool readH265SpsSize(BitReader& reader, SpsPictureSize& out, SpsPictureSize& coded, bool& separate_planes)
 {
     reader.skip(4);  // sps_video_parameter_set_id
     const int sub_layers = static_cast<int>(reader.bits(3));
@@ -336,8 +289,6 @@ bool readH265(BitReader& reader, SpsPictureSize& out, SpsPictureSize& coded, boo
     return finishSize(reader, width, height, 0, 0, coded) && finishSize(reader, width, height, crop_x, crop_y, out);
 }
 
-}
-
 //===================================================================================
 //===================================================================================
 // Skips the start code and the NAL header and reads the codec's SPS layout.
@@ -365,7 +316,7 @@ bool readSpsPictureSize(const uint8_t* data, size_t size, bool h265, SpsPictureS
     }
     SpsPictureSize coded;
     bool separate_planes = false;
-    return readH265(reader, out, coded, separate_planes);
+    return readH265SpsSize(reader, out, coded, separate_planes);
 }
 
 //===================================================================================
@@ -530,132 +481,6 @@ bool isH264BSlice(const uint8_t* data, size_t size)
     reader.ue();
     const uint32_t slice = reader.ue();
     return reader.ok() && slice % 5 == 1;
-}
-
-//===================================================================================
-//===================================================================================
-// Reads on in the SPS where the size ends.
-bool H265SliceFilter::readSps(const uint8_t* data, size_t size)
-{
-    BitReader reader(data, size);
-    reader.skip(16);  // NAL header
-    SpsPictureSize shown;
-    SpsPictureSize coded;
-    m_separate_planes = false;
-    if (!readH265(reader, shown, coded, m_separate_planes))
-    {
-        return false;
-    }
-    reader.ue();  // bit_depth_luma_minus8
-    reader.ue();  // bit_depth_chroma_minus8
-    m_order_bits = static_cast<int>(reader.ue()) + 4;
-    // It is after the sub-layers, which profile_tier_level had the number of.
-    const int sub_layers = size > 2 ? (data[2] >> 1) & 7 : 0;
-    for (int i = reader.flag() ? 0 : sub_layers; i <= sub_layers; i++)
-    {
-        reader.ue();  // sps_max_dec_pic_buffering_minus1
-        reader.ue();  // sps_max_num_reorder_pics
-        reader.ue();  // sps_max_latency_increase_plus1
-    }
-    const uint32_t smallest = reader.ue() + 3;
-    const uint32_t block = smallest + reader.ue();
-    if (!reader.ok() || m_order_bits > 16 || block < 3 || block > 6)
-    {
-        return false;
-    }
-    const auto blocks = [block](int length) { return (static_cast<uint32_t>(length) + (1U << block) - 1) >> block; };
-    const uint32_t count = blocks(coded.width) * blocks(coded.height);
-    m_address_bits = 0;
-    while ((1U << m_address_bits) < count)
-    {
-        m_address_bits++;
-    }
-    return true;
-}
-
-//===================================================================================
-//===================================================================================
-bool H265SliceFilter::readPps(const uint8_t* data, size_t size)
-{
-    BitReader reader(data, size);
-    reader.skip(16);  // NAL header
-    reader.ue();      // pps_pic_parameter_set_id
-    reader.ue();      // pps_seq_parameter_set_id
-    m_dependent_slices = reader.flag();
-    m_output_flag = reader.flag();
-    m_extra_bits = static_cast<int>(reader.bits(3));
-    return reader.ok();
-}
-
-//===================================================================================
-//===================================================================================
-// slice_segment_header (7.3.6.1) up to the number of the picture. No dependent slice is ever kept alone: it follows the
-// slice that it depends on.
-bool H265SliceFilter::keep(const uint8_t* data, size_t size)
-{
-    constexpr int kFirstOther = 32;
-    constexpr int kFirstIrap = 16;
-    constexpr int kLastIrap = 23;
-    constexpr int kSps = 33;
-    constexpr int kPps = 34;
-    constexpr size_t kLongestHeader = 32;
-    if (size < 3)
-    {
-        return false;
-    }
-    const int type = (data[0] >> 1) & 0x3f;
-    if (type >= kFirstOther)
-    {
-        if (type == kSps)
-        {
-            m_sps_known = readSps(data, size);
-        }
-        else if (type == kPps)
-        {
-            m_pps_known = readPps(data, size);
-        }
-        return true;
-    }
-    if (!m_sps_known || !m_pps_known)
-    {
-        return true;
-    }
-    BitReader reader(data, std::min(size, kLongestHeader));
-    reader.skip(16);  // NAL header
-    const bool first = reader.flag();
-    if (type >= kFirstIrap && type <= kLastIrap)
-    {
-        reader.skip(1);  // no_output_of_prior_pics_flag
-    }
-    reader.ue();  // slice_pic_parameter_set_id
-    if (!first)
-    {
-        const bool dependent = m_dependent_slices && reader.flag();
-        reader.skip(m_address_bits);
-        if (dependent)
-        {
-            return m_picture.has_value() && m_kept;
-        }
-    }
-    reader.skip(m_extra_bits);
-    reader.ue();  // slice_type
-    reader.skip((m_output_flag ? 1 : 0) + (m_separate_planes ? 2 : 0));
-    constexpr int kIdrWithLeading = 19;
-    constexpr int kIdr = 20;
-    // An IDR picture has no number, but its own type.
-    const bool idr = type == kIdrWithLeading || type == kIdr;
-    const uint32_t picture = idr ? 0xffffffffU : reader.bits(m_order_bits);
-    if (!reader.ok())
-    {
-        m_kept = false;
-        return false;
-    }
-    if (first)
-    {
-        m_picture = picture;
-    }
-    m_kept = m_picture == picture;
-    return m_kept;
 }
 
 }

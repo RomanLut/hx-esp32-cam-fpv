@@ -73,6 +73,7 @@ target_sources(gs_unit_tests PRIVATE
     ${CC}/wifi_channels.cpp
     ${GS_OPENIPC}/cpp/openipc_wfb_frame.cpp
     ${GS_OPENIPC}/cpp/openipc_access_unit.cpp
+    ${GS_OPENIPC}/cpp/openipc_h265_repair.cpp
     ${GS_OPENIPC}/cpp/openipc_sps.cpp
     ${GS_OPENIPC}/cpp/openipc_telemetry.cpp
     ${GS_OPENIPC}/cpp/openipc_mp4_recorder.cpp
