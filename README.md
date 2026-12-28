@@ -90,6 +90,7 @@ Open source digital FPV system based on esp32cam https://romanlut.github.io/hx-e
 - bidirectional stream for RC and telemetry 115200 Kbps (for Mavlink etc.)
 - Displayport MSP OSD
 - on-board and groundstation video recording
+- GS supports receiving video from the following systems: **esp32-cam-fpv**, [OpenIPC](/doc/openipc_integration.md), [Analog video](/doc/analog.md), [Walksnail Avatar](/doc/avatar.md)
 
 See a list of all supported sensor/boards combinations below.
 
@@ -101,13 +102,12 @@ See a list of all supported sensor/boards combinations below.
 - **esp32/esp32s3/esp32c5** with **ov3660** camera
 
 **Ground station variants (VRX):**
-- **Radxa Zero 3W/3E** with **rtl8812au** wifi card(s) **(recommended)**
-- **Raspberry Pi 4B** with **RTL8812AU** or **RTL8812BU** USB Wi-Fi adapters
+- **Radxa Zero 3W/3E** with [supported USB Wi-Fi adapter](#supported-network-cards) **(recommended)**
+- **Raspberry Pi 4B** with [supported USB Wi-Fi adapter](#supported-network-cards)
 - **Runcam WiFiLink VRX** - 5.8GHz only (experimental)
-- **Android Phone or Tablet with rtl8812au USB adapter**
-- **Oculus Quest 2/3 rtl88** USB adapter**
-- **Oculus Go with rtl881** USB adapter** (dedicated FPV goggles from a $30–40 used headset)
-- GS Software also can be run on x86_64 notebook on Ubuntu or Fedora Linux
+- **Android Phone or Tablet** with [supported USB Wi-Fi adapter](#supported-network-cards)
+- **Oculus Quest 2/3** with [supported USB Wi-Fi adapter](#supported-network-cards)
+- **Oculus Go** with [supported USB Wi-Fi adapter](#supported-network-cards) (dedicated FPV goggles from a $30–40 used headset)
 
 > [!NOTE]
 > Support for **Raspberry Pi 2**, **Raspberry Pi 3** and **Raspberry Pi Zero 2W** ground stations was dropped in version 0.7.5: they are not powerful enough to handle the new features.

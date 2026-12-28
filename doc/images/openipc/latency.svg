@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="446" viewBox="0 0 960 446" role="img" aria-labelledby="title description">
+<title id="title">Median camera-to-screen latency for 720p OpenIPC WFB-ng streams</title>
+<desc id="description">Radxa ZERO 3W at 60 and 120 fps measured 38.8 and 34.0 ms. Galaxy S20 FE at 60 and 120 fps measured 43.2 and 37.7 ms. Raspberry Pi 4 at 60 and 120 fps measured 49.3 and 43.5 ms. Oculus Go at 60 and 120 fps measured 67.7 and 57.2 ms.</desc>
+<g font-family="Arial, Helvetica, sans-serif">
+<rect x="0" y="0" width="960" height="446" rx="18" fill="#102535"/>
+<text x="30" y="46" font-size="30" fill="#f5fbff" font-weight="700" text-anchor="start" >WFB-ng latency</text>
+<text x="30" y="80" font-size="21" fill="#c6dae4" font-weight="400" text-anchor="start" >RunCam WiFiLink  ·  1280×720  ·  H.265</text>
+<text x="926" y="46" font-size="21" fill="#f5fbff" font-weight="700" text-anchor="end" >Median camera-to-screen time (ms)</text>
+<rect x="654" y="66" width="21" height="15" rx="3" fill="#6fe8c4"/>
+<text x="686" y="80" font-size="20" fill="#f5fbff" font-weight="600" text-anchor="start" >60 fps</text>
+<rect x="804" y="66" width="21" height="15" rx="3" fill="#94caff"/>
+<text x="836" y="80" font-size="20" fill="#f5fbff" font-weight="600" text-anchor="start" >120 fps</text>
+<path d="M30 101H930" stroke="#426072" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M320 117V403" stroke="#375365" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+<text x="320" y="430" font-size="18" fill="#c6dae4" font-weight="400" text-anchor="middle" >0</text>
+<path d="M464 117V403" stroke="#375365" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+<text x="464" y="430" font-size="18" fill="#c6dae4" font-weight="400" text-anchor="middle" >20</text>
+<path d="M608 117V403" stroke="#375365" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+<text x="608" y="430" font-size="18" fill="#c6dae4" font-weight="400" text-anchor="middle" >40</text>
+<path d="M752 117V403" stroke="#375365" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+<text x="752" y="430" font-size="18" fill="#c6dae4" font-weight="400" text-anchor="middle" >60</text>
+<path d="M896 117V403" stroke="#375365" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+<text x="896" y="430" font-size="18" fill="#c6dae4" font-weight="400" text-anchor="middle" >80</text>
+<text x="30" y="142" font-size="22" fill="#f5fbff" font-weight="700" text-anchor="start" >Radxa ZERO 3W</text>
+<text x="30" y="168" font-size="18" fill="#c6dae4" font-weight="400" text-anchor="start" >Skyzone 03X, 1280x720 60Hz</text>
+<rect x="320" y="125" width="279.36" height="20" rx="4" fill="#6fe8c4"/>
+<text x="611" y="142" font-size="19" fill="#f5fbff" font-weight="700" text-anchor="start" >38.8</text>
+<rect x="320" y="151" width="244.8" height="20" rx="4" fill="#94caff"/>
+<text x="577" y="168" font-size="19" fill="#f5fbff" font-weight="700" text-anchor="start" >34.0</text>
+<text x="30" y="214" font-size="22" fill="#f5fbff" font-weight="700" text-anchor="start" >Galaxy S20 FE</text>
+<text x="30" y="240" font-size="18" fill="#c6dae4" font-weight="400" text-anchor="start" >Phone display · 120 Hz</text>
+<rect x="320" y="197" width="311.04" height="20" rx="4" fill="#6fe8c4"/>
+<text x="643" y="214" font-size="19" fill="#f5fbff" font-weight="700" text-anchor="start" >43.2</text>
+<rect x="320" y="223" width="271.44" height="20" rx="4" fill="#94caff"/>
+<text x="603" y="240" font-size="19" fill="#f5fbff" font-weight="700" text-anchor="start" >37.7</text>
+<text x="30" y="286" font-size="22" fill="#f5fbff" font-weight="700" text-anchor="start" >Raspberry Pi 4</text>
+<text x="30" y="312" font-size="18" fill="#c6dae4" font-weight="400" text-anchor="start" >Monitor, 1280x720 60Hz</text>
+<rect x="320" y="269" width="354.96" height="20" rx="4" fill="#6fe8c4"/>
+<text x="687" y="286" font-size="19" fill="#f5fbff" font-weight="700" text-anchor="start" >49.3</text>
+<rect x="320" y="295" width="313.2" height="20" rx="4" fill="#94caff"/>
+<text x="645" y="312" font-size="19" fill="#f5fbff" font-weight="700" text-anchor="start" >43.5</text>
+<text x="30" y="358" font-size="22" fill="#f5fbff" font-weight="700" text-anchor="start" >Oculus Go</text>
+<text x="30" y="384" font-size="18" fill="#c6dae4" font-weight="400" text-anchor="start" >Headset · 60 Hz</text>
+<rect x="320" y="341" width="487.44" height="20" rx="4" fill="#6fe8c4"/>
+<text x="819" y="358" font-size="19" fill="#f5fbff" font-weight="700" text-anchor="start" >67.7</text>
+<rect x="320" y="367" width="411.84" height="20" rx="4" fill="#94caff"/>
+<text x="744" y="384" font-size="19" fill="#f5fbff" font-weight="700" text-anchor="start" >57.2</text>
+</g>
+</svg>

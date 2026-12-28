@@ -65,7 +65,7 @@ The status line shows the channel, the video and the temperature of the VTX, see
 
 ### Analog camera
 
-The status line shows the channel and the type of the video, see [Analog video](/doc/analog.md#status-line).
+In [Analog mode](/doc/analog.md), the status line shows the channel and video standard (NTSC or PAL).
 
 ### Messages
 
@@ -112,7 +112,7 @@ The whole menu can be used without the controller. The action depends on how lon
 | Select previous menu item                         | Volume − | short press, under 0.3 s |
 | Select menu item, increase the value (Right)      | Volume + | 0.3–5 s |
 | Exit to previous menu, decrease the value (Left)  | Volume − | 0.3–5 s |
-| Start / stop air unit recording, in the Walksnail Avatar mode the one in the VTX. Analog mode: [test recording](/doc/analog.md#test-recording) | Volume + | 5 s |
+| Start / stop air unit recording, in the Walksnail Avatar mode the one in the VTX. Analog mode: test recording | Volume + | 5 s |
 | Start / stop GS recording                         | Volume − | 5 s |
 
 On rows with an adjustable value, Left and Right change the value. To leave such a page, move to another row first, then hold Volume −. In the main menu, holding Volume − closes the menu.

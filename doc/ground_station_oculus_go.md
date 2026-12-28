@@ -114,7 +114,7 @@ The volume buttons on the headset also control the GS. They do not change the so
 
 | Headset button | Short press (under 0.3 s) | Hold 0.3–5 s | Hold 5 s |
 |---|---|---|---|
-| Volume + | Down | Opens the menu when it is closed, otherwise Right | Air unit recording on/off (R), in the [Walksnail Avatar](/doc/avatar.md#recording) mode in the VTX. Analog mode: [test recording](/doc/analog.md#test-recording) on/off |
+| Volume + | Down | Opens the menu when it is closed, otherwise Right | Air unit recording on/off (R), in the [Walksnail Avatar](/doc/avatar.md#recording) mode in the VTX. Analog mode: test recording on/off |
 | Volume − | Up | Opens the menu when it is closed, otherwise Left | GS recording on/off (G) |
 
 During a playback or a lens calibration the 0.3–5 s hold stays Right / Left. In the [Spectrum](/doc/spectrum.md#keys) mode it is next / previous signal, a short Volume − opens the menu and a short Volume + shows the next band. In the [Analog](/doc/analog.md#keys) mode it is next / previous channel, and a short press opens the menu.

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="424" viewBox="0 0 900 424" role="img" aria-labelledby="title description">
+  <title id="title">Median camera-to-screen latency in milliseconds</title>
+  <desc id="description">Radxa ZERO 3W with NTSC at 60 Hz measured 61.3 ms at both resolutions. At 50 Hz it measured 71.0 ms at 720p and 72.7 ms at 1080p. Raspberry Pi 4 with PAL at 720p and 50 Hz measured 72.0 ms. Different cameras prevent a direct board comparison.</desc>
+  <rect width="900" height="424" rx="16" fill="#102535"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f3fafb">
+    <text x="30" y="40" font-weight="bold" font-size="24">Median camera-to-screen latency</text>
+    <text x="870" y="40" font-size="18" text-anchor="end" fill="#c3d6e0">Milliseconds &#183; lower is better</text>
+    <path d="M30 60H870" stroke="#426072"/>
+    <!-- Shared scale of 7 pixels per millisecond, starting at zero. -->
+    <path d="M250 115V277 M390 115V277 M530 115V277 M670 115V277 M810 115V277
+             M250 338V378 M390 338V378 M530 338V378 M670 338V378 M810 338V378" stroke="#426072"/>
+    <g font-weight="bold" font-size="22">
+      <text x="30" y="99">Radxa ZERO 3W <tspan fill="#68e1c3">&#183; NTSC camera</tspan></text>
+      <text x="30" y="322">Raspberry Pi 4 <tspan fill="#96c7ff">&#183; PAL camera</tspan></text>
+    </g>
+    <g font-size="18" text-anchor="end">
+      <text x="234" y="141">Monitor, 1280x720 60Hz</text>
+      <text x="234" y="181">Monitor, 1920x1080 60Hz</text>
+      <text x="234" y="221">Monitor, 1280x720 50Hz</text>
+      <text x="234" y="261">Monitor, 1920x1080 50Hz</text>
+      <text x="234" y="364">Monitor, 1280x720 50Hz</text>
+    </g>
+    <g fill="#68e1c3">
+      <rect x="250" y="123" width="429.1" height="24" rx="4"/>
+      <rect x="250" y="163" width="429.1" height="24" rx="4"/>
+      <rect x="250" y="203" width="497" height="24" rx="4"/>
+      <rect x="250" y="243" width="508.9" height="24" rx="4"/>
+      <rect x="250" y="346" width="504" height="24" rx="4" fill="#96c7ff"/>
+    </g>
+    <g font-size="20" font-weight="bold">
+      <text x="692" y="142">61.3</text>
+      <text x="692" y="182">61.3</text>
+      <text x="760" y="222">71.0</text>
+      <text x="772" y="262">72.7</text>
+      <text x="767" y="365">72.0</text>
+    </g>
+    <g font-size="17" text-anchor="middle" fill="#c3d6e0">
+      <text x="250" y="403">0</text>
+      <text x="390" y="403">20</text>
+      <text x="530" y="403">40</text>
+      <text x="670" y="403">60</text>
+      <text x="810" y="403">80</text>
+    </g>
+  </g>
+</svg>

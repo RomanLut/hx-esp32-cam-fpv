@@ -67,7 +67,7 @@ decoder_bench camera.bin 20 field color
 
 `decoder_bench` decodes the recording 20 times, prints the processor time and writes the fields of the first round as `field_<n>.ppm`, or nothing with `-` in place of `field`. Without `color` the decoder works in black and white. A `2` after that lets the decoder draw on a second thread, as in the ground station on Linux, and a `3` gives it a third one, as with *Detail: High*; it then prints the time of those threads too. It needs no adapter, so on a headset the GS may keep running.
 
-It also takes the `.iq` files of the ground station's [test recording](/doc/analog.md#test-recording) and then prints how they were received: lost blocks, the range of the gain, and how long both antennas were used. The format is in `components_gs/shared/gs_analog_sample_file.h`. `decode.py` does not read them.
+It also takes the `.iq` files of the ground station's test recording and then prints how they were received: lost blocks, the range of the gain, and how long both antennas were used. The format is in `components_gs/shared/gs_analog_sample_file.h`. `decode.py` does not read them.
 
 ## How it works
 

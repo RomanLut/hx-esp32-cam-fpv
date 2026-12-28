@@ -7,7 +7,7 @@
 #   GS_OPENIPC_GLUE_SOURCES, GS_OPENIPC_INCLUDE_DIRS
 #                        GS-side glue compiled into android_gs_core
 #
-# PixelPilot is never modified (doc/openipc_integration_plan.md). Only these files are
+# PixelPilot is never modified. Only these files are
 # compiled from it (StaLink.cpp is the OpenIPC APFPV station); WfbngLink.cpp,
 # VideoPlayer.cpp, VideoDecoder.cpp, RxFrame.cpp, the audio decoder and the mavlink module
 # are replaced by GS glue.

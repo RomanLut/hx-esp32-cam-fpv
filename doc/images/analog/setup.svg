@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="174" viewBox="0 0 900 174" role="img" aria-labelledby="title description">
+  <title id="title">Receiving analog FPV video</title>
+  <desc id="description">A camera and transmitter send analog video over 5.8 GHz to a Wi-Fi adapter connected by USB to the ground station.</desc>
+  <rect width="900" height="174" rx="16" fill="#102535"/>
+  <g stroke="#c3e6ee" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- Camera and transmitter -->
+    <path d="M92 75h-7q-14 0-14-14V49q0-12 12-12h87v21" stroke="#68e1c3"/>
+    <rect x="91" y="51" width="64" height="61" rx="10" fill="#213f52"/>
+    <circle cx="123" cy="82" r="21" fill="#102535"/>
+    <circle cx="123" cy="82" r="11" stroke="#68e1c3"/>
+    <circle cx="118" cy="77" r="3" fill="white" stroke="none"/>
+    <rect x="165" y="58" width="35" height="51" rx="5" fill="#213f52"/>
+    <path d="M182 58V28m-5 46h11m-11 10h11m-11 10h11"/>
+    <path d="M196 24q9 8 0 16m10-26q19 18 0 36" stroke="#68e1c3" stroke-width="3"/>
+    <!-- Radio and USB links -->
+    <path d="M240 82h134" stroke-dasharray="3 10" stroke="#68e1c3"/>
+    <path d="m368 73 10 9-10 9m155-9h134m-9-9 10 9-10 9" stroke="#68e1c3"/>
+    <!-- Dual antenna adapter -->
+    <path d="M425 60 410 24m65 36 15-36" stroke-width="8"/>
+    <rect x="411" y="60" width="78" height="43" rx="8" fill="#213f52"/>
+    <path d="M439 104v12h22v-12m-16 5v1m10-1v1" stroke-width="3"/>
+    <path d="M426 82h18m9 0h3m10 0h7" stroke="#68e1c3"/>
+    <!-- Ground station display -->
+    <rect x="694" y="27" width="132" height="78" rx="7" fill="#213f52"/>
+    <path d="m705 89 28-29 17 18 24-31 41 42" stroke="#68e1c3" stroke-width="3"/>
+    <path d="M760 105v11m-23 0h46"/>
+    <path d="M746 65h9m10 0h9m-14-12v7m0 10v7" stroke-width="2.5"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" font-weight="bold" text-anchor="middle" font-size="21" fill="#f3fafb">
+    <text x="142" y="149">Camera + transmitter</text>
+    <text x="450" y="149">Wi-Fi adapter</text>
+    <text x="760" y="149">Ground station</text>
+    <g fill="#68e1c3" font-size="19">
+      <text x="308" y="63">5.8 GHz</text>
+      <text x="590" y="63">USB</text>
+    </g>
+  </g>
+</svg>
