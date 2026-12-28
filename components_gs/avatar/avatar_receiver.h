@@ -85,6 +85,8 @@ public:
         // How often VideoRate went to a better or a worse step.
         uint32_t steps_up = 0;
         uint32_t steps_down = 0;
+        // Those of the worse ones that were for threads that fell behind.
+        uint32_t steps_for_backlog = 0;
 
         // Blocks arrive.
         bool receiving = false;
@@ -108,6 +110,8 @@ public:
     Status status() const;
     // The lowest quality since the last call, which status() does not show when it was short.
     float takeWorstQuality();
+    // The most recordings since the last call that waited for a thread at the same time.
+    size_t takeMostWaiting();
 
 private:
     struct Job
@@ -164,6 +168,7 @@ private:
     std::deque<JobPointer> m_waiting;
     // Its size, for those without m_jobs_mutex.
     std::atomic<size_t> m_waiting_count = {0};
+    size_t m_most_waiting = 0;
     std::vector<JobPointer> m_unused;
     uint64_t m_next_number = 0;
     bool m_stop = false;

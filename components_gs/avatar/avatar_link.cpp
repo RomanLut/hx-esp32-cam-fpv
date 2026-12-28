@@ -575,14 +575,6 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
         m_before = totals;
         return {};
     }
-    // A slower modulation needs less time, so this ends the backlog before a piece is left out. With modulation 2 already,
-    // more copies would not help.
-    if (totals.waiting >= kBacklog && m_settling == 0 && kVideoSteps[static_cast<size_t>(m_step)].modulation > kVideoSteps[kLeast].modulation)
-    {
-        wentWrong();
-        m_before = totals;
-        return change(m_step - 1);
-    }
     if (totals.pieces - m_before->pieces < kSlot)
     {
         return {};
@@ -594,8 +586,24 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
         m_settling--;
         return {};
     }
+    // A slower modulation needs a little less time. With modulation 2 already, more copies would not help.
+    if (totals.waiting < kBacklog)
+    {
+        m_behind = 0;
+    }
+    else if (totals.waiting >= before.waiting)
+    {
+        m_behind++;
+    }
+    if (m_behind >= kSlotsBehind && kVideoSteps[static_cast<size_t>(m_step)].modulation > kVideoSteps[kLeast].modulation)
+    {
+        wentWrong();
+        m_fell_behind = true;
+        return change(m_step - 1);
+    }
+    // Pieces that were left out do not count: they say nothing about the signal.
     Slot slot;
-    slot.failed = totals.decoded - before.decoded - (totals.complete - before.complete) + totals.left_out - before.left_out;
+    slot.failed = totals.decoded - before.decoded - (totals.complete - before.complete);
     const int frames = kVideoSteps[static_cast<size_t>(m_step)].frames;
     slot.holes = frames == 1 ? slot.failed : (totals.blocks_lost - before.blocks_lost) * static_cast<uint64_t>(frames);
     slot.decoding_ms = totals.decoding_ms - before.decoding_ms;
@@ -613,6 +621,7 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
     if (const uint64_t at_once = holes(2); at_once >= kAtOnce || holes(kSlotsPerSecond) >= kInASecond)
     {
         wentWrong();
+        m_fell_behind = false;
         if (m_step == kLeast)
         {
             // Nothing more can be done, and none of these slots is a reason to go up.
@@ -631,7 +640,7 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
     // At the start half a second is enough: until then the picture is worse than it could be.
     constexpr size_t kSlotsAtStart = kSlotsPerSecond / 2;
     const size_t needed = m_starting ? kSlotsAtStart : static_cast<size_t>(kUsualWait);
-    if (m_slots.size() < needed || (!m_starting && m_passed < m_wait))
+    if (m_behind > 0 || m_slots.size() < needed || (!m_starting && m_passed < m_wait))
     {
         return {};
     }
@@ -722,6 +731,7 @@ void VideoRate::pause()
     m_settling = kSettling;
     m_starting = true;
     m_passed = 0;
+    m_behind = 0;
     m_went_up = false;
 }
 
@@ -733,6 +743,7 @@ std::optional<int> VideoRate::change(int step)
     m_slots.clear();
     m_settling = kSettling;
     m_passed = 0;
+    m_behind = 0;
     return step;
 }
 

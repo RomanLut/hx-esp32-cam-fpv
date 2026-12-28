@@ -466,7 +466,17 @@ With the VTX on, 22 to 23 dB, in the app on the Oculus Go:
 | Shown of 60 pictures | 56 to 59, after a minute 49 to 51 | 59 to 61, once 53 |
 | Blocks lost, of about 5600 | 0 to 6 | 0 to 10 |
 
-The hottest sensor of the processor read 72 °C at the end. `VideoRate` left 24 Mbit/s four times for 6 to 13 seconds, although the signal was strong. Whether the measuring itself did that is not known: some of them came 1 to 3 seconds after a command on the headset.
+The hottest sensor of the processor read 72 °C at the end. `VideoRate` left 24 Mbit/s four times for 6 to 13 seconds, although the signal was strong.
+
+## Less video for a hold-up of the processor
+
+The measuring itself caused those four: each command with root rights makes the root tool start a Java program on the headset, and that took all cores for up to 0.1 s. More than 24 pieces waited, and `VideoRate` asked for less video. Without any measuring it happened once in 2.5 minutes, for a reason that Android did not log: the threads stood still for about 0.2 s, and 56 pieces were left out.
+
+Less video does not help with that any more. A piece takes 2.7 ms with modulation 2 and 3.1 ms with 4, and the hold-up is over before the VTX changes anything. Now up to 140 pieces, 250 ms, can wait instead of 56, and `VideoRate` only asks for less when the threads do not catch up for 0.3 s or when the signal is too weak.
+
+With the VTX on for three minutes and nothing else done on the headset: at most 14 pieces waited after the start, none was left out, and 24 Mbit/s stayed for the last two minutes. Twice before that, lost blocks made it 16 Mbit/s for 6 and 12 seconds, while the headset was picked up and put on and the signal changed by 13 dB. A long hold-up did not happen, so that part is only tested on the PC.
+
+For measurements with the VTX on: no `su`, and read the log afterwards.
 
 ## Not known yet
 

@@ -11,13 +11,11 @@ namespace gs::avatar
 namespace
 {
 
-// A thread that is late catches up with so many recordings, 65 ms, or pieces, 100 ms. More would only delay the video.
-// The pieces have more room because their decoding fills the processor of a headset: when Android has something to do for
-// half a second, they fall behind. Each one that is left out damages the picture for up to 0.3 s, and VideoRate asks for less
-// video long before there are so many.
+// A thread that is late catches up with so many recordings, 65 ms, or pieces, 250 ms. More would only delay the video.
+// The pieces have more room because each one that is left out damages the picture for up to 0.3 s: on the Oculus Go Android
+// sometimes takes all cores for up to 0.2 s. The threads then catch up in about the same time.
 constexpr size_t kMostWaiting = 12;
-constexpr size_t kMostPiecesWaiting = 56;
-static_assert(kMostPiecesWaiting >= 2 * VideoRate::kBacklog);
+constexpr size_t kMostPiecesWaiting = 140;
 
 //===================================================================================
 //===================================================================================
@@ -200,6 +198,7 @@ void Receiver::queue(JobPointer job)
         job->number = m_next_number++;
         m_waiting.push_back(std::move(job));
         m_waiting_count = m_waiting.size();
+        m_most_waiting = std::max(m_most_waiting, m_waiting.size());
     }
     m_more.notify_one();
 }
@@ -335,7 +334,6 @@ void Receiver::deliver(const Job& job)
         else if (m_pieces && !m_rate_fixed)
         {
             m_totals.pieces = m_status.recordings;
-            m_totals.left_out = m_status.left_out;
             m_totals.decoded++;
             m_totals.complete += complete ? 1 : 0;
             // Of the pieces before this one, which is soon enough.
@@ -346,6 +344,7 @@ void Receiver::deliver(const Job& job)
             if (const std::optional<int> step = m_rate.add(m_totals, m_status.quality_db, m_thread_count))
             {
                 (*step > before ? m_status.steps_up : m_status.steps_down)++;
+                m_status.steps_for_backlog += *step < before && m_rate.fellBehind() ? 1 : 0;
                 askTheVtxFor(kVideoSteps[static_cast<size_t>(*step)]);
             }
         }
@@ -535,6 +534,14 @@ Receiver::Status Receiver::status() const
     status.calls = m_link.calls();
     status.offset = m_link.offset();
     return status;
+}
+
+//===================================================================================
+//===================================================================================
+size_t Receiver::takeMostWaiting()
+{
+    const std::lock_guard<std::mutex> lock(m_jobs_mutex);
+    return std::exchange(m_most_waiting, 0);
 }
 
 //===================================================================================

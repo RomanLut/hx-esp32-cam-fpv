@@ -1398,9 +1398,14 @@ TEST(Avatar, ChoosesTheVideoRate)
         std::mt19937 random{1};
         int ups = 0;
         int step = VideoRate::kFirst;
+        int left_out = 0;
         // Pieces since the start, and where the step last changed.
         int pieces = 0;
         int changed = 0;
+        // Work that waits for the threads.
+        double waiting_ms = 0.0;
+        // Pieces that come while the threads get no time at all.
+        int held_up = 0;
 
         // With this signal, and a part of all pieces broken by something else; a piece takes so long with 4, 3 and 2.
         void run(double seconds, float snr_db, const std::array<double, 3>& ms, double broken = 0.0)
@@ -1411,11 +1416,15 @@ TEST(Avatar, ChoosesTheVideoRate)
             {
                 const VideoStep& now = kVideoSteps[static_cast<size_t>(step)];
                 const auto at = static_cast<size_t>(4 - now.modulation);
-                // Four threads have 7.1 ms for each piece.
-                const bool late = ms[at] > 7.1 && n % 10 == 0;
+                // Four threads have 7.1 ms for each piece, and a piece that finds too many before it is left out.
+                waiting_ms = std::max(0.0, waiting_ms - (held_up > 0 ? 0.0 : 7.1));
+                held_up = std::max(0, held_up - 1);
+                const bool late = waiting_ms > 140 * ms[at];
+                left_out += late ? 1 : 0;
+                waiting_ms += late ? 0.0 : ms[at];
+                totals.waiting = static_cast<size_t>(waiting_ms / ms[at]);
                 const double bad = snr_db > needed[at] ? broken : 0.67;
                 totals.pieces++;
-                totals.left_out += late ? 1 : 0;
                 totals.decoded += late ? 0 : 1;
                 totals.complete += !late && chance(random) >= bad ? 1 : 0;
                 totals.blocks_lost += n % now.frames == 0 && chance(random) < std::pow(late ? 1.0 : bad, now.frames) ? 1 : 0;
@@ -1487,26 +1496,32 @@ TEST(Avatar, ChoosesTheVideoRate)
         bench.run(300.0, 24.0f, {7.5, 3.5, 3.0});
         CHECK(bench.ups >= 3 && bench.ups <= 14);
     }
-    // The processor has something else to do for a moment: down before a piece is left out, but not to more copies.
+    // The processor has something else to do for 0.2 s: the threads catch up, and nothing changes.
     {
         Bench bench;
         bench.run(5.0, 24.0f, kFast);
         CHECK_EQ(bench.step, 3);
-        bench.totals.waiting = VideoRate::kBacklog - 1;
-        bench.run(1.0, 24.0f, kFast);
+        const int then = bench.changed;
+        for (int time = 0; time < 5; time++)
+        {
+            bench.held_up = 112;
+            bench.run(3.0, 24.0f, kFast);
+        }
+        CHECK_EQ(bench.changed, then);
+        CHECK_EQ(bench.left_out, 0);
+    }
+    // It becomes too slow for good, by a quarter: down before a piece is left out, but not to more copies.
+    {
+        Bench bench;
+        bench.run(5.0, 24.0f, kFast);
         CHECK_EQ(bench.step, 3);
-        bench.totals.waiting = VideoRate::kBacklog;
-        const int then = bench.pieces;
-        bench.run(0.01, 24.0f, kFast);
+        bench.run(1.0, 24.0f, {9.0, 6.0, 5.0});
         CHECK_EQ(bench.step, 2);
-        CHECK_EQ(bench.changed, then + 1);
-        // It takes a moment until that helps.
-        bench.run(0.1, 24.0f, kFast);
-        CHECK_EQ(bench.step, 2);
-        bench.run(2.0, 24.0f, kFast);
+        CHECK(bench.rate.fellBehind());
+        CHECK_EQ(bench.left_out, 0);
+        bench.run(5.0, 24.0f, {12.0, 12.0, 12.0});
         CHECK_EQ(bench.step, 1);
-        bench.totals.waiting = 0;
-        bench.run(10.0, 24.0f, kFast);
+        bench.run(20.0, 24.0f, kFast);
         CHECK_EQ(bench.step, 3);
     }
 }

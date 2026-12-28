@@ -374,8 +374,6 @@ public:
     struct Totals
     {
         uint64_t pieces = 0;
-        // Pieces that no thread had time for.
-        uint64_t left_out = 0;
         uint64_t decoded = 0;
         uint64_t complete = 0;
         // Blocks that did not come in any of their copies.
@@ -385,13 +383,18 @@ public:
         // Not counted: pieces that wait for a thread now.
         size_t waiting = 0;
     };
-    // So many of them, 43 ms, mean that the threads do not keep up. Usually up to 16 wait on the Oculus Go.
+    // So many of them, 43 ms, that do not become fewer for kSlotsBehind slots mean that the threads do not keep up. A single
+    // hold-up does not: on the Oculus Go Android sometimes takes all cores for up to 0.2 s, and the threads catch up
+    // afterwards. Less video would change nothing then, but it would be coarse for 6 to 13 s.
     static constexpr size_t kBacklog = 24;
+    static constexpr int kSlotsBehind = 4;
     // To be called for each piece while blocks arrive. Returns the new step when it should change.
     std::optional<int> add(const Totals& totals, float quality_db, int threads);
     // No blocks arrive. It begins with kFirst again then.
     void pause();
     int step() const { return m_step; }
+    // Whether the threads were the reason for the last worse step, and not lost pieces.
+    bool fellBehind() const { return m_fell_behind; }
 
 private:
     // So many pieces are looked at together, 72 ms.
@@ -422,11 +425,14 @@ private:
     int m_settling = kSettling;
     // Nothing is known about this signal yet.
     bool m_starting = true;
+    // Slots that ended with a backlog that was not getting smaller, since the last one without.
+    int m_behind = 0;
     // Slots since the last change, and how many of them a better step needs. Each failed attempt is seen in the picture, so the
     // next one waits twice as long, unless the signal is better than it was then.
     int m_passed = 0;
     int m_wait = kUsualWait;
     bool m_went_up = false;
+    bool m_fell_behind = false;
     float m_tried_db = 0.0f;
 
     static constexpr int kSettling = 2;

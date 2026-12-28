@@ -1226,6 +1226,11 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             {
                 LOGI("Avatar: {:.1f} dBm at antenna A, {:.1f} dBm at B", (*rates.dbm)[0], (*rates.dbm)[1]);
             }
+            if (pieces)
+            {
+                LOGI("Avatar: up to {} pieces waited for a thread; less video {} times, {} of them for that", receiver.takeMostWaiting(),
+                     status.steps_down - logged.steps_down, status.steps_for_backlog - logged.steps_for_backlog);
+            }
             logged = status;
             sent = sending.sent;
             late = sending.late;
