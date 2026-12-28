@@ -778,13 +778,12 @@ TEST(Avatar, KeepsSettingsOfEachVtx)
     using Page = gs::avatar::VtxSetting::Page;
     const std::map<uint8_t, int> power = {{kRotationSetting, 180}, {kPowerSetting, 24}};
     gs::avatar::Settings settings;
-    // The ISO is not in the menu.
-    settings.vtx_values = {{20, 800}, {3, 9}};
+    settings.vtx_values = {{3, 9}};
     for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
     {
         CHECK(settings.vtxValue(setting) == (setting.number == 3 ? 9 : usual.at(setting.number)));
     }
-    settings.vtx_values = {{kRotationSetting, 180}, {3, 9}, {27, 4}, {kPowerSetting, 24}};
+    settings.vtx_values = {{kRotationSetting, 180}, {3, 9}, {20, 800}, {27, 4}, {kPowerSetting, 24}};
     settings.resetVtxValues(Page::Picture);
     CHECK(settings.vtx_values == power);
     settings.resetVtxValues(Page::Vtx);

@@ -31,8 +31,6 @@ struct VtxSetting
     {
         Picture,
         Vtx,
-        // Not in the menu. The VTX is always told the usual value.
-        Hidden,
     };
 
     // For the VTX, see settingCommand().

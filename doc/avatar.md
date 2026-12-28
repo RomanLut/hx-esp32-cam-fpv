@@ -52,10 +52,10 @@ A change shows in the picture after about a second. *Waiting for the VTX* below 
 * *Exposure: -1 to +1 EV*
 * *Saturation* and *Sharpness: 1 to 10*, 5 is usual
 * *White Balance: Auto, 3000 to 7500 K*
-* *3DNR: Auto / Off / Low / Medium / High*: noise reduction
+* *3DNR: Off / Low / Medium / High / Auto*: noise reduction. *Off* leaves much grain in dark parts. The other choices differ only a little.
 * *Aspect: 4:3 / 16:9 / 4:3 Full*
 * *Anti-Flicker: On / Off*: against stripes under electric light
-* *Shutter: Auto, 1/60 to 1/8000 s*: only some cameras use it. An Avatar V2 1S takes it, but its picture does not change.
+* *Shutter: Auto, 1/60 to 1/8000 s*, *ISO: Auto, 100 to 51200*, *ISO Mode: Highest / Fixed* and *2DNR: Off / Low / Medium / High*: for the Moonlight camera. An Avatar V2 1S takes them, but its picture does not change.
 * *Reset to Defaults*: gives all lines above their first values again, but for *Resolution* and *Flip Vertically*.
 
 ### VTX Settings
@@ -67,6 +67,7 @@ A change shows in the picture after about a second. *Waiting for the VTX* below 
 * *Standby Until Armed: On / Off*: *Off* until you change it. With *On*, the VTX sends with little power until the flight controller is armed, and stays cooler. With *Off* it sends with full power at once.
 * *Overwrite Old Files: On / Off*: what the VTX does when its memory is full.
 * *File Length: 5 / 10 / 30 min / One File*
+* *Recorded Stabilization: On / Off*, *Recorded Saturation* and *Recorded Sharpness: 1 to 10*: for the recording in the VTX, with the Moonlight camera.
 * *Reset to Defaults*: gives all settings of this page their first values again, also *VTX Power: 25 mW*.
 
 Formatting the memory and resetting the VTX are left out on purpose. Use the goggles for that.
