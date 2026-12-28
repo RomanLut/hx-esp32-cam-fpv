@@ -275,6 +275,7 @@ bool OpenIpcVideoDecoder::startCodecLocked(AMediaCodec* codec, AMediaFormat* for
         return false;
     }
     m_codec = codec;
+    m_configured.store(true);
     m_output_stop.store(false);
     m_end_of_stream.store(false);
     m_codec_failed.store(false);
@@ -301,6 +302,7 @@ void OpenIpcVideoDecoder::stopCodecLocked()
     AMediaCodec_stop(m_codec);
     AMediaCodec_delete(m_codec);
     m_codec = nullptr;
+    m_configured.store(false);
     m_codec_failed.store(false);
     m_configured_parameter_sets.clear();
     m_width.store(0);
@@ -414,11 +416,10 @@ OpenIpcVideoDecoder::Stats OpenIpcVideoDecoder::stats() const
     stats.codec_errors = m_codec_errors.load();
     stats.width = m_width.load();
     stats.height = m_height.load();
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        stats.configured = m_codec != nullptr;
-        stats.h265 = m_h265;
-    }
+    // Without m_mutex, which submitAccessUnit() holds for up to 30 ms while the codec has no room. The renderer and the
+    // thread that takes the radio signal from USB waited for that.
+    stats.configured = m_configured.load();
+    stats.h265 = m_h265.load();
     return stats;
 }
 

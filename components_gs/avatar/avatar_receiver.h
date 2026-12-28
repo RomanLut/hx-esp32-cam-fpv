@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -161,6 +162,8 @@ private:
     std::mutex m_jobs_mutex;
     std::condition_variable m_more;
     std::deque<JobPointer> m_waiting;
+    // Its size, for those without m_jobs_mutex.
+    std::atomic<size_t> m_waiting_count = {0};
     std::vector<JobPointer> m_unused;
     uint64_t m_next_number = 0;
     bool m_stop = false;

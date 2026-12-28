@@ -135,7 +135,7 @@ private:
             }
             const BeaconSchedule::Next step = schedule.next(*time);
             const int64_t wait = checked ? step.wait : std::min(step.wait, step.wait_to_check);
-            if (wait > 0)
+            if (wait > 0 && !step.late)
             {
 #ifdef _WIN32
                 // It sleeps for a millisecond at least.

@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <condition_variable>
 #include <deque>
 #include <exception>
+#include <functional>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -115,6 +118,69 @@ public:
 
 private:
     std::atomic<bool>& m_ended;
+    std::thread m_thread;
+};
+
+//===================================================================================
+//===================================================================================
+// Hands the parts of the video on in a thread of its own. The codec makes that wait for up to 30 ms each time, and longer when
+// it starts. A thread that decodes the signal lost up to 90 % of its time with that on the Oculus Go, and pieces were left out.
+class VideoQueue
+{
+public:
+    explicit VideoQueue(std::function<void(const std::vector<uint8_t>& nal)> handle) : m_handle(std::move(handle)), m_thread([this] { work(); }) {}
+    ~VideoQueue()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            m_ended = true;
+        }
+        m_more.notify_one();
+        m_thread.join();
+    }
+    VideoQueue(const VideoQueue&) = delete;
+    VideoQueue& operator=(const VideoQueue&) = delete;
+
+    void add(const uint8_t* data, size_t size)
+    {
+        {
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            // Half a second: only a codec that hangs takes so long.
+            constexpr size_t kMost = 600;
+            if (m_waiting.size() >= kMost)
+            {
+                return;
+            }
+            m_waiting.emplace_back(data, data + size);
+        }
+        m_more.notify_one();
+    }
+
+private:
+    void work()
+    {
+        raiseThreadPriority(kUrgentDisplay);
+        std::unique_lock<std::mutex> lock(m_mutex);
+        for (;;)
+        {
+            m_more.wait(lock, [this] { return m_ended || !m_waiting.empty(); });
+            if (m_ended)
+            {
+                return;
+            }
+            const std::vector<uint8_t> nal = std::move(m_waiting.front());
+            m_waiting.pop_front();
+            lock.unlock();
+            m_handle(nal);
+            lock.lock();
+        }
+    }
+
+    const std::function<void(const std::vector<uint8_t>&)> m_handle;
+    std::mutex m_mutex;
+    std::condition_variable m_more;
+    std::deque<std::vector<uint8_t>> m_waiting;
+    bool m_ended = false;
     std::thread m_thread;
 };
 
@@ -787,8 +853,10 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
     gs::avatar::BeaconPackets packets(channel.beaconOffsetHz(), packetHeader());
     const gs::avatar::VideoMode mode = videoMode();
     const bool pieces = mode == gs::avatar::VideoMode::AllBlocks;
+    // Longer than the receiver, which fills it.
+    VideoQueue video([this](const std::vector<uint8_t>& nal) { onNal(nal.data(), nal.size()); });
     gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, mode}, pieces ? kPieceDecoders : kDecoders,
-                                  {[this](const uint8_t* data, size_t size) { onNal(data, size); },
+                                  {[&video](const uint8_t* data, size_t size) { video.add(data, size); },
                                    [this](const uint8_t* data, size_t size) { m_telemetry.feed(data, size); },
                                    [this] { m_telemetry.gap(); },
                                    // With pieces they keep all cores of a headset busy, but a beacon must not be late.
@@ -1184,7 +1252,8 @@ void AndroidAvatarTransport::send(IRadio& radio, RealtekIqStream& stream, gs::av
         }
         const gs::avatar::BeaconSchedule::Next step = schedule.next(*now);
         const int64_t wait = pieces && !checked ? std::min(step.wait, step.wait_to_check) : step.wait;
-        if (wait > 0)
+        // One that is too late goes at once, or the next one would be late too.
+        if (wait > 0 && !step.late)
         {
             std::this_thread::sleep_for(std::chrono::microseconds(std::min<int64_t>(wait / kTicksPerUs + 1, 20000)));
             continue;

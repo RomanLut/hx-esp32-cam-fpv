@@ -50,8 +50,8 @@ class RealtekIqStream;
 // The VTX takes the adapter for the goggles that it was bound with, so their ID has to be known, and they have to be off.
 // It is read from their own beacons once: that is the pairing.
 //
-// Threads: the control thread of the adapter tunes it and collects the recordings, one more sends the beacons, and three
-// or four decode.
+// Threads: the control thread of the adapter tunes it and collects the recordings, one more sends the beacons, three
+// or four decode, and one hands the video to the codec and the recorder.
 class AndroidAvatarTransport final : public AndroidWifiScanTransport, public IExternalRecorder, private gs::openipc::IRecordedStream
 {
 public:
@@ -131,7 +131,7 @@ private:
     bool stopRecording() override;
     bool isRecording() const override;
 
-    // By the decoding threads, one at a time.
+    // By the thread that hands on the video.
     gs::openipc::AccessUnitAssembler m_assembler;
     std::vector<uint8_t> m_nal;
     gs::openipc::H265SliceFilter m_slice_filter;

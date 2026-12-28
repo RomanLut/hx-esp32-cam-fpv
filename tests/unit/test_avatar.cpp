@@ -1450,11 +1450,33 @@ TEST(Avatar, ChoosesTheVideoRate)
         bench.run(300.0, 24.0f, {7.5, 3.5, 3.0});
         CHECK(bench.ups >= 3 && bench.ups <= 14);
     }
+    // The processor has something else to do for a moment: down before a piece is left out, but not to more copies.
+    {
+        Bench bench;
+        bench.run(5.0, 24.0f, kFast);
+        CHECK_EQ(bench.step, 3);
+        bench.totals.waiting = VideoRate::kBacklog - 1;
+        bench.run(1.0, 24.0f, kFast);
+        CHECK_EQ(bench.step, 3);
+        bench.totals.waiting = VideoRate::kBacklog;
+        const int then = bench.pieces;
+        bench.run(0.01, 24.0f, kFast);
+        CHECK_EQ(bench.step, 2);
+        CHECK_EQ(bench.changed, then + 1);
+        // It takes a moment until that helps.
+        bench.run(0.1, 24.0f, kFast);
+        CHECK_EQ(bench.step, 2);
+        bench.run(2.0, 24.0f, kFast);
+        CHECK_EQ(bench.step, 1);
+        bench.totals.waiting = 0;
+        bench.run(10.0, 24.0f, kFast);
+        CHECK_EQ(bench.step, 3);
+    }
 }
 
 //===================================================================================
 //===================================================================================
-// One beacon always waits in the adapter, never two at an opening.
+// Up to two beacons wait in the adapter, and one of them leaves at each opening.
 TEST(Avatar, KeepsABeaconInStock)
 {
     constexpr int64_t kFirst = 27500;
@@ -1467,13 +1489,13 @@ TEST(Avatar, KeepsABeaconInStock)
     CHECK_EQ(schedule.next(before + kGone).wait, 0);
     CHECK_EQ(schedule.next(before + kGone).waiting, 0);
     schedule.done(true);
-    // The second one can go right after it.
+    // The second one follows in the same frame, when USB has sent the first two pieces.
     CHECK_EQ(schedule.frame(), 1);
-    CHECK_EQ(schedule.next(before + kGone + 1).wait, 0);
+    CHECK_EQ(schedule.next(before + kGone + 1).wait, BeaconSchedule::kBusyUntil - kGone - 1);
     CHECK_EQ(schedule.next(before + kGone + 1).waiting, 1);
     schedule.done(true);
     // The third one has to wait until the first is gone, or there would be three.
-    CHECK_EQ(schedule.next(kFirst).wait, kGone);
+    CHECK_EQ(schedule.next(kFirst).wait, BeaconSchedule::kBusyUntil);
     CHECK_EQ(schedule.next(kFirst).wait_to_check, kGone);
     CHECK_EQ(schedule.next(kFirst + kGone).waiting, 1);
     // Nearly a whole frame late is early enough, when the second one is gone too.
@@ -1481,13 +1503,17 @@ TEST(Avatar, KeepsABeaconInStock)
     CHECK_EQ(schedule.next(kFirst + kFrameTicks + kGone).waiting, 0);
     CHECK(schedule.next(kFirst + 2 * kFrameTicks - 1000).late);
     // Not while USB sends the first two pieces of a frame.
-    CHECK_EQ(schedule.next(kFirst + BeaconSchedule::kBusyFrom).wait, 0);
+    CHECK_EQ(schedule.next(kFirst + BeaconSchedule::kBusyFrom + 1000).wait, BeaconSchedule::kBusyUntil - BeaconSchedule::kBusyFrom - 1000);
+    // A thread that is so late has no time to wait for that.
+    CHECK_EQ(schedule.next(kFirst + kFrameTicks + BeaconSchedule::kBusyFrom + 1000).wait, 0);
+    CHECK_EQ(schedule.next(kFirst + kFrameTicks + BeaconSchedule::kBusyFromAlone + 1).wait, BeaconSchedule::kBusyUntil - BeaconSchedule::kBusyFromAlone - 1);
     CHECK_EQ(schedule.next(kFirst + 10000).wait, BeaconSchedule::kBusyUntil - 10000);
     CHECK_EQ(schedule.next(kFirst + kFrameTicks + 20000).wait, BeaconSchedule::kBusyUntil - 20000);
     CHECK_EQ(schedule.next(kFirst + BeaconSchedule::kBusyUntil).wait, 0);
-    // After a frame without a beacon it begins anew.
+    // After a frame without a beacon it begins anew. That one has less time, so it goes a little later too.
     schedule.done(false);
     CHECK_EQ(schedule.next(kFirst + 2 * kFrameTicks).wait, BeaconSchedule::kClosed);
+    CHECK_EQ(schedule.next(kFirst + 2 * kFrameTicks + BeaconSchedule::kBusyFromAlone).wait, 0);
 
     // Without a stock.
     BeaconSchedule single(kFirst, 8500, false);

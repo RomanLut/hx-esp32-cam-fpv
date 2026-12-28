@@ -11,9 +11,13 @@ namespace gs::avatar
 namespace
 {
 
-// A thread that is late catches up with so many recordings, 65 ms, or pieces, 43 ms. More would only delay the video.
+// A thread that is late catches up with so many recordings, 65 ms, or pieces, 100 ms. More would only delay the video.
+// The pieces have more room because their decoding fills the processor of a headset: when Android has something to do for
+// half a second, they fall behind. Each one that is left out damages the picture for up to 0.3 s, and VideoRate asks for less
+// video long before there are so many.
 constexpr size_t kMostWaiting = 12;
-constexpr size_t kMostPiecesWaiting = 24;
+constexpr size_t kMostPiecesWaiting = 56;
+static_assert(kMostPiecesWaiting >= 2 * VideoRate::kBacklog);
 
 //===================================================================================
 //===================================================================================
@@ -195,6 +199,7 @@ void Receiver::queue(JobPointer job)
         const std::lock_guard<std::mutex> lock(m_jobs_mutex);
         job->number = m_next_number++;
         m_waiting.push_back(std::move(job));
+        m_waiting_count = m_waiting.size();
     }
     m_more.notify_one();
 }
@@ -222,6 +227,7 @@ void Receiver::work()
             }
             job = std::move(m_waiting.front());
             m_waiting.pop_front();
+            m_waiting_count = m_waiting.size();
         }
         std::optional<double> offset;
         int modulation = 0;
@@ -335,6 +341,7 @@ void Receiver::deliver(const Job& job)
             // Of the pieces before this one, which is soon enough.
             m_totals.blocks_lost = m_status.blocks_lost;
             m_totals.decoding_ms = m_status.decoding_ms;
+            m_totals.waiting = m_waiting_count;
             const int before = m_rate.step();
             if (const std::optional<int> step = m_rate.add(m_totals, m_status.quality_db, m_thread_count))
             {

@@ -105,6 +105,7 @@ public:
         return m_end_of_stream.load();
     }
 
+    // Never waits: it is asked for while a picture is drawn and by threads that must not be late.
     Stats stats() const;
 
     void onExternalVideoWindow(ANativeWindow* window) override;
@@ -124,7 +125,9 @@ private:
     std::atomic<bool> m_end_of_stream = {false};
     std::atomic<bool> m_codec_failed = {false};
     bool m_attached = false;
-    bool m_h265 = false;
+    std::atomic<bool> m_h265 = {false};
+    // Whether there is a codec, for those without m_mutex.
+    std::atomic<bool> m_configured = {false};
     std::vector<uint8_t> m_configured_parameter_sets;
     int64_t m_retry_after_us = 0;
     RenderGate m_render_gate;

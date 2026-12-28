@@ -252,8 +252,12 @@ public:
     // No upload starts between these two times after an opening. USB sends the first two pieces of a frame then, and has no
     // time to spare: the recorder soon writes over them. With uploads at any time, 20 to 40 ms of each second were damaged on the
     // Oculus Go, where no thread of an app is always on time. The third and the fourth piece may be sent a little later.
-    static constexpr int kBusyFrom = 9500;
+    // Measured there with uploads at random times: of the second pieces 0.3 % were too late with a start until 6000, 2 to 4 %
+    // until 9500, 86 % at 11000 and all of them from 12000 to 20000.
+    static constexpr int kBusyFrom = 5000;
     static constexpr int kBusyUntil = 27700;
+    // This late when no other beacon waits in the adapter: after kBusyUntil it could miss its own opening.
+    static constexpr int kBusyFromAlone = 9500;
 
     // `first_beacon` is the opening of frame 0. With `ahead`, which is for pieces, a beacon goes to the adapter while the one
     // before still waits there, a whole frame earlier. Otherwise at least `earliest` after the opening before its own.
@@ -378,7 +382,11 @@ public:
         uint64_t blocks_lost = 0;
         // Of all threads together.
         double decoding_ms = 0.0;
+        // Not counted: pieces that wait for a thread now.
+        size_t waiting = 0;
     };
+    // So many of them, 43 ms, mean that the threads do not keep up. Usually up to 16 wait on the Oculus Go.
+    static constexpr size_t kBacklog = 24;
     // To be called for each piece while blocks arrive. Returns the new step when it should change.
     std::optional<int> add(const Totals& totals, float quality_db, int threads);
     // No blocks arrive. It begins with kFirst again then.
@@ -402,6 +410,7 @@ private:
     // Sum over the newest ones.
     uint64_t holes(size_t slots) const;
     int bestStep(size_t slots, int threads) const;
+    void wentWrong();
     std::optional<int> change(int step);
 
     int m_step = kFirst;

@@ -405,6 +405,29 @@ None was left out, and a piece takes 0.5 to 0.7 ms. The recording with the weak 
 
 With the RTL8812BU and beacons, without a VTX, `link usb` for 40 seconds: 5 of 22348 pieces lost, 13 second pieces too late, 4200 beacons sent, 3 late and 2 missed. Another program must not keep the PC busy meanwhile: during a build and unit tests on all cores, up to a third of the beacons were late or missed.
 
+## Blocks lost with a good signal
+
+28 December 2026, in the app on the Oculus Go, 20 to 22 dB: 0 to 48 of 5600 blocks were lost in 10 seconds, also with modulation 2, which needs 8 dB, and the modulation changed every few seconds. There were two reasons.
+
+**Beacons that were uploaded at a bad time.** While the modulation stayed the same, 160 blocks were lost and USB sent 206 pieces too late. With the uploads at random places in the frame, without a VTX:
+
+| Start of the upload after the opening | Second pieces too late |
+| --- | --- |
+| -1.6 ms to 1.2 ms | 2 of about 1740, with the usual timing |
+| 1.4 to 1.9 ms | 2 to 4 % |
+| 2.0 ms | 28 % |
+| 2.2 ms | 86 % |
+| 2.4 to 4.2 ms | all |
+
+`BeaconSchedule` allowed them until 1.9 ms, and more than half of them started after 1.4 ms: as soon as the beacon before had left. Now they wait for the time before the next opening. In 5 minutes without a VTX one piece was too late, before 5 to 18 in 10 seconds. `link` did not show it, as its thread is more punctual.
+
+**Decoders that fell behind.** With the whole video the four cores have 0 to 4 % of their time left. In one burst a thread of Android took half a core for 0.7 s, more than 24 pieces waited, and the others were left out. The threads also handed the video to the codec, which took 20 to 90 % of the time of one of them. Now that has a thread of its own, up to 56 pieces can wait, and `VideoRate` asks for less video when 24 do, before one is lost.
+
+| 10 seconds each, VTX on, without the first ones after the start | Blocks lost | Left out | Mbit/s |
+| --- | --- | --- | --- |
+| Before, 19 to 22 dB | 0 to 48 | 0 to 28 | 8 to 24, changing |
+| Now, 22 to 23 dB, 100 seconds | 0 to 6, together 21 of 55400 | 0 | 24 for 80 seconds, then 16 to 24 |
+
 ## Not known yet
 
 - How `full` does on a Raspberry Pi 4, whose USB is slower.

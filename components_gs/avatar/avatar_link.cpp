@@ -436,8 +436,11 @@ BeaconSchedule::Next BeaconSchedule::next(int64_t now) const
     int64_t start = std::max(earliest, now);
     if (m_ahead)
     {
+        // While another one waits for its opening there is a whole frame of time, and nearly all uploads start at kBusyUntil.
+        // Not any more after that opening, when the thread was late: this one could then miss its own.
+        const int busy_from = ahead && start < opening_before ? kBusyFrom : kBusyFromAlone;
         const int64_t since_opening = ((start - m_first_beacon) % kFrameTicks + kFrameTicks) % kFrameTicks;
-        start += since_opening > kBusyFrom && since_opening < kBusyUntil ? kBusyUntil - since_opening : 0;
+        start += since_opening > busy_from && since_opening < kBusyUntil ? kBusyUntil - since_opening : 0;
     }
     next.wait = start - now;
     next.wait_to_check = std::max<int64_t>(0, gone - now);
@@ -572,6 +575,14 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
         m_before = totals;
         return {};
     }
+    // A slower modulation needs less time, so this ends the backlog before a piece is left out. With modulation 2 already,
+    // more copies would not help.
+    if (totals.waiting >= kBacklog && m_settling == 0 && kVideoSteps[static_cast<size_t>(m_step)].modulation > kVideoSteps[kLeast].modulation)
+    {
+        wentWrong();
+        m_before = totals;
+        return change(m_step - 1);
+    }
     if (totals.pieces - m_before->pieces < kSlot)
     {
         return {};
@@ -601,14 +612,7 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
     constexpr uint64_t kInASecond = 9;
     if (const uint64_t at_once = holes(2); at_once >= kAtOnce || holes(kSlotsPerSecond) >= kInASecond)
     {
-        m_starting = false;
-        constexpr int kSoon = 20 * kSlotsPerSecond;
-        constexpr int kLongest = 120 * kSlotsPerSecond;
-        if (m_went_up && m_passed < kSoon)
-        {
-            m_wait = std::min(2 * m_wait, kLongest);
-        }
-        m_went_up = false;
+        wentWrong();
         if (m_step == kLeast)
         {
             // Nothing more can be done, and none of these slots is a reason to go up.
@@ -640,6 +644,21 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
     m_went_up = true;
     m_tried_db = quality_db;
     return change(best);
+}
+
+//===================================================================================
+//===================================================================================
+// This step is too much. When it was chosen only a moment ago, the next attempt has to wait longer.
+void VideoRate::wentWrong()
+{
+    m_starting = false;
+    constexpr int kSoon = 20 * kSlotsPerSecond;
+    constexpr int kLongest = 120 * kSlotsPerSecond;
+    if (m_went_up && m_passed < kSoon)
+    {
+        m_wait = std::min(2 * m_wait, kLongest);
+    }
+    m_went_up = false;
 }
 
 //===================================================================================
