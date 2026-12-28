@@ -403,7 +403,9 @@ void Receiver::sendMessages(int64_t call_frame)
         m_size_answer.reset();
         return;
     }
-    const auto next = std::min_element(m_setting_tries.begin(), m_setting_tries.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    // All of them take 10 s. A picture that is upside down is the worst of it.
+    const auto turn = [](const auto& entry) { return std::pair(entry.second, entry.first != kRotationSetting); };
+    const auto next = std::min_element(m_setting_tries.begin(), m_setting_tries.end(), [&turn](const auto& a, const auto& b) { return turn(a) < turn(b); });
     if (next == m_setting_tries.end())
     {
         return;

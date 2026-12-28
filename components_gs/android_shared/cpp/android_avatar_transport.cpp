@@ -71,6 +71,8 @@ constexpr std::array<int, 3> kListeningGains = {0x44, 0x38, 0x50};
 // So the goggles of the user are noticed. Each place is looked at with two of the gains.
 constexpr int kStepsUntilSilent = 2 * kStepsPerFrame;
 constexpr int kStepsPerChannel = 3 * kStepsPerFrame;
+// So often a beacon is found but not read before the next gain has its turn. The first of them only move the recordings.
+constexpr int kStepsUntilUnreadable = 4;
 
 //===================================================================================
 //===================================================================================
@@ -766,6 +768,7 @@ void AndroidAvatarTransport::listen(RealtekIqStream& stream, const gs::avatar::C
                        std::vector<std::vector<uint64_t>> looks;
                        uint8_t tag = RealtekIqStream::kNoSteering >> 24;
                        int steps = 0;
+                       int unreadable = 0;
                        for (;;)
                        {
                            const std::optional<Recordings::Recording> recording = recordings.next();
@@ -794,11 +797,15 @@ void AndroidAvatarTransport::listen(RealtekIqStream& stream, const gs::avatar::C
                            {
                                return;
                            }
-                           if (!found && ++steps % kStepsPerFrame == 0)
+                           // Goggles right beside the adapter are too strong for the first gain: their beacons were found
+                           // in all recordings, but none could be read, and so they seemed to be off.
+                           unreadable = found && !found->message ? unreadable + 1 : 0;
+                           if ((!found && ++steps % kStepsPerFrame == 0) || unreadable == kStepsUntilUnreadable)
                            {
                                gain = (gain + 1) % kListeningGains.size();
                                stream.setGain(0, kListeningGains[gain]);
                                stream.setGain(1, kListeningGains[gain]);
+                               unreadable = 0;
                            }
                            int32_t move = kStepUs * kTicksPerUs;
                            if (found)
@@ -826,9 +833,9 @@ gs::avatar::Receiver::VtxSettings AndroidAvatarTransport::vtxSettingsOf(const gs
 {
     static_assert(gs::avatar::kVtxPowerSetting == gs::avatar::kPowerSetting);
     gs::avatar::Receiver::VtxSettings all;
-    for (const auto& [number, value] : settings.vtx_values)
+    for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
     {
-        all[number] = gs::avatar::settingValue(value);
+        all[setting.number] = gs::avatar::settingValue(settings.vtxValue(setting));
     }
     if (const auto& format = requests.format)
     {
@@ -1107,12 +1114,14 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         rates.megabits = static_cast<float>(status.video_bytes - before.video_bytes) * 8e-6f / seconds;
         const auto lost = static_cast<float>(status.blocks_lost - before.blocks_lost);
         rates.lost = lost / std::max(1.0f, lost + static_cast<float>(status.blocks - before.blocks));
+        std::string confirmed;
         for (const uint8_t setting : status.settings_taken)
         {
-            if (before.settings_taken.count(setting) == 0)
-            {
-                LOGI("Avatar: the VTX confirmed its setting {}", setting);
-            }
+            confirmed += before.settings_taken.count(setting) == 0 ? ' ' + std::to_string(setting) : "";
+        }
+        if (!confirmed.empty())
+        {
+            LOGI("Avatar: the VTX confirmed its settings{}", confirmed);
         }
         for (const uint8_t setting : status.settings_ignored)
         {
@@ -1136,9 +1145,11 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         using Progress = gs::avatar::VtxReport::Progress;
         gs::avatar::VtxReport report;
         const size_t told = status.settings_taken.size() + status.settings_ignored.size();
-        report.progress = told < vtx_settings.size()     ? Progress::Waiting
-                          : status.settings_ignored.empty()                         ? Progress::Done
-                                                                                  : Progress::Ignored;
+        // Not every VTX has all of them, which matters only for those that the user changed.
+        const gs::avatar::Settings changed = gs::avatar::settings();
+        const bool ignored = std::any_of(status.settings_ignored.begin(), status.settings_ignored.end(),
+                                         [&changed](uint8_t setting) { return changed.vtx_values.count(setting) != 0 || setting == gs::avatar::kPictureSizeSetting; });
+        report.progress = told < vtx_settings.size() ? Progress::Waiting : ignored ? Progress::Ignored : Progress::Done;
         if (status.picture_size)
         {
             report.format = {status.picture_size->width, status.picture_size->height, status.picture_size->rate};

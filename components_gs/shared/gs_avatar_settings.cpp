@@ -46,7 +46,8 @@ std::vector<VtxSetting::Choice> names(const std::vector<std::string>& texts)
 
 //===================================================================================
 //===================================================================================
-// A VTX V2 1S confirms the shutter and the ISO, but its picture does not change.
+// The numbers, the values and what is usual were seen in what a VRX tells its VTX. It has them all in one message, whose
+// parts are otherwise the same. A VTX V2 1S confirms the shutter and the ISO, but its picture does not change.
 const std::vector<VtxSetting>& vtxSettings()
 {
     using Page = VtxSetting::Page;
@@ -56,15 +57,15 @@ const std::vector<VtxSetting>& vtxSettings()
                                               800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000};
     static const std::vector<int> kIso = {0, 100, 200, 400, 800, 1600, 3200, 6400, 8000, 10000, 12800, 16000, 20000, 25600, 51200};
     static const std::vector<VtxSetting> settings = {
-        {kFlipSetting, Page::Main, "avatar_rotation", "Flip Vertically", {{0, "Off"}, {180, "On"}}, 0},
+        {kFlipSetting, Page::Picture, "avatar_rotation", "Flip Vertically", {{0, "Off"}, {180, "On"}}, 0},
         {1, Page::Picture, "avatar_scene", "Scene", names({"Day", "Race", "Night"}), 0},
         // In tenths.
         {2, Page::Picture, "avatar_exposure", "Exposure", {{-10, "-1 EV"}, {-7, "-0.7 EV"}, {-3, "-0.3 EV"}, {0, "0 EV"}, {3, "+0.3 EV"}, {7, "+0.7 EV"}, {10, "+1 EV"}}, 3},
         {3, Page::Picture, "avatar_saturation", "Saturation", numbers(kLevels, "", ""), 4},
         {4, Page::Picture, "avatar_sharpness", "Sharpness", numbers(kLevels, "", ""), 4},
         {5, Page::Picture, "avatar_white_balance", "White Balance", numbers(kKelvin, "", " K"), 0},
-        {28, Page::Picture, "avatar_noise_2d", "Noise Reduction 2D", names({"Off", "Low", "Medium", "High"}), 2},
-        {27, Page::Picture, "avatar_noise_3d", "Noise Reduction 3D", names({"Off", "Low", "Medium", "High"}), 2},
+        {28, Page::Picture, "avatar_noise_2d", "Noise Reduction 2D", names({"Auto", "Off", "Low", "Medium", "High"}), 0},
+        {27, Page::Picture, "avatar_noise_3d", "Noise Reduction 3D", names({"Auto", "Off", "Low", "Medium", "High"}), 0},
         {7, Page::Picture, "avatar_aspect", "Aspect", names({"4:3", "16:9", "4:3 Full"}), 1},
         {31, Page::Picture, "avatar_anti_flicker", "Anti-Flicker", names({"Off", "On"}), 0},
         {19, Page::Picture, "avatar_shutter", "Shutter", numbers(kShutter, "1/", " s"), 0},
@@ -73,7 +74,7 @@ const std::vector<VtxSetting>& vtxSettings()
         // In dBm, less 4. A small VTX has less than the highest ones.
         {kVtxPowerSetting, Page::Vtx, "avatar_vtx_power", "VTX Power", {{10, "25 mW"}, {19, "200 mW"}, {21, "350 mW"}, {23, "500 mW"}, {24, "700 mW"}}, 0},
         // The VTX has it the other way round.
-        {0xe1, Page::Vtx, "avatar_vtx_full_power", "Standby Until Armed", {{1, "Off"}, {0, "On"}}, 1},
+        {0xe1, Page::Vtx, "avatar_vtx_full_power", "Standby Until Armed", {{1, "Off"}, {0, "On"}}, 0},
         {11, Page::Vtx, "avatar_vtx_overwrite", "Overwrite Old Files", names({"Off", "On"}), 0},
         {22, Page::Vtx, "avatar_vtx_file_length", "File Length", {{5, "5 min"}, {10, "10 min"}, {30, "30 min"}, {255, "One File"}}, 0},
         {21, Page::Vtx, "avatar_vtx_stabilization", "Recorded Stabilization", names({"Off", "On"}), 0},
@@ -81,6 +82,14 @@ const std::vector<VtxSetting>& vtxSettings()
         {26, Page::Vtx, "avatar_vtx_sharpness", "Recorded Sharpness", numbers(kLevels, "", ""), 4},
     };
     return settings;
+}
+
+//===================================================================================
+//===================================================================================
+int Settings::vtxValue(const VtxSetting& setting) const
+{
+    const auto chosen = vtx_values.find(setting.number);
+    return chosen != vtx_values.end() ? chosen->second : setting.choices[static_cast<size_t>(setting.usual)].value;
 }
 
 //===================================================================================
@@ -185,10 +194,19 @@ bool pairingWanted()
 void finishPairing(uint32_t goggles, uint32_t vtx)
 {
     const std::lock_guard<std::mutex> lock(s_mutex);
-    // They were chosen for the other one, which may have a better cooling or be mounted the other way round.
+    // Each VTX has its own values: another one may have a better cooling or be mounted the other way round. What was chosen
+    // before any was paired is for the first one.
     if (vtx != s_settings.vtx)
     {
-        s_settings.vtx_values.clear();
+        std::map<uint32_t, std::map<uint8_t, int>>& others = s_settings.other_vtx_values;
+        const auto known = others.find(vtx);
+        std::map<uint8_t, int> values = known != others.end() ? known->second : s_settings.vtx == 0 ? s_settings.vtx_values : std::map<uint8_t, int>();
+        if (s_settings.vtx != 0)
+        {
+            others[s_settings.vtx] = std::move(s_settings.vtx_values);
+        }
+        others.erase(vtx);
+        s_settings.vtx_values = std::move(values);
     }
     s_settings.goggles = goggles;
     s_settings.vtx = vtx;

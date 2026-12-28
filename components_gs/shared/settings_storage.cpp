@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <map>
 
 #include "core/osd_menu_common.h"
 #include "core/transport_kind.h"
@@ -12,6 +14,53 @@
 #include "gs_runtime_platform_services.h"
 #include "gs_shared_state.h"
 #include "wifi_channels.h"
+
+namespace
+{
+
+// And the ID of the VTX: what was chosen for it.
+constexpr const char* kAvatarVtxSection = "avatar_vtx_";
+
+//===================================================================================
+//===================================================================================
+std::string hexId(uint32_t id)
+{
+    char text[16];
+    snprintf(text, sizeof(text), "%08x", static_cast<unsigned>(id));
+    return text;
+}
+
+//===================================================================================
+//===================================================================================
+// Without values that are not among the choices.
+std::map<uint8_t, int> readAvatarVtxValues(const mINI::INIMap<std::string>& section)
+{
+    std::map<uint8_t, int> values;
+    for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
+    {
+        const std::string value = section.get(setting.key);
+        const auto choice = std::find_if(setting.choices.begin(), setting.choices.end(),
+                                         [&value](const auto& one) { return std::to_string(one.value) == value; });
+        if (choice != setting.choices.end())
+        {
+            values[setting.number] = choice->value;
+        }
+    }
+    return values;
+}
+
+//===================================================================================
+//===================================================================================
+void writeAvatarVtxValues(mINI::INIMap<std::string>& section, const std::map<uint8_t, int>& values)
+{
+    for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
+    {
+        const auto value = values.find(setting.number);
+        section[setting.key] = value != values.end() ? std::to_string(value->second) : "";
+    }
+}
+
+} // namespace
 
 SettingsStorage::SettingsStorage(const std::string& filename)
     : m_ini_file(filename),
@@ -335,15 +384,18 @@ void SettingsStorage::loadGroundStationConfig()
         avatar.vtx = static_cast<uint32_t>(std::strtoul((*this)["gs"]["avatar_vtx"].c_str(), nullptr, 16));
         const std::string& power = (*this)["gs"]["avatar_power"];
         avatar.power = power.empty() ? avatar.power : static_cast<gs::avatar::Settings::Power>(std::clamp(std::atoi(power.c_str()), 0, 2));
-        for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
+        for (const auto& [name, section] : *this)
         {
-            const std::string& value = (*this)["gs"][setting.key];
-            const auto choice = std::find_if(setting.choices.begin(), setting.choices.end(),
-                                             [&value](const auto& one) { return std::to_string(one.value) == value; });
-            if (choice != setting.choices.end())
+            if (name.rfind(kAvatarVtxSection, 0) == 0)
             {
-                avatar.vtx_values[setting.number] = choice->value;
+                const auto vtx = static_cast<uint32_t>(std::strtoul(name.c_str() + strlen(kAvatarVtxSection), nullptr, 16));
+                (vtx == avatar.vtx ? avatar.vtx_values : avatar.other_vtx_values[vtx]) = readAvatarVtxValues(section);
             }
+        }
+        // An older version had those of one VTX only.
+        if (!has(kAvatarVtxSection + hexId(avatar.vtx)))
+        {
+            avatar.vtx_values = readAvatarVtxValues((*this)["gs"]);
         }
         gs::avatar::setSettings(avatar);
     }
@@ -548,22 +600,20 @@ void SettingsStorage::saveGroundStationConfig()
     }
     {
         const gs::avatar::Settings avatar = gs::avatar::settings();
-        const auto hex = [](uint32_t id)
-        {
-            char text[16];
-            snprintf(text, sizeof(text), "%08x", static_cast<unsigned>(id));
-            return std::string(text);
-        };
         (*this)["gs"]["avatar_channel"] = std::to_string(avatar.channel_mhz);
-        (*this)["gs"]["avatar_goggles"] = hex(avatar.goggles);
-        (*this)["gs"]["avatar_vtx"] = hex(avatar.vtx);
+        (*this)["gs"]["avatar_goggles"] = hexId(avatar.goggles);
+        (*this)["gs"]["avatar_vtx"] = hexId(avatar.vtx);
         (*this)["gs"]["avatar_power"] = std::to_string(static_cast<int>(avatar.power));
         // An older version had it, the link chooses the video by itself now.
         (*this)["gs"].remove("avatar_more_video");
         for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
         {
-            const auto value = avatar.vtx_values.find(setting.number);
-            (*this)["gs"][setting.key] = value != avatar.vtx_values.end() ? std::to_string(value->second) : "";
+            (*this)["gs"].remove(setting.key);
+        }
+        writeAvatarVtxValues((*this)[kAvatarVtxSection + hexId(avatar.vtx)], avatar.vtx_values);
+        for (const auto& [vtx, values] : avatar.other_vtx_values)
+        {
+            writeAvatarVtxValues((*this)[kAvatarVtxSection + hexId(vtx)], values);
         }
     }
     (*this)["gs"]["apfpv_camera_id"] = std::to_string(s_groundstation_config.apfpvPreferredCameraId);

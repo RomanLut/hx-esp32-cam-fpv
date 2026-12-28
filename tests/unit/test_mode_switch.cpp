@@ -2076,6 +2076,51 @@ TEST(ModeSwitch, AnalogSettingsAreSaved)
     s_settingsStorage.saveGroundStationConfig();
 }
 
+// Those of the Avatar VTXs, each with its own. A file of an older version has those of one only.
+TEST(ModeSwitch, AvatarSettingsAreSavedForEachVtx)
+{
+    RunningGs gs(TransportKind::APFPV);
+    const std::map<uint8_t, int> first = {{gs::avatar::kFlipSetting, 180}, {2, -7}};
+    gs::avatar::Settings settings;
+    settings.goggles = 0x11;
+    settings.vtx = 0x1234;
+    settings.vtx_values = first;
+    gs::avatar::setSettings(settings);
+    gs::avatar::finishPairing(0x11, 0xabcdef01);
+    settings = gs::avatar::settings();
+    CHECK(settings.vtx_values.empty());
+    settings.vtx_values = {{3, 9}};
+    gs::avatar::setSettings(settings);
+    const auto reload = []
+    {
+        gs::avatar::setSettings({});
+        s_settingsStorage.clear();
+        s_settingsStorage.read();
+        s_settingsStorage.loadGroundStationConfig();
+    };
+    s_settingsStorage.saveGroundStationConfig();
+    reload();
+    CHECK_EQ(gs::avatar::settings().vtx, 0xabcdef01u);
+    CHECK(gs::avatar::settings().vtx_values == settings.vtx_values);
+    gs::avatar::finishPairing(0x11, 0x1234);
+    CHECK(gs::avatar::settings().vtx_values == first);
+    s_settingsStorage.saveGroundStationConfig();
+    reload();
+    CHECK(gs::avatar::settings().vtx_values == first);
+
+    s_settingsStorage["gs"]["avatar_vtx"] = "00005678";
+    s_settingsStorage["gs"]["avatar_saturation"] = "8";
+    s_settingsStorage["gs"]["avatar_noise_3d"] = "77";
+    s_settingsStorage.loadGroundStationConfig();
+    CHECK((gs::avatar::settings().vtx_values == std::map<uint8_t, int>{{3, 8}}));
+    s_settingsStorage.saveGroundStationConfig();
+    reload();
+    CHECK((gs::avatar::settings().vtx_values == std::map<uint8_t, int>{{3, 8}}));
+    CHECK(!s_settingsStorage["gs"].has("avatar_saturation"));
+    gs::avatar::setSettings({});
+    s_settingsStorage.saveGroundStationConfig();
+}
+
 // The USB controller starts the adapter on its own thread and may be late.
 TEST(ModeSwitch, AdapterStartRacesWithLeavingTheMode)
 {

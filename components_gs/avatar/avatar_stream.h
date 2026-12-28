@@ -111,6 +111,14 @@ private:
 
 // Settings of the VTX. Most have the number that the VTX knows for its camera.
 //
+// A VRX never asks what the VTX is set to. As soon as they are connected, it tells its own values for all of them in one
+// message, setting 16, until the VTX confirms it. 62 bytes: exposure, scene, saturation, sharpness, two bytes of white
+// balance, rotation, aspect, the sizes of the picture that is sent and of the one that is recorded, 3 unknown bytes, the time
+// in ms (8 bytes), then the others, each with its length, a number of its own and the value. The VTX tells the same once after
+// its start, message 0x2f, but did not do so with the ground station. The settings one by one do the same.
+//
+// Turns the picture, in degrees.
+inline constexpr uint8_t kRotationSetting = 6;
 // The size of the picture. The video stops for 5 to 15 seconds while the VTX changes it.
 inline constexpr uint8_t kPictureSizeSetting = 8;
 // Begin and end a recording in the memory of the VTX. Their value is always 0.

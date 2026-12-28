@@ -24,6 +24,7 @@
 #include "avatar_receiver.h"
 #include "avatar_stream.h"
 #include "avatar_test_signal.h"
+#include "gs_avatar_settings.h"
 
 using namespace gs::avatar;
 
@@ -729,6 +730,50 @@ TEST(Avatar, SetsVtx)
     CHECK(confirmed[2].first == kPowerSetting);
     CHECK(confirmed[0] == std::pair(kRotation, settingValue(180)));
     CHECK((confirmed[1] == std::pair(kPictureSizeSetting, settingValue(PictureSize{1920, 1080, 100}))));
+}
+
+//===================================================================================
+//===================================================================================
+// The VTX is told all settings, with the values of a VRX that nobody has changed, until others are chosen. Each VTX has its
+// own ones.
+TEST(Avatar, KeepsSettingsOfEachVtx)
+{
+    const auto told = []
+    {
+        std::map<uint8_t, int> values;
+        for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
+        {
+            CHECK(setting.usual >= 0 && static_cast<size_t>(setting.usual) < setting.choices.size());
+            values[setting.number] = gs::avatar::settings().vtxValue(setting);
+        }
+        return values;
+    };
+    const auto choose = [](uint8_t number, int value)
+    {
+        gs::avatar::Settings settings = gs::avatar::settings();
+        settings.vtx_values[number] = value;
+        gs::avatar::setSettings(settings);
+    };
+    const std::map<uint8_t, int> usual = {{1, 0},  {2, 0},  {3, 5},  {4, 5},  {5, 0},  {6, 0},  {7, 1},  {11, 0}, {19, 0}, {20, 0},
+                                          {21, 0}, {22, 5}, {25, 5}, {26, 5}, {27, 0}, {28, 0}, {29, 0}, {31, 0}, {kPowerSetting, 10}, {kFullPowerAtOnceSetting, 1}};
+    gs::avatar::setSettings({});
+    CHECK(told() == usual);
+    // Chosen before the first one is paired.
+    choose(kRotationSetting, 180);
+    gs::avatar::finishPairing(1, 0x11);
+    CHECK_EQ(told().at(kRotationSetting) + 0, 180);
+    choose(kPowerSetting, 24);
+    gs::avatar::finishPairing(1, 0x22);
+    CHECK(told() == usual);
+    choose(3, 7);
+    gs::avatar::finishPairing(1, 0x11);
+    CHECK_EQ(told().at(kRotationSetting) + 0, 180);
+    CHECK_EQ(told().at(kPowerSetting) + 0, 24);
+    CHECK_EQ(told().at(3) + 0, 5);
+    gs::avatar::finishPairing(2, 0x22);
+    CHECK_EQ(told().at(3) + 0, 7);
+    CHECK_EQ(told().at(kPowerSetting) + 0, 10);
+    gs::avatar::setSettings({});
 }
 
 //===================================================================================

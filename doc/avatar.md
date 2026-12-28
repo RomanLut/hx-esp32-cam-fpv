@@ -35,7 +35,6 @@ The IDs are saved and shown below *Pair...*. To use another VTX, pair again.
 
 * *Search & Connect -> Channel*: 5735, 5770, 5805 or 5839 MHz. Choose the channel that the goggles and the VTX are set to.
 * *Uplink Power: Low / Medium / High*: how strongly the ground station transmits. It does not change the power of the VTX. When the VTX is far away, too little power ends the video although its own signal would still be good.
-* *Flip Vertically: On / Off*: choose *On* when the camera is mounted upside down. The VTX turns the picture itself, so recordings are right as well.
 * *Picture...*: the settings of the camera, see [Picture](#picture).
 * *VTX Settings...*: power, standby and the VTX's own recording, see [VTX Settings](#vtx-settings).
 
@@ -43,27 +42,28 @@ Lens correction, image stabilization and the other display settings are in *Grou
 
 ### Picture
 
-These are the settings of the camera in the VTX, as in the menu of the goggles. The VTX keeps them, also for use with the goggles. It does not tell what it is set to, so a line shows *Unchanged* until you change it here. The first press shows the value that a new VTX has, the next ones go on from there. What you changed is saved, and sent again each time the VTX connects: it forgets some settings when it is switched off, for example that the picture is flipped. When you pair another VTX, it is forgotten.
+These are the settings of the camera in the VTX, as in the menu of the goggles. The ground station has its own values for them, as every pair of goggles does, and sends all of them each time the VTX connects. So what you set on the goggles does not count here, and what you set here does not count there: when you use the goggles again, they send their own values. The values here are first those that new goggles have. Each VTX has its own values: when you pair another one, it starts with those of new goggles, and the first one gets its values back when you pair it again.
 
 A change shows in the picture after about a second. *Waiting for the VTX* below the list means that it has not confirmed everything yet, for example because it is off.
 
 * *Resolution*: 720p or 1080p with 60 or 100 pictures per second. The line shows what the VTX sends now. The video stops for 5 to 15 seconds while the VTX changes it. With 100 pictures per second there is less data for each one.
+* *Flip Vertically: On / Off*: choose *On* when the camera is mounted upside down. The VTX turns the picture itself, so recordings are right as well.
 * *Scene: Day / Race / Night*
 * *Exposure: -1 to +1 EV*
 * *Saturation* and *Sharpness: 1 to 10*, 5 is usual
 * *White Balance: Auto, 3000 to 7500 K*
-* *Noise Reduction 2D* and *3D: Off / Low / Medium / High*
+* *Noise Reduction 2D* and *3D: Auto / Off / Low / Medium / High*
 * *Aspect: 4:3 / 16:9 / 4:3 Full*
 * *Anti-Flicker: On / Off*: against stripes under electric light
 * *Shutter*, *ISO Mode* and *ISO*: only some cameras use them. An Avatar V2 1S takes them, but its picture does not change.
 
 ### VTX Settings
 
-*Unchanged*, *Waiting for the VTX* and saving work as on the page *Picture*. These settings have not been tried with a VTX yet.
+*Waiting for the VTX* and saving work as on the page *Picture*, also for each VTX on its own.
 
-* *VTX Power: 25 / 200 / 350 / 500 / 700 mW*. Small VTXs do not have the highest ones. More power needs more cooling, and the local rules may allow less.
+* *VTX Power: 25 / 200 / 350 / 500 / 700 mW*. It is 25 mW until you change it, enough for a test on the bench but not for a flight. Small VTXs do not have the highest ones. More power needs more cooling, and the local rules may allow less.
 * *Start VTX Recording* and *Stop VTX Recording*: the recording in the VTX's own memory. The VTX does not tell whether it records, so there is one line for each. *(waiting)* goes away when the VTX has confirmed, or when it does not answer.
-* *Standby Until Armed: On / Off*: with *On*, the VTX sends with little power until the flight controller is armed, and stays cooler. With *Off* it sends with full power at once.
+* *Standby Until Armed: On / Off*: *Off* until you change it. With *On*, the VTX sends with little power until the flight controller is armed, and stays cooler. With *Off* it sends with full power at once.
 * *Overwrite Old Files: On / Off*: what the VTX does when its memory is full.
 * *File Length: 5 / 10 / 30 min / One File*
 * *Recorded Stabilization: On / Off*, *Recorded Saturation* and *Recorded Sharpness: 1 to 10*: for the recording in the VTX only, not for the video that it sends.

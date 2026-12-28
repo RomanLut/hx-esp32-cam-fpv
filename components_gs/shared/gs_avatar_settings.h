@@ -16,8 +16,8 @@ inline constexpr std::array<int, 4> kChannelsMhz = {5735, 5770, 5805, 5839};
 
 //===================================================================================
 //===================================================================================
-// A setting of the VTX, as in the menu of the goggles. The VTX keeps what it is told, but it does not tell
-// what it is set to.
+// A setting of the VTX, as in the menu of the goggles. Goggles do not ask the VTX what it is set to: they have a list of
+// their own, show that, and tell the VTX all of it each time it connects. So does the ground station.
 struct VtxSetting
 {
     struct Choice
@@ -29,20 +29,19 @@ struct VtxSetting
     // Where it is in the menu.
     enum class Page
     {
-        Main,
         Picture,
         Vtx,
     };
 
     // For the VTX, see settingCommand().
     uint8_t number = 0;
-    Page page = Page::Main;
+    Page page = Page::Picture;
     // In the settings file.
     const char* key = "";
     // In the menu.
     const char* name = "";
     std::vector<Choice> choices;
-    // The choice that a new VTX has.
+    // The choice that a VTX is told until another one is made, mostly that of new goggles.
     int usual = 0;
 };
 
@@ -86,11 +85,13 @@ struct Settings
         High,
     };
     Power power = Power::Medium;
-    // The value for each of vtxSettings() that was changed here, by its number. The VTX is told about them each time it
-    // connects, as it forgets some when it is switched off. It is not told about the others, and
-    // does what it was set to with its goggles.
+    // The value for each of vtxSettings() that was changed here for this VTX, by its number.
     std::map<uint8_t, int> vtx_values;
+    // The same of the other ones that were paired before, by their ID: they get theirs back when they are paired again.
+    std::map<uint32_t, std::map<uint8_t, int>> other_vtx_values;
 
+    // What the VTX is told each time it connects.
+    int vtxValue(const VtxSetting& setting) const;
     bool isPaired() const { return goggles != 0 && vtx != 0; }
     bool operator==(const Settings& other) const
     {

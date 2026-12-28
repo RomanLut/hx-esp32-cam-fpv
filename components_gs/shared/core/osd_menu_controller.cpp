@@ -5061,26 +5061,34 @@ void OSDMenuController::drawAnalogChannelMenu()
 
 //===================================================================================
 //===================================================================================
-// The choice that was made for a setting of an Avatar VTX, -1 for none.
+// The choice that a setting of the Avatar VTX has.
 static int avatarChoice(const gs::avatar::Settings& settings, const gs::avatar::VtxSetting& setting)
 {
-    const auto value = settings.vtx_values.find(setting.number);
-    for (size_t n = 0; value != settings.vtx_values.end() && n < setting.choices.size(); n++)
+    const int value = settings.vtxValue(setting);
+    for (size_t n = 0; n < setting.choices.size(); n++)
     {
-        if (setting.choices[n].value == value->second)
+        if (setting.choices[n].value == value)
         {
             return static_cast<int>(n);
         }
     }
-    return -1;
+    return setting.usual;
 }
 
 //===================================================================================
 //===================================================================================
-static const gs::avatar::VtxSetting& avatarPowerSetting()
+// For the menu.
+static const char* avatarValueName(const gs::avatar::Settings& settings, const gs::avatar::VtxSetting& setting)
+{
+    return setting.choices[static_cast<size_t>(avatarChoice(settings, setting))].name.c_str();
+}
+
+//===================================================================================
+//===================================================================================
+static const gs::avatar::VtxSetting& avatarSetting(uint8_t number)
 {
     const std::vector<gs::avatar::VtxSetting>& all = gs::avatar::vtxSettings();
-    return *std::find_if(all.begin(), all.end(), [](const gs::avatar::VtxSetting& setting) { return setting.number == gs::avatar::kVtxPowerSetting; });
+    return *std::find_if(all.begin(), all.end(), [number](const gs::avatar::VtxSetting& setting) { return setting.number == number; });
 }
 
 //===================================================================================
@@ -5109,32 +5117,25 @@ void OSDMenuController::drawAvatarMainMenu()
         settings.power = settings.power == Power::High ? Power::Low : static_cast<Power>(static_cast<int>(settings.power) + 1);
     }
 
-    const auto flip = settings.vtx_values.find(gs::avatar::kFlipSetting);
-    const bool flipped = flip != settings.vtx_values.end() && flip->second != 0;
-    snprintf(buf, sizeof(buf), "Flip Vertically: %s##avatar_flip", flip == settings.vtx_values.end() ? "Unchanged" : flipped ? "On" : "Off");
-    if (this->drawMenuItem(buf, 2))
-    {
-        settings.vtx_values[gs::avatar::kFlipSetting] = flipped ? 0 : 180;
-    }
     if (settings != before)
     {
         gs::avatar::setSettings(settings);
         s_settingsStorage.saveGroundStationConfig();
     }
 
-    if (this->drawMenuItem("Picture...##avatar_picture", 3))
+    if (this->drawMenuItem("Picture...##avatar_picture", 2))
     {
         this->goForward(OSDMenuId::AvatarPicture, 0);
         return;
     }
 
-    if (this->drawMenuItem("VTX Settings...##avatar_vtx", 4))
+    if (this->drawMenuItem("VTX Settings...##avatar_vtx", 3))
     {
         this->goForward(OSDMenuId::AvatarVtx, 0);
         return;
     }
 
-    if (this->drawMenuItem("Ground Station Settings...##avatar_gs", 5))
+    if (this->drawMenuItem("Ground Station Settings...##avatar_gs", 4))
     {
         this->goForward(OSDMenuId::GSSettings, 0);
         return;
@@ -5155,8 +5156,8 @@ void OSDMenuController::drawAvatarMainMenu()
 
 //===================================================================================
 //===================================================================================
-// The rows of all settings of a page, beginning with this one. The VTX does not tell what they are, so they are "Unchanged"
-// until they are set here. Returns whether Left or Right changed one: Left does not leave the page then.
+// The rows of all settings of a page, beginning with this one. Returns whether Left or Right changed one: Left does not
+// leave the page then.
 bool OSDMenuController::drawAvatarVtxSettings(gs::avatar::VtxSetting::Page page, int item)
 {
     gs::avatar::Settings settings = gs::avatar::settings();
@@ -5171,16 +5172,15 @@ bool OSDMenuController::drawAvatarVtxSettings(gs::avatar::VtxSetting::Page page,
         }
         const int chosen = avatarChoice(settings, setting);
         const int last = static_cast<int>(setting.choices.size()) - 1;
-        int next = std::max(0, chosen);
+        int next = chosen;
         const bool pressed = this->adjustSelectedValue(item, next, 0, last);
         adjusted |= pressed;
         char buf[96];
-        snprintf(buf, sizeof(buf), "<>%s: %s##%s", setting.name, chosen < 0 ? "Unchanged" : setting.choices[static_cast<size_t>(chosen)].name.c_str(), setting.key);
+        snprintf(buf, sizeof(buf), "<>%s: %s##%s", setting.name, avatarValueName(settings, setting), setting.key);
         const bool entered = this->drawMenuItem(buf, item, true);
         if (pressed || entered)
         {
-            // The first press shows where it starts, which may already be a change.
-            next = chosen < 0 ? setting.usual : entered ? (chosen + 1) % (last + 1) : next;
+            next = entered ? (chosen + 1) % (last + 1) : next;
             settings.vtx_values[setting.number] = setting.choices[static_cast<size_t>(next)].value;
         }
         item++;
@@ -5275,10 +5275,11 @@ void OSDMenuController::drawAvatarVtxMenu()
 {
     this->drawMenuTitle("Walksnail Avatar -> VTX Settings");
 
-    const gs::avatar::VtxSetting& power = avatarPowerSetting();
-    const int chosen = avatarChoice(gs::avatar::settings(), power);
+    const gs::avatar::VtxSetting& power = avatarSetting(gs::avatar::kVtxPowerSetting);
+    const gs::avatar::Settings settings = gs::avatar::settings();
+    const int chosen = avatarChoice(settings, power);
     char buf[96];
-    snprintf(buf, sizeof(buf), "%s: %s##avatar_vtx_power", power.name, chosen < 0 ? "Unchanged" : power.choices[static_cast<size_t>(chosen)].name.c_str());
+    snprintf(buf, sizeof(buf), "%s: %s##avatar_vtx_power", power.name, avatarValueName(settings, power));
     if (this->drawMarkedMenuItem(buf, 0, true, gs::menu::imgui::MenuItemMark::Opens))
     {
         this->goToChoices(OSDMenuId::AvatarVtxPower, chosen);
@@ -5309,7 +5310,7 @@ void OSDMenuController::drawAvatarVtxPowerMenu()
 {
     this->drawMenuTitle("VTX Settings -> VTX Power");
 
-    const gs::avatar::VtxSetting& power = avatarPowerSetting();
+    const gs::avatar::VtxSetting& power = avatarSetting(gs::avatar::kVtxPowerSetting);
     bool exit = false;
     for (int i = 0; i < static_cast<int>(power.choices.size()); i++)
     {
