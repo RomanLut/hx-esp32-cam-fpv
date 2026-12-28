@@ -48,6 +48,10 @@ std::vector<VtxSetting::Choice> names(const std::vector<std::string>& texts)
 //===================================================================================
 // The numbers, the values and what is usual were seen in what a VRX tells its VTX. It has them all in one message, whose
 // parts are otherwise the same. A VTX V2 1S confirms the shutter and the ISO, but its picture does not change.
+//
+// The hidden ones belong to the Moonlight camera: the goggles have them in their menu with a Moonlight connected, a VRX
+// with a VTX V2 1S does not (https://walksnail.wiki/en/menu). They are told because an older version of the ground
+// station could change them, and the VTX keeps that.
 const std::vector<VtxSetting>& vtxSettings()
 {
     using Page = VtxSetting::Page;
@@ -64,22 +68,22 @@ const std::vector<VtxSetting>& vtxSettings()
         {3, Page::Picture, "avatar_saturation", "Saturation", numbers(kLevels, "", ""), 4},
         {4, Page::Picture, "avatar_sharpness", "Sharpness", numbers(kLevels, "", ""), 4},
         {5, Page::Picture, "avatar_white_balance", "White Balance", numbers(kKelvin, "", " K"), 0},
-        {28, Page::Picture, "avatar_noise_2d", "Noise Reduction 2D", names({"Auto", "Off", "Low", "Medium", "High"}), 0},
-        {27, Page::Picture, "avatar_noise_3d", "Noise Reduction 3D", names({"Auto", "Off", "Low", "Medium", "High"}), 0},
+        {28, Page::Hidden, "avatar_noise_2d", "Noise Reduction 2D", names({"Auto", "Off", "Low", "Medium", "High"}), 0},
+        {27, Page::Picture, "avatar_noise_3d", "3DNR", names({"Auto", "Off", "Low", "Medium", "High"}), 0},
         {7, Page::Picture, "avatar_aspect", "Aspect", names({"4:3", "16:9", "4:3 Full"}), 1},
         {31, Page::Picture, "avatar_anti_flicker", "Anti-Flicker", names({"Off", "On"}), 0},
         {19, Page::Picture, "avatar_shutter", "Shutter", numbers(kShutter, "1/", " s"), 0},
-        {29, Page::Picture, "avatar_iso_mode", "ISO Mode", names({"Highest", "Fixed"}), 0},
-        {20, Page::Picture, "avatar_iso", "ISO", numbers(kIso, "", ""), 0},
+        {29, Page::Hidden, "avatar_iso_mode", "ISO Mode", names({"Highest", "Fixed"}), 0},
+        {20, Page::Hidden, "avatar_iso", "ISO", numbers(kIso, "", ""), 0},
         // In dBm, less 4. A small VTX has less than the highest ones.
         {kVtxPowerSetting, Page::Vtx, "avatar_vtx_power", "VTX Power", {{10, "25 mW"}, {19, "200 mW"}, {21, "350 mW"}, {23, "500 mW"}, {24, "700 mW"}}, 0},
         // The VTX has it the other way round.
         {0xe1, Page::Vtx, "avatar_vtx_full_power", "Standby Until Armed", {{1, "Off"}, {0, "On"}}, 0},
         {11, Page::Vtx, "avatar_vtx_overwrite", "Overwrite Old Files", names({"Off", "On"}), 0},
         {22, Page::Vtx, "avatar_vtx_file_length", "File Length", {{5, "5 min"}, {10, "10 min"}, {30, "30 min"}, {255, "One File"}}, 0},
-        {21, Page::Vtx, "avatar_vtx_stabilization", "Recorded Stabilization", names({"Off", "On"}), 0},
-        {25, Page::Vtx, "avatar_vtx_saturation", "Recorded Saturation", numbers(kLevels, "", ""), 4},
-        {26, Page::Vtx, "avatar_vtx_sharpness", "Recorded Sharpness", numbers(kLevels, "", ""), 4},
+        {21, Page::Hidden, "avatar_vtx_stabilization", "Recorded Stabilization", names({"Off", "On"}), 0},
+        {25, Page::Hidden, "avatar_vtx_saturation", "Recorded Saturation", numbers(kLevels, "", ""), 4},
+        {26, Page::Hidden, "avatar_vtx_sharpness", "Recorded Sharpness", numbers(kLevels, "", ""), 4},
     };
     return settings;
 }
@@ -89,7 +93,21 @@ const std::vector<VtxSetting>& vtxSettings()
 int Settings::vtxValue(const VtxSetting& setting) const
 {
     const auto chosen = vtx_values.find(setting.number);
-    return chosen != vtx_values.end() ? chosen->second : setting.choices[static_cast<size_t>(setting.usual)].value;
+    return chosen != vtx_values.end() && setting.page != VtxSetting::Page::Hidden ? chosen->second : setting.choices[static_cast<size_t>(setting.usual)].value;
+}
+
+//===================================================================================
+//===================================================================================
+// A setting without a chosen value has its usual one. The flip stays, it is how the camera is mounted.
+void Settings::resetVtxValues(VtxSetting::Page page)
+{
+    for (const VtxSetting& setting : vtxSettings())
+    {
+        if (setting.page == page && setting.number != kFlipSetting)
+        {
+            vtx_values.erase(setting.number);
+        }
+    }
 }
 
 //===================================================================================

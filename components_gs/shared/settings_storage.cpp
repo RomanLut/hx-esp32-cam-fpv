@@ -38,6 +38,10 @@ std::map<uint8_t, int> readAvatarVtxValues(const mINI::INIMap<std::string>& sect
     std::map<uint8_t, int> values;
     for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
     {
+        if (setting.page == gs::avatar::VtxSetting::Page::Hidden)
+        {
+            continue;
+        }
         const std::string value = section.get(setting.key);
         const auto choice = std::find_if(setting.choices.begin(), setting.choices.end(),
                                          [&value](const auto& one) { return std::to_string(one.value) == value; });
@@ -56,6 +60,11 @@ void writeAvatarVtxValues(mINI::INIMap<std::string>& section, const std::map<uin
     for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
     {
         const auto value = values.find(setting.number);
+        if (setting.page == gs::avatar::VtxSetting::Page::Hidden)
+        {
+            section.remove(setting.key);
+            continue;
+        }
         section[setting.key] = value != values.end() ? std::to_string(value->second) : "";
     }
 }

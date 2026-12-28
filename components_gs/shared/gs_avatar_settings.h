@@ -31,6 +31,8 @@ struct VtxSetting
     {
         Picture,
         Vtx,
+        // Not in the menu. The VTX is always told the usual value.
+        Hidden,
     };
 
     // For the VTX, see settingCommand().
@@ -92,6 +94,8 @@ struct Settings
 
     // What the VTX is told each time it connects.
     int vtxValue(const VtxSetting& setting) const;
+    // Gives those of a page their usual values, for this VTX. Not kFlipSetting: that is how the camera is mounted.
+    void resetVtxValues(VtxSetting::Page page);
     bool isPaired() const { return goggles != 0 && vtx != 0; }
     bool operator==(const Settings& other) const
     {

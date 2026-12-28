@@ -773,6 +773,22 @@ TEST(Avatar, KeepsSettingsOfEachVtx)
     gs::avatar::finishPairing(2, 0x22);
     CHECK_EQ(told().at(3) + 0, 7);
     CHECK_EQ(told().at(kPowerSetting) + 0, 10);
+
+    // Each page can be reset, but the picture stays the right way up.
+    using Page = gs::avatar::VtxSetting::Page;
+    const std::map<uint8_t, int> power = {{kRotationSetting, 180}, {kPowerSetting, 24}};
+    gs::avatar::Settings settings;
+    // The ISO is not in the menu.
+    settings.vtx_values = {{20, 800}, {3, 9}};
+    for (const gs::avatar::VtxSetting& setting : gs::avatar::vtxSettings())
+    {
+        CHECK(settings.vtxValue(setting) == (setting.number == 3 ? 9 : usual.at(setting.number)));
+    }
+    settings.vtx_values = {{kRotationSetting, 180}, {3, 9}, {27, 4}, {kPowerSetting, 24}};
+    settings.resetVtxValues(Page::Picture);
+    CHECK(settings.vtx_values == power);
+    settings.resetVtxValues(Page::Vtx);
+    CHECK((settings.vtx_values == std::map<uint8_t, int>{{kRotationSetting, 180}}));
     gs::avatar::setSettings({});
 }
 

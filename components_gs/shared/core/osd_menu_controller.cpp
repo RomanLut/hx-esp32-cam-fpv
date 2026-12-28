@@ -5156,8 +5156,8 @@ void OSDMenuController::drawAvatarMainMenu()
 
 //===================================================================================
 //===================================================================================
-// The rows of all settings of a page, beginning with this one. Returns whether Left or Right changed one: Left does not
-// leave the page then.
+// The rows of all settings of a page, beginning with this one, and the one that resets them. Returns whether Left or Right
+// changed one: Left does not leave the page then.
 bool OSDMenuController::drawAvatarVtxSettings(gs::avatar::VtxSetting::Page page, int item)
 {
     gs::avatar::Settings settings = gs::avatar::settings();
@@ -5171,6 +5171,10 @@ bool OSDMenuController::drawAvatarVtxSettings(gs::avatar::VtxSetting::Page page,
             continue;
         }
         const int chosen = avatarChoice(settings, setting);
+    if (this->drawMenuItem("Reset to Defaults##avatar_reset", item, true))
+    {
+        settings.resetVtxValues(page);
+    }
         const int last = static_cast<int>(setting.choices.size()) - 1;
         int next = chosen;
         const bool pressed = this->adjustSelectedValue(item, next, 0, last);
