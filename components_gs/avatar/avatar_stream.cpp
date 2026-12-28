@@ -25,6 +25,11 @@ constexpr uint8_t kCameraMessage = 0x1c;
 // byte that says what it is, and the answer has a 0 after that.
 constexpr uint8_t kSystemMessage = 0x0d;
 constexpr uint8_t kSystemMessageSetting = 4;
+// A report of the VTX is built the same. Setting 0 with six bytes is about its memory: always 1, whether it records, and four
+// bytes that go down by one in about 15 s of a recording, so they are probably the free part in percent. With 48 bytes it has
+// all settings.
+constexpr uint8_t kReportMessage = 0x2f;
+constexpr uint8_t kMemoryReportSize = 6;
 constexpr size_t kSettingAt = 5;
 constexpr size_t kValueSizeAt = 8;
 constexpr size_t kValueAt = 15;
@@ -248,6 +253,14 @@ void MessageReader::readOne(const uint8_t* data, size_t size)
         if (on_setting)
         {
             on_setting(data[kSettingAt], {data + kValueAt, data + kValueAt + data[kValueSizeAt]});
+        }
+        return;
+    }
+    if (size >= kValueAt + kMemoryReportSize && data[0] == 0x20 && data[1] == kReportMessage && data[kSettingAt] == 0 && data[kValueSizeAt] == kMemoryReportSize)
+    {
+        if (on_recording)
+        {
+            on_recording(data[kValueAt + 1] != 0);
         }
         return;
     }

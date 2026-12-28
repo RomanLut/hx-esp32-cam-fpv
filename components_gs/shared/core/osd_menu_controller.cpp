@@ -1555,7 +1555,8 @@ void OSDMenuController::drawResolutionMenu(Ground2Air_Config_Packet& config)
 
 //===================================================================================
 //===================================================================================
-// Returns true if the user pressed a back/exit key during an interactive frame.
+// Returns true if the user pressed a back/exit key during an interactive frame. Not R and G: they start and stop a
+// recording, also while the menu is open, and a key does only one thing.
 // E requests a full menu close regardless of current submenu depth.
 bool OSDMenuController::exitKeyPressed()
 {
@@ -1573,8 +1574,6 @@ bool OSDMenuController::exitKeyPressed()
     return close_menu_now ||
            ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
            ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) ||
-           ImGui::IsKeyPressed(ImGuiKey_R) ||
-           ImGui::IsKeyPressed(ImGuiKey_G) ||
            ImGui::IsKeyPressed(ImGuiKey_Escape) ||
            isMenuRightClickPressed();
 }
@@ -5274,7 +5273,7 @@ void OSDMenuController::drawAvatarPictureFormatMenu()
 
 //===================================================================================
 //===================================================================================
-// The settings of the VTX itself: how strongly it sends, and the recording in its own memory.
+// The settings of the VTX itself: how strongly it sends, and how it records. The recording is started with R.
 void OSDMenuController::drawAvatarVtxMenu()
 {
     this->drawMenuTitle("Walksnail Avatar -> VTX Settings");
@@ -5289,17 +5288,7 @@ void OSDMenuController::drawAvatarVtxMenu()
         this->goToChoices(OSDMenuId::AvatarVtxPower, chosen);
         return;
     }
-    // The VTX does not tell whether it records, so there is one item for each.
-    const std::optional<bool> wanted = gs::avatar::waitingRequests().recording;
-    if (this->drawMenuItem(wanted == true ? "Start VTX Recording (waiting)##avatar_vtx_start" : "Start VTX Recording##avatar_vtx_start", 1, true))
-    {
-        gs::avatar::askVtx({std::nullopt, true});
-    }
-    if (this->drawMenuItem(wanted == false ? "Stop VTX Recording (waiting)##avatar_vtx_stop" : "Stop VTX Recording##avatar_vtx_stop", 2, true))
-    {
-        gs::avatar::askVtx({std::nullopt, false});
-    }
-    const bool adjusted = this->drawAvatarVtxSettings(gs::avatar::VtxSetting::Page::Vtx, 3);
+    const bool adjusted = this->drawAvatarVtxSettings(gs::avatar::VtxSetting::Page::Vtx, 1);
     this->drawAvatarVtxReport();
 
     if (!adjusted && this->exitKeyPressed())

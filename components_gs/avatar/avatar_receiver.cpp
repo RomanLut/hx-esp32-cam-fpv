@@ -74,6 +74,11 @@ Receiver::Receiver(const LinkSettings& settings, int threads, Output output)
         const std::lock_guard<std::mutex> lock(m_link_mutex);
         m_status.vtx = status;
     };
+    m_messages.on_recording = [this](bool recording)
+    {
+        const std::lock_guard<std::mutex> lock(m_link_mutex);
+        m_status.recording = recording;
+    };
     m_messages.on_picture_size = [this](const PictureSize& size, const std::vector<uint8_t>& answer)
     {
         const std::lock_guard<std::mutex> lock(m_link_mutex);
@@ -380,6 +385,8 @@ void Receiver::sendMessages(int64_t call_frame)
     if (call_frame != m_told_call)
     {
         m_told_call = call_frame;
+        // It may have been switched off, which ends the recording.
+        m_status.recording.reset();
         // Also those that it confirmed before: a VTX V2 1S that was switched off has forgotten that the picture is turned.
         for (const auto& [setting, value] : m_vtx_settings)
         {
@@ -434,6 +441,11 @@ void Receiver::confirm(uint8_t setting)
 {
     m_setting_tries.erase(setting);
     m_status.settings_taken.insert(setting);
+    if (setting == kStartRecordingSetting || setting == kStopRecordingSetting)
+    {
+        // Its report comes a moment later.
+        m_status.recording = setting == kStartRecordingSetting;
+    }
     m_status.settings_ignored.erase(setting);
 }
 

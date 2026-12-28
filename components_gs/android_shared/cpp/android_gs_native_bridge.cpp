@@ -2235,6 +2235,7 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
             const AndroidAvatarTransport& avatar = native_handle->transport_manager.avatarTransport();
             overlay_input.external_link_chips = avatar.overlayChips();
             overlay_input.external_video_quality = avatar.videoQuality();
+            overlay_input.air_record = gs::avatar::vtxReport().recording;
             if (gs::avatar::takePaired())
             {
                 s_settingsStorage.saveGroundStationConfig();

@@ -113,7 +113,7 @@ struct VtxRequests
 {
     // Another size of the picture. The video stops for some seconds while the VTX changes it.
     std::optional<PictureFormat> format;
-    // Begin or end a recording in its own memory. It does not tell whether one is running.
+    // Begin or end a recording in its own memory, see toggleVtxRecording().
     std::optional<bool> recording;
 };
 // Adds to those that are still waiting.
@@ -138,9 +138,15 @@ struct VtxReport
     Progress progress = Progress::Done;
     // What the VTX sends now.
     std::optional<PictureFormat> format;
+    bool connected = false;
+    // In its own memory.
+    bool recording = false;
 };
 VtxReport vtxReport();
 void setVtxReport(const VtxReport& report);
+// Begins or ends a recording in the memory of the VTX. Only while it is connected: otherwise it would do that at some later
+// time, when nobody expects it.
+void toggleVtxRecording();
 
 // To pair, the IDs are read from the goggles while they are connected with the VTX. Goes on until both are known. Without
 // IDs that is all the mode can do.

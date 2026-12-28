@@ -102,6 +102,8 @@ public:
     std::function<void(const PictureSize& size, const std::vector<uint8_t>& answer)> on_picture_size;
     // The VTX took a setting from settingCommand(). The value is empty for one with kSystemSetting.
     std::function<void(uint8_t setting, const std::vector<uint8_t>& value)> on_setting;
+    // Whether the VTX records in its own memory. It tells that every 5 seconds, and at once when it changes.
+    std::function<void(bool recording)> on_recording;
 
     void read(const std::vector<uint8_t>& messages);
 

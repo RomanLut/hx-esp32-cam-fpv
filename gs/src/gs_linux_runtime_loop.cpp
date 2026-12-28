@@ -689,7 +689,7 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
                             currentTransportKind() == gs::core::TransportKind::RawBroadcast;
             input.interference = shouldShowInterferenceChip(s_last_gs_stats);
             input.sd_slow = air_stats_valid && s_SDSlow;
-            input.air_record = air_stats_valid && s_air_record;
+            input.air_record = gs::runtime::airUnitControlsApply() && air_stats_valid && s_air_record;
             input.gs_record = s_recordingsStorage->isRecording();
             input.gs_record_alert = s_recordingsStorage->recordingAlert();
             input.hq_dvr = air_stats_valid && air_stats.hq_dvr_mode != 0;

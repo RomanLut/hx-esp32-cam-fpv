@@ -98,7 +98,9 @@ void handleRenderHotkeys(Ground2Air_Config_Packet& config, bool ignore_keys)
         const bool playback_active = s_playbackManager != nullptr && s_playbackManager->status().active;
         const bool in_playback_menu = gs::menu::g_osdMenuController.isVisible() &&
             (active_menu_id == OSDMenuId::Playback || active_menu_id == OSDMenuId::PlaybackDelete);
-        if (!in_playback_menu && !playback_active)
+        // The on-screen keyboard takes R (OK) and G (delete).
+        const bool in_keyboard = gs::menu::g_osdMenuController.isVisible() && active_menu_id == OSDMenuId::TextKeyboard;
+        if (!in_playback_menu && !in_keyboard && !playback_active)
         {
             gs::runtime::handleRecordingKeysFromImGui(config, "keyboard_g");
         }

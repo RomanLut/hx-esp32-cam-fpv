@@ -36,7 +36,7 @@ The IDs are saved and shown below *Pair...*. To use another VTX, pair again.
 * *Search & Connect -> Channel*: 5735, 5770, 5805 or 5839 MHz. Choose the channel that the goggles and the VTX are set to.
 * *Uplink Power: Low / Medium / High*: how strongly the ground station transmits. It does not change the power of the VTX. When the VTX is far away, too little power ends the video although its own signal would still be good.
 * *Picture...*: the settings of the camera, see [Picture](#picture).
-* *VTX Settings...*: power, standby and the VTX's own recording, see [VTX Settings](#vtx-settings).
+* *VTX Settings...*: power, standby and how the VTX itself records, see [VTX Settings](#vtx-settings).
 
 Lens correction, image stabilization and the other display settings are in *Ground Station Settings*, as in every mode.
 
@@ -63,7 +63,6 @@ A change shows in the picture after about a second. *Waiting for the VTX* below 
 *Waiting for the VTX* and saving work as on the page *Picture*, also for each VTX on its own.
 
 * *VTX Power: 25 / 200 / 350 / 500 / 700 mW*. It is 25 mW until you change it, enough for a test on the bench but not for a flight. Small VTXs do not have the highest ones. More power needs more cooling, and the local rules may allow less.
-* *Start VTX Recording* and *Stop VTX Recording*: the recording in the VTX's own memory. The VTX does not tell whether it records, so there is one line for each. *(waiting)* goes away when the VTX has confirmed, or when it does not answer.
 * *Standby Until Armed: On / Off*: *Off* until you change it. With *On*, the VTX sends with little power until the flight controller is armed, and stays cooler. With *Off* it sends with full power at once.
 * *Overwrite Old Files: On / Off*: what the VTX does when its memory is full.
 * *File Length: 5 / 10 / 30 min / One File*
@@ -78,6 +77,8 @@ The ground station records the video as it was received to an MP4 file, 10 to 35
 
 Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/doc/playback.md).
 
+The VTX can also record in its own memory. Start and stop that with AIR REC or R, on the Oculus Go by holding Volume + for 5 seconds. ```AIR REC``` in the status line shows that the VTX records, about a second after the key. Without a connection the key does nothing.
+
 ## Status line
 
 * ```5735 MHz``` Channel
@@ -86,6 +87,7 @@ Watch the recordings in *Ground Station Settings -> Playback*, see [Playback](/d
 * ```60``` Pictures per second that reached the display. It turns red when this is lower than the number before it for more than a second: the ground station is too slow, or its display has a lower refresh rate than the video, for example 72 Hz with 100 pictures per second
 * ```2.0 Mbit/s``` Video received
 * ```VTX 49 C``` Temperature of the VTX
+* ```AIR REC``` The VTX records in its own memory. It tells that itself, so a recording that began before the connection is shown as well
 
 A message below the status line shows what the ground station is waiting for, for example ```Pairing: switch on the goggles and the VTX``` or ```Walksnail Avatar needs an RTL8812BU, RTL8822BU or RTL8812EU adapter```.
 

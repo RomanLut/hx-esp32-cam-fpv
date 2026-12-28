@@ -7,6 +7,7 @@
 #include "gs_analog_radio.h"
 #include "gs_analog_sample_recorder.h"
 #include "gs_analog_search.h"
+#include "gs_avatar_settings.h"
 #include "gs_camera_calibration_shared.h"
 #include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
@@ -48,6 +49,10 @@ inline bool handleRecordingKeysFromImGui(Ground2Air_Config_Packet& config, const
         {
             // There is no air unit that could record. Only the Oculus Go offers this.
             gs::analog::sampleRecorder().toggle();
+        }
+        else if (currentTransportKind() == gs::core::TransportKind::Avatar)
+        {
+            gs::avatar::toggleVtxRecording();
         }
         return true;
     }

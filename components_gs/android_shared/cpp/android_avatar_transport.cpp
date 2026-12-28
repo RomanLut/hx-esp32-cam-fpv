@@ -680,6 +680,7 @@ void AndroidAvatarTransport::controlLoop()
         abandonRadio(*radio, ex.what());
     }
     setState(State::Starting);
+    gs::avatar::setVtxReport({});
 }
 
 //===================================================================================
@@ -1141,7 +1142,6 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         {
             done.recording = requests.recording;
         }
-        gs::avatar::finishRequests(done);
         using Progress = gs::avatar::VtxReport::Progress;
         gs::avatar::VtxReport report;
         const size_t told = status.settings_taken.size() + status.settings_ignored.size();
@@ -1154,7 +1154,15 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         {
             report.format = {status.picture_size->width, status.picture_size->height, status.picture_size->rate};
         }
+        report.connected = status.receiving;
+        report.recording = status.receiving && status.recording.value_or(false);
+        if (status.recording.value_or(false) != before.recording.value_or(false))
+        {
+            LOGI("Avatar: the VTX {}", status.recording.value_or(false) ? "records" : "does not record any more");
+        }
         gs::avatar::setVtxReport(report);
+        // After the report, so that another press in between does not begin the same again.
+        gs::avatar::finishRequests(done);
         if (status.step.modulation != before.step.modulation || status.step.frames != before.step.frames)
         {
             LOGI("Avatar: asking the VTX for modulation {} now, each block {} times, quality {:.1f} dB", status.step.modulation, status.step.frames, status.quality_db);

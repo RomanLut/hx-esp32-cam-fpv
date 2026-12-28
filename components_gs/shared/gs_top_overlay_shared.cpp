@@ -205,6 +205,7 @@ void drawTopOverlayStatus(const TopOverlayData& input, float overlay_width)
         return;
     }
     std::string air_link_text;
+        if (input.air_record) chips.push_back({"AIR REC", true, 0.0f});
     std::string gs_link_text;
     std::string throughput_text;
     std::string gs_temp_text;

@@ -169,6 +169,18 @@ void setVtxReport(const VtxReport& report)
 
 //===================================================================================
 //===================================================================================
+// While the VTX has not confirmed the last change, this takes it back.
+void toggleVtxRecording()
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_vtx_report.connected)
+    {
+        s_requests.recording = !s_requests.recording.value_or(s_vtx_report.recording);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 Settings settings()
 {
     const std::lock_guard<std::mutex> lock(s_mutex);

@@ -686,6 +686,24 @@ TEST(Avatar, ReadsMessages)
     reader.read(messages);
     CHECK_EQ(calls, 4);
 
+    // Two real reports about its memory, the second one while it records, and the one with all settings.
+    std::vector<bool> recording;
+    reader.on_recording = [&recording](bool now) { recording.push_back(now); };
+    std::vector<uint8_t> reports(4);
+    for (const uint8_t flag : {uint8_t{0}, uint8_t{1}})
+    {
+        const std::vector<uint8_t> report = frameOf({0x20, 0x2f, 0xff, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x5f,
+                                                     static_cast<uint8_t>(0x0b + flag), 0x00, 0x01, flag, 0x0a, 0x00, 0x00, 0x00});
+        reports.insert(reports.end(), report.begin(), report.end());
+    }
+    std::vector<uint8_t> all_settings(63, 1);
+    const std::array<uint8_t, 13> begin = {0x20, 0x2f, 0xff, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x89};
+    std::copy(begin.begin(), begin.end(), all_settings.begin());
+    const std::vector<uint8_t> all_settings_frame = frameOf(all_settings);
+    reports.insert(reports.end(), all_settings_frame.begin(), all_settings_frame.end());
+    reader.read(reports);
+    CHECK((recording == std::vector<bool>{false, true}));
+
     // The short status of a real VTX.
     std::vector<uint8_t> from_vtx(4);
     const std::vector<uint8_t> frame = frameOf({0x20, 0x0e, 0xff, 0x5a, 0x00, 0x04, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x6f, 0x76, 0x04, 0xfe, 0x00,
@@ -730,6 +748,35 @@ TEST(Avatar, SetsVtx)
     CHECK(confirmed[2].first == kPowerSetting);
     CHECK(confirmed[0] == std::pair(kRotation, settingValue(180)));
     CHECK((confirmed[1] == std::pair(kPictureSizeSetting, settingValue(PictureSize{1920, 1080, 100}))));
+}
+
+//===================================================================================
+//===================================================================================
+// One key begins and ends the recording in the VTX.
+TEST(Avatar, TogglesTheRecordingOfTheVtx)
+{
+    const auto wanted = [] { return gs::avatar::waitingRequests().recording; };
+    gs::avatar::setVtxReport({});
+    gs::avatar::toggleVtxRecording();
+    CHECK(!wanted().has_value());
+    gs::avatar::VtxReport report;
+    report.connected = true;
+    gs::avatar::setVtxReport(report);
+    gs::avatar::toggleVtxRecording();
+    CHECK(wanted() == true);
+    // Not confirmed yet.
+    gs::avatar::toggleVtxRecording();
+    CHECK(wanted() == false);
+    gs::avatar::toggleVtxRecording();
+    CHECK(wanted() == true);
+    report.recording = true;
+    gs::avatar::setVtxReport(report);
+    gs::avatar::finishRequests({std::nullopt, true});
+    CHECK(!wanted().has_value());
+    gs::avatar::toggleVtxRecording();
+    CHECK(wanted() == false);
+    gs::avatar::finishRequests({std::nullopt, false});
+    gs::avatar::setVtxReport({});
 }
 
 //===================================================================================

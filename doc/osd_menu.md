@@ -91,11 +91,13 @@ OSD Menu can be navigated with **GPIO Joystick**, keyboard or mouse.
 | Key                                                    | Function |
 |--------------------------------------------------------|----------|
 | Joystick Center, Up, Down, Enter, Arrow Up, Arrow Down, Right Click | Open OSD menu |
-| Joystick Right, Air REC, GS REC, Esc, Right Click, R, G | Close OSD Menu |
+| Joystick Left, Esc, Right Click | Close OSD Menu |
 | Joystick Center, Joystick Right, Enter, Left Click     | Select menu item |
 | Joystick Up, Arrow Up                                  | Select previous menu item |
 | Joystick Down, Arrow Down                              | Select next menu item |
 | Joystick Left, Arrow Left, Esc                         | Exit to previous menu |
+
+**AIR REC** / R and **GS REC** / G only start and stop a recording, also while the menu is open. In *Playback* AIR REC deletes a file.
 
 On **Oculus Go** the menu is operated with the headset volume buttons or with the controller.
 
@@ -110,7 +112,7 @@ The whole menu can be used without the controller. The action depends on how lon
 | Select previous menu item                         | Volume − | short press, under 0.3 s |
 | Select menu item, increase the value (Right)      | Volume + | 0.3–5 s |
 | Exit to previous menu, decrease the value (Left)  | Volume − | 0.3–5 s |
-| Start / stop air unit recording. Analog mode: [test recording](/doc/analog.md#test-recording) | Volume + | 5 s |
+| Start / stop air unit recording, in the Walksnail Avatar mode the one in the VTX. Analog mode: [test recording](/doc/analog.md#test-recording) | Volume + | 5 s |
 | Start / stop GS recording                         | Volume − | 5 s |
 
 On rows with an adjustable value, Left and Right change the value. To leave such a page, move to another row first, then hold Volume −. In the main menu, holding Volume − closes the menu.
