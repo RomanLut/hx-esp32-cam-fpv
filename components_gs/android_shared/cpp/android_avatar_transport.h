@@ -80,6 +80,7 @@ protected:
     devourer::DeviceConfig deviceConfig() const override;
     bool receivesPackets() const override { return false; }
     void prepareEventThread() override;
+    void afterEvents() override;
     void controlLoop() override;
 
 private:

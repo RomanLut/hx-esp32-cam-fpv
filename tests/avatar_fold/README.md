@@ -439,7 +439,34 @@ The Oculus Go received 60 pictures per second, but showed 42 to 57 of them at 72
 | At once | 49.8 | 0 |
 | Spaced | 57.3 | 2 ms |
 
-What is left depends on heat: in another run, 56 to 59 were shown in the first minute, then 49 to 51. The time for each piece rose from 4.7 to 6.3 ms, although the clock still read 1.59 GHz. After the run the processor was at 97 to 101 �C, and its hardware limiter (`LLM_cp10`, `LLM_cp11`) was active at times. The priority of the piece decoders (-4, 0 or 4; the codec's threads have -2) made no difference.
+What is left depends on heat: in another run, 56 to 59 were shown in the first minute, then 49 to 51. The time for each piece rose from 4.7 to 6.3 ms, although the clock still read 1.59 GHz. After the run the processor was at 97 to 101 °C, and its hardware limiter (`LLM_cp10`, `LLM_cp11`) was active at times. The priority of the piece decoders (-4, 0 or 4; the codec's threads have -2) made no difference.
+
+## Less work for the processor
+
+28 December 2026. As heat is the limit, every cycle counts, also of threads that seem to have time.
+
+**The decoder** takes 3.3 million cycles for a piece of a good recording in place of 4.4 million, with exactly the same video:
+
+- The error correction that fills in unsure bits works on 16 words at once instead of 48. More did not fit into the first cache of 32 KB, and all had to wait for the slowest word. The order of the checks was chosen by trying, and bits up to a strength of 4 instead of 3 count as unsure.
+- The Fourier transform of a symbol (`SymbolFft`) is made for the processor's caches: eight parts of 256 samples, four of them side by side. It turns the signal back by its frequency error in its first step, which took a pass of its own before.
+- The bits go from the points straight into the memory of the error correction. Before, they were sorted twice.
+- The weights of the points are computed for four carriers at once, and the unfolding uses each value that was read more than once.
+
+Reading and writing memory is what costs time on this processor (a load or store of 128 bits takes one cycle, simple logic half of one). Changes that only saved instructions brought nothing.
+
+Weaker signals were compared with noise added to six recordings, 172800 blocks in total: the new decoder reads 0.07 % fewer.
+
+**The other threads.** The USB thread was woken again and again while a piece came in. It rests for 1.4 ms after each piece now, as the next one cannot come earlier: 474 to 273 MHz. The thread that collects the pieces looked for changed settings each time, now every 50 ms: about 120 to 89 MHz.
+
+With the VTX on, 22 to 23 dB, in the app on the Oculus Go:
+
+| 10 seconds each | Before | Now, 150 seconds |
+| --- | --- | --- |
+| Time for a piece | 4.7 ms, after a minute 6.3 | 2.7 to 3.3 ms, also at the end |
+| Shown of 60 pictures | 56 to 59, after a minute 49 to 51 | 59 to 61, once 53 |
+| Blocks lost, of about 5600 | 0 to 6 | 0 to 10 |
+
+The hottest sensor of the processor read 72 °C at the end. `VideoRate` left 24 Mbit/s four times for 6 to 13 seconds, although the signal was strong. Whether the measuring itself did that is not known: some of them came 1 to 3 seconds after a command on the headset.
 
 ## Not known yet
 

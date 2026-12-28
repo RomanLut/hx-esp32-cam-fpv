@@ -2,9 +2,7 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstring>
-#include <tuple>
 
 #if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -211,86 +209,142 @@ inline uint32_t negatives(Bytes a)
 
 //===================================================================================
 //===================================================================================
-// Calls `run(count, bits)` for the checks of a group in pieces in which the bits of every edge lie one after the other:
-// `bits` are those of the first check of the piece.
-template <size_t kEdges, typename Run>
-inline void forRuns(const Group& group, Run run)
+// A bit of 16 code words for each of eight checks.
+using Eight = uint16_t __attribute__((vector_size(16)));
+
+inline Eight loadEight(const uint16_t* from)
 {
-    int first = 0;
-    while (first < kTurn)
-    {
-        int count = kTurn - first;
-        std::array<size_t, kEdges> bits;
-        for (size_t edge = 0; edge < kEdges; edge++)
-        {
-            const int turned = group.turned[edge];
-            count = std::min(count, first + turned < kTurn ? kTurn - turned - first : 2 * kTurn - turned - first);
-            bits[edge] = static_cast<size_t>(group.bit(static_cast<int>(edge), first));
-        }
-        run(static_cast<size_t>(count), bits);
-        first += count;
-    }
+    Eight values;
+    std::memcpy(&values, from, sizeof(values));
+    return values;
+}
+
+inline void storeEight(uint16_t* to, Eight values)
+{
+    std::memcpy(to, &values, sizeof(values));
+}
+
+// The bits of all eight.
+inline uint16_t allBits(Eight a)
+{
+    std::array<uint64_t, 2> halves;
+    std::memcpy(halves.data(), &a, sizeof(a));
+    uint64_t bits = halves[0] | halves[1];
+    bits |= bits >> 32;
+    return static_cast<uint16_t>(bits | bits >> 16);
 }
 
 //===================================================================================
 //===================================================================================
-// Fills in the bits that are the only missing one of a check of the group.
-template <size_t kEdges>
-void fillGroup(const Group& group, uint64_t* all_missing, uint64_t* all_ones, uint64_t inverted)
+// Where the checks of a group, eight at a time, find their bits in the numbers of a FillingDecoder.
+struct FillingPlaces
 {
-    forRuns<kEdges>(group, [&](size_t count, const std::array<size_t, kEdges>& bits)
+    static constexpr size_t kAtOnce = 8;
+    static constexpr size_t kSteps = kTurn / kAtOnce;
+    std::array<std::array<uint16_t, kMostEdges>, kSteps> from = {};
+    std::array<uint16_t, kMostEdges> start = {};
+    // So many of the first bits of a matrix are written behind its end.
+    std::array<uint16_t, kMostEdges> over = {};
+};
+
+//===================================================================================
+//===================================================================================
+// The places of all groups.
+std::array<FillingPlaces, kGroups> makeFillingPlaces()
+{
+    std::array<FillingPlaces, kGroups> all_places = {};
+    for (size_t g = 0; g < kGroups; g++)
     {
-        for (size_t check = 0; check < count; check++)
+        const Group& group = s_groups[g];
+        FillingPlaces& places = all_places[g];
+        for (size_t edge = 0; edge < static_cast<size_t>(group.count); edge++)
         {
-            uint64_t missing[kEdges];
-            uint64_t any = 0;
-            uint64_t several = 0;
-            for (size_t edge = 0; edge < kEdges; edge++)
+            const size_t start = FillingDecoder::placeOf(static_cast<size_t>(group.first_bit[edge]));
+            const auto turned = static_cast<size_t>(group.turned[edge]);
+            places.start[edge] = static_cast<uint16_t>(start);
+            places.over[edge] = static_cast<uint16_t>(turned % FillingPlaces::kAtOnce);
+            for (size_t step = 0; step < FillingPlaces::kSteps; step++)
             {
-                missing[edge] = all_missing[bits[edge] + check];
-                several |= any & missing[edge];
-                any |= missing[edge];
-            }
-            const uint64_t single = any & ~several;
-            if (single == 0)
-            {
-                continue;
-            }
-            uint64_t sum = inverted;
-            for (size_t edge = 0; edge < kEdges; edge++)
-            {
-                sum ^= all_ones[bits[edge] + check];
-            }
-            sum &= single;
-            for (size_t edge = 0; edge < kEdges; edge++)
-            {
-                all_ones[bits[edge] + check] |= sum & missing[edge];
-                all_missing[bits[edge] + check] = missing[edge] & ~single;
+                places.from[step][edge] = static_cast<uint16_t>(start + (turned + step * FillingPlaces::kAtOnce) % kTurn);
             }
         }
-    });
+    }
+    return all_places;
+}
+
+const std::array<FillingPlaces, kGroups> s_filling_places = makeFillingPlaces();
+
+// In these orders the checks of real recordings, which lack a third of all bits, needed the fewest rounds, 4 and 7 % less
+// than one after the other.
+constexpr std::array<uint8_t, kGroups> kFillingOrder = {9, 11, 3, 5, 7, 8, 4, 0, 1, 2, 6, 10};
+constexpr std::array<uint8_t, kGroups> kAskingOrder = {11, 9, 4, 7, 0, 5, 2, 6, 10, 1, 8, 3};
+
+//===================================================================================
+//===================================================================================
+// Fills in the bits that are the only missing one of a check of the group. False if there are none.
+template <size_t kEdges>
+bool fillGroup(const FillingPlaces& places, uint16_t* all_missing, uint16_t* all_ones, uint16_t inverted)
+{
+    const Eight all_inverted = Eight{} + inverted;
+    Eight filled = {};
+    for (const std::array<uint16_t, kMostEdges>& from : places.from)
+    {
+        Eight missing[kEdges];
+        Eight ones[kEdges];
+        Eight any = {};
+        Eight several = {};
+        Eight sum = all_inverted;
+        for (size_t edge = 0; edge < kEdges; edge++)
+        {
+            missing[edge] = loadEight(all_missing + from[edge]);
+            ones[edge] = loadEight(all_ones + from[edge]);
+            several |= any & missing[edge];
+            any |= missing[edge];
+            sum ^= ones[edge];
+        }
+        const Eight single = any & ~several;
+        sum &= single;
+        filled |= single;
+        for (size_t edge = 0; edge < kEdges; edge++)
+        {
+            storeEight(all_missing + from[edge], missing[edge] & ~single);
+            storeEight(all_ones + from[edge], ones[edge] | (sum & missing[edge]));
+        }
+    }
+    if (allBits(filled) == 0)
+    {
+        return false;
+    }
+    for (size_t edge = 0; edge < kEdges; edge++)
+    {
+        for (uint16_t* const all : {all_missing, all_ones})
+        {
+            uint16_t* const first = all + places.start[edge];
+            std::copy_n(first + kTurn, places.over[edge], first);
+            std::copy_n(first, FillingPlaces::kAtOnce, first + kTurn);
+        }
+    }
+    return true;
 }
 
 //===================================================================================
 //===================================================================================
 // The words in which a check of the group is not fulfilled.
 template <size_t kEdges>
-uint64_t wrongWords(const Group& group, const uint64_t* ones, uint64_t inverted)
+uint16_t wrongWords(const FillingPlaces& places, const uint16_t* ones, uint16_t inverted)
 {
-    uint64_t wrong = 0;
-    forRuns<kEdges>(group, [&](size_t count, const std::array<size_t, kEdges>& bits)
+    const Eight all_inverted = Eight{} + inverted;
+    Eight wrong = {};
+    for (const std::array<uint16_t, kMostEdges>& from : places.from)
     {
-        for (size_t check = 0; check < count; check++)
+        Eight sum = all_inverted;
+        for (size_t edge = 0; edge < kEdges; edge++)
         {
-            uint64_t sum = inverted;
-            for (size_t edge = 0; edge < kEdges; edge++)
-            {
-                sum ^= ones[bits[edge] + check];
-            }
-            wrong |= sum;
+            sum ^= loadEight(ones + from[edge]);
         }
-    });
-    return wrong;
+        wrong |= sum;
+    }
+    return allBits(wrong);
 }
 
 //===================================================================================
@@ -448,7 +502,7 @@ bool LdpcDecoder::correct(int most_rounds)
         {
             return right;
         }
-        for (size_t g = 0; g < kGroups; g++)
+        for (const size_t g : kAskingOrder)
         {
             const Bytes inverted = all(g == kInvertedGroup ? -1 : 0);
             int8_t* messages = &m_messages[static_cast<size_t>(s_groups[g].first_message)];
@@ -484,62 +538,85 @@ void LdpcDecoder::information(uint8_t* bytes) const
 //===================================================================================
 // Reserves the memory.
 FillingDecoder::FillingDecoder()
-    : m_missing(kCodeBits), m_ones(kCodeBits)
+    : m_bits(kPartSize * 64 / kAtOnce)
 {
 }
 
 //===================================================================================
 //===================================================================================
-// Goes through the checks until nothing more comes out of them.
-uint64_t FillingDecoder::correct(uint64_t words)
+uint64_t FillingDecoder::correct()
 {
-    const auto missingWords = [this]
+    uint64_t right = 0;
+    uint16_t* missing = m_bits.data();
+    for (size_t first = 0; first < m_words; first += kAtOnce, missing += kPartSize)
     {
-        uint64_t missing = 0;
-        size_t count = 0;
-        for (const uint64_t bit : m_missing)
+        right |= static_cast<uint64_t>(correctPart(missing)) << first;
+    }
+    return right;
+}
+
+//===================================================================================
+//===================================================================================
+// Goes through the checks until nothing more comes out of them. For 16 words, those that are not there are all 0 and wrong,
+// as some checks want a 1.
+uint16_t FillingDecoder::correctPart(uint16_t* missing)
+{
+    uint16_t* const ones = missing + kOnes;
+    for (size_t start = 0; start < kPartSize; start += kStride)
+    {
+        std::copy_n(missing + start, kStride - kTurn, missing + start + kTurn);
+    }
+    const auto missingWords = [missing]
+    {
+        Eight words = {};
+        for (size_t n = 0; n < kOnes; n += 8)
         {
-            missing |= bit;
-            count += static_cast<size_t>(std::popcount(bit));
+            words |= loadEight(missing + n);
         }
-        return std::pair(missing, count);
+        return allBits(words);
     };
-    auto [missing, count] = missingWords();
-    while (missing != 0)
+    const auto invertedOf = [](size_t g) { return static_cast<uint16_t>(g == kInvertedGroup ? 0xffff : 0); };
+    uint16_t still_missing = missingWords();
+    while (still_missing != 0)
     {
-        for (size_t g = 0; g < kGroups; g++)
+        bool filled = false;
+        for (const size_t g : kFillingOrder)
         {
-            const uint64_t inverted = g == kInvertedGroup ? words : 0;
-            s_groups[g].count == kMostEdges ? fillGroup<kMostEdges>(s_groups[g], m_missing.data(), m_ones.data(), inverted)
-                                            : fillGroup<kMostEdges - 1>(s_groups[g], m_missing.data(), m_ones.data(), inverted);
+            const FillingPlaces& places = s_filling_places[g];
+            filled |= s_groups[g].count == kMostEdges ? fillGroup<kMostEdges>(places, missing, ones, invertedOf(g)) : fillGroup<kMostEdges - 1>(places, missing, ones, invertedOf(g));
         }
-        const size_t before = count;
-        std::tie(missing, count) = missingWords();
-        if (count == before)
+        if (!filled)
         {
             break;
         }
+        still_missing = missingWords();
     }
-    uint64_t wrong = missing;
-    for (size_t g = 0; g < kGroups; g++)
+    uint16_t wrong = still_missing;
+    for (size_t g = 0; g < kGroups && wrong != 0xffff; g++)
     {
-        const uint64_t inverted = g == kInvertedGroup ? words : 0;
-        wrong |= s_groups[g].count == kMostEdges ? wrongWords<kMostEdges>(s_groups[g], m_ones.data(), inverted)
-                                                 : wrongWords<kMostEdges - 1>(s_groups[g], m_ones.data(), inverted);
+        const FillingPlaces& places = s_filling_places[g];
+        wrong |= s_groups[g].count == kMostEdges ? wrongWords<kMostEdges>(places, ones, invertedOf(g)) : wrongWords<kMostEdges - 1>(places, ones, invertedOf(g));
     }
-    return words & ~wrong;
+    return static_cast<uint16_t>(~wrong);
 }
 
 //===================================================================================
 //===================================================================================
 // Turns 64 bits of all words at a time into 64 bits of each.
-void FillingDecoder::information(size_t words, uint8_t* bytes) const
+void FillingDecoder::information(uint8_t* bytes) const
 {
     constexpr size_t kInfoBytes = kInfoBits / 8;
     for (size_t first = 0; first < kInfoBits; first += 64)
     {
-        uint64_t rows[64];
-        std::copy_n(&m_ones[first], 64, rows);
+        uint64_t rows[64] = {};
+        const uint16_t* from = &m_bits[kOnes];
+        for (size_t word = 0; word < m_words; word += kAtOnce, from += kPartSize)
+        {
+            for (size_t n = 0; n < 64; n++)
+            {
+                rows[n] |= static_cast<uint64_t>(from[placeOf(first + n)]) << word;
+            }
+        }
         // Swaps halves of the square, then those of the halves and so on. The first bit ends up highest in its byte.
         uint64_t mask = 0x00000000ffffffffull;
         for (size_t size = 32; size != 0; size >>= 1, mask ^= mask << size)
@@ -551,7 +628,7 @@ void FillingDecoder::information(size_t words, uint8_t* bytes) const
                 rows[row + size] ^= swap;
             }
         }
-        for (size_t word = 0; word < words; word++)
+        for (size_t word = 0; word < m_words; word++)
         {
             uint64_t bits = rows[word];
             bits = (bits & 0x5555555555555555ull) << 1 | (bits >> 1 & 0x5555555555555555ull);

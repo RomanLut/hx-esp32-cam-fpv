@@ -165,7 +165,7 @@ public:
     void stop();
     // For the thread that handles the USB events, after each time: when the last packet of a bank has just come,
     // sleeps through the first packets of the next one. Nobody waits for those, only for the last, and there
-    // are 3000 packets in a second. Does nothing for the RTL8822B.
+    // are 3000 packets in a second. The RTL8822B does so only with pieces.
     static void restBetweenBanks();
     // Throws if the USB transfers broke off (adapter unplugged).
     void check() const;

@@ -22,6 +22,9 @@ using Four = float __attribute__((vector_size(16)));
 using FourInts = int32_t __attribute__((vector_size(16)));
 using Shorts = int16_t __attribute__((vector_size(16)));
 using Bytes = int8_t __attribute__((vector_size(16)));
+// The same without a sign.
+using SmallNumbers = uint8_t __attribute__((vector_size(16)));
+using Longs = uint64_t __attribute__((vector_size(16)));
 
 inline Four load(const float* from)
 {
@@ -157,38 +160,53 @@ inline Bytes bytesOf(FourInts a, FourInts b, FourInts c, FourInts d)
 #endif
 }
 
-// Which of 16 numbers are negative, and which are not larger than `most` whatever their sign. The first one is in the
-// lowest bit.
-struct Signs
-{
-    uint32_t negative;
-    uint32_t small;
-};
-inline Signs signsOf(const int8_t* from, int8_t most)
+// Without their signs.
+inline Bytes sizeOf(Bytes a)
 {
 #if defined(__aarch64__) || defined(__ARM_NEON)
-    static const uint8_t kWeights[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
-    const uint8x16_t weights = vld1q_u8(kWeights);
-    const int8x16_t values = vld1q_s8(from);
-    const uint8x16_t negative = vandq_u8(vcltq_s8(values, vdupq_n_s8(0)), weights);
-    const uint8x16_t small = vandq_u8(vcleq_s8(vabsq_s8(values), vdupq_n_s8(most)), weights);
-    uint8x8_t sums = vpadd_u8(vpadd_u8(vget_low_u8(negative), vget_high_u8(negative)), vpadd_u8(vget_low_u8(small), vget_high_u8(small)));
-    sums = vpadd_u8(sums, sums);
-    const uint32_t both = vget_lane_u32(vreinterpret_u32_u8(sums), 0);
-    return {both & 0xffff, both >> 16};
-#elif defined(__SSE2__)
-    const __m128i values = _mm_loadu_si128(reinterpret_cast<const __m128i*>(from));
-    const __m128i large = _mm_or_si128(_mm_cmpgt_epi8(values, _mm_set1_epi8(most)), _mm_cmplt_epi8(values, _mm_set1_epi8(static_cast<int8_t>(-most))));
-    return {static_cast<uint32_t>(_mm_movemask_epi8(values)), ~static_cast<uint32_t>(_mm_movemask_epi8(large)) & 0xffff};
+    return vabsq_s8(a);
 #else
-    Signs signs = {};
-    for (int n = 0; n < 16; n++)
-    {
-        signs.negative |= from[n] < 0 ? 1u << n : 0;
-        signs.small |= from[n] <= most && from[n] >= -most ? 1u << n : 0;
-    }
-    return signs;
+    const Bytes negative = a < 0;
+    return (a ^ negative) - negative;
 #endif
+}
+
+inline void store(uint64_t* to, Longs values)
+{
+    std::memcpy(to, &values, sizeof(values));
+}
+
+// Collects a bit of each byte: the highest one of `next` comes in at the upper end, the others move down.
+inline Bytes withHighest(Bytes bits, Bytes next)
+{
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    return vreinterpretq_s8_u8(vsriq_n_u8(vreinterpretq_u8_s8(next), vreinterpretq_u8_s8(bits), 1));
+#else
+    return reinterpret_cast<Bytes>((reinterpret_cast<SmallNumbers>(next) & 0x80) | (reinterpret_cast<SmallNumbers>(bits) >> 1));
+#endif
+}
+
+// 16 numbers of 8 bytes: the first ones of all rows, lowest first, then the second ones and so on.
+inline void storeColumns(uint64_t* to, const std::array<Bytes, 8>& rows)
+{
+    std::array<Shorts, 8> twos;
+    for (size_t n = 0; n < 4; n++)
+    {
+        twos[n] = reinterpret_cast<Shorts>(picked<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(rows[2 * n], rows[2 * n + 1]));
+        twos[n + 4] = reinterpret_cast<Shorts>(picked<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(rows[2 * n], rows[2 * n + 1]));
+    }
+    for (size_t half = 0; half < 2; half++, to += 8)
+    {
+        const Shorts* const from = &twos[4 * half];
+        const FourInts low_a = reinterpret_cast<FourInts>(picked<0, 8, 1, 9, 2, 10, 3, 11>(from[0], from[1]));
+        const FourInts low_b = reinterpret_cast<FourInts>(picked<4, 12, 5, 13, 6, 14, 7, 15>(from[0], from[1]));
+        const FourInts high_a = reinterpret_cast<FourInts>(picked<0, 8, 1, 9, 2, 10, 3, 11>(from[2], from[3]));
+        const FourInts high_b = reinterpret_cast<FourInts>(picked<4, 12, 5, 13, 6, 14, 7, 15>(from[2], from[3]));
+        store(to, reinterpret_cast<Longs>(picked<0, 4, 1, 5>(low_a, high_a)));
+        store(to + 2, reinterpret_cast<Longs>(picked<2, 6, 3, 7>(low_a, high_a)));
+        store(to + 4, reinterpret_cast<Longs>(picked<0, 4, 1, 5>(low_b, high_b)));
+        store(to + 6, reinterpret_cast<Longs>(picked<2, 6, 3, 7>(low_b, high_b)));
+    }
 }
 
 // Rows become columns.

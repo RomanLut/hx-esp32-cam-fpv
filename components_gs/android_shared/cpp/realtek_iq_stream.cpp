@@ -79,6 +79,9 @@ constexpr uint32_t kRun = 1u << 29;
 
 // Until when the thread that handled the last packet of a bank has nothing to do.
 thread_local std::chrono::steady_clock::time_point t_rest_until = {};
+// After the last packet of a piece. The next piece needs at least 1.64 ms for its way over USB 2, so its last packet is not
+// handled later. Measured on the Oculus Go: 284 instead of 474 MHz for the thread.
+constexpr std::chrono::microseconds kPieceRest(1400);
 
 // The parameter block of realtek_stream.S.
 struct StreamParameters
@@ -988,7 +991,9 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
     // The first one may itself be late, and tells nothing about the next. The RTL8822B is only just fast enough where
     // the USB is slow, and with the rest it was late more often: on a Raspberry Pi 4 1.5 to 3 times as many samples had
     // to be repaired.
-    t_rest_until = follows && !m_repair ? m_due + m_period * 2 / 3 : std::chrono::steady_clock::time_point{};
+    t_rest_until = m_program == Program::Pieces ? now + kPieceRest
+                   : follows && !m_repair       ? m_due + m_period * 2 / 3
+                                                : std::chrono::steady_clock::time_point{};
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_banks = number + 1;

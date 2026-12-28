@@ -74,7 +74,7 @@ private:
     std::array<Signal, 2> m_input;
     // At kBeaconSampleRate, with the beacon around 0 Hz.
     std::array<Signal, 2> m_signal;
-    Fft<kBeaconFft> m_fft;
+    Fft m_fft;
 };
 
 } // namespace gs::avatar

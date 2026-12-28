@@ -161,12 +161,18 @@ private:
         // Which symbol of the block they are.
         int row;
     };
-    // A bit of the first code word: its line in m_lines and the place of this word there, and which bit it is.
+    // Where m_quantized has a bit of the first code word. The bits of a carrier each have a part of their own there, which
+    // consists of a stretch for each code word.
     struct BitPlace
     {
-        uint32_t line;
-        uint16_t word;
+        // In the part, and the same as the stretch and the place in it.
+        uint16_t place;
+        uint16_t stretch;
+        // The place in the stretch, counted on over all parts.
+        uint16_t line;
+        // Which bit of the word it is, and its place in m_filling.
         uint16_t bit;
+        uint16_t filling;
     };
     // Whether a quick way is worth trying: one that failed several times is left out for a while.
     class QuickWay
@@ -194,13 +200,15 @@ private:
     static void forBits(const Points& points, size_t axis, size_t d, Run run);
     template <int kBits>
     void takeBits(size_t symbols);
+    void takeSigns(size_t parts, size_t stretches);
     void takeCarriers(const Symbol& symbol, size_t antenna, int shift, float slope, Carriers& to) const;
     void correct(Block& block, bool refined);
     static bool readContent(const std::vector<uint8_t>& bits, Block& block);
+    // One part of m_quantized after the other.
     const std::vector<BitPlace>& placesOf(int bits_per_carrier);
 
     const int m_offset_mhz;
-    Fft<kFftSize> m_fft;
+    SymbolFft m_fft;
     LdpcDecoder m_ldpc;
     FillingDecoder m_filling;
     QuickWay m_filling_way;
@@ -223,9 +231,11 @@ private:
     int m_silent_comb = -1;
     std::array<Points, kBlockSymbols> m_points;
 
-    // The received bits of a block, in the order of the air and as takeBits() leaves them.
+    // The received bits of a block, in the order of the air.
     std::vector<int8_t> m_quantized;
-    std::vector<int8_t> m_lines;
+    // Whether they are 1 and whether that is sure: a number for each line, with a bit for each stretch.
+    std::array<uint64_t, kCodeBits> m_line_ones;
+    std::array<uint64_t, kCodeBits> m_line_sure;
     std::array<std::vector<BitPlace>, 3> m_places;
     int m_last_bits = kMostBits;
     std::optional<int> m_asked_bits;

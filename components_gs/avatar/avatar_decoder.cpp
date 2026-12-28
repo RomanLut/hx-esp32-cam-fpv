@@ -116,22 +116,32 @@ private:
 
 //===================================================================================
 //===================================================================================
-// Between two pilots there are 8 carriers with data, 16 at most around the middle.
-inline void copyRun(const float* from, float* to)
+// Calls `run(at, d, count)` for the runs of carriers with data between the pilots: at which carrier each begins, and which
+// value of the data that is. Each has 8 carriers, that around the middle up to 16, the first and the last one less; the
+// others behind it are to be overwritten by the next one.
+template <typename Run>
+inline void forRunsOfData(const Row& row, Run run)
 {
-    std::memcpy(to, from, kSpare * sizeof(float));
+    constexpr std::integral_constant<size_t, 8> kUsual;
+    size_t middle = kPilots / 2;
+    while (row.pilots[middle] >= kCarriers / 2)
+    {
+        middle--;
+    }
+    run(size_t{0}, size_t{0}, kUsual);
+    for (size_t k = 0; k < kPilots; k++)
+    {
+        const size_t at = row.pilots[k] + size_t{1};
+        k == middle ? run(at, at - k - 1, std::integral_constant<size_t, kSpare>()) : run(at, at - k - 1, kUsual);
+    }
 }
 
 //===================================================================================
 //===================================================================================
-// Leaves the pilots out. Each run overwrites what the one before it wrote too much.
+// Leaves the pilots out.
 inline void takeData(const Row& row, const CarrierValues& from, DataValues& to)
 {
-    copyRun(from.data(), to.data());
-    for (size_t k = 0; k < kPilots; k++)
-    {
-        copyRun(&from[row.pilots[k] + 1u], &to[row.pilots[k] - k]);
-    }
+    forRunsOfData(row, [&](size_t at, size_t d, auto count) { std::memcpy(&to[d], &from[at], count * sizeof(float)); });
 }
 
 //===================================================================================
@@ -139,11 +149,7 @@ inline void takeData(const Row& row, const CarrierValues& from, DataValues& to)
 // The other way round. The places of the pilots get no useful values.
 inline void putData(const Row& row, const DataValues& from, PaddedValues& to)
 {
-    copyRun(from.data(), to.data());
-    for (size_t k = 0; k < kPilots; k++)
-    {
-        copyRun(&from[row.pilots[k] - k], &to[row.pilots[k] + 1u]);
-    }
+    forRunsOfData(row, [&](size_t at, size_t d, auto count) { std::memcpy(&to[at], &from[d], count * sizeof(float)); });
     to.clearEnd();
 }
 
@@ -329,7 +335,6 @@ const std::vector<RecordingDecoder::BitPlace>& RecordingDecoder::placesOf(int bi
     std::vector<BitPlace>& places = m_places[static_cast<size_t>(bits_per_carrier / 2 - 1)];
     if (places.empty())
     {
-        const int words = kWordsPerBit * bits_per_carrier;
         const int groups_of_word = kCodeBits / bits_per_carrier;
         places.resize(kCodeBits);
         for (int i = 0; i < kCodeBits; i++)
@@ -339,8 +344,12 @@ const std::vector<RecordingDecoder::BitPlace>& RecordingDecoder::placesOf(int bi
             // takeBits() has the carriers the other way round, as they are filled that way.
             const int group = place / (kDataCarriers * bits_per_carrier) * kDataCarriers + kDataCarriers - 1 - carrier;
             const int line = place % bits_per_carrier * groups_of_word + group % groups_of_word;
-            places[static_cast<size_t>(i)] = {static_cast<uint32_t>(line * words), static_cast<uint16_t>(group / groups_of_word), static_cast<uint16_t>(bitOfWord(i))};
+            const auto bit = static_cast<size_t>(bitOfWord(i));
+            places[static_cast<size_t>(i)] = {static_cast<uint16_t>(group), static_cast<uint16_t>(group / groups_of_word), static_cast<uint16_t>(line),
+                                              static_cast<uint16_t>(bit), static_cast<uint16_t>(FillingDecoder::placeOf(bit))};
         }
+        const auto part = [groups_of_word](const BitPlace& place) { return place.line / groups_of_word; };
+        std::sort(places.begin(), places.end(), [&part](const BitPlace& a, const BitPlace& b) { return std::pair(part(a), a.place) < std::pair(part(b), b.place); });
     }
     return places;
 }
@@ -527,6 +536,8 @@ float RecordingDecoder::findSymbols(std::optional<size_t> expected, size_t& star
 // Spectra of all symbols that are there as a whole, without the part of the offset that is less than a carrier.
 void RecordingDecoder::transformSymbols(size_t start, double offset)
 {
+    static_assert(kFftSize == SymbolFft::kSize);
+    m_fft.setOffset(offset);
     const int count = static_cast<int>(m_re[0].size());
     m_symbol_count = 0;
     int first = 0;
@@ -558,47 +569,9 @@ void RecordingDecoder::transformSymbols(size_t start, double offset)
         symbol.number = number - first;
         symbol.early = begins + kPrefix - from;
 
-        // The turn of the offset, eight samples at a time. Half a turn more with each sample brings the negative
-        // carriers to the front.
-        constexpr int kStep = 8;
-        alignas(16) std::array<float, kStep> first_re = {};
-        alignas(16) std::array<float, kStep> first_im = {};
-        const double angle = -2.0 * std::numbers::pi * offset / kFftSize;
-        for (int k = 0; k < kStep; k++)
-        {
-            const double sign = k % 2 == 0 ? 1.0 : -1.0;
-            first_re[static_cast<size_t>(k)] = static_cast<float>(sign * std::cos(angle * k));
-            first_im[static_cast<size_t>(k)] = static_cast<float>(sign * std::sin(angle * k));
-        }
-        const Four step_re = all(static_cast<float>(std::cos(angle * kStep)));
-        const Four step_im = all(static_cast<float>(std::sin(angle * kStep)));
-        std::array<Four, 2> turn_re = {load(&first_re[0]), load(&first_re[4])};
-        std::array<Four, 2> turn_im = {load(&first_im[0]), load(&first_im[4])};
-        const std::array<const float*, 2> in_re = {&m_re[0][static_cast<size_t>(from)], &m_re[1][static_cast<size_t>(from)]};
-        const std::array<const float*, 2> in_im = {&m_im[0][static_cast<size_t>(from)], &m_im[1][static_cast<size_t>(from)]};
-        const std::array<float*, 2> out_re = {symbol.re[0].data(), symbol.re[1].data()};
-        const std::array<float*, 2> out_im = {symbol.im[0].data(), symbol.im[1].data()};
-        for (size_t n = 0; n < kFftSize; n += kStep)
-        {
-            for (size_t part = 0; part < 2; part++)
-            {
-                const size_t at = n + 4 * part;
-                const Four t_re = turn_re[part];
-                const Four t_im = turn_im[part];
-                for (size_t antenna = 0; antenna < 2; antenna++)
-                {
-                    const Four r = load(in_re[antenna] + at);
-                    const Four i = load(in_im[antenna] + at);
-                    store(out_re[antenna] + at, r * t_re - i * t_im);
-                    store(out_im[antenna] + at, r * t_im + i * t_re);
-                }
-                turn_re[part] = t_re * step_re - t_im * step_im;
-                turn_im[part] = t_re * step_im + t_im * step_re;
-            }
-        }
         for (size_t antenna = 0; antenna < 2; antenna++)
         {
-            m_fft.transform(out_re[antenna], out_im[antenna]);
+            m_fft.transform(&m_re[antenna][static_cast<size_t>(from)], &m_im[antenna][static_cast<size_t>(from)], symbol.re[antenna].data(), symbol.im[antenna].data());
         }
     }
 }
@@ -799,20 +772,25 @@ RecordingDecoder::Match RecordingDecoder::searchPilots() const
 // The carriers of a symbol at one antenna, turned back by `slope` for each carrier.
 void RecordingDecoder::takeCarriers(const Symbol& symbol, size_t antenna, int shift, float slope, Carriers& to) const
 {
-    constexpr float kStep = 8.0f;
-    const Four step_re = all(std::cos(slope * kStep));
-    const Four step_im = all(std::sin(slope * kStep));
+    // The first ones of each half come from each other by one carrier, all others by eight.
+    const std::complex<float> one = std::polar(1.0f, slope);
+    const std::complex<float> two = one * one;
+    const std::complex<float> four = two * two;
+    const std::complex<float> eight = four * four;
+    const Four step_re = all(eight.real());
+    const Four step_im = all(eight.imag());
     for (size_t half = 0; half < 2; half++)
     {
         const size_t begin = half * kCarriers / 2;
         const int first = carrierNumber(static_cast<int>(begin));
         std::array<Four, 2> turn_re;
         std::array<Four, 2> turn_im;
+        std::complex<float> turn = std::polar(1.0f, slope * static_cast<float>(first));
         for (size_t k = 0; k < 8; k++)
         {
-            const float angle = slope * (static_cast<float>(first) + static_cast<float>(k));
-            turn_re[k / 4][k % 4] = std::cos(angle);
-            turn_im[k / 4][k % 4] = std::sin(angle);
+            turn_re[k / 4][k % 4] = turn.real();
+            turn_im[k / 4][k % 4] = turn.imag();
+            turn *= one;
         }
         const float* __restrict from_re = &symbol.re[antenna][static_cast<size_t>(first + shift + kMiddle)];
         const float* __restrict from_im = &symbol.im[antenna][static_cast<size_t>(first + shift + kMiddle)];
@@ -1115,49 +1093,79 @@ void removeNeighbours(const Sent& sent, PaddedValues& in_re, PaddedValues& in_im
 
 //===================================================================================
 //===================================================================================
-// Both antennas together, each by how well it receives: the points of the data, without the sign that each carrier has,
-// and one divided by the power of each.
-void combine(const std::array<Share, 2>& shares, const Row& row, DataValues& point_re, DataValues& point_im, DataValues& inverse_power)
+// Four carriers of both antennas together, not divided by the power yet.
+struct Sum
+{
+    Four re;
+    Four im;
+    Four power;
+};
+
+//===================================================================================
+//===================================================================================
+// The points of the data, without the sign that each carrier has, and one divided by the power of each. `sumAt(n)` gives
+// the carriers from n on.
+template <typename SumAt>
+void combine(const Row& row, DataValues& point_re, DataValues& point_im, DataValues& inverse_power, SumAt sumAt)
 {
     CarrierValues all_re;
     CarrierValues all_im;
     CarrierValues all_inverse;
-    const Four trust_a = all(shares[0].trust);
-    const Four trust_b = all(shares[1].trust);
     for (size_t n = 0; n < kCarriers; n += 4)
     {
-        const Four power = trust_a * load(&shares[0].power[n]) + trust_b * load(&shares[1].power[n]);
-        const Four inverse = inverseOf(larger(power, all(1e-9f)));
-        store(&all_re[n], (trust_a * load(&shares[0].re[n]) + trust_b * load(&shares[1].re[n])) * inverse);
-        store(&all_im[n], (trust_a * load(&shares[0].im[n]) + trust_b * load(&shares[1].im[n])) * inverse);
+        const Sum sum = sumAt(n);
+        const Four inverse = inverseOf(larger(sum.power, all(1e-9f)));
+        store(&all_re[n], sum.re * inverse);
+        store(&all_im[n], sum.im * inverse);
         store(&all_inverse[n], inverse);
     }
     takeData(row, all_re, point_re);
     takeData(row, all_im, point_im);
     takeData(row, all_inverse, inverse_power);
-    for (size_t d = 0; d < kDataCarriers; d += 4)
-    {
-        const Four signs = load(&row.data_signs[d]);
-        store(&point_re[d], load(&point_re[d]) * signs);
-        store(&point_im[d], load(&point_im[d]) * signs);
-    }
 }
 
 //===================================================================================
 //===================================================================================
-// One divided by the number of values that SumAround adds up for each data carrier.
-const std::array<float, kDataCarriers>& inverseCounts()
+// How sure the points are, by how far those around each are off: a Wi-Fi network that covers a part of the signal makes
+// only that part unsure. `wrong` has the squares of the errors. Four carriers at once are precise enough for that.
+void weighPoints(const DataValues& wrong, const DataValues& inverse_power, DataValues& trust)
 {
-    static const auto s_inverse = []
+    constexpr float kLeastError = 2e-4f;
+    constexpr size_t kFours = kDataCarriers / 4;
+    constexpr size_t kReach = kSmoothReach / 4;
+    // One divided by the number of values in the sum around each four.
+    static const auto s_inverse_counts = []
     {
-        std::array<float, kDataCarriers> inverse;
-        for (int d = 0; d < kDataCarriers; d++)
+        std::array<float, kFours> inverse;
+        for (size_t f = 0; f < kFours; f++)
         {
-            inverse[static_cast<size_t>(d)] = 1.0f / static_cast<float>(std::min(d + kSmoothReach, kDataCarriers - 1) - std::max(d - kSmoothReach, 0) + 1);
+            inverse[f] = 1.0f / static_cast<float>(4 * (std::min(f + kReach, kFours - 1) - (f > kReach ? f - kReach : 0) + 1));
         }
         return inverse;
     }();
-    return s_inverse;
+    // With nothing beyond the ends.
+    alignas(16) std::array<float, kFours + 8> sums = {};
+    static_assert(kReach <= 4 && kFours % 4 == 0);
+    float* const middle = &sums[4];
+    for (size_t f = 0; f < kFours; f += 4)
+    {
+        const float* const from = &wrong[4 * f];
+        store(middle + f, sumsOf(load(from), load(from + 4), load(from + 8), load(from + 12)));
+    }
+    for (size_t f = 0; f < kFours; f += 4)
+    {
+        Four around = load(middle + f);
+        for (size_t away = 1; away <= kReach; away++)
+        {
+            around += load(middle + f - away) + load(middle + f + away);
+        }
+        const Four mean = larger(around * load(&s_inverse_counts[f]), all(kLeastError));
+        const std::array<Four, 4> means = {picked<0, 0, 0, 0>(mean, mean), picked<1, 1, 1, 1>(mean, mean), picked<2, 2, 2, 2>(mean, mean), picked<3, 3, 3, 3>(mean, mean)};
+        for (size_t n = 0; n < 4; n++)
+        {
+            store(&trust[4 * (f + n)], inverseOf(larger(means[n], load(&inverse_power[4 * (f + n)]))));
+        }
+    }
 }
 
 //===================================================================================
@@ -1214,28 +1222,49 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
 {
     const Row& row = rowOf(match.layout, burst_symbol);
 
+    // As they were received at each antenna.
+    std::array<std::array<float, kPilots>, 2> pilots_re;
+    std::array<std::array<float, kPilots>, 2> pilots_im;
+    for (size_t k = 0; k < kPilots; k++)
+    {
+        const size_t at = static_cast<size_t>(carrierNumber(row.pilots[k]) + match.shift + kMiddle);
+        for (size_t antenna = 0; antenna < 2; antenna++)
+        {
+            pilots_re[antenna][k] = symbol.re[antenna][at];
+            pilots_im[antenna][k] = symbol.im[antenna][at];
+        }
+    }
+
     // Which half of the pilots is sent, by the number of places where one is much stronger than its neighbour.
     m_silent_comb = -1;
     if (match.layout == Layout::TwoAntennas)
     {
-        std::array<int, 2> stronger = {};
-        for (size_t k = 0; k < kPilots; k += 2)
+        const auto powerAt = [&](size_t k)
         {
-            std::array<float, 2> power = {};
-            for (size_t half = 0; half < 2; half++)
+            Four power = {};
+            for (size_t antenna = 0; antenna < 2; antenna++)
             {
-                const size_t at = static_cast<size_t>(carrierNumber(row.pilots[k + half]) + match.shift + kMiddle);
-                for (size_t antenna = 0; antenna < 2; antenna++)
-                {
-                    power[half] += symbol.re[antenna][at] * symbol.re[antenna][at] + symbol.im[antenna][at] * symbol.im[antenna][at];
-                }
+                const Four re = load(&pilots_re[antenna][k]);
+                const Four im = load(&pilots_im[antenna][k]);
+                power += re * re + im * im;
             }
-            constexpr float kMuch = 4.0f;
-            stronger[0] += power[0] > kMuch * power[1] ? 1 : 0;
-            stronger[1] += power[1] > kMuch * power[0] ? 1 : 0;
+            return power;
+        };
+        std::array<FourInts, 2> stronger = {};
+        for (size_t k = 0; k < kPilots; k += 8)
+        {
+            const Four low = powerAt(k);
+            const Four high = powerAt(k + 4);
+            const Four even = picked<0, 2, 4, 6>(low, high);
+            const Four odd = picked<1, 3, 5, 7>(low, high);
+            const Four much = all(4.0f);
+            // The mask of the comparison is -1.
+            stronger[0] -= even > much * odd;
+            stronger[1] -= odd > much * even;
         }
-        const size_t sent = stronger[1] > stronger[0] ? 1 : 0;
-        if (stronger[sent] < kPilots / 2 / 2)
+        const auto countOf = [](FourInts counts) { return static_cast<size_t>(counts[0] + counts[1] + counts[2] + counts[3]); };
+        const size_t sent = countOf(stronger[1]) > countOf(stronger[0]) ? 1 : 0;
+        if (countOf(stronger[sent]) < kPilots / 2 / 2)
         {
             return false;
         }
@@ -1247,6 +1276,7 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
     const float spacing = 9.0f * static_cast<float>(pilot_step);
 
     std::array<Carriers, 2> received;
+    std::array<std::array<CarrierValues, 2>, 2> channels;
     std::array<Share, 2> shares;
     DataValues inverse_power;
     for (size_t antenna = 0; antenna < 2; antenna++)
@@ -1257,9 +1287,8 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
         for (size_t k = 0; k < pilots; k++)
         {
             const size_t pilot = first_pilot + k * pilot_step;
-            const size_t at = static_cast<size_t>(carrierNumber(row.pilots[pilot]) + match.shift + kMiddle);
-            re[k] = symbol.re[antenna][at] * row.pilot_signs[pilot];
-            im[k] = symbol.im[antenna][at] * row.pilot_signs[pilot];
+            re[k] = pilots_re[antenna][pilot] * row.pilot_signs[pilot];
+            im[k] = pilots_im[antenna][pilot] * row.pilot_signs[pilot];
         }
         float same_re = 0.0f;
         float same_im = 0.0f;
@@ -1282,27 +1311,27 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
         // A parabola through each pilot and its neighbours, and straight lines between them.
         std::array<std::array<float, kPilots>, 2> smooth;
         const float noise = 1e-9f + smoothPilots(re, pilots, smooth[0]) + smoothPilots(im, pilots, smooth[1]);
-        std::array<CarrierValues, 2> channel;
-        drawLines(row, smooth, first_pilot, pilot_step, channel);
+        drawLines(row, smooth, first_pilot, pilot_step, channels[antenna]);
         shares[antenna].trust = static_cast<float>(pilots) / noise;
-        for (size_t n = 0; n < kCarriers; n += 4)
-        {
-            shares[antenna].set(n, load(&in.re[n]), load(&in.im[n]), load(&channel[0][n]), load(&channel[1][n]));
-        }
     }
-    combine(shares, row, points.re, points.im, inverse_power);
-    Four square = {};
-    Four fourth = {};
-    for (size_t d = 0; d < kDataCarriers; d += 4)
+    combine(row, points.re, points.im, inverse_power, [&](size_t n)
     {
-        const Four r = load(&points.re[d]);
-        const Four i = load(&points.im[d]);
-        const Four power = r * r + i * i;
-        square += power;
-        fourth += power * power;
-    }
-    const float all_square = 1e-9f + sumOf(square);
-    shape = sumOf(fourth) * kDataCarriers / (all_square * all_square);
+        Sum sum = {};
+        for (size_t antenna = 0; antenna < 2; antenna++)
+        {
+            const Four in_re = load(&received[antenna].re[n]);
+            const Four in_im = load(&received[antenna].im[n]);
+            const Four channel_re = load(&channels[antenna][0][n]);
+            const Four channel_im = load(&channels[antenna][1][n]);
+            const Four trust = all(shares[antenna].trust);
+            const Four weight_re = trust * channel_re;
+            const Four weight_im = trust * channel_im;
+            sum.re += weight_re * in_re + weight_im * in_im;
+            sum.im += weight_re * in_im - weight_im * in_re;
+            sum.power += weight_re * channel_re + weight_im * channel_im;
+        }
+        return sum;
+    });
 
     withBits(bits_per_carrier, [&](auto bits)
     {
@@ -1315,14 +1344,22 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
         DataValues wrong;
         for (int round = 0;; round++)
         {
+            const bool last = round == rounds;
             DataValues nearest_re;
             DataValues nearest_im;
             Four total = {};
+            Four square = {};
+            Four fourth = {};
             for (size_t d = 0; d < kDataCarriers; d += 4)
             {
                 const Four signs = load(&row.data_signs[d]);
-                const Four point_re = load(&points.re[d]);
-                const Four point_im = load(&points.im[d]);
+                const Four point_re = load(&points.re[d]) * signs;
+                const Four point_im = load(&points.im[d]) * signs;
+                store(&points.re[d], point_re);
+                store(&points.im[d], point_im);
+                const Four power = point_re * point_re + point_im * point_im;
+                square += power;
+                fourth += power * power;
                 const Four level_re = nearestLevels<kBits>(point_re);
                 const Four level_im = nearestLevels<kBits>(point_im);
                 const Four off_re = point_re - level_re;
@@ -1330,11 +1367,19 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
                 const Four off = off_re * off_re + off_im * off_im;
                 total += off;
                 store(&wrong[d], off);
-                store(&nearest_re[d], level_re * signs);
-                store(&nearest_im[d], level_im * signs);
+                if (!last)
+                {
+                    store(&nearest_re[d], level_re * signs);
+                    store(&nearest_im[d], level_im * signs);
+                }
+            }
+            if (round == 0)
+            {
+                const float all_square = 1e-9f + sumOf(square);
+                shape = sumOf(fourth) * kDataCarriers / (all_square * all_square);
             }
             error = (1e-9f + sumOf(total)) / kDataCarriers;
-            if (round == rounds || error * kUnit * kUnit < kGoodEnough)
+            if (last || error * kUnit * kUnit < kGoodEnough)
             {
                 break;
             }
@@ -1363,25 +1408,20 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
                 });
                 share.trust = 1.0f / noise;
             }
-            combine(shares, row, points.re, points.im, inverse_power);
-        }
-
-        // How far the points around each carrier are off: a Wi-Fi network that covers a part of the signal makes only
-        // that part unsure.
-        constexpr float kLeastError = 2e-4f;
-        constexpr size_t kLate = 4 * SumAround::kLate;
-        const std::array<float, kDataCarriers>& inverse_counts = inverseCounts();
-        SumAround around;
-        forCarriers<kDataCarriers>(SumAround::kLate, {&around}, [&](size_t d, size_t call)
-        {
-            const Four sum = around.next(call, d < kDataCarriers ? load(&wrong[d]) : Four{});
-            if (d >= kLate)
+            combine(row, points.re, points.im, inverse_power, [&shares](size_t n)
             {
-                const size_t to = d - kLate;
-                const Four mean = sum * load(&inverse_counts[to]);
-                store(&points.trust[to], inverseOf(larger(larger(mean, load(&inverse_power[to])), all(kLeastError))));
-            }
-        });
+                Sum sum = {};
+                for (const Share& share : shares)
+                {
+                    const Four trust = all(share.trust);
+                    sum.re += trust * load(&share.re[n]);
+                    sum.im += trust * load(&share.im[n]);
+                    sum.power += trust * load(&share.power[n]);
+                }
+                return sum;
+            });
+        }
+        weighPoints(wrong, inverse_power, points.trust);
     });
     return true;
 }
@@ -1411,53 +1451,19 @@ inline void RecordingDecoder::forBits(const Points& points, size_t axis, size_t 
     }
 }
 
-namespace
-{
-
 //===================================================================================
 //===================================================================================
-// Rows of 16 bytes, `from_step` apart, become columns.
-inline void transposeBytes(const int8_t* from, size_t from_step, int8_t* to, size_t to_step)
-{
-    std::array<Bytes, 16> rows;
-    for (size_t n = 0; n < rows.size(); n++)
-    {
-        std::memcpy(&rows[n], from + n * from_step, sizeof(Bytes));
-    }
-    // Four times each row and the one eight behind it are mixed like cards.
-    for (int round = 0; round < 4; round++)
-    {
-        std::array<Bytes, 16> mixed;
-        for (size_t n = 0; n < rows.size() / 2; n++)
-        {
-            mixed[2 * n] = picked<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(rows[n], rows[n + 8]);
-            mixed[2 * n + 1] = picked<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(rows[n], rows[n + 8]);
-        }
-        rows = mixed;
-    }
-    for (size_t n = 0; n < rows.size(); n++)
-    {
-        std::memcpy(to + n * to_step, &rows[n], sizeof(Bytes));
-    }
-}
-
-} // namespace
-
-//===================================================================================
-//===================================================================================
-// Brings the bits of all symbols into the numbers of LdpcDecoder, of the same mean size for every block, and all code
-// words side by side: a line for each bit of the first word, with those of the others behind it.
+// Brings the bits of all symbols into the numbers of LdpcDecoder, of the same mean size for every block.
 template <int kBits>
 void RecordingDecoder::takeBits(size_t symbols)
 {
     constexpr size_t kGroups = static_cast<size_t>(kBlockSymbols) * kDataCarriers;
-    constexpr size_t kLines = kCodeBits / kBits;
-    constexpr size_t kWords = static_cast<size_t>(kWordsPerBit) * kBits;
-    // One carrier in four is enough for a mean.
+    // One carrier in eight is enough for a mean.
+    constexpr size_t kMeanStep = 32;
     Four sum = {};
     for (size_t s = 0; s < symbols; s++)
     {
-        for (size_t d = 0; d < kDataCarriers; d += 16)
+        for (size_t d = 0; d < kDataCarriers; d += kMeanStep)
         {
             for (size_t axis = 0; axis < 2; axis++)
             {
@@ -1466,7 +1472,7 @@ void RecordingDecoder::takeBits(size_t symbols)
         }
     }
     constexpr float kMeanSize = 20.0f;
-    const Four scale = all(kMeanSize * static_cast<float>(symbols * kDataCarriers / 4 * kBits) / std::max(sumOf(sum), 1e-9f));
+    const Four scale = all(kMeanSize * static_cast<float>(symbols * kDataCarriers / kMeanStep * 4 * kBits) / std::max(sumOf(sum), 1e-9f));
 
     // A bit that was not received is 0, and only that.
     constexpr auto kOne = static_cast<int8_t>(LdpcDecoder::kMostSure);
@@ -1502,19 +1508,41 @@ void RecordingDecoder::takeBits(size_t symbols)
             }
         }
     }
+}
 
-    m_lines.resize(kBits * kLines * kWords);
-    static_assert(kLines % 16 == 0 && kWords % 16 == 0);
-    for (size_t bit = 0; bit < kBits; bit++)
+//===================================================================================
+//===================================================================================
+// Tells which bits of m_quantized are 1 and which of them are sure, for all code words side by side.
+void RecordingDecoder::takeSigns(size_t parts, size_t stretches)
+{
+    // Of kMostSure, with a mean size of 20. The checks can find 9 % of the bits besides the 4 of 12 symbols that a recording
+    // lacks. With 4 that is what a signal of 22 dB leaves unsure, and few of the sure ones are wrong: of 48 words 3 to 12
+    // were left for LdpcDecoder in seven recordings. With 3 it was 6 to 16, and with 5 the checks often got stuck.
+    constexpr int8_t kUnsure = 4;
+    constexpr int8_t kRest = 127 - kUnsure;
+    constexpr Bytes kToSure = {kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest};
+    static_assert(LdpcDecoder::kMostSure + kRest < 256);
+    const size_t stretch_size = kCodeBits / parts;
+    const size_t part_size = stretch_size * stretches;
+    for (size_t part = 0; part < parts; part++)
     {
-        for (size_t line = 0; line < kLines; line += 16)
+        for (size_t line = 0; line < stretch_size; line += 16)
         {
-            const int8_t* from = &m_quantized[bit * kGroups + line];
-            int8_t* to = &m_lines[(bit * kLines + line) * kWords];
-            for (size_t word = 0; word < kWords; word += 16)
+            std::array<Bytes, 8> ones = {};
+            std::array<Bytes, 8> sure = {};
+            const int8_t* from = &m_quantized[part * part_size + line];
+            for (size_t stretch = 0; stretch < stretches; stretch++, from += stretch_size)
             {
-                transposeBytes(from + word * kLines, kLines, to + word, kWords);
+                Bytes bits;
+                std::memcpy(&bits, from, sizeof(bits));
+                Bytes& one = ones[stretch / 8];
+                Bytes& known = sure[stretch / 8];
+                one = withHighest(one, bits);
+                // The sum has the highest bit when the size is above the limit.
+                known = withHighest(known, reinterpret_cast<Bytes>(reinterpret_cast<SmallNumbers>(sizeOf(bits)) + reinterpret_cast<SmallNumbers>(kToSure)));
             }
+            storeColumns(&m_line_ones[part * stretch_size + line], ones);
+            storeColumns(&m_line_sure[part * stretch_size + line], sure);
         }
     }
 }
@@ -1580,27 +1608,19 @@ void RecordingDecoder::correct(Block& block, bool refined)
     uint64_t filled = 0;
     if (m_filling_way.pays())
     {
-        // Of kMostSure, with a mean size of 20.
-        constexpr int8_t kUnsure = 3;
         const uint64_t all_words = ~uint64_t{0} >> (64 - words);
+        takeSigns(static_cast<size_t>(block.bits_per_carrier), static_cast<size_t>(words));
+        m_filling.begin(static_cast<size_t>(words));
         // Each line begins with another word.
         const auto turned = [words, all_words](uint64_t bits, int by) { return (bits >> by | bits << (words - by)) & all_words; };
         for (const BitPlace& place : places)
         {
-            uint64_t ones = 0;
-            uint64_t missing = 0;
-            for (int first = 0; first < words; first += 16)
-            {
-                const Signs signs = signsOf(&m_lines[place.line + static_cast<size_t>(first)], kUnsure);
-                ones |= static_cast<uint64_t>(signs.negative & ~signs.small) << first;
-                missing |= static_cast<uint64_t>(signs.small) << first;
-            }
-            m_filling.ones()[place.bit] = turned(ones, place.word);
-            m_filling.missing()[place.bit] = turned(missing, place.word);
+            const uint64_t sure = turned(m_line_sure[place.line], place.stretch);
+            m_filling.set(place.filling, ~sure & all_words, turned(m_line_ones[place.line], place.stretch) & sure);
         }
-        filled = m_filling.correct(all_words);
-        m_filling.information(static_cast<size_t>(words), content.data());
-        // It costs as much as seven or eight words of the other way.
+        filled = m_filling.correct();
+        m_filling.information(content.data());
+        // It costs as much as some words of the other way.
         m_filling_way.tried(std::popcount(filled) * 5 >= words);
     }
     block.words = std::popcount(filled);
@@ -1612,10 +1632,21 @@ void RecordingDecoder::correct(Block& block, bool refined)
             continue;
         }
         int8_t* bits = m_ldpc.bits();
-        for (const BitPlace& place : places)
+        // Each word lies one stretch behind the one before it, and goes round at the end of the part.
+        const size_t part_size = m_quantized.size() / static_cast<size_t>(block.bits_per_carrier);
+        const size_t behind = static_cast<size_t>(word) * part_size / static_cast<size_t>(words);
+        const int8_t* from = m_quantized.data() + behind;
+        for (auto place = places.begin(); place != places.end(); from += part_size)
         {
-            const int at = place.word + word;
-            bits[place.bit] = m_lines[place.line + static_cast<size_t>(at < words ? at : at - words)];
+            const auto end = place + kCodeBits / block.bits_per_carrier;
+            for (; place != end && place->place + behind < part_size; ++place)
+            {
+                bits[place->bit] = from[place->place];
+            }
+            for (; place != end; ++place)
+            {
+                bits[place->bit] = from[place->place - static_cast<ptrdiff_t>(part_size)];
+            }
         }
         if (m_ldpc.correct(refined ? kMostRounds : kPlainRounds))
         {

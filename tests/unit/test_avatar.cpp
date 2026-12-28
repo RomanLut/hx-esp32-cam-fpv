@@ -335,6 +335,42 @@ TEST(Avatar, DecodesPieces)
 
 //===================================================================================
 //===================================================================================
+// The transform of a symbol: a signal between two carriers that is off by the offset comes out as the sum says, with the
+// negative carriers first.
+TEST(Avatar, TransformsSymbols)
+{
+    constexpr size_t kSize = SymbolFft::kSize;
+    std::mt19937 random(15);
+    std::normal_distribution<float> normal;
+    std::vector<float> re(kSize);
+    std::vector<float> im(kSize);
+    std::vector<float> out_re(kSize);
+    std::vector<float> out_im(kSize);
+    SymbolFft fft;
+    for (const double offset : {0.0, 3.4, -0.7})
+    {
+        for (size_t n = 0; n < kSize; n++)
+        {
+            re[n] = normal(random);
+            im[n] = normal(random);
+        }
+        fft.setOffset(offset);
+        fft.transform(re.data(), im.data(), out_re.data(), out_im.data());
+        for (size_t k = 0; k < kSize; k += 5)
+        {
+            std::complex<double> sum;
+            for (size_t n = 0; n < kSize; n++)
+            {
+                const double carrier = static_cast<double>(k) - kSize / 2.0 + offset;
+                sum += std::complex<double>(re[n], im[n]) * std::polar(1.0, -2.0 * std::numbers::pi * carrier * static_cast<double>(n) / kSize);
+            }
+            REQUIRE(std::abs(sum - std::complex<double>(out_re[k], out_im[k])) < 1e-3);
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // The quick error correction fills in missing bits of many words at once and tells which words came out right; the other
 // one also corrects wrong bits.
 TEST(Avatar, CorrectsWords)
@@ -362,22 +398,23 @@ TEST(Avatar, CorrectsWords)
     // More than once, as nothing may be left of the words before.
     for (int time = 0; time < 2; time++)
     {
-        std::fill_n(filling.ones(), kCodeBits, 0);
-        std::fill_n(filling.missing(), kCodeBits, 0);
-        for (size_t w = 0; w < kWords; w++)
+        filling.begin(kWords);
+        for (size_t n = 0; n < kCodeBits; n++)
         {
-            for (size_t n = 0; n < kCodeBits; n++)
+            uint64_t missing = 0;
+            uint64_t ones = 0;
+            for (size_t w = 0; w < kWords; w++)
             {
-                const bool missing = random() % 100 < (w == kMissing ? 70 : w == kWrong ? 0 : w % 30);
-                filling.missing()[n] |= static_cast<uint64_t>(missing) << w;
-                filling.ones()[n] |= static_cast<uint64_t>(!missing && words[w][n] != 0) << w;
+                const bool is_missing = random() % 100 < (w == kMissing ? 70 : w == kWrong ? 0 : w % 30);
+                missing |= static_cast<uint64_t>(is_missing) << w;
+                ones |= static_cast<uint64_t>(!is_missing && words[w][n] != 0) << w;
             }
+            filling.set(FillingDecoder::placeOf(n), missing, n == 1000 ? ones ^ uint64_t{1} << kWrong : ones);
         }
-        filling.ones()[1000] ^= uint64_t{1} << kWrong;
-        const uint64_t asked = (uint64_t{1} << kWords) - 1;
-        CHECK_EQ(filling.correct(asked), asked & ~(uint64_t{1} << kWrong) & ~(uint64_t{1} << kMissing));
+        const uint64_t all = (uint64_t{1} << kWords) - 1;
+        CHECK_EQ(filling.correct(), all & ~(uint64_t{1} << kWrong) & ~(uint64_t{1} << kMissing));
         std::vector<uint8_t> info(kWords * kInfoBytes);
-        filling.information(kWords, info.data());
+        filling.information(info.data());
         for (size_t w = 0; w < kWords; w++)
         {
             CHECK(w == kWrong || w == kMissing || sameInfo(w, &info[w * kInfoBytes]));

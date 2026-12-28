@@ -126,7 +126,7 @@ unsigned nearestLevel(float value)
 //===================================================================================
 // One symbol of the beacon with its prefix: each carrier has one of two opposite values, turned by `quarters` * 90
 // degrees.
-void addBeaconSymbol(Fft<kBeaconFft>& fft, const std::array<bool, kBeaconCarriers>& minus, size_t quarters, Complex* out)
+void addBeaconSymbol(Fft& fft, const std::array<bool, kBeaconCarriers>& minus, size_t quarters, Complex* out)
 {
     constexpr std::array<std::array<float, 2>, 4> kQuarters = {{{1.0f, 0.0f}, {0.0f, 1.0f}, {-1.0f, 0.0f}, {0.0f, -1.0f}}};
     const float size = 1.0f / std::sqrt(static_cast<float>(kBeaconCarriers));
@@ -591,7 +591,7 @@ std::vector<Complex> makeBeaconWave(const BeaconMessage& message)
     {
         wave[n] = Complex(kBeaconHead[2 * n], kBeaconHead[2 * n + 1]) * kHeadScale;
     }
-    Fft<kBeaconFft> fft;
+    Fft fft;
     std::array<bool, kBeaconCarriers> minus{};
     for (size_t symbol = kFixedSymbols - 1; symbol < kBeaconSymbols; symbol++)
     {

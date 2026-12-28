@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -37,24 +38,47 @@ private:
 //===================================================================================
 //===================================================================================
 // The quick way for a good signal: takes every bit that is not sure as missing and finds it by the checks in which it is
-// the only missing one. Works on up to 64 code words at once, one in each bit of a number.
+// the only missing one. Works on up to 64 code words, 16 at once: each number has a bit for each of them. More at once
+// would not fit into the first cache of a headset's processor, and all would have to wait for the slowest.
 class FillingDecoder
 {
 public:
     FillingDecoder();
 
-    // For each bit of the code words, those words in which it is missing and those in which it is 1. A missing one has to
-    // be 0. To be filled before each correct().
-    uint64_t* missing() { return m_missing.data(); }
-    uint64_t* ones() { return m_ones.data(); }
+    // Where set() wants a bit of the code words.
+    static constexpr size_t placeOf(size_t bit) { return bit / kTurn * kStride + bit % kTurn; }
+    // How many code words there are. To be called before set().
+    void begin(size_t words) { m_words = words; }
+    // The words in which a bit is missing and those in which it is 1; a missing one has to be 0. To be called for all
+    // bits before each correct().
+    void set(size_t place, uint64_t missing, uint64_t ones)
+    {
+        uint16_t* to = &m_bits[place];
+        for (size_t first = 0; first < m_words; first += kAtOnce, to += kPartSize)
+        {
+            to[0] = static_cast<uint16_t>(missing >> first);
+            to[kOnes] = static_cast<uint16_t>(ones >> first);
+        }
+    }
     // Returns those of the words that fulfil all checks.
-    uint64_t correct(uint64_t words);
+    uint64_t correct();
     // The 144 bytes of information of each word, one word after the other.
-    void information(size_t words, uint8_t* bytes) const;
+    void information(uint8_t* bytes) const;
 
 private:
-    std::vector<uint64_t> m_missing;
-    std::vector<uint64_t> m_ones;
+    // The code consists of matrices of this size. Behind each there is a copy of the first bits: the checks are done eight
+    // at a time, and their bits can then go over the end.
+    static constexpr size_t kTurn = 96;
+    static constexpr size_t kStride = kTurn + 8;
+    static constexpr size_t kOnes = kCodeBits / kTurn * kStride;
+    static constexpr size_t kPartSize = 2 * kOnes;
+    static constexpr size_t kAtOnce = 16;
+
+    static uint16_t correctPart(uint16_t* missing);
+
+    size_t m_words = 0;
+    // For each 16 words the missing bits, then the ones.
+    std::vector<uint16_t> m_bits;
 };
 
 // The 1152 check bits that belong to 1152 bits of information, for tests: one bit per byte, both together in `word`.

@@ -51,6 +51,8 @@ constexpr int kDecoders = 3;
 constexpr int kPieceDecoders = 4;
 constexpr int kFailedSends = 20;
 constexpr auto kStatusPeriod = std::chrono::milliseconds(1000);
+// How often the settings are looked at.
+constexpr auto kSettingsPeriod = std::chrono::milliseconds(50);
 constexpr auto kLogPeriod = std::chrono::seconds(10);
 constexpr int64_t kNoVideoMs = 1000;
 // From the strengths of PieceGain and GainControl to dBm at the antenna, for the RTL8822B. Measured with the noise that is
@@ -609,6 +611,14 @@ void AndroidAvatarTransport::prepareEventThread()
 
 //===================================================================================
 //===================================================================================
+// Saves processor time without a delay, see there.
+void AndroidAvatarTransport::afterEvents()
+{
+    RealtekIqStream::restBetweenBanks();
+}
+
+//===================================================================================
+//===================================================================================
 void AndroidAvatarTransport::setState(State state)
 {
     const std::lock_guard<std::mutex> lock(m_status_mutex);
@@ -993,8 +1003,29 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
     uint32_t missed = 0;
     Clock::time_point published = Clock::now();
     Clock::time_point next_log = published + kLogPeriod;
-    while (isWanted(settings))
+    gs::avatar::VtxRequests requests;
+    gs::avatar::Receiver::VtxSettings vtx_settings;
+    Clock::time_point next_settings = Clock::now();
+    while (true)
     {
+        // Not for each of the 559 pieces of a second: the settings have maps, and comparing and copying them takes its time.
+        if (const Clock::time_point now = Clock::now(); now >= next_settings)
+        {
+            next_settings = now + kSettingsPeriod;
+            if (!isWanted(settings))
+            {
+                break;
+            }
+            const gs::avatar::Settings wanted = gs::avatar::settings();
+            if (wanted.power != power)
+            {
+                power = wanted.power;
+                setPower(radio, power);
+            }
+            requests = gs::avatar::waitingRequests();
+            vtx_settings = vtxSettingsOf(wanted, requests);
+            receiver.setVtx(vtx_settings);
+        }
         if (const std::optional<Recordings::Recording> recording = recordings.next())
         {
             // On the clock of sending.now().
@@ -1051,14 +1082,6 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             stream.setGain(0, *gain);
             stream.setGain(1, *gain);
         }
-        if (const gs::avatar::Settings::Power now = gs::avatar::settings().power; now != power)
-        {
-            power = now;
-            setPower(radio, power);
-        }
-        const gs::avatar::VtxRequests requests = gs::avatar::waitingRequests();
-        const gs::avatar::Receiver::VtxSettings vtx_settings = vtxSettingsOf(gs::avatar::settings(), requests);
-        receiver.setVtx(vtx_settings);
 
         const Clock::time_point now = Clock::now();
         if (now - published < kStatusPeriod)
