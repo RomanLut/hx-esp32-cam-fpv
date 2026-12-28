@@ -856,7 +856,14 @@ void OSDMenuController::drawMenuWindow(const char* window_name,
     gs::menu::imgui::endMenuWindow(m_imgui_layout);
 
     this->m_draw_mode = DrawMode::Interactive;
-    if (mode == DrawMode::Interactive)
+    if (mode == DrawMode::Interactive && !this->visible)
+    {
+        // A key closed the menu while this page was drawn. Nothing draws a closed menu again, so
+        // its lines would stay in the buffer and MCP would report old values, such as the number
+        // of WiFi adapters.
+        resetCapturedMenuBuffer();
+    }
+    else if (mode == DrawMode::Interactive)
     {
         std::lock_guard<std::mutex> lock(m_capture_mutex);
         m_captured_menu_buffer.visible = visible;
