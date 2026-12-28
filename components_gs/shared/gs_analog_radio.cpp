@@ -198,6 +198,14 @@ PictureColours pictureColours(const PictureSettings& settings)
 
 //===================================================================================
 //===================================================================================
+// The colours are differences to the brightness there, so the saturation only concerns them.
+YuvChange yuvChange(const PictureColours& colours)
+{
+    return {colours.contrast, 255.0f * (0.5f - 0.5f * colours.contrast + colours.brightness), colours.contrast * colours.saturation};
+}
+
+//===================================================================================
+//===================================================================================
 // The end of adjustedPicture() in gs_video_shader_renderer.cpp, in 16 bit numbers: a share of the pixel, a share of
 // its brightness and a constant. The Radxa shows such a picture without the GPU, which saves more than 30 ms.
 void copyPicture(const uint8_t* rgba, uint8_t* rgb, size_t pixels, const PictureColours& colours)

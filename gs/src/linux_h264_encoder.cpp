@@ -16,6 +16,7 @@
 
 #include "Log.h"
 #include "gs_nv12_picture.h"
+#include "gs_yuv_picture.h"
 
 namespace gs
 {
@@ -108,7 +109,7 @@ public:
     ~LinuxH264Encoder() override;
 
     bool open(const Format& format, Output output) override;
-    bool encode(const uint8_t* rgba, uint32_t time_90k) override;
+    bool encode(const std::shared_ptr<std::vector<uint8_t>>& pixels, bool planes, uint32_t time_90k) override;
     bool finish() override;
 
 private:
@@ -461,8 +462,8 @@ bool LinuxH264Encoder::takeStream()
 
 //===================================================================================
 //===================================================================================
-// Converts a picture into a buffer of the encoder. Waits only when all of them are under way.
-bool LinuxH264Encoder::encode(const uint8_t* rgba, uint32_t time_90k)
+// Writes a picture into a buffer of the encoder. Waits only when all of them are under way.
+bool LinuxH264Encoder::encode(const std::shared_ptr<std::vector<uint8_t>>& pixels, bool planes, uint32_t time_90k)
 {
     if (m_streams.empty() || m_stuck)
     {
@@ -488,7 +489,15 @@ bool LinuxH264Encoder::encode(const uint8_t* rgba, uint32_t time_90k)
     const uint32_t index = m_free_pictures.back();
     m_free_pictures.pop_back();
     uint8_t* luma = m_pictures[index].data;
-    convertRgbaToNv12(rgba, m_format.width, m_format.height, luma, luma + m_stride * m_rows, m_stride);
+    uint8_t* chroma = luma + m_stride * m_rows;
+    if (planes)
+    {
+        copyYuvRows(planesPicture(pixels, m_format.width, m_format.height), 0, m_format.height, YuvChange::toLimitedRange(), luma, chroma, m_stride);
+    }
+    else
+    {
+        convertRgbaToNv12(pixels->data(), m_format.width, m_format.height, luma, chroma, m_stride);
+    }
     return queuePicture(index, time_90k);
 }
 

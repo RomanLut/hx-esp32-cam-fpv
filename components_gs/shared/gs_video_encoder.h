@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <vector>
 
 namespace gs
 {
@@ -34,8 +36,9 @@ public:
 
     // Starts a stream, which begins with parameter sets and a keyframe. "output" is called in encode() and finish().
     virtual bool open(const Format& format, Output output) = 0;
-    // Takes an RGBA picture. Its output may come with one of the next calls. False when the encoder failed.
-    virtual bool encode(const uint8_t* rgba, uint32_t time_90k) = 0;
+    // Takes an RGBA picture, or one in planes as planesPicture() in gs_yuv_picture.h describes them; both may take turns in
+    // a stream. Its output may come with one of the next calls. False when the encoder failed.
+    virtual bool encode(const std::shared_ptr<std::vector<uint8_t>>& pixels, bool planes, uint32_t time_90k) = 0;
     // Gives out what is still in the encoder and ends the stream; does nothing without one. False when something is
     // missing.
     virtual bool finish() = 0;

@@ -259,8 +259,10 @@ struct NativeHandle
                     {
                         return;
                     }
-                    renderer.offerFrame(pixels, width, height, number);
+                    renderer.offerFrame(pixels, width, height, gs::analog::shownWidth(width, height, gs::analog::widePicture()), number);
                 });
+            // The calibration of a lens calculates with square pixels.
+            transport_manager.analogTransport().setStretchedByDisplay([]() { return !gs::calibration::isActive(); });
             transport_manager.init(s_groundstation_config.transportKind, rx_descriptor, tx_descriptor);
         }
         s_runtimeCore.resetTransportRuntime(*s_transport, Clock::now());

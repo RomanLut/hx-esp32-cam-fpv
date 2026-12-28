@@ -236,3 +236,21 @@ TEST(CpuLensCorrection, NothingToDo)
     CHECK(!corrector.begin(640, 360, 1920, lens, {}));
     CHECK(!corrector.begin(640, 360, 1920, makeLens(0.6f, 0.0f, 0.0f), {}));
 }
+
+// A 4:3 picture that the display stretches to 16:9 is corrected like the 16:9 picture. A calibrated matrix stays.
+TEST(CpuLensCorrection, PixelsThatAreNotSquare)
+{
+    LensCorrectionParams old_lens = makeLens(0.6f, -0.3f, 0.05f);
+    old_lens.has_camera_matrix = false;
+    LensCorrectionParams squeezed = old_lens;
+    gs::render::setShownAspect(squeezed, 16.0f / 9.0f);
+    LensCorrectionParams calibrated = makeLens(0.6f, -0.3f, 0.05f);
+    gs::render::setShownAspect(calibrated, 4.0f / 3.0f);
+    for (const gs::render::Vec2 point : {gs::render::Vec2{0.1f, 0.2f}, gs::render::Vec2{0.9f, 0.5f}, gs::render::Vec2{0.5f, 0.5f}})
+    {
+        const gs::render::Vec2 wanted = gs::render::calculateLensCorrectedSampleCoord(point, 16.0f / 9.0f, old_lens);
+        const gs::render::Vec2 found = gs::render::calculateLensCorrectedSampleCoord(point, 4.0f / 3.0f, squeezed);
+        CHECK(std::abs(wanted.x - found.x) < 0.00001f && std::abs(wanted.y - found.y) < 0.00001f);
+    }
+    CHECK(gs::render::sameLensCorrection(calibrated, makeLens(0.6f, -0.3f, 0.05f)));
+}

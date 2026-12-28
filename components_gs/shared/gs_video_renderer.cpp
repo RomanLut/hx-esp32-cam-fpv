@@ -238,7 +238,7 @@ void GsVideoRenderer::submitFrame(std::shared_ptr<void> external_frame_ref,
 // waited for it here could not be joined when the menu ends the mode. Therefore the picture waits
 // in a slot with a lock of its own. A notify that races the predicate check of the renderer is made
 // up for by the next picture or the 50 ms tick.
-void GsVideoRenderer::offerFrame(std::shared_ptr<std::vector<uint8_t>> rgba, int width, int height, uint32_t frame_id)
+void GsVideoRenderer::offerFrame(std::shared_ptr<std::vector<uint8_t>> rgba, int width, int height, int shown_width, uint32_t frame_id)
 {
     PendingFrame frame;
     if (rgba && width > 0 && height > 0)
@@ -248,10 +248,15 @@ void GsVideoRenderer::offerFrame(std::shared_ptr<std::vector<uint8_t>> rgba, int
         frame.external_frame_ref = std::move(rgba);
         frame.width = width;
         frame.height = height;
+        frame.shown_width = shown_width;
         frame.stride = width * 4;
         frame.frame_id = frame_id;
         frame.pixel_format = PixelFormat::RGBA8888;
-        gs::calibration::captureReadyFrame(frame.external_pixels, frame.external_size, width, height, frame.stride, GS_VISION_IMAGE_FORMAT_RGBA8);
+        // The calibration calculates with square pixels. It gets them from the picture after its start on.
+        if (shown_width == width)
+        {
+            gs::calibration::captureReadyFrame(frame.external_pixels, frame.external_size, width, height, frame.stride, GS_VISION_IMAGE_FORMAT_RGBA8);
+        }
     }
     {
         std::lock_guard<std::mutex> lock(m_offer_mutex);
@@ -906,7 +911,7 @@ void GsVideoRenderer::run()
                 m_locked_frame = std::move(m_pending_frame);
                 m_pending_frame = {};
                 m_has_pending_frame = false;
-                m_frame_width = m_locked_frame.width;
+                m_frame_width = m_locked_frame.shown_width > 0 ? m_locked_frame.shown_width : m_locked_frame.width;
                 m_frame_height = m_locked_frame.height;
                 have_new_frame = true;
             }
@@ -1170,8 +1175,8 @@ void GsVideoRenderer::uploadFrameLocked()
         0,
         0,
         0,
-        m_frame_width,
-        m_frame_height,
+        m_uploaded_width,
+        m_uploaded_height,
         upload_format,
         upload_type,
         upload_pixels);
@@ -1272,12 +1277,12 @@ void GsVideoRenderer::ensureOffscreenTargetLocked()
 //===================================================================================
 void GsVideoRenderer::ensureTextureLocked()
 {
-    if (m_texture == 0 || m_frame_width <= 0 || m_frame_height <= 0)
+    if (m_texture == 0 || m_locked_frame.width <= 0 || m_locked_frame.height <= 0)
     {
         return;
     }
-    if (m_uploaded_width == m_frame_width &&
-        m_uploaded_height == m_frame_height &&
+    if (m_uploaded_width == m_locked_frame.width &&
+        m_uploaded_height == m_locked_frame.height &&
         m_uploaded_pixel_format == m_locked_frame.pixel_format)
     {
         return;
@@ -1297,15 +1302,15 @@ void GsVideoRenderer::ensureTextureLocked()
         GL_TEXTURE_2D,
         0,
         texture_internal_format,
-        m_frame_width,
-        m_frame_height,
+        m_locked_frame.width,
+        m_locked_frame.height,
         0,
         texture_format,
         texture_type,
         nullptr);
     logGlError("glTexImage2D");
-    m_uploaded_width = m_frame_width;
-    m_uploaded_height = m_frame_height;
+    m_uploaded_width = m_locked_frame.width;
+    m_uploaded_height = m_locked_frame.height;
     m_uploaded_pixel_format = m_locked_frame.pixel_format;
 }
 
@@ -1625,8 +1630,12 @@ void GsVideoRenderer::drawVideoShaderLocked(float quad_x,
         quad.y = cy - quad.height * 0.5f;
     }
 
-    const gs::render::LensCorrectionParams lens_params =
+    gs::render::LensCorrectionParams lens_params =
         gs::render::buildLensCorrectionParams(s_lensCorrectionState);
+    if (m_uploaded_width != m_frame_width && m_frame_height > 0)
+    {
+        gs::render::setShownAspect(lens_params, static_cast<float>(m_frame_width) / static_cast<float>(m_frame_height));
+    }
     // The warp computed for the frame being drawn, not the decoder's latest one.
     const gs::stabilization::StabilizationTransform& stabilization_transform =
         m_locked_frame.stabilization_transform;
@@ -1639,8 +1648,8 @@ void GsVideoRenderer::drawVideoShaderLocked(float quad_x,
                                  viewport_height,
                                  static_cast<float>(m_surface_width),
                                  static_cast<float>(m_surface_height),
-                                 m_frame_width,
-                                 m_frame_height,
+                                 m_uploaded_width,
+                                 m_uploaded_height,
                                  lens_params,
                                  stabilization_transform,
                                  m_locked_frame.postprocessing_params,
@@ -2099,7 +2108,7 @@ bool GsVideoRenderer::createDirectFrameSurfaceLocked()
     }
     ANativeWindow* window = static_cast<ANativeWindow*>(m_direct_frame_window);
     const int scale = directFrameScaleLocked();
-    ANativeWindow_setBuffersGeometry(window, scale * m_frame_width, scale * m_frame_height, WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_setBuffersGeometry(window, scale * m_uploaded_width, scale * m_uploaded_height, WINDOW_FORMAT_RGBA_8888);
     const EGLSurface surface = eglCreateWindowSurface(display, config, window, nullptr);
     if (surface == EGL_NO_SURFACE)
     {
@@ -2107,8 +2116,8 @@ bool GsVideoRenderer::createDirectFrameSurfaceLocked()
         return false;
     }
     m_direct_frame_surface = surface;
-    m_direct_frame_width = scale * m_frame_width;
-    m_direct_frame_height = scale * m_frame_height;
+    m_direct_frame_width = scale * m_uploaded_width;
+    m_direct_frame_height = scale * m_uploaded_height;
     if (eglMakeCurrent(display, surface, surface, context) != EGL_TRUE)
     {
         LOGE("renderer: direct frame surface not usable: 0x{:X}", eglGetError());
@@ -2144,7 +2153,7 @@ void GsVideoRenderer::destroyDirectFrameSurfaceLocked()
 void GsVideoRenderer::drawDirectFrameLocked()
 {
     const int scale = directFrameScaleLocked();
-    const bool same_size = m_direct_frame_width == scale * m_frame_width && m_direct_frame_height == scale * m_frame_height;
+    const bool same_size = m_direct_frame_width == scale * m_uploaded_width && m_direct_frame_height == scale * m_uploaded_height;
     bool drawn = (m_direct_frame_surface != nullptr && same_size) || createDirectFrameSurfaceLocked();
     if (drawn)
     {
@@ -2173,8 +2182,8 @@ void GsVideoRenderer::drawDirectFrameLocked()
                                          height,
                                          width,
                                          height,
-                                         m_frame_width,
-                                         m_frame_height,
+                                         m_uploaded_width,
+                                         m_uploaded_height,
                                          gs::render::LensCorrectionParams(),
                                          gs::stabilization::StabilizationTransform(),
                                          m_locked_frame.postprocessing_params,
@@ -2193,7 +2202,8 @@ void GsVideoRenderer::drawDirectFrameLocked()
         releaseDirectFramesLocked();
         return;
     }
-    // Only their proportions count, which the scale does not change.
+    // Only their proportions count: the scale does not change them, and a 4:3 picture for 16:9 is stretched by the
+    // compositor, which gets the size with square pixels.
     gs::video::setExternalVideoBufferSize(m_frame_width, m_frame_height);
     gs::video::setExternalVideoFrameSize(m_frame_width, m_frame_height);
     gs::video::showRendererDirectVideo();

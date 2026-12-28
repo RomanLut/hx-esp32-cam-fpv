@@ -98,7 +98,7 @@ struct Plane
 //===================================================================================
 //===================================================================================
 // One video frame slot: a CPU-mapped (write-combined) scanout buffer, RGB for JPEG video and
-// NV12 for pictures of a hardware decoder after the lens correction, or a hardware decoder's
+// NV12 for pictures in planes and those of a hardware decoder after the lens correction, or a hardware decoder's
 // buffer (dmabuf set). The scanout buffer is only allocated once a frame needs it, and stays
 // while decoder buffers pass through the slot.
 struct VideoBuffer
@@ -274,6 +274,7 @@ struct VideoLayer::Impl
     int decode_buffer = -1;
     int analog_buffer = -1;   // being filled by analogRowsReady()
     int corrected_buffer = -1;  // being filled by showCorrected()
+    int yuv_buffer = -1;      // being filled by showYuv()
     int ready_buffer = -1;    // newest complete frame, not shown yet
     int pending_buffer = -1;  // committed, flip not done
     int screen_buffer = -1;
@@ -286,7 +287,9 @@ struct VideoLayer::Impl
     int decode_stride = 0;
     gs::render::LensCorrectionParams lens;  // guarded by mutex
     bool lens_frame = false;  // decoder side only: the frame being decoded goes through lens_corrector
-    int analog_rows = 0;      // by the thread that paints analog video
+    int analog_rows = 0;      // by the thread that paints analog video, as the next two
+    gs::YuvPicture analog_yuv;
+    gs::YuvChange analog_change;
     bool hide = false;
     bool layout_changed = false;
     VideoLayerLayout layout;
@@ -323,6 +326,7 @@ struct VideoLayer::Impl
     bool takeVideoBuffer(int& holder, int width, int height, bool nv12, uint32_t frame_id);
     void discardUncorrectedLocked(std::vector<std::shared_ptr<const LinuxDmabufFrame>>& released);
     void nv12Thread();
+    bool takeYuvBuffer(int& holder, const gs::YuvPicture& picture, uint32_t frame_id);
     bool showCorrected(const LinuxDmabufFrame& frame, uint32_t frame_id, const gs::render::LensCorrectionParams& params,
                        uint32_t discards);
     void queueVideoBufferLocked(int index);
@@ -844,7 +848,7 @@ int VideoLayer::Impl::freeSlotLocked() const
     for (int i = 0; i < static_cast<int>(kVideoBuffers); i++)
     {
         if (i != ready_buffer && i != pending_buffer && i != screen_buffer && i != hiding_buffer &&
-            i != decode_buffer && i != analog_buffer && i != corrected_buffer)
+            i != decode_buffer && i != analog_buffer && i != corrected_buffer && i != yuv_buffer)
         {
             return i;
         }
@@ -855,7 +859,7 @@ int VideoLayer::Impl::freeSlotLocked() const
 //===================================================================================
 //===================================================================================
 // Reserves a free scanout buffer of the right size for a new frame. "holder" is decode_buffer,
-// analog_buffer or corrected_buffer: it is set before the lock is released, because the start of a playback and the last
+// analog_buffer, corrected_buffer or yuv_buffer: it is set before the lock is released, because the start of a playback and the last
 // analog picture can ask for a buffer at the same moment. It is -1 when there is none.
 bool VideoLayer::Impl::takeVideoBuffer(int& holder, int width, int height, bool nv12, uint32_t frame_id)
 {
@@ -1094,7 +1098,7 @@ void VideoLayer::Impl::reportShownLocked(const VideoBuffer& buffer, TimePoint vb
     gs::latency::markRenderStart(buffer.frame_id, buffer.commit_tp);
     gs::latency::markRenderEnd(buffer.frame_id, buffer.commit_tp);
     gs::latency::markDisplayed(buffer.frame_id, buffer.commit_tp, vblank);
-    if (buffer.dmabuf || buffer.nv12)
+    if ((buffer.dmabuf || buffer.nv12) && !buffer.analog)
     {
         gs::mcp::noteExternalVideoFrameShown();
     }
@@ -2270,6 +2274,93 @@ void VideoLayer::analogRowsReady(const uint8_t* pixels, int rows)
 
 //===================================================================================
 //===================================================================================
+// Reserves a buffer for a picture in planes. The display controller turns it for Image Flip.
+bool VideoLayer::Impl::takeYuvBuffer(int& holder, const gs::YuvPicture& picture, uint32_t frame_id)
+{
+    if (!takeVideoBuffer(holder, picture.width, picture.height, true, frame_id))
+    {
+        return false;
+    }
+    VideoBuffer& buffer = video[static_cast<size_t>(holder)];
+    buffer.rotated = std::exchange(buffer.turned, false);
+    buffer.squeezed = picture.squeezed;
+    // The same order in both.
+    buffer.color_space = static_cast<LinuxDmabufFrame::ColorSpace>(picture.matrix);
+    buffer.full_range = picture.full_range;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Copies rows of a picture into its buffer. Both are even, or the end.
+static void copyYuvRows(VideoBuffer& buffer, const gs::YuvPicture& picture, int from, int to, const gs::YuvChange& change)
+{
+    gs::copyYuvRows(picture, from, to, change, buffer.map, buffer.map + static_cast<size_t>(buffer.pitch) * static_cast<size_t>(buffer.height), buffer.pitch);
+}
+
+//===================================================================================
+//===================================================================================
+// Analog video in planes: half the bytes of RGB.
+bool VideoLayer::beginAnalogYuv(const gs::YuvPicture& picture, const gs::YuvChange& change)
+{
+    Impl& impl = *m_impl;
+    impl.analog_rows = 0;
+    if (!active() || !supportsYuv(picture.matrix, picture.full_range) || !impl.takeYuvBuffer(impl.analog_buffer, picture, 0))
+    {
+        abortAnalog();
+        return false;
+    }
+    impl.video[static_cast<size_t>(impl.analog_buffer)].analog = true;
+    impl.analog_yuv = picture;
+    impl.analog_change = change;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Copies rows while the next ones are still received.
+void VideoLayer::analogYuvRowsReady(int rows)
+{
+    Impl& impl = *m_impl;
+    if (impl.analog_buffer >= 0 && rows > impl.analog_rows)
+    {
+        copyYuvRows(impl.video[static_cast<size_t>(impl.analog_buffer)], impl.analog_yuv, impl.analog_rows, rows, impl.analog_change);
+        impl.analog_rows = rows;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Rockchip's display has full range only for BT.601. It cannot turn a picture either.
+bool VideoLayer::supportsYuv(gs::YuvMatrix matrix, bool full_range) const
+{
+    return m_impl->ready.load() && m_impl->video_plane_nv12 && (!m_impl->image_flip.load() || m_impl->video_plane.rotate_180) &&
+           (!full_range || matrix == gs::YuvMatrix::Bt601 || m_impl->video_plane.props.count("COLOR_RANGE") != 0);
+}
+
+//===================================================================================
+//===================================================================================
+// For pictures of a software decoder, which it goes on reading, so that they cannot be scanned out in place.
+bool VideoLayer::showYuv(const gs::YuvPicture& picture, uint32_t frame_id)
+{
+    Impl& impl = *m_impl;
+    if (!active() || !supportsYuv(picture.matrix, picture.full_range) || !impl.takeYuvBuffer(impl.yuv_buffer, picture, frame_id))
+    {
+        return false;
+    }
+    copyYuvRows(impl.video[static_cast<size_t>(impl.yuv_buffer)], picture, 0, picture.height, {});
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    const int index = std::exchange(impl.yuv_buffer, -1);
+    if (!active())
+    {
+        return false;
+    }
+    impl.queueVideoBufferLocked(index);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
 // All rows are in: the picture waits for the next vblank.
 void VideoLayer::showAnalog(uint32_t frame_id)
 {
@@ -2281,6 +2372,7 @@ void VideoLayer::showAnalog(uint32_t frame_id)
         return;
     }
     impl.analog_buffer = -1;
+    impl.analog_yuv = {};
     VideoBuffer& buffer = impl.video[static_cast<size_t>(index)];
     if (impl.analog_rows < buffer.height || !active())
     {
@@ -2296,6 +2388,7 @@ void VideoLayer::showAnalog(uint32_t frame_id)
 void VideoLayer::abortAnalog()
 {
     Impl& impl = *m_impl;
+    impl.analog_yuv = {};
     std::lock_guard<std::mutex> lock(impl.mutex);
     impl.analog_buffer = -1;
 }

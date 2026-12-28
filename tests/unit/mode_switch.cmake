@@ -86,6 +86,8 @@ add_executable(gs_mode_switch_tests
     ${GS_SHARED}/gs_analog_decoder.cpp
     ${GS_SHARED}/gs_analog_radio.cpp
     ${GS_SHARED}/gs_analog_recorder.cpp
+    ${GS_SHARED}/gs_nv12_picture.cpp
+    ${GS_SHARED}/gs_yuv_picture.cpp
     ${GS_SHARED}/gs_analog_sample_recorder.cpp
     ${GS_SHARED}/gs_analog_search.cpp
     ${GS_SHARED}/gs_analog_statistics.cpp

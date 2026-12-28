@@ -105,7 +105,7 @@ void PictureMp4Recorder::stop()
 //===================================================================================
 //===================================================================================
 // Called by the decoding thread. Pictures only wait here while a recording runs.
-void PictureMp4Recorder::add(const Pixels& pixels, int width, int height, bool squeezed, uint8_t fps, uint32_t number)
+void PictureMp4Recorder::add(const RecordedPicture& picture, uint8_t fps, uint32_t number)
 {
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
@@ -123,7 +123,7 @@ void PictureMp4Recorder::add(const Pixels& pixels, int width, int height, bool s
             m_waiting.pop_front();
             m_dropped++;
         }
-        m_waiting.push_back({pixels, {width, height, fps, squeezed}, number});
+        m_waiting.push_back({picture.pixels, picture.planes, {picture.width, picture.height, fps, picture.squeezed}, number});
     }
     m_more.notify_one();
 }
@@ -268,7 +268,7 @@ void PictureMp4Recorder::write(const Picture& picture)
             return;
         }
     }
-    if (!m_encoder->encode(picture.pixels->data(), m_time_90k))
+    if (!m_encoder->encode(picture.pixels, picture.planes, m_time_90k))
     {
         fail("the encoder failed");
         return;

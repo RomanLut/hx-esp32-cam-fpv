@@ -13,7 +13,7 @@ MP4 files play forward only: `Left` slows down to the pause and does not go back
 
 On Linux (Radxa, Raspberry Pi, PC) only MP4 files recorded by a ground station can be played. For other files, such as those from the camera's SD card, the GS shows `mp4_not_from_gs`.
 
-A Raspberry Pi 4 decodes H.265 in its video chip and H.264 on the processor. This was tested with 1280x720, H.265 at 60 fps and H.264 at 30 fps. Playback of MP4 files on the Radxa has not been tested yet.
+A Raspberry Pi 4 decodes H.265 in its video chip and H.264 on the processor. This was tested with 1280x720, H.265 at 60 fps and H.264 at 30 fps, and with 768x576 recordings of the Analog mode at 50 fps, of which it shows about 48 per second. Playback of MP4 files on the Radxa has not been tested yet.
 
 
 ## Keys

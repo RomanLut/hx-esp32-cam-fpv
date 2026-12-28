@@ -7,6 +7,8 @@
 #include <string_view>
 #include <vector>
 
+#include "gs_yuv_picture.h"
+
 // Channels of analog video cameras, and how to set a Wi-Fi receiver for them.
 namespace gs::analog
 {
@@ -100,6 +102,8 @@ struct PictureColours
 };
 
 PictureColours pictureColours(const PictureSettings& settings);
+// The same for a picture in planes.
+YuvChange yuvChange(const PictureColours& colours);
 // Copies the pixels of an RGBA picture to RGB and changes their colours as the video shader does.
 void copyPicture(const uint8_t* rgba, uint8_t* rgb, size_t pixels, const PictureColours& colours);
 

@@ -8,6 +8,7 @@
 #include "gs_jpeg_stream_decoder.h"
 #include "gs_linux_dmabuf_frame.h"
 #include "gs_video_shader_renderer.h"
+#include "gs_yuv_picture.h"
 
 class IHAL;
 struct Output;
@@ -17,10 +18,10 @@ struct Output;
 // Linux video decoder: decodes JPEG frames with the shared streaming libjpeg-turbo decoder
 // (live frames while they arrive) into RGB888 outputs, and uploads the next output to a
 // GL texture on the render thread (lock_output). OpenIPC video arrives already decoded,
-// either as RGB (publishRgb) or as a hardware decoder's YUV DMA buffer (publishDmabuf),
-// which the KMS video layer scans out, or the render thread imports as an external texture,
-// without any upload. Analog video arrives as RGBA (addAnalogRows, publishAnalog) and is painted on a
-// thread of its own.
+// either as RGB (publishRgb), as planes of a software decoder for the KMS video layer (publishYuv) or as a
+// hardware decoder's YUV DMA buffer (publishDmabuf), which the KMS video layer scans out, or the
+// render thread imports as an external texture, without any upload. Analog video arrives as RGBA or in planes
+// (addAnalogRows, publishAnalog) and is painted on a thread of its own.
 class gs_linux_video_decoder : public gs::jpeg::FrameSink
 {
 public:
@@ -37,14 +38,20 @@ public:
                     bool squeezed,
                     uint32_t frame_id,
                     const gs::stabilization::StabilizationTransform& stabilization_transform);
+    void publishYuv(const gs::YuvPicture& picture, uint32_t frame_id);
     void publishDmabuf(std::shared_ptr<const LinuxDmabufFrame> frame,
                        uint32_t frame_id,
                        const gs::stabilization::StabilizationTransform& stabilization_transform);
     // Pictures of an analog camera: rows of one that is still arriving, and the whole one. No picture takes the
     // last one from the screen. Never wait for the render thread, which joins the calling thread when it leaves
     // the mode.
-    void addAnalogRows(const std::shared_ptr<std::vector<uint8_t>>& rgba, int width, int height, int rows);
-    void publishAnalog(const std::shared_ptr<std::vector<uint8_t>>& rgba, int width, int height, uint32_t frame_id);
+    void addAnalogRows(const std::shared_ptr<std::vector<uint8_t>>& pixels, int width, int height, int rows, bool planes);
+    void publishAnalog(const std::shared_ptr<std::vector<uint8_t>>& pixels, int width, int height, uint32_t frame_id, bool planes);
+    // Render thread, for every frame: whether something needs the GPU, or RGB, for pictures of any kind.
+    void setGpuNeeded(bool needed) { m_gpu_needed = needed; }
+    // Any thread: whether pictures in planes with these colours would be shown as they are, by the KMS video layer. They
+    // are converted if not, which costs more than making RGB at once.
+    bool prefersYuv(gs::YuvMatrix matrix, bool full_range) const;
     void publishNoPicture();
     // Something else has the screen: pictures of the analog camera are ignored, also one in work.
     void pauseAnalog(bool paused);
@@ -73,6 +80,11 @@ public:
 
     // Whether the current picture is shown as 16:9 and not as 4:3.
     bool isAspect16x9();
+    // Whether it has 4:3 pixels for that.
+    bool isSqueezed() const
+    {
+        return m_squeezed;
+    }
     bool isExternalFrame() const
     {
         return m_external;
@@ -88,11 +100,16 @@ public:
         return m_adjustment;
     }
     // The KMS video layer can show the current frame: JPEG video, analog video with nothing left for the
-    // shader, or a hardware decoder's buffer the display controller can read. False for OpenIPC video
+    // shader, or a hardware decoder's buffer or planes the display controller can read. False for OpenIPC video
     // decoded to RGB.
     bool isVideoLayerFrame() const
     {
         return m_video_layer_frame;
+    }
+    // The current frame came in planes. Nothing corrects the lens of those.
+    bool isYuvFrame() const
+    {
+        return m_yuv;
     }
     // True while the video texture is a GL_TEXTURE_EXTERNAL_OES import of a decoder
     // buffer, which must be drawn with VideoShaderRenderer::drawExternal.
@@ -120,10 +137,14 @@ private:
     bool uploadRgbOutput(Output& output);
     bool importDmabufOutput(Output& output);
     void convertDmabufOutput(Output& output);
+    static void convertYuvOutput(Output& output);
 
     bool m_external = false;
     bool m_analog = false;
     bool m_squeezed = false;
+    bool m_yuv = false;
+    // Until the first frame was drawn nobody knows.
+    std::atomic<bool> m_gpu_needed = true;
     gs::render::PictureAdjustment m_adjustment = {};
     bool m_texture_external = false;
     bool m_video_layer_frame = true;

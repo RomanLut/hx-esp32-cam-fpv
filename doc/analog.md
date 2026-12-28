@@ -10,7 +10,7 @@ You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. USB 2 is enough. The 
 
 - 60 (NTSC) or 50 (PAL) pictures per second. The ground station finds out by itself whether the camera sends NTSC or PAL.
 - The picture is in color. With a weak signal the colors get coarser and paler and follow movements later. When the signal is too weak for color, the picture goes on in black and white.
-- The resolution is 320x240 for NTSC and 384x288 for PAL. A 16:9 picture has as many pixels and is stretched, see [Aspect](#aspect). With USB 3 there is a mode with finer detail, see [High detail](#high-detail).
+- The resolution is 320x240 for NTSC and 384x288 for PAL. A 16:9 picture has as many pixels and is stretched by the display, see [Aspect](#aspect). With USB 3 there is a mode with finer detail, see [High detail](#high-detail).
 - All 48 channels of the bands A, B, E, F, R and L are available.
 - There is no sound.
 

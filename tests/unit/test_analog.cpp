@@ -439,6 +439,21 @@ public:
         return m_pixels.data();
     }
     void rowsPainted(int rows) override { painted_rows = rows; }
+    bool beginPlanes(const gs::YuvPicture& picture, const gs::analog::PictureColours&) override
+    {
+        if (!takes_planes)
+        {
+            return false;
+        }
+        size = {picture.width, picture.height};
+        // finishPicture() notes the brightness.
+        m_pixels.assign(1, picture.luma[0]);
+        begun++;
+        plane_pictures++;
+        painted_rows = 0;
+        return true;
+    }
+    void planeRowsReady(int rows) override { painted_rows = rows; }
     void finishPicture(uint32_t number) override
     {
         const bool same = std::all_of(m_pixels.begin(), m_pixels.end(), [this](uint8_t value) { return value == m_pixels[0]; });
@@ -452,6 +467,8 @@ public:
     }
 
     std::atomic<bool> enlarge = {false};
+    std::atomic<bool> takes_planes = {false};
+    std::atomic<int> plane_pictures = {0};
     std::atomic<int> painted_rows = {0};
     // Pictures whose memory was asked for, and those whose memory is free again.
     std::atomic<int> begun = {0};
@@ -1805,6 +1822,37 @@ TEST(Analog, PainterKeepsTheLookOfAPicture)
     CHECK((screen.shown == std::vector<std::pair<uint32_t, int>>{{1, 10}, {2, 20}}));
 }
 
+// A picture in planes goes to the target as it is if that takes it, and as RGB if not.
+TEST(Analog, PainterPassesPlanesOn)
+{
+    PaintedPictures screen;
+    PicturePainter painter(screen);
+    const auto grey = [](uint8_t value)
+    {
+        auto pixels = std::make_shared<std::vector<uint8_t>>(gs::planesSize(kPlainWidth, kPlainHeight), uint8_t{128});
+        std::fill_n(pixels->begin(), kPlainWidth * kPlainHeight, value);
+        return pixels;
+    };
+    for (const bool takes : {true, false, true})
+    {
+        screen.takes_planes = takes;
+        const uint8_t value = takes ? 40 : 50;
+        const PicturePainter::Pixels pixels = grey(value);
+        painter.addRows(pixels, kPlainWidth, kPlainHeight, 8, true);
+        painter.finish();
+        CHECK_EQ(screen.painted_rows.load(), 8);
+        painter.addPicture(pixels, kPlainWidth, kPlainHeight, value, true);
+        painter.finish();
+        CHECK_EQ(screen.painted_rows.load(), kPlainHeight);
+        CHECK((screen.size == std::pair<int, int>(kPlainWidth, kPlainHeight)));
+    }
+    // The next one in RGBA.
+    painter.addPicture(plainPicture(60), kPlainWidth, kPlainHeight, 60);
+    painter.finish();
+    CHECK_EQ(screen.plane_pictures.load(), 2);
+    CHECK((screen.shown == std::vector<std::pair<uint32_t, int>>{{40, 40}, {50, 50}, {40, 40}, {60, 60}}));
+}
+
 // A painter that is too slow leaves out pictures, but shows the newest one, and nobody waits for it.
 TEST(Analog, PainterLeavesOutPictures)
 {
@@ -1837,6 +1885,7 @@ TEST(Analog, RowsComeBeforeTheField)
         for (int threads = 1; threads <= AnalogDecoder::kMostThreads; threads++)
         {
             std::vector<uint8_t> rows;
+            std::vector<uint8_t> planes;
             int next = 0;
             int parts = 0;
             int fields = 0;
@@ -1846,12 +1895,20 @@ TEST(Analog, RowsComeBeforeTheField)
                 std::vector<uint8_t> whole(static_cast<size_t>(4 * field.width * field.height));
                 gs::analog::drawField(field, whole.data());
                 wrong += next != field.height || parts < 20 || rows != whole ? 1 : 0;
+                CHECK_EQ(gs::analog::hasPlanes(field), fine);
+                if (fine)
+                {
+                    std::vector<uint8_t> whole_planes(gs::planesSize(field.width, field.height));
+                    gs::analog::drawPlanes(field, whole_planes.data(), 0, field.height);
+                    wrong += planes != whole_planes ? 1 : 0;
+                }
                 fields++;
             }, threads, [&](const AnalogDecoder::Field& field, int from, int to)
             {
                 if (from == 0)
                 {
                     rows.assign(static_cast<size_t>(4 * field.width * field.height), 0);
+                    planes.assign(gs::planesSize(field.width, field.height), 0);
                     parts = 0;
                 }
                 else if (from != next)
@@ -1859,6 +1916,10 @@ TEST(Analog, RowsComeBeforeTheField)
                     wrong++;
                 }
                 gs::analog::drawField(field, rows.data(), from, to);
+                if (fine)
+                {
+                    gs::analog::drawPlanes(field, planes.data(), from, to);
+                }
                 next = to;
                 parts++;
             }, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
@@ -1882,6 +1943,99 @@ TEST(Analog, RowsComeBeforeTheField)
             CHECK(fields > 8);
             CHECK_EQ(wrong, 0);
         }
+    }
+}
+
+// The planes show the picture that drawField() draws, in colour and in black and white.
+TEST(Analog, PlanesAreTheSamePicture)
+{
+    for (const auto& [pal, coloured] : {std::pair{true, true}, std::pair{false, true}, std::pair{true, false}})
+    {
+        int compared = 0;
+        AnalogDecoder decoder([&, coloured = coloured](const AnalogDecoder::Field& field)
+        {
+            if (field.number < 6 || (coloured && field.colour_u == nullptr))
+            {
+                return;
+            }
+            const size_t pixels = static_cast<size_t>(field.width * field.height);
+            std::vector<uint8_t> rgba(4 * pixels);
+            gs::analog::drawField(field, rgba.data());
+            const auto planes = std::make_shared<std::vector<uint8_t>>(gs::planesSize(field.width, field.height));
+            gs::analog::drawPlanes(field, planes->data(), 0, field.height);
+            std::vector<uint8_t> shown(4 * pixels);
+            gs::convertYuvRows(gs::planesPicture(planes, field.width, field.height), 0, field.height, {}, true, shown.data());
+            double sum = 0.0;
+            size_t far = 0;
+            for (size_t n = 0; n < 4 * pixels; n++)
+            {
+                const int difference = std::abs(rgba[n] - shown[n]);
+                sum += difference;
+                far += difference > 6 ? 1 : 0;
+            }
+            // Beside the edges of the bars two pixels share a colour.
+            CHECK(sum / static_cast<double>(4 * pixels) < (coloured ? 0.7 : 0.01));
+            CHECK(static_cast<double>(far) / static_cast<double>(4 * pixels) < (coloured ? 0.02 : 0.0001));
+            compared++;
+        }, 1, nullptr, AnalogDecoder::Rate::Fine);
+        decoder.setColour(coloured);
+        AnalogSignal signal(pal, testPicture);
+        if (coloured)
+        {
+            signal.setColours(colourBars);
+        }
+        signal.setFine();
+        for (int n = 0; n < 320; n++)
+        {
+            decoder.push(signal.read(kBlock).data(), kBlock);
+        }
+        decoder.finish();
+        CHECK(compared > 3);
+    }
+}
+
+// The settings of the menu do the same to planes as to RGB. The planes have two steps of rounding more.
+TEST(Analog, ColoursOfPlanesAreChangedAsThoseOfRgb)
+{
+    // Soft colours, so that nothing reaches the ends of the range: there the two differ a little.
+    constexpr int kColours = 6 * 6 * 6;
+    std::vector<uint8_t> rgba;
+    const auto planes = std::make_shared<std::vector<uint8_t>>(gs::planesSize(2 * kColours, 2));
+    for (int n = 0; n < 2 * kColours; n++)
+    {
+        const std::array<double, 3> rgb = {90.0 + 15 * (n / 2 % 6), 90.0 + 15 * (n / 2 / 6 % 6), 90.0 + 15 * (n / 2 / 36)};
+        const double luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+        for (const double value : rgb)
+        {
+            rgba.push_back(static_cast<uint8_t>(value));
+        }
+        rgba.push_back(255);
+        const size_t x = static_cast<size_t>(n);
+        (*planes)[x] = (*planes)[x + 2 * kColours] = static_cast<uint8_t>(std::lround(luma));
+        (*planes)[x + 4 * kColours] = static_cast<uint8_t>(std::lround(128.0 + (n % 2 == 0 ? (rgb[2] - luma) / 1.772 : (rgb[0] - luma) / 1.402)));
+    }
+    std::vector<uint8_t> rgb(6 * kColours);
+    std::vector<uint8_t> shown(6 * kColours);
+    for (int steps = 0; steps < 5 * 5 * 5; steps++)
+    {
+        gs::analog::PictureSettings settings;
+        settings.saturation = steps % 5 - 2;
+        settings.contrast = steps / 5 % 5 - 2;
+        settings.brightness = steps / 25 - 2;
+        const gs::analog::PictureColours colours = gs::analog::pictureColours(settings);
+        const gs::YuvChange change = gs::analog::yuvChange(colours);
+        CHECK_EQ(change.changesNothing(), settings.saturation == 0 && settings.contrast == 0 && settings.brightness == 0);
+        gs::analog::copyPicture(rgba.data(), rgb.data(), 2 * kColours, colours);
+        gs::convertYuvRows(gs::planesPicture(planes, 2 * kColours, 2), 0, 1, change, false, shown.data());
+        int worst = 0;
+        for (size_t n = 0; n < rgb.size(); n++)
+        {
+            if (rgb[n] > 0 && rgb[n] < 255)
+            {
+                worst = std::max(worst, std::abs(rgb[n] - shown[n]));
+            }
+        }
+        CHECK(worst <= 5);
     }
 }
 
@@ -2063,6 +2217,11 @@ TEST(Analog, WidensThePicture)
     CHECK_EQ(gs::analog::wideWidth(288), 512);
     CHECK_EQ(gs::analog::wideWidth(480), 852);
     CHECK_EQ(gs::analog::wideWidth(576), 1024);
+    // The layout on the screen, whether the display stretches the picture or gets it stretched.
+    CHECK_EQ(gs::analog::shownWidth(384, 288, false), 384);
+    CHECK_EQ(gs::analog::shownWidth(384, 288, true), 512);
+    CHECK_EQ(gs::analog::shownWidth(640, 480, true), 852);
+    CHECK_EQ(gs::analog::shownWidth(852, 480, true), 852);
     for (const auto& [width, height] : {std::pair{320, 240}, std::pair{384, 288}, std::pair{640, 480}, std::pair{768, 576}})
     {
         // Brighter from left to right, green from top to bottom, blue full.

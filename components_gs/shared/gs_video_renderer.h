@@ -151,8 +151,9 @@ public:
                      const gs::render::VideoPostprocessingParams& postprocessing_params =
                          gs::render::VideoPostprocessingParams());
     // Shows an RGBA picture as soon as possible, nullptr: takes the last one from the screen. Never
-    // waits for the renderer thread, so also threads that it joins may call it.
-    void offerFrame(std::shared_ptr<std::vector<uint8_t>> rgba, int width, int height, uint32_t frame_id);
+    // waits for the renderer thread, so also threads that it joins may call it. shown_width: the width that
+    // the picture would have with square pixels; the GPU or the compositor stretches it to that.
+    void offerFrame(std::shared_ptr<std::vector<uint8_t>> rgba, int width, int height, int shown_width, uint32_t frame_id);
     void setVsync(bool enabled);
     void setVrMode(bool enabled);
     void setScreenMode(int screen_mode);
@@ -187,6 +188,8 @@ private:
         size_t external_size = 0;
         int width = 0;
         int height = 0;
+        // With square pixels. 0: they are square.
+        int shown_width = 0;
         int stride = 0;
         uint32_t frame_id = 0;
         PixelFormat pixel_format = PixelFormat::RGB24;
@@ -249,6 +252,7 @@ private:
     PendingFrame m_pending_frame;
     PendingFrame m_locked_frame;
     bool m_has_pending_frame = false;
+    // The picture as it is laid out on the screen, with square pixels. The texture has m_uploaded_width columns.
     int m_frame_width = 0;
     int m_frame_height = 0;
     std::atomic<bool> m_frame_dirty = false;

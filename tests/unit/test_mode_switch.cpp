@@ -1878,6 +1878,18 @@ TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)
                 pictures++;
             }
         });
+        std::atomic<bool> in_planes = {false};
+        std::atomic<int> plane_pictures = {0};
+        std::atomic<int> plane_rows = {0};
+        analog.setPlaneSinks({[&]() { return in_planes.load(); },
+                              [&](const AndroidAnalogTransport::Pixels&, int, int, int rows) { plane_rows = rows; },
+                              [&](const AndroidAnalogTransport::Pixels& pixels, int picture_width, int picture_height, uint32_t)
+        {
+            CHECK_EQ(picture_width, 768);
+            CHECK_EQ(pixels->size(), gs::planesSize(picture_width, picture_height));
+            middle = (*pixels)[static_cast<size_t>(picture_height / 2 * picture_width + picture_width / 2)];
+            plane_pictures++;
+        }});
         FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(true, [](float, float) { return 0.5f; }));
         fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
         fakeusb::setChip(fakeusb::Chip::Rtl8822B);
@@ -1911,6 +1923,20 @@ TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)
             gs::analog::setWidePicture(true);
             CHECK(waitForPictures(1024));
             gs::analog::setWidePicture(false);
+            CHECK(waitForPictures(768));
+            // A display that takes planes gets them, and nobody else does then. The last one can be shown again.
+            in_planes = true;
+            CHECK(waitUntil([&]() { return plane_pictures >= 5; }));
+            CHECK(std::abs(middle - 128) < 12);
+            CHECK(plane_rows > 0);
+            const int before = plane_pictures;
+            CHECK(analog.showLastPicture());
+            CHECK(waitUntil([&]() { return plane_pictures > before; }));
+            // A stretched picture is always RGBA.
+            gs::analog::setWidePicture(true);
+            CHECK(waitForPictures(1024));
+            gs::analog::setWidePicture(false);
+            in_planes = false;
             CHECK(waitForPictures(768));
             // A recording of samples ends with the change of the rate.
             gs::analog::sampleRecorder().toggle();

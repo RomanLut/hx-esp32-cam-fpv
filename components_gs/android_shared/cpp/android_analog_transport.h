@@ -55,6 +55,16 @@ public:
     // them then, 4:3, which saves a quarter of the pixels in every later step. Asked for every picture, on the decoding
     // thread. Without it they are always stretched before.
     void setStretchedByDisplay(std::function<bool()> stretched) { m_stretched_by_display = std::move(stretched); }
+    // Where the display and the recorder take pictures in planes, see planesPicture() in gs_yuv_picture.h. The two sinks
+    // get those instead of the ones above.
+    struct PlaneSinks
+    {
+        // Whether the display takes them now. Asked for every picture, on the decoding thread.
+        std::function<bool()> wanted;
+        RowSink rows;
+        FrameSink frame;
+    };
+    void setPlaneSinks(PlaneSinks sinks) { m_plane_sinks = std::move(sinks); }
     // Instead of the one that writes AVI files.
     void setRecorder(std::unique_ptr<gs::IPictureRecorder> recorder) { m_recorder = std::move(recorder); }
 
@@ -134,6 +144,9 @@ private:
     int m_picture_width = 0;
     // It is 16:9 but not stretched.
     bool m_picture_squeezed = false;
+    // It is drawn in planes.
+    bool m_picture_planes = false;
+    PlaneSinks m_plane_sinks;
     std::function<bool()> m_stretched_by_display;
     // The picture as decoded, while it is stretched to 16:9.
     std::vector<uint8_t> m_narrow_picture;
@@ -151,6 +164,7 @@ private:
         Pixels pixels;
         int width = 0;
         int height = 0;
+        bool planes = false;
     };
     std::mutex m_last_good_mutex;
     Shown m_last_good;

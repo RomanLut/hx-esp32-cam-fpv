@@ -811,10 +811,24 @@ inline void drawField(const AnalogDecoder::Field& field, uint8_t* rgba)
     drawField(field, rgba, 0, field.height);
 }
 
+// Whether drawPlanes() can draw the field: only with the fine rate a picture has as many colours as two rows share.
+inline bool hasPlanes(const AnalogDecoder::Field& field)
+{
+    return field.height == 2 * field.lines;
+}
+// The same picture as drawField() makes, as planes for a display or an encoder that take those, see planesPicture() in
+// gs_yuv_picture.h. "from" is even.
+void drawPlanes(const AnalogDecoder::Field& field, uint8_t* planes, int from, int to);
+
 // Width of a 16:9 picture with square pixels, always even: 426 for 240 rows, 512 for 288, 852 for 480, 1024 for 576.
 constexpr int wideWidth(int height)
 {
     return height * 16 / 9 / 2 * 2;
+}
+// Width with which a picture is laid out on the screen: a 4:3 one for 16:9 has fewer pixels than that.
+constexpr int shownWidth(int width, int height, bool wide)
+{
+    return wide && width < wideWidth(height) ? wideWidth(height) : width;
 }
 // Stretches an RGBA picture to wideWidth(height), or only the rows from "from" to before "to" of it. "wide" must not
 // overlap "rgba". Only for the sizes that the decoder gives: 320 x 240, 384 x 288, and twice as much both ways.

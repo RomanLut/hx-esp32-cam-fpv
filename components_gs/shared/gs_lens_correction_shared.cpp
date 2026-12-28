@@ -92,6 +92,23 @@ LensCorrectionParams buildLensCorrectionParams(const LensCorrectionState& state)
 
 //===================================================================================
 //===================================================================================
+// Writes the matrix that calculateLensCorrectedSampleCoord() and the shader assume without one. A calibrated matrix is a
+// share of the width and of the height and does not depend on the shape of the pixels.
+void setShownAspect(LensCorrectionParams& params, float aspect)
+{
+    if (params.has_camera_matrix || aspect <= 0.0f)
+    {
+        return;
+    }
+    params.has_camera_matrix = true;
+    params.fx_norm = 0.5f / aspect;
+    params.fy_norm = 0.5f;
+    params.cx_norm = 0.5f;
+    params.cy_norm = 0.5f;
+}
+
+//===================================================================================
+//===================================================================================
 // Returns true when lens correction has visible work to do.
 bool isLensCorrectionEnabled(const LensCorrectionParams& params)
 {

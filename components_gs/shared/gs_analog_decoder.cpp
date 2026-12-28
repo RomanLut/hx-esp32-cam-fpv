@@ -3694,6 +3694,63 @@ void drawRow(const uint8_t* pixels, const int16_t* __restrict u, const int16_t* 
 #endif
 }
 
+//===================================================================================
+//===================================================================================
+// For a row of the fine picture: the nearest line first, then the one on the same side of it as the row, and the ones behind
+// those two.
+std::array<int, 4> linesAround(const AnalogDecoder::Field& field, int row)
+{
+    const int line = row / 2;
+    const int side = row % 2 == 0 ? -1 : 1;
+    const auto at_line = [&field](int number) { return std::clamp(number, 0, field.lines - 1); };
+    return {line, at_line(line + side), at_line(line - side), at_line(line + 2 * side)};
+}
+
+#if !GS_ANALOG_NEON
+//===================================================================================
+//===================================================================================
+// The mean of those four, with shares in 1/128.
+int32_t mixedLines(int32_t near, int32_t beside, int32_t behind, int32_t beyond)
+{
+    return (111 * near + 29 * beside - 9 * behind - 3 * beyond + 64) >> 7;
+}
+#endif
+
+//===================================================================================
+//===================================================================================
+// The brightness of a row of the fine picture.
+void mixBrightness(const AnalogDecoder::Field& field, const std::array<int, 4>& lines, uint8_t* __restrict brightness)
+{
+    std::array<const uint8_t*, 4> from;
+    std::transform(lines.begin(), lines.end(), from.begin(), [&field](int number) { return field.pixels + number * field.width; });
+#if GS_ANALOG_NEON
+    neon::mixLines(from, brightness, field.width);
+#else
+    for (int x = 0; x < field.width; x++)
+    {
+        brightness[x] = static_cast<uint8_t>(std::clamp(mixedLines(from[0][x], from[1][x], from[2][x], from[3][x]), 0, 255));
+    }
+#endif
+}
+
+//===================================================================================
+//===================================================================================
+// Twice as many places of a colour. "place" has one more before the first and after the last, which are filled here.
+void widenColour(int16_t* __restrict place, int16_t* __restrict wide, int places)
+{
+    place[-1] = place[0];
+    place[places] = place[places - 1];
+#if GS_ANALOG_NEON
+    neon::twiceAsWide(place, wide, places);
+#else
+    for (int x = 0; x < places; x++)
+    {
+        wide[2 * x] = static_cast<int16_t>((3 * place[x] + place[x - 1] + 2) >> 2);
+        wide[2 * x + 1] = static_cast<int16_t>((3 * place[x] + place[x + 1] + 2) >> 2);
+    }
+#endif
+}
+
 } // namespace
 
 //===================================================================================
@@ -3719,24 +3776,8 @@ void drawField(const AnalogDecoder::Field& field, uint8_t* rgba, int from_row, i
     std::array<std::array<int16_t, AnalogDecoder::kMaxWidth>, 2> wide_colours;
     for (int row = from_row; row < to_row; row++)
     {
-        // The nearest line first, then the one on the same side of it as the row, and the ones behind those two. The shares
-        // are in 1/128.
-        const int line = row / 2;
-        const int side = row % 2 == 0 ? -1 : 1;
-        const auto at_line = [&field](int number) { return std::clamp(number, 0, field.lines - 1); };
-        const std::array<int, 4> lines = {line, at_line(line + side), at_line(line - side), at_line(line + 2 * side)};
-        std::array<const uint8_t*, 4> from;
-        std::transform(lines.begin(), lines.end(), from.begin(), [&field](int number) { return field.pixels + number * field.width; });
-#if GS_ANALOG_NEON
-        neon::mixLines(from, pixels.data(), field.width);
-#else
-        const auto mixed = [](int32_t near, int32_t beside, int32_t behind, int32_t beyond) { return (111 * near + 29 * beside - 9 * behind - 3 * beyond + 64) >> 7; };
-        uint8_t* __restrict brightness = pixels.data();
-        for (int x = 0; x < field.width; x++)
-        {
-            brightness[x] = static_cast<uint8_t>(std::clamp(mixed(from[0][x], from[1][x], from[2][x], from[3][x]), 0, 255));
-        }
-#endif
+        const std::array<int, 4> lines = linesAround(field, row);
+        mixBrightness(field, lines, pixels.data());
         for (size_t part = 0; part < (coloured ? wide_colours.size() : 0); part++)
         {
             const int16_t* plane = part == 0 ? field.colour_u : field.colour_v;
@@ -3750,23 +3791,60 @@ void drawField(const AnalogDecoder::Field& field, uint8_t* rgba, int from_row, i
 #else
             for (int x = 0; x < colours; x++)
             {
-                place[x] = static_cast<int16_t>(mixed(colour_from[0][x], colour_from[1][x], colour_from[2][x], colour_from[3][x]));
+                place[x] = static_cast<int16_t>(mixedLines(colour_from[0][x], colour_from[1][x], colour_from[2][x], colour_from[3][x]));
             }
 #endif
-            place[-1] = place[0];
-            place[colours] = place[colours - 1];
-            int16_t* __restrict wide = wide_colours[part].data();
-#if GS_ANALOG_NEON
-            neon::twiceAsWide(place, wide, colours);
-#else
-            for (int x = 0; x < colours; x++)
-            {
-                wide[2 * x] = static_cast<int16_t>((3 * place[x] + place[x - 1] + 2) >> 2);
-                wide[2 * x + 1] = static_cast<int16_t>((3 * place[x] + place[x + 1] + 2) >> 2);
-            }
-#endif
+            widenColour(place, wide_colours[part].data(), colours);
         }
         drawRow(pixels.data(), coloured ? wide_colours[0].data() : nullptr, coloured ? wide_colours[1].data() : nullptr, rgba + 4 * row * field.width, field.width);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Draws rows of a field of the fine rate in planes. A row of colours lies in the middle of two rows of the picture, exactly
+// where the line is that they are made of, so its colours are taken as they are.
+void drawPlanes(const AnalogDecoder::Field& field, uint8_t* planes, int from_row, int to_row)
+{
+    for (int row = from_row; row < to_row; row++)
+    {
+        mixBrightness(field, linesAround(field, row), planes + row * field.width);
+        if (row % 2 != 0)
+        {
+            continue;
+        }
+        uint8_t* __restrict pairs = planes + (field.height + row / 2) * field.width;
+        if (field.colour_u == nullptr)
+        {
+            std::fill_n(pairs, field.width, uint8_t{128});
+            continue;
+        }
+        const int colours = field.colour_width;
+        std::array<std::array<int16_t, AnalogDecoder::kMaxWidth>, 2> wide;
+        for (size_t part = 0; part < wide.size(); part++)
+        {
+            std::array<int16_t, AnalogDecoder::kMaxWidth / 2 + 2> places = {};
+            std::copy_n((part == 0 ? field.colour_u : field.colour_v) + row / 2 * colours, colours, places.data() + 1);
+            widenColour(places.data() + 1, wide[part].data(), colours);
+        }
+        // What drawRow() adds to the brightness for red and blue, divided by 1.402 and 1.772 as BT.601 has it: shares of
+        // 1/16 in 1/32768, for colours that were multiplied by 8.
+        constexpr int16_t kBlue = 4695;
+        constexpr int16_t kRed = 3332;
+#if GS_ANALOG_NEON
+        neon::colourPairs(wide[0].data(), wide[1].data(), kBlue, kRed, pairs, 2 * colours);
+#else
+        const auto value = [](int32_t colour, int32_t share)
+        {
+            const int32_t product = (std::clamp(8 * colour, -32768, 32767) * share + (1 << 14)) >> 15;
+            return static_cast<uint8_t>(std::clamp((product + 8) >> 4, -128, 127) + 128);
+        };
+        for (int x = 0; x < 2 * colours; x++)
+        {
+            pairs[2 * x] = value(wide[0][static_cast<size_t>(x)], kBlue);
+            pairs[2 * x + 1] = value(wide[1][static_cast<size_t>(x)], kRed);
+        }
+#endif
     }
 }
 

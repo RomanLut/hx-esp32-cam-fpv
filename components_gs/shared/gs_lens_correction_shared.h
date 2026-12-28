@@ -38,6 +38,9 @@ struct LensCorrectionParams
 };
 
 LensCorrectionParams buildLensCorrectionParams(const LensCorrectionState& state);
+// For a frame whose pixels are not square: the camera of coefficients without a matrix, which depends on the shape of the
+// frame on the screen, width / height. The user of the parameters would take the one of the pixels.
+void setShownAspect(LensCorrectionParams& params, float aspect);
 bool isLensCorrectionEnabled(const LensCorrectionParams& params);
 bool sameLensCorrection(const LensCorrectionParams& a, const LensCorrectionParams& b);
 Vec2 calculateLensCorrectedSampleCoord(Vec2 normalized_coord,

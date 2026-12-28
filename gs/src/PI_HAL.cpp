@@ -316,8 +316,12 @@ void drawVideoInViewport(int quad_x,
     quad.v1 = window.v_bottom;
     quad.rotated_180 = s_groundstation_config.imageFlip;
 
-    const gs::render::LensCorrectionParams lens_params =
+    gs::render::LensCorrectionParams lens_params =
         gs::render::buildLensCorrectionParams(s_lensCorrectionState);
+    if (s_decoder.isSqueezed())
+    {
+        gs::render::setShownAspect(lens_params, video_aspect);
+    }
     const gs::stabilization::StabilizationTransform stabilization_transform =
         s_decoder.getRenderStabilizationTransform();
     gs::render::VideoPostprocessingParams postprocessing_params =
@@ -397,7 +401,18 @@ bool canCorrectLensOnCpu()
         return false;
     }
     // OpenIPC video has no postprocessing, so the setting where it runs does not matter.
-    return s_decoder.isExternalFrame() ? s_decoder.isVideoLayerFrame() : s_postprocessingState.postprocessing_location != 0;
+    return s_decoder.isExternalFrame() ? s_decoder.isVideoLayerFrame() && !s_decoder.isYuvFrame() : s_postprocessingState.postprocessing_location != 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether every picture needs the GPU, or its pixels as RGB: for a warp or the two VR eyes.
+bool isGpuNeeded(bool lens_corrected_by_cpu)
+{
+    return s_groundstation_config.vrMode ||
+        (!lens_corrected_by_cpu && gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState))) ||
+        gs::stabilization::isEnabled() ||
+        gs::calibration::isActive();
 }
 
 //===================================================================================
@@ -413,14 +428,7 @@ bool canUseVideoLayer()
         s_postprocessingState.postprocessing_location == 0 &&
         (s_postprocessingState.jpeg_deblocking_enabled || s_postprocessingState.adaptive_dithering_level > 0);
     const bool gpu_adjustment = s_decoder.isAnalogFrame() && s_decoder.pictureAdjustment().changesPicture();
-    return s_decoder.isVideoLayerFrame() &&
-        !s_groundstation_config.vrMode &&
-        !gpu_postprocessing &&
-        !gpu_adjustment &&
-        (canCorrectLensOnCpu() ||
-         !gs::render::isLensCorrectionEnabled(gs::render::buildLensCorrectionParams(s_lensCorrectionState))) &&
-        !gs::stabilization::isEnabled() &&
-        !gs::calibration::isActive();
+    return s_decoder.isVideoLayerFrame() && !gpu_postprocessing && !gpu_adjustment && !isGpuNeeded(canCorrectLensOnCpu());
 }
 
 //===================================================================================
@@ -1145,6 +1153,7 @@ bool PI_HAL::update_display()
     video_layer.setImageFlip(s_groundstation_config.imageFlip);
     video_layer.setLensCorrection(canCorrectLensOnCpu() ? gs::render::buildLensCorrectionParams(s_lensCorrectionState)
                                                         : gs::render::LensCorrectionParams{});
+    s_decoder.setGpuNeeded(isGpuNeeded(false));
     if (video_layer.setEnabled(canUseVideoLayer()))
     {
         ImDrawData* osd_draw_data = ImGui::GetDrawData();

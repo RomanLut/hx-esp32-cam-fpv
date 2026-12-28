@@ -1,4 +1,5 @@
 #include "gs_nv12_picture.h"
+#include "gs_yuv_picture.h"
 #include "test_framework.h"
 
 #include <algorithm>
@@ -330,6 +331,126 @@ TEST(Nv12, RgbaForAVideoEncoder)
         CHECK(worst < 1.5);
         CHECK_EQ(beside, 0);
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Pictures in planes with gaps, as a decoder makes them, arrive as NV12: unchanged, changed, and in parts.
+TEST(Nv12, CopiesPlanes)
+{
+    for (const auto& [width, height] : {std::pair{768, 576}, std::pair{426, 240}, std::pair{18, 6}, std::pair{2, 2}})
+    {
+        const size_t from_stride = static_cast<size_t>(width) + 14;
+        const size_t stride = static_cast<size_t>(width + 63) / 64 * 64 + 64;
+        std::vector<uint8_t> luma(from_stride * static_cast<size_t>(height));
+        std::vector<uint8_t> pairs(luma.size() / 2);
+        std::vector<uint8_t> u(luma.size() / 2);
+        std::vector<uint8_t> v(luma.size() / 2);
+        uint32_t random = 7;
+        for (std::vector<uint8_t>* plane : {&luma, &u, &v})
+        {
+            for (uint8_t& value : *plane)
+            {
+                random = random * 1664525 + 1013904223;
+                value = static_cast<uint8_t>(random >> 24);
+            }
+        }
+        for (int row = 0; row < height / 2; row++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                const size_t at = static_cast<size_t>(row) * from_stride + static_cast<size_t>(x / 2);
+                pairs[static_cast<size_t>(row) * from_stride + static_cast<size_t>(x)] = x % 2 == 0 ? u[at] : v[at];
+            }
+        }
+        for (const bool apart : {true, false})
+        {
+            gs::YuvPicture picture;
+            picture.width = width;
+            picture.height = height;
+            picture.luma = luma.data();
+            picture.luma_stride = from_stride;
+            picture.chroma = apart ? u.data() : pairs.data();
+            picture.chroma_v = apart ? v.data() : nullptr;
+            picture.chroma_stride = from_stride;
+            for (const gs::YuvChange& change : {gs::YuvChange{}, gs::YuvChange::toLimitedRange(), gs::YuvChange{1.3f, -45.0f, 2.6f}, gs::YuvChange{0.7f, 60.0f, 0.0f}})
+            {
+                std::vector<uint8_t> luma_out(stride * static_cast<size_t>(height), 1);
+                std::vector<uint8_t> chroma_out(stride * static_cast<size_t>(height / 2), 1);
+                for (int row = 0; row < height; row += 4)
+                {
+                    gs::copyYuvRows(picture, row, std::min(row + 4, height), change, luma_out.data(), chroma_out.data(), stride);
+                }
+                double worst = 0.0;
+                int beside = 0;
+                for (int row = 0; row < height; row++)
+                {
+                    for (size_t x = 0; x < stride; x++)
+                    {
+                        const size_t to = static_cast<size_t>(row) * stride + x;
+                        const size_t from = static_cast<size_t>(row) * from_stride + x;
+                        if (x >= static_cast<size_t>(width))
+                        {
+                            beside += luma_out[to] != 1 || (row % 2 == 0 && chroma_out[to / 2 / stride * stride + x] != 1) ? 1 : 0;
+                            continue;
+                        }
+                        worst = std::max(worst, std::abs(luma_out[to] - std::clamp(change.luma * luma[from] + change.luma_rest, 0.0f, 255.0f)) * 1.0);
+                        if (row < height / 2)
+                        {
+                            worst = std::max(worst, std::abs(chroma_out[to] - std::clamp(128.0f + change.chroma * (pairs[from] - 128), 0.0f, 255.0f)) * 1.0);
+                        }
+                    }
+                }
+                CHECK(change.changesNothing() ? worst == 0.0 : worst < 0.6);
+                CHECK_EQ(beside, 0);
+            }
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// An encoder gets the same from planes as from the RGBA picture that they are.
+TEST(Nv12, PlanesForAVideoEncoder)
+{
+    constexpr int kWidth = 64;
+    constexpr int kHeight = 32;
+    const auto planes = std::make_shared<std::vector<uint8_t>>(gs::planesSize(kWidth, kHeight));
+    for (int row = 0; row < kHeight * 3 / 2; row++)
+    {
+        for (int x = 0; x < kWidth; x++)
+        {
+            // The same in 2x2 pixels, and no colours that RGB does not have.
+            (*planes)[static_cast<size_t>(row * kWidth + x)] =
+                static_cast<uint8_t>(row < kHeight ? 70 + x / 2 * 2 + row / 2 * 2 : 100 + (x % 2 == 0 ? x : 60 - x) + (row - kHeight));
+        }
+    }
+    const gs::YuvPicture picture = gs::planesPicture(planes, kWidth, kHeight);
+    std::vector<uint8_t> rgba(4 * kWidth * kHeight);
+    gs::convertYuvRows(picture, 0, kHeight, {}, true, rgba.data());
+    std::vector<uint8_t> expected(planes->size());
+    std::vector<uint8_t> found(planes->size());
+    gs::convertRgbaToNv12(rgba.data(), kWidth, kHeight, expected.data(), expected.data() + kWidth * kHeight, kWidth);
+    gs::copyYuvRows(picture, 0, kHeight, gs::YuvChange::toLimitedRange(), found.data(), found.data() + kWidth * kHeight, kWidth);
+    int worst = 0;
+    for (size_t n = 0; n < found.size(); n++)
+    {
+        worst = std::max(worst, std::abs(expected[n] - found[n]));
+    }
+    CHECK(worst <= 2);
+
+    // RGB and rows from the middle are the same pixels.
+    std::vector<uint8_t> rgb(3 * kWidth * 10);
+    gs::convertYuvRows(picture, 6, 16, {}, false, rgb.data());
+    int wrong = 0;
+    for (size_t n = 0; n < kWidth * 10; n++)
+    {
+        for (size_t c = 0; c < 3; c++)
+        {
+            wrong += rgb[3 * n + c] != rgba[4 * (n + 6 * kWidth) + c] ? 1 : 0;
+        }
+    }
+    CHECK_EQ(wrong, 0);
 }
 
 //===================================================================================

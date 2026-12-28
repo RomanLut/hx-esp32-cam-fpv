@@ -449,6 +449,7 @@ struct EncoderControl
     bool open_fails = false;
     int fails_at_picture = -1;
     int pictures = 0;
+    int in_planes = 0;
     // The processor has no time for the encoder.
     std::atomic<bool> stuck = {false};
     std::vector<gs::IVideoEncoder::Format> streams;
@@ -483,9 +484,11 @@ public:
         return true;
     }
 
-    bool encode(const uint8_t* rgba, uint32_t time_90k) override
+    bool encode(const std::shared_ptr<std::vector<uint8_t>>& pixels, bool planes, uint32_t time_90k) override
     {
         CHECK(m_output != nullptr);
+        CHECK_EQ(pixels->size(), static_cast<size_t>(m_control->streams.back().width * m_control->streams.back().height) * (planes ? 3 : 8) / 2);
+        m_control->in_planes += planes ? 1 : 0;
         while (m_control->stuck)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -495,7 +498,7 @@ public:
             return false;
         }
         const uint8_t header = std::exchange(m_first, false) ? 0x65 : 0x41;
-        m_inside.push_back({{0, 0, 0, 1, header, 0x88, rgba[0]}, time_90k});
+        m_inside.push_back({{0, 0, 0, 1, header, 0x88, (*pixels)[0]}, time_90k});
         giveOut(2);
         return true;
     }
@@ -582,11 +585,12 @@ struct PictureRecording
     }
 
     // Pictures with the values 1, 2, 3...
-    void add(int count, int width = 384, int height = 288, uint8_t fps = 50, bool squeezed = false)
+    void add(int count, int width = 384, int height = 288, uint8_t fps = 50, bool squeezed = false, bool planes = false)
     {
         for (int i = 0; i < count; i++)
         {
-            recorder.add(std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(width) * height * 4, value++), width, height, squeezed, fps, number++);
+            const size_t size = static_cast<size_t>(width) * height * (planes ? 3 : 8) / 2;
+            recorder.add({std::make_shared<std::vector<uint8_t>>(size, value++), width, height, squeezed, planes}, fps, number++);
         }
     }
 
@@ -655,6 +659,22 @@ TEST(Recordings, PicturesFromAnEncoder)
         CHECK_EQ(pictures[1][i].second, (i * 100 + 3) / 6);
     }
     CHECK_EQ(pictures[2][0].first, 31);
+}
+
+// Pictures in planes and in RGBA are the same stream: they change when somebody switches the stabilization on.
+TEST(Recordings, PicturesInPlanesFromAnEncoder)
+{
+    PictureRecording recording;
+    recording.storage.toggleRecording(0, 0, "test");
+    for (const bool planes : {true, false, true})
+    {
+        recording.add(5, 384, 288, 50, false, planes);
+    }
+    recording.recorder.stop();
+    CHECK_EQ(recording.encoder->in_planes, 10);
+    CHECK_EQ(recording.encoder->streams.size(), size_t{1});
+    REQUIRE(recording.files().size() == 1);
+    CHECK_EQ(readPictures(recording.files()[0]).size(), size_t{15});
 }
 
 // 16:9 pictures that nobody stretched: the file says it, and another aspect begins the next file.

@@ -12,6 +12,7 @@
 
 #include "gs_analog_enlarger.h"
 #include "gs_analog_radio.h"
+#include "gs_yuv_picture.h"
 
 namespace gs::analog
 {
@@ -53,6 +54,10 @@ public:
         virtual uint8_t* beginPicture(int width, int height) = 0;
         // The first "rows" rows will not change any more.
         virtual void rowsPainted(int rows) = 0;
+        // Instead of these two, a picture in planes: true if the target takes it as it is and changes its colours by
+        // itself. The first "rows" rows are ready with the second one.
+        virtual bool beginPlanes(const YuvPicture&, const PictureColours&) { return false; }
+        virtual void planeRowsReady(int) {}
         // The picture is complete. It is not the next one if some were left out.
         virtual void finishPicture(uint32_t number) = 0;
         // The picture will not be finished: its rest does not come, or nobody wants it any more.
@@ -64,11 +69,11 @@ public:
     PicturePainter(const PicturePainter&) = delete;
     PicturePainter& operator=(const PicturePainter&) = delete;
 
-    // The first "rows" rows of an RGBA picture are ready. They must not change any more. Other pixels, or fewer rows,
-    // than in the last call begin another picture. Does not wait for the painting.
-    void addRows(const Pixels& pixels, int width, int height, int rows);
+    // The first "rows" rows of an RGBA picture, or of one in planes, see planesPicture(), are ready. They must not change
+    // any more. Other pixels, or fewer rows, than in the last call begin another picture. Does not wait for the painting.
+    void addRows(const Pixels& pixels, int width, int height, int rows, bool planes = false);
     // The same for the whole picture, whose number is known now.
-    void addPicture(const Pixels& pixels, int width, int height, uint32_t number);
+    void addPicture(const Pixels& pixels, int width, int height, uint32_t number, bool planes = false);
     // Forgets what is not painted yet. Afterwards no picture is finished before the next rows come. Does not wait for
     // the painting.
     void clear();
@@ -85,13 +90,14 @@ private:
         Pixels pixels;
         int width = 0;
         int height = 0;
+        bool planes = false;
         int rows = 0;
         bool complete = false;
         uint32_t number = 0;
         uint64_t id = 0;
     };
 
-    void add(const Pixels& pixels, int width, int height, int rows, bool complete, uint32_t number);
+    void add(const Pixels& pixels, int width, int height, bool planes, int rows, bool complete, uint32_t number);
     bool hasWork() const;
     bool hasLeftover() const;
     void run();
@@ -120,7 +126,11 @@ private:
     int m_painted_rows = 0;
     // Only by that thread.
     Look m_look;
+    // The target takes the planes of the picture.
+    bool m_takes_planes = false;
     uint8_t* m_out = nullptr;
+    // Rows of a picture in planes for a target that does not take them.
+    std::vector<uint8_t> m_rgba;
     std::vector<uint8_t> m_small;
     PictureEnlarger m_enlarger;
 };

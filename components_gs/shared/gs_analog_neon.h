@@ -799,6 +799,22 @@ inline void twiceAsWide(const int16_t* place, int16_t* wide, int count)
 
 //===================================================================================
 //===================================================================================
+// Makes bytes of the colours, see drawPlanes(). "count" is that of the pairs, a multiple of eight.
+inline void colourPairs(const int16_t* u, const int16_t* v, int16_t share_u, int16_t share_v, uint8_t* pairs, int count)
+{
+    for (int x = 0; x < count; x += 8)
+    {
+        const auto value = [x](const int16_t* colour, int16_t share)
+        {
+            const int8x8_t signed_value = vqrshrn_n_s16(vqrdmulhq_n_s16(vqshlq_n_s16(vld1q_s16(colour + x), 3), share), 4);
+            return veor_u8(vreinterpret_u8_s8(signed_value), vdup_n_u8(128));
+        };
+        vst2_u8(pairs + 2 * x, (uint8x8x2_t{{value(u, share_u), value(v, share_v)}}));
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // A row of AnalogDecoder::steadyPicture(). "change" has two places before the first and after the last pixel that
 // stay 0. The width is a multiple of 16.
 inline void steadyRow(const uint8_t* here, const uint8_t* beside, const uint8_t* before, uint8_t* old, uint8_t* change, uint8_t* out, int width)

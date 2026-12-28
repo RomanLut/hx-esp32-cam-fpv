@@ -48,6 +48,7 @@ SRCS := src/main.cpp \
 	../components_gs/shared/gs_lens_correction_shared.cpp \
 	../components_gs/shared/gs_lens_correction_cpu.cpp \
 	../components_gs/shared/gs_nv12_picture.cpp \
+	../components_gs/shared/gs_yuv_picture.cpp \
 	../components_gs/shared/gs_video_layout_shared.cpp \
 	../components_gs/shared/gs_video_shader_renderer.cpp \
 	../components_gs/shared/gs_jpeg_dct_postprocessing.cpp \

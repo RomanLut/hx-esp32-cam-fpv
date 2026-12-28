@@ -80,6 +80,10 @@ struct Output
     // Holds the decoder's buffer while the output is queued or on screen; released when
     // the output returns to the pool (Impl's on_release), so the decoder gets it back.
     std::shared_ptr<const LinuxDmabufFrame> dmabuf;
+    // A picture in planes that went to the KMS video layer, and the change it got there. RGB is made of it only if the
+    // layer does not show it after all.
+    std::optional<gs::YuvPicture> yuv;
+    gs::YuvChange yuv_change;
     gs::render::VideoPostprocessingParams postprocessing_params = {};
     // Stabilization warp computed for this frame; latched with it at upload.
     gs::stabilization::StabilizationTransform stabilization_transform = {};
@@ -134,8 +138,12 @@ struct gs_linux_video_decoder::Impl
         void rowsPainted(int rows) override;
         void finishPicture(uint32_t number) override;
         void abandonPicture() override;
+        bool beginPlanes(const gs::YuvPicture& picture, const gs::analog::PictureColours& colours) override;
+        void planeRowsReady(int rows) override;
 
     private:
+        void beginOutput(int width, int height);
+
         Impl& m_impl;
         Output_ptr m_output;
         // What is left for the shader. The KMS video layer cannot show such a picture.
@@ -169,6 +177,7 @@ struct gs_linux_video_decoder::Impl
     struct KeptPicture
     {
         std::shared_ptr<const LinuxDmabufFrame> dmabuf;
+        std::optional<gs::YuvPicture> yuv;
         std::vector<uint8_t> rgb;
         int width = 0;
         int height = 0;
@@ -252,7 +261,7 @@ bool hasExtension(const char* extensions, const char* name)
 
 //===================================================================================
 //===================================================================================
-// A pooled output gives its decoder buffer back as soon as it returns to the pool, not
+// A pooled output gives its decoder buffer, or the planes, back as soon as it returns to the pool, not
 // when it is next reused.
 gs_linux_video_decoder::Impl::Impl()
     : analog_target(std::make_unique<AnalogTarget>(*this)), analog_painter(std::make_unique<gs::analog::PicturePainter>(*analog_target))
@@ -260,6 +269,7 @@ gs_linux_video_decoder::Impl::Impl()
     output_pool.on_release = [](Output& output)
     {
         output.dmabuf.reset();
+        output.yuv.reset();
     };
 }
 
@@ -552,6 +562,43 @@ void gs_linux_video_decoder::publishRgb(std::vector<uint8_t>& pixels,
 
 //===================================================================================
 //===================================================================================
+// Shows a picture of FFmpeg's software decoder, which keeps it: the KMS video layer copies it, without making RGB of it and
+// without the GPU. On the Raspberry Pi 4 the GPU draws into the plane of the OSD, which gets a refresh only in turns with
+// the video, so that 50 pictures a second became 25.
+void gs_linux_video_decoder::publishYuv(const gs::YuvPicture& picture, uint32_t frame_id)
+{
+    Output_ptr output = m_impl->output_pool.acquire();
+    output->external = true;
+    output->analog = false;
+    output->adjustment = {};
+    output->width = static_cast<uint32_t>(picture.width);
+    output->height = static_cast<uint32_t>(picture.height);
+    output->squeezed = picture.squeezed;
+    output->frame_id = frame_id;
+    output->postprocessing_params = {};
+    output->stabilization_transform = {};
+    output->yuv = picture;
+    output->yuv_change = {};
+    // Marked before the layer can show the frame, as in finishFrame().
+    gs::latency::markDecodeEnd(frame_id, Clock::now());
+    gs::kms::videoLayer().showYuv(picture, frame_id);
+    {
+        std::lock_guard<std::mutex> lock(m_impl->output_queue_mutex);
+        m_impl->pending_outputs.clear();
+        m_impl->pending_outputs.push_back(std::move(output));
+    }
+    m_impl->output_ready_cv.notify_one();
+}
+
+//===================================================================================
+//===================================================================================
+bool gs_linux_video_decoder::prefersYuv(gs::YuvMatrix matrix, bool full_range) const
+{
+    return !m_gpu_needed && gs::kms::videoLayer().supportsYuv(matrix, full_range);
+}
+
+//===================================================================================
+//===================================================================================
 // Publishes a live OpenIPC picture that stays in the hardware decoder's DMA buffer. Only
 // the newest picture waits: replacing an older one returns its buffer to the decoder.
 // OpenIPC video gets lens correction and stabilization only, never JPEG postprocessing.
@@ -585,18 +632,18 @@ void gs_linux_video_decoder::publishDmabuf(std::shared_ptr<const LinuxDmabufFram
 //===================================================================================
 //===================================================================================
 // Rows of a picture that is still being received. The painter works on them meanwhile.
-void gs_linux_video_decoder::addAnalogRows(const std::shared_ptr<std::vector<uint8_t>>& rgba, int width, int height, int rows)
+void gs_linux_video_decoder::addAnalogRows(const std::shared_ptr<std::vector<uint8_t>>& pixels, int width, int height, int rows, bool planes)
 {
-    m_impl->analog_painter->addRows(rgba, width, height, rows);
+    m_impl->analog_painter->addRows(pixels, width, height, rows, planes);
 }
 
 //===================================================================================
 //===================================================================================
 // The complete picture. Image stabilization takes longer than a picture of 60 Hz has, so the render thread does it
 // (lock_output).
-void gs_linux_video_decoder::publishAnalog(const std::shared_ptr<std::vector<uint8_t>>& rgba, int width, int height, uint32_t frame_id)
+void gs_linux_video_decoder::publishAnalog(const std::shared_ptr<std::vector<uint8_t>>& pixels, int width, int height, uint32_t frame_id, bool planes)
 {
-    m_impl->analog_painter->addPicture(rgba, width, height, frame_id);
+    m_impl->analog_painter->addPicture(pixels, width, height, frame_id, planes);
 }
 
 //===================================================================================
@@ -620,20 +667,28 @@ gs::analog::PicturePainter::Look gs_linux_video_decoder::Impl::AnalogTarget::loo
 
 //===================================================================================
 //===================================================================================
-// Gets an output for a picture and, if it shows analog video now, a buffer of the KMS video layer.
-uint8_t* gs_linux_video_decoder::Impl::AnalogTarget::beginPicture(int width, int height)
+// Gets an output for a picture.
+void gs_linux_video_decoder::Impl::AnalogTarget::beginOutput(int width, int height)
 {
     m_output = m_impl.output_pool.acquire();
     m_output->external = false;
     m_output->analog = true;
     m_output->adjustment = m_left;
-    m_output->rgb_data.resize(3 * static_cast<size_t>(width) * static_cast<size_t>(height));
     m_output->width = static_cast<uint32_t>(width);
     m_output->height = static_cast<uint32_t>(height);
     m_output->postprocessing_params = {};
     m_output->stabilization_transform = {};
     // Pictures that the transport stretched are recognized by their size.
     m_output->squeezed = gs::analog::widePicture();
+}
+
+//===================================================================================
+//===================================================================================
+// Memory for the RGB pixels and, if it shows analog video now, a buffer of the KMS video layer.
+uint8_t* gs_linux_video_decoder::Impl::AnalogTarget::beginPicture(int width, int height)
+{
+    beginOutput(width, height);
+    m_output->rgb_data.resize(3 * static_cast<size_t>(width) * static_cast<size_t>(height));
     if (!m_left.changesPicture())
     {
         gs::kms::videoLayer().beginAnalog(width, height, m_output->squeezed);
@@ -647,6 +702,32 @@ uint8_t* gs_linux_video_decoder::Impl::AnalogTarget::beginPicture(int width, int
 void gs_linux_video_decoder::Impl::AnalogTarget::rowsPainted(int rows)
 {
     gs::kms::videoLayer().analogRowsReady(m_output->rgb_data.data(), rows);
+}
+
+//===================================================================================
+//===================================================================================
+// The KMS video layer takes the planes as they are.
+bool gs_linux_video_decoder::Impl::AnalogTarget::beginPlanes(const gs::YuvPicture& picture, const gs::analog::PictureColours& colours)
+{
+    gs::YuvPicture shown = picture;
+    shown.squeezed = gs::analog::widePicture();
+    const gs::YuvChange change = gs::analog::yuvChange(colours);
+    if (m_left.changesPicture() || !gs::kms::videoLayer().beginAnalogYuv(shown, change))
+    {
+        return false;
+    }
+    beginOutput(picture.width, picture.height);
+    m_output->squeezed = shown.squeezed;
+    m_output->yuv = std::move(shown);
+    m_output->yuv_change = change;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+void gs_linux_video_decoder::Impl::AnalogTarget::planeRowsReady(int rows)
+{
+    gs::kms::videoLayer().analogYuvRowsReady(rows);
 }
 
 //===================================================================================
@@ -886,7 +967,9 @@ size_t gs_linux_video_decoder::lock_output()
     m_analog = output.analog;
     m_adjustment = output.adjustment;
     m_video_layer_frame = (!output.external && !output.adjustment.changesPicture()) ||
-        (output.dmabuf && gs::kms::videoLayer().supportsDmabuf(*output.dmabuf));
+        (output.dmabuf && gs::kms::videoLayer().supportsDmabuf(*output.dmabuf)) ||
+        (output.external && output.yuv && gs::kms::videoLayer().supportsYuv(output.yuv->matrix, output.yuv->full_range));
+    m_yuv = output.yuv.has_value();
     m_impl->sweepDmabufImports();
 
     // The KMS video layer already has the pixels; the render thread only draws the OSD.
@@ -914,6 +997,10 @@ size_t gs_linux_video_decoder::lock_output()
         if (output.dmabuf)
         {
             convertDmabufOutput(output);
+        }
+        else if (output.yuv)
+        {
+            convertYuvOutput(output);
         }
         gs::calibration::captureReadyRgbFrame(output.rgb_data.data(),
                                               output.rgb_data.size(),
@@ -1056,6 +1143,15 @@ void gs_linux_video_decoder::convertDmabufOutput(Output& output)
     frame.beginCpuRead();
     gs::convertToRgb(picture, static_cast<gs::YuvMatrix>(frame.color_space), frame.full_range, *m_impl->convert_workers, output.rgb_data);
     frame.endCpuRead();
+}
+
+//===================================================================================
+//===================================================================================
+// Makes RGB of a picture in planes that the KMS video layer does not show after all: it was just switched on or off.
+void gs_linux_video_decoder::convertYuvOutput(Output& output)
+{
+    output.rgb_data.resize(3 * static_cast<size_t>(output.width) * static_cast<size_t>(output.height));
+    gs::convertYuvRows(*output.yuv, 0, output.yuv->height, output.yuv_change, false, output.rgb_data.data());
 }
 
 //===================================================================================
@@ -1219,7 +1315,7 @@ bool gs_linux_video_decoder::unlock_output()
 
 //===================================================================================
 //===================================================================================
-// The playback uses the outputs again, so the pixels are copied. A buffer of the hardware decoder outlives it.
+// The playback uses the outputs again, so the pixels are copied. A picture that is still the decoder's outlives it.
 void gs_linux_video_decoder::keepExternalPicture()
 {
     m_impl->kept_picture.reset();
@@ -1230,7 +1326,8 @@ void gs_linux_video_decoder::keepExternalPicture()
     const Output& output = *m_impl->locked_outputs.back();
     Impl::KeptPicture kept;
     kept.dmabuf = output.dmabuf;
-    if (!kept.dmabuf)
+    kept.yuv = output.yuv;
+    if (!kept.dmabuf && !kept.yuv)
     {
         kept.rgb = output.rgb_data;
     }
@@ -1256,6 +1353,10 @@ bool gs_linux_video_decoder::showKeptPicture()
     if (kept.dmabuf)
     {
         publishDmabuf(std::move(kept.dmabuf), kept.frame_id, kept.stabilization_transform);
+    }
+    else if (kept.yuv)
+    {
+        publishYuv(*kept.yuv, kept.frame_id);
     }
     else
     {

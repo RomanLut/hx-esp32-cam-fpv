@@ -1095,6 +1095,12 @@ void AndroidAnalogTransport::beginPicture(const AnalogDecoder::Field& field)
     const bool wide = gs::analog::widePicture();
     m_picture_squeezed = wide && m_stretched_by_display && m_stretched_by_display();
     m_picture_width = wide && !m_picture_squeezed ? gs::analog::wideWidth(field.height) : field.width;
+    m_picture_planes = gs::analog::hasPlanes(field) && m_picture_width == field.width && m_plane_sinks.wanted && m_plane_sinks.wanted();
+    if (m_picture_planes)
+    {
+        m_picture->resize(gs::planesSize(field.width, field.height));
+        return;
+    }
     m_picture->resize(static_cast<size_t>(4 * m_picture_width * field.height));
     m_narrow_picture.resize(static_cast<size_t>(4 * field.width * field.height));
 }
@@ -1111,6 +1117,12 @@ void AndroidAnalogTransport::showRows(const AnalogDecoder::Field& field, int fro
     if (from == 0)
     {
         beginPicture(field);
+    }
+    if (m_picture_planes)
+    {
+        gs::analog::drawPlanes(field, m_picture->data(), from, to);
+        m_plane_sinks.rows(m_picture, m_picture_width, field.height, to);
+        return;
     }
     if (m_picture_width != field.width)
     {
@@ -1146,7 +1158,7 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
         }
         if (!field.snow && field.good_lines >= m_usual_lines - kGoodLines)
         {
-            m_last_good = Shown{m_picture, m_picture_width, field.height};
+            m_last_good = Shown{m_picture, m_picture_width, field.height, m_picture_planes};
         }
     }
     m_picture_shown = true;
@@ -1154,13 +1166,13 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
     const uint32_t number = ++m_picture_number;
     m_decoding_time.add(Clock::now() - received);
     gs::latency::markReceived(number, received);
-    m_frame_sink(m_picture, m_picture_width, field.height, number);
+    (m_picture_planes ? m_plane_sinks.frame : m_frame_sink)(m_picture, m_picture_width, field.height, number);
 
     const uint8_t fps = field.pal ? 50 : 60;
     const long steps = m_last_field_time >= 0.0 ? std::lround((time - m_last_field_time) * fps) : 1;
     m_recorded_number += static_cast<uint32_t>(std::max(steps, 1L));
     m_last_field_time = time;
-    m_recorder->add(m_picture, m_picture_width, field.height, m_picture_squeezed, fps, m_recorded_number);
+    m_recorder->add({m_picture, m_picture_width, field.height, m_picture_squeezed, m_picture_planes}, fps, m_recorded_number);
 }
 
 //===================================================================================
@@ -1195,7 +1207,7 @@ bool AndroidAnalogTransport::showLastPicture()
         return false;
     }
     m_picture_shown = true;
-    m_frame_sink(last.pixels, last.width, last.height, ++m_picture_number);
+    (last.planes ? m_plane_sinks.frame : m_frame_sink)(last.pixels, last.width, last.height, ++m_picture_number);
     return true;
 }
 

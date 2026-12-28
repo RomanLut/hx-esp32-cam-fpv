@@ -29,15 +29,12 @@ public:
 
     void start() override;
     void stop() override;
-    void add(const Pixels& pixels, int width, int height, bool squeezed, uint8_t fps, uint32_t number) override;
+    void add(const RecordedPicture& picture, uint8_t fps, uint32_t number) override;
 
 private:
     struct Picture
     {
-        Pixels pixels;
-        int width = 0;
-        int height = 0;
-        bool squeezed = false;
+        RecordedPicture picture;
         uint8_t fps = 0;
         uint32_t number = 0;
     };
@@ -50,7 +47,8 @@ private:
     std::deque<Picture> m_waiting;
     bool m_running = false;
     uint32_t m_dropped = 0;
-    // Of the thread: the last stretched picture.
+    // Of the thread: the last picture that came in planes, as RGBA, and the last stretched one.
+    std::vector<uint8_t> m_rgba_picture;
     std::vector<uint8_t> m_wide_picture;
 };
 

@@ -24,6 +24,7 @@ extern "C"
 #include "gs_nv12_picture.h"
 #include "gs_video_rate.h"
 #include "gs_video_stabilization_shared.h"
+#include "gs_yuv_picture.h"
 #include "linux_rpi_frame_buffers.h"
 #include "Log.h"
 
@@ -31,6 +32,53 @@ namespace gs::openipc
 {
 namespace
 {
+//===================================================================================
+//===================================================================================
+// The colours of a decoded picture. A stream without a description is taken for BT.709 from 720 rows on, by convention.
+YuvMatrix yuvMatrix(const AVFrame& frame)
+{
+    switch (frame.colorspace)
+    {
+    case AVCOL_SPC_BT709: return YuvMatrix::Bt709;
+    case AVCOL_SPC_BT470BG:
+    case AVCOL_SPC_SMPTE170M:
+    case AVCOL_SPC_FCC: return YuvMatrix::Bt601;
+    case AVCOL_SPC_BT2020_NCL:
+    case AVCOL_SPC_BT2020_CL: return YuvMatrix::Bt2020;
+    default: return frame.height >= 720 ? YuvMatrix::Bt709 : YuvMatrix::Bt601;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Describes a picture of the software decoder and holds it. False for other formats than 8 bit 4:2:0.
+bool describePicture(const AVFrame& frame, YuvPicture& picture)
+{
+    const bool full_range = frame.format == AV_PIX_FMT_YUVJ420P || frame.color_range == AVCOL_RANGE_JPEG;
+    if ((frame.format != AV_PIX_FMT_YUV420P && frame.format != AV_PIX_FMT_YUVJ420P) || frame.width % 2 != 0 || frame.height % 2 != 0 ||
+        frame.linesize[0] <= 0 || frame.linesize[1] <= 0 || frame.linesize[1] != frame.linesize[2])
+    {
+        return false;
+    }
+    picture.width = frame.width;
+    picture.height = frame.height;
+    picture.luma = frame.data[0];
+    picture.luma_stride = static_cast<size_t>(frame.linesize[0]);
+    picture.chroma = frame.data[1];
+    picture.chroma_v = frame.data[2];
+    picture.chroma_stride = static_cast<size_t>(frame.linesize[1]);
+    picture.matrix = yuvMatrix(frame);
+    picture.full_range = full_range;
+    // Another reference to the same pixels: the decoder does not write to them while there is one.
+    AVFrame* const held = av_frame_clone(&frame);
+    if (held == nullptr)
+    {
+        return false;
+    }
+    picture.owner = std::shared_ptr<AVFrame>(held, [](AVFrame* last) { av_frame_free(&last); });
+    return true;
+}
+
 // Width of the RGB copy the stabilizer analyses, about the esp32 frame sizes it is tuned
 // for (Android's OpenIPC path analyses the same size).
 constexpr int kStabilizationAnalysisWidth = 640;
@@ -206,6 +254,7 @@ void OpenIpcVideoDecoder::releaseCodec()
     av_frame_free(&m_frame);
     sws_freeContext(m_scale);
     m_scale = nullptr;
+    m_scaled_format = {};
     sws_freeContext(m_analysis_scale);
     m_analysis_scale = nullptr;
     m_hardware_pictures = false;
@@ -350,12 +399,26 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
         }
         const int w = m_frame->width;
         const int h = m_frame->height;
+        if (YuvPicture picture; describePicture(*m_frame, picture) && s_decoder.prefersYuv(picture.matrix, picture.full_range))
+        {
+            {
+                std::lock_guard<std::mutex> lock(m_stats_mutex);
+                m_stats.width = w;
+                m_stats.height = h;
+                m_stats.decoded_frames++;
+            }
+            gs::stabilization::resetRenderTrajectoryState();
+            picture.squeezed = m_squeezed;
+            s_decoder.publishYuv(picture, frame_id);
+            continue;
+        }
         m_scale = sws_getCachedContext(m_scale, w, h, static_cast<AVPixelFormat>(m_frame->format),
                                       w, h, AV_PIX_FMT_RGB24, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
         if (!m_scale)
         {
             return;
         }
+        setScaleColours();
         m_rgb.resize(static_cast<size_t>(w) * h * 3);
         uint8_t* dst[] = {m_rgb.data(), nullptr, nullptr, nullptr};
         const int stride[] = {w * 3, 0, 0, 0};
@@ -400,6 +463,24 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
             }
         }
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Tells m_scale the colours of m_frame. It takes BT.601 for every picture otherwise, and the colours of HD video would
+// change whenever the display shows it without RGB. Setting them calculates tables, so only when something is new.
+void OpenIpcVideoDecoder::setScaleColours()
+{
+    const ScaledFormat format = {m_frame->width, m_frame->height, m_frame->format, static_cast<int>(yuvMatrix(*m_frame)), m_frame->color_range};
+    if (format == m_scaled_format)
+    {
+        return;
+    }
+    m_scaled_format = format;
+    const YuvMatrix matrix = yuvMatrix(*m_frame);
+    const int coefficients = matrix == YuvMatrix::Bt709 ? SWS_CS_ITU709 : matrix == YuvMatrix::Bt2020 ? SWS_CS_BT2020 : SWS_CS_ITU601;
+    const bool full_range = m_frame->format == AV_PIX_FMT_YUVJ420P || m_frame->color_range == AVCOL_RANGE_JPEG;
+    sws_setColorspaceDetails(m_scale, sws_getCoefficients(coefficients), full_range ? 1 : 0, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
 }
 
 //===================================================================================

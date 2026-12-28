@@ -50,6 +50,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/gs_lens_correction_cpu.cpp
     ${GS_SHARED}/gs_lens_correction_shared.cpp
     ${GS_SHARED}/gs_nv12_picture.cpp
+    ${GS_SHARED}/gs_yuv_picture.cpp
     ${GS_SHARED}/gs_wifi_scan_model.cpp
     ${GS_SHARED}/gs_analog_decoder.cpp
     ${GS_SHARED}/gs_analog_enlarger.cpp

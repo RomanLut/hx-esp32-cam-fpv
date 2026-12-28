@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -54,6 +55,7 @@ private:
     void releaseCodec();
     bool openFfmpeg(bool h265);
     void decodeFfmpeg(const AccessUnit& unit);
+    void setScaleColours();
     void publishHardwarePicture(uint32_t frame_id);
     bool openMpp(bool h265);
     void decodeMpp(const AccessUnit& unit, bool first);
@@ -72,6 +74,9 @@ private:
     AVCodecContext* m_codec = nullptr;
     AVFrame* m_frame = nullptr;
     SwsContext* m_scale = nullptr;
+    // Of the pictures whose colours it knows: width, height, pixel format, matrix and range.
+    using ScaledFormat = std::array<int, 5>;
+    ScaledFormat m_scaled_format = {};
     // Counts the access units given to FFmpeg, as the ids of their pictures.
     uint32_t m_ffmpeg_units = 0;
     // The hardware behind FFmpeg makes the pictures.

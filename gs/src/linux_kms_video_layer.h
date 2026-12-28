@@ -10,12 +10,13 @@
 #include "gs_linux_dmabuf_frame.h"
 #include "gs_shared_state.h"
 #include "gs_video_rate.h"
+#include "gs_yuv_picture.h"
 
 struct SDL_Window;
 
 // Shows video on its own display controller layer (DRM plane) under the OSD, without the
-// GPU. The CPU JPEG decoder's rows and those of analog video are copied into a scanout buffer; a hardware decoder's
-// NV12 buffer (OpenIPC) is scanned out in place. The display controller scales the video,
+// GPU. The CPU JPEG decoder's rows, those of analog video and the pictures of FFmpeg's software decoder are copied into a
+// scanout buffer; a hardware decoder's NV12 buffer (OpenIPC) is scanned out in place. The display controller scales the video,
 // converts YUV and composes it with the OSD, which the GPU renders into another buffer.
 // Not every one can turn a picture by 180 degrees, so for Image Flip the rows are turned while they are copied; a decoder
 // buffer is turned by the display controller of the Raspberry Pi. None can
@@ -117,6 +118,15 @@ public:
     void analogRowsReady(const uint8_t* pixels, int rows);
     void showAnalog(uint32_t frame_id);
     void abortAnalog();
+    // Instead of the first two for a picture in planes, whose rows get this change while they are copied.
+    bool beginAnalogYuv(const gs::YuvPicture& picture, const gs::YuvChange& change);
+    void analogYuvRowsReady(int rows);
+
+    // Any thread: whether the layer can show pictures in planes with these colours, copied into its buffers.
+    bool supportsYuv(gs::YuvMatrix matrix, bool full_range) const;
+    // Decoder output thread: copies a complete picture, which is shown at the next vblank. False when the layer does not
+    // take it.
+    bool showYuv(const gs::YuvPicture& picture, uint32_t frame_id);
 
     // Any thread: whether the layer can show this decoder buffer (the plane reads NV12, has
     // the stream's YUV conversion and can turn it if Image Flip is on, and the display driver refused no buffer so far).

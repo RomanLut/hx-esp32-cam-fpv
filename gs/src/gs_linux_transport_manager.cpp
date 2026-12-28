@@ -921,28 +921,38 @@ LinuxTransportManager::LinuxTransportManager() : m_impl(std::make_unique<Impl>()
     gs::openipc::OpenIpcWfbTransport::setKeyPath(fs::exists("gs.key") ? "gs.key" : "build/usb/gs.key");
     // The playback of a recording has the screen for itself.
     const auto screen_is_taken = []() { return s_playbackManager != nullptr && s_playbackManager->status().active; };
-    m_impl->analog.setRowSink([screen_is_taken](const AndroidAnalogTransport::Pixels& pixels, int width, int height, int rows)
+    const auto show_rows = [screen_is_taken](bool planes)
     {
-        if (!screen_is_taken())
+        return [screen_is_taken, planes](const AndroidAnalogTransport::Pixels& pixels, int width, int height, int rows)
         {
-            s_decoder.addAnalogRows(pixels, width, height, rows);
-        }
-    });
-    m_impl->analog.setFrameSink([screen_is_taken](const AndroidAnalogTransport::Pixels& pixels, int width, int height, uint32_t number)
+            if (!screen_is_taken())
+            {
+                s_decoder.addAnalogRows(pixels, width, height, rows, planes);
+            }
+        };
+    };
+    const auto show_picture = [screen_is_taken](bool planes)
     {
-        if (screen_is_taken())
+        return [screen_is_taken, planes](const AndroidAnalogTransport::Pixels& pixels, int width, int height, uint32_t number)
         {
-            return;
-        }
-        if (pixels)
-        {
-            s_decoder.publishAnalog(pixels, width, height, number);
-        }
-        else
-        {
-            s_decoder.publishNoPicture();
-        }
-    });
+            if (screen_is_taken())
+            {
+                return;
+            }
+            if (pixels)
+            {
+                s_decoder.publishAnalog(pixels, width, height, number, planes);
+            }
+            else
+            {
+                s_decoder.publishNoPicture();
+            }
+        };
+    };
+    m_impl->analog.setRowSink(show_rows(false));
+    m_impl->analog.setFrameSink(show_picture(false));
+    // Half the memory to move, and nothing to convert for the display and the encoder.
+    m_impl->analog.setPlaneSinks({[]() { return s_decoder.prefersYuv(gs::YuvMatrix::Bt601, true); }, show_rows(true), show_picture(true)});
     // The stabilization and the calibration of a lens calculate with square pixels.
     m_impl->analog.setStretchedByDisplay([]() { return !gs::stabilization::isEnabled() && !gs::calibration::isActive(); });
     // At the high detail the CPU of the Raspberry Pi 4 has no time left to compress every picture to JPEG.

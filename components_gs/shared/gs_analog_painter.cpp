@@ -51,24 +51,24 @@ PicturePainter::~PicturePainter()
 //===================================================================================
 //===================================================================================
 // Takes rows of a picture that is still arriving.
-void PicturePainter::addRows(const Pixels& pixels, int width, int height, int rows)
+void PicturePainter::addRows(const Pixels& pixels, int width, int height, int rows, bool planes)
 {
-    add(pixels, width, height, rows, false, 0);
+    add(pixels, width, height, planes, rows, false, 0);
 }
 
 //===================================================================================
 //===================================================================================
 // Takes the rest of a picture.
-void PicturePainter::addPicture(const Pixels& pixels, int width, int height, uint32_t number)
+void PicturePainter::addPicture(const Pixels& pixels, int width, int height, uint32_t number, bool planes)
 {
-    add(pixels, width, height, height, true, number);
+    add(pixels, width, height, planes, height, true, number);
 }
 
 //===================================================================================
 //===================================================================================
 // Goes on with the last picture or begins another one. A picture that was not completed is given up then, and one
 // that is still waiting behind the one in work is too old.
-void PicturePainter::add(const Pixels& pixels, int width, int height, int rows, bool complete, uint32_t number)
+void PicturePainter::add(const Pixels& pixels, int width, int height, bool planes, int rows, bool complete, uint32_t number)
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -90,7 +90,7 @@ void PicturePainter::add(const Pixels& pixels, int width, int height, int rows, 
                 m_jobs.pop_back();
                 m_left_out++;
             }
-            m_jobs.push_back({pixels, width, height, 0, false, 0, ++m_last_id});
+            m_jobs.push_back({pixels, width, height, planes, 0, false, 0, ++m_last_id});
         }
         Job& job = m_jobs.back();
         job.rows = std::min(rows, height);
@@ -200,8 +200,13 @@ void PicturePainter::run()
         {
             m_look = m_target.look();
             m_look.enlarge = m_look.enlarge && job.height <= kMostRowsToEnlarge;
-            const int scale = m_look.enlarge ? 2 : 1;
-            m_out = m_target.beginPicture(scale * job.width, scale * job.height);
+            m_takes_planes = job.planes && !m_look.enlarge &&
+                             m_target.beginPlanes(planesPicture(job.pixels, job.width, job.height), m_look.colours);
+            if (!m_takes_planes)
+            {
+                const int scale = m_look.enlarge ? 2 : 1;
+                m_out = m_target.beginPicture(scale * job.width, scale * job.height);
+            }
             if (m_look.enlarge)
             {
                 m_enlarger.begin(job.width, job.height, m_look.detail, m_out);
@@ -248,9 +253,24 @@ void PicturePainter::paint(const Job& job)
     {
         return;
     }
+    if (m_takes_planes)
+    {
+        m_target.planeRowsReady(job.rows);
+        return;
+    }
     const size_t first = static_cast<size_t>(m_painted_rows) * static_cast<size_t>(job.width);
     const size_t pixels = static_cast<size_t>(rows) * static_cast<size_t>(job.width);
-    const uint8_t* from = job.pixels->data() + 4 * first;
+    const uint8_t* from = nullptr;
+    if (job.planes)
+    {
+        m_rgba.resize(std::max(m_rgba.size(), 4 * pixels));
+        convertYuvRows(planesPicture(job.pixels, job.width, job.height), m_painted_rows, job.rows, {}, true, m_rgba.data());
+        from = m_rgba.data();
+    }
+    else
+    {
+        from = job.pixels->data() + 4 * first;
+    }
     if (!m_look.enlarge)
     {
         copyPicture(from, m_out + 3 * first, pixels, m_look.colours);
