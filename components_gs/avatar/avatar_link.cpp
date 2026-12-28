@@ -638,6 +638,8 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
     slot.holes = frames == 1 ? slot.failed : (totals.blocks_lost - before.blocks_lost) * static_cast<uint64_t>(frames);
     slot.decoding_ms = totals.decoding_ms - before.decoding_ms;
     slot.quality_db = quality_db;
+    slot.one_antenna_db = totals.one_antenna_db;
+    slot.both_take = totals.both_take;
     m_slots.push_back(slot);
     if (m_slots.size() > kUsualWait)
     {
@@ -738,11 +740,14 @@ int VideoRate::bestStep(size_t slots, int threads) const
     {
         const VideoStep& next = kVideoSteps[static_cast<size_t>(step)];
         load *= next.modulation == kVideoSteps[static_cast<size_t>(step - 1)].modulation ? 1.0 : next.modulation == kUsualModulation ? 1.3 : 1.15;
+        // What one antenna is not enough for any more takes both.
+        const Slot& newest = m_slots.back();
+        const bool needs_both = newest.one_antenna_db && *newest.one_antenna_db < next.needed_db;
         // With fewer copies, each block has fewer chances.
         constexpr double kMostHoles = 0.01;
         constexpr double kMostLoad = 0.8;
         constexpr float kFadeDb = 1.5f;
-        if (std::pow(failed, next.frames) > kMostHoles || load > kMostLoad || mean_db < next.needed_db || worst_db < next.needed_db - kFadeDb)
+        if (std::pow(failed, next.frames) > kMostHoles || load * (needs_both ? newest.both_take : 1.0f) > kMostLoad || mean_db < next.needed_db || worst_db < next.needed_db - kFadeDb)
         {
             break;
         }

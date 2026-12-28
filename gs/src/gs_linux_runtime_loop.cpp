@@ -17,6 +17,8 @@
 #include "gs_analog_search.h"
 #include "gs_analog_search_screen.h"
 #include "gs_analog_statistics.h"
+#include "gs_avatar_settings.h"
+#include "gs_avatar_statistics.h"
 #include "gs_linux_log_limit.h"
 #include "gs_linux_transport_manager.h"
 #include "PI_HAL.h"
@@ -186,6 +188,14 @@ void handleLinuxPointerTap(float tap_x, float tap_y)
     {
         queueLinuxPointerKey(ImGuiKey_G);
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Reports whether a mode updates menu and OSD state while it is processed: that is the render thread's.
+bool isProcessedByRenderThread(gs::core::TransportKind kind)
+{
+    return gs::core::isOpenIpcTransportKind(kind) || kind == gs::core::TransportKind::Avatar;
 }
 
 //===================================================================================
@@ -384,8 +394,7 @@ void comms_thread_proc()
                     break;
                 }
 
-                // OpenIPC updates menu and OSD state on the render thread.
-                if (gs::core::isOpenIpcTransportKind(currentTransportKind()))
+                if (isProcessedByRenderThread(currentTransportKind()))
                 {
                     break;
                 }
@@ -590,7 +599,7 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             overlay_stats_snapshot.frame_quality_stats = frame_stats.frame_quality_stats;
             overlay_stats_snapshot.data_size_stats = s_dataSize_stats;
             overlay_stats_snapshot.queue_usage_stats = frame_stats.queue_usage_stats;
-            // The OpenIPC and Analog modes have their own statistics (the esp32 values stay unset).
+            // The OpenIPC, Analog and Avatar modes have their own statistics (the esp32 values stay unset).
             if (gs::core::isOpenIpcTransportKind(currentTransportKind()) && s_openipcControl != nullptr)
             {
                 overlay_stats_snapshot.has_mode_stats = true;
@@ -600,6 +609,11 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             {
                 overlay_stats_snapshot.has_mode_stats = true;
                 overlay_stats_snapshot.mode_stats = gs::analog::statistics();
+            }
+            else if (currentTransportKind() == gs::core::TransportKind::Avatar)
+            {
+                overlay_stats_snapshot.has_mode_stats = true;
+                overlay_stats_snapshot.mode_stats = gs::avatar::statistics();
             }
         }
         frame_ui.menu_footer.clear();
@@ -721,6 +735,10 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             }
             //------------------------------------------------
 
+            if (currentTransportKind() == gs::core::TransportKind::Avatar && gs::avatar::takePaired())
+            {
+                s_settingsStorage.saveGroundStationConfig();
+            }
             if (currentTransportKind() == gs::core::TransportKind::Analog)
             {
                 if (gs::analog::takeChannelFound())
@@ -793,7 +811,7 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
         RuntimeMenuUiState touch_nav_ui = menu_ui;
         touch_nav_ui.visible = menu_visible || playback_active || gs::calibration::isActive();
         touch_nav_ui.gs_recording = s_recordingsStorage != nullptr && s_recordingsStorage->isRecording();
-        touch_nav_ui.air_recording = s_air_record;
+        touch_nav_ui.air_recording = currentTransportKind() == gs::core::TransportKind::Avatar ? gs::avatar::vtxReport().recording : s_air_record;
         drawRuntimeMenuTouchNav(touch_nav_ui);
 
         if (!search_stopped)
@@ -873,7 +891,7 @@ void processLinuxFrameTick(size_t& video_frame_count,
     s_new_pictures += count;
     s_hal->set_video_channel(s_decoder.get_video_texture_id(), s_decoder.isVideoTextureExternal());
 
-    if (gs::core::isOpenIpcTransportKind(currentTransportKind()))
+    if (isProcessedByRenderThread(currentTransportKind()))
     {
         s_transport->process();
     }

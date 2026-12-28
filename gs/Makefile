@@ -173,7 +173,7 @@ INCLUDE  := -Isrc \
 DEBUG_FLAGS := -g -O0 -UNDEBUG
 
 # C++ flags
-CXXFLAGS := -DGS_ENABLE_OPENIPC -DGS_ENABLE_SPECTRUM=1 -DGS_ENABLE_ANALOG=1 -std=c++17 `sdl2-config --cflags` -ffast-math -funroll-loops -Wall $(INCLUDE)
+CXXFLAGS := -DGS_ENABLE_OPENIPC -DGS_ENABLE_SPECTRUM=1 -DGS_ENABLE_ANALOG=1 -DGS_ENABLE_AVATAR=1 -std=c++17 `sdl2-config --cflags` -ffast-math -funroll-loops -Wall $(INCLUDE)
 ifdef DEBUG
 CXXFLAGS += $(DEBUG_FLAGS)
 else

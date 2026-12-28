@@ -4,7 +4,7 @@ Watch the picture of a Walksnail Avatar video transmitter (VTX) on the ground st
 
 Select it in *Search & Connect -> Mode -> Walksnail Avatar*, then [pair](#pairing) the ground station with your VTX once.
 
-You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. The mode is in the Android, Oculus Go and Oculus Quest ground stations, not in the Linux ones (Radxa, Raspberry Pi). So far it has been tested on the Oculus Go only, with an RTL8812EU and an RTL8812BU adapter and one VTX at 1080p, 60 frames per second, on 5735 MHz.
+You need an **RTL8812BU, RTL8822BU or RTL8812EU** adapter. All ground stations have the mode: Android, Oculus Go, Oculus Quest, Raspberry Pi and Radxa. So far it has been tested on the Oculus Go, with an RTL8812EU and an RTL8812BU adapter, and on the [Raspberry Pi 4](#raspberry-pi-4), with an RTL8822BU, each time with one VTX at 1080p, 60 frames per second, on 5735 MHz.
 
 The mode exists thanks to **[AVATAR-OPENRF](https://github.com/Fire18Parrot/AVATAR-OPENRF)** by Fire18Parrot. That project worked out how the Avatar radio link works and showed that an RTL8812EU can receive it. It also has its own Android app and Linux program, which can do more, for example send video to the goggles.
 
@@ -116,6 +116,16 @@ When the picture is bad, *Ground Station Settings -> Debugging -> Toggle Statist
 | GS Temperature | ```58C``` | Temperature of the ground station | |
 
 The graphs on the left show the last minute, one bar per second: strength of the signal, its quality (the worst of each second), video, lost blocks in percent, pictures received and load. A dip in *SNR* together with *Signal* is the distance or an antenna; a dip in *SNR* alone is a disturbance; a bar in *Lost* without a dip is the USB or the processor.
+
+## Raspberry Pi 4
+
+The mode needs a processor clock of 1500 MHz, the usual one of a Raspberry Pi 4. The SD card image of RubyFPV lowers it to 1000 MHz: set `arm_freq=1500` in `/boot/config.txt` and restart, and make sure that the board has a heatsink or a fan. In the test it reached 63 °C.
+
+- The video comes with up to 16 Mbit/s, all 60 pictures per second. The ground station also tries 24 Mbit/s from time to time, but the processor does not keep up with that, and it goes back by itself.
+- The display shows 48 to 56 of the 60 pictures: they arrive unevenly, and with a 60 Hz display two of them sometimes fall between two refreshes. The recording has all of them.
+- Lens correction, VR mode and image stabilization were not tested in this mode.
+
+A Radxa has not been tested.
 
 ## Good to know
 

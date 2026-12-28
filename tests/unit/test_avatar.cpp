@@ -383,6 +383,80 @@ TEST(Avatar, DecodesPieces)
 
 //===================================================================================
 //===================================================================================
+// One antenna alone when that is enough, whichever it is, and both when it is not. Nothing may get lost with that.
+TEST(Avatar, TakesOneAntennaWhereThatIsEnough)
+{
+    std::mt19937 random(23);
+    // Which of the antennas has nothing but noise.
+    enum class Broken
+    {
+        None,
+        First,
+        Second,
+    };
+    // With 12 dB at each antenna, 4 bits need both.
+    for (const auto& [broken, noise_db] : {std::pair(Broken::None, 20.0), std::pair(Broken::First, 20.0), std::pair(Broken::Second, 20.0), std::pair(Broken::None, 12.0)})
+    {
+        avatar_test::Conditions conditions;
+        conditions.noise_db = noise_db;
+        conditions.late_us = 6.5;
+        RecordingDecoder decoder(static_cast<int>(conditions.offset_mhz));
+        decoder.expectBits(4);
+        std::optional<double> offset;
+        std::optional<double> start;
+        int with_one = 0;
+        int second_tries = 0;
+        constexpr int kPieces = 100;
+        // Making a piece takes much longer than reading it.
+        std::vector<std::vector<uint64_t>> pieces;
+        std::vector<avatar_test::Content> contents;
+        for (int n = 0; n < 10; n++)
+        {
+            contents.push_back(makeContent(static_cast<uint8_t>(n), 900, random));
+            pieces.push_back(avatar_test::makePiece(contents.back(), 0, 4, conditions, random));
+            if (broken == Broken::None)
+            {
+                continue;
+            }
+            // Its half of each word comes from a piece in which the signal is hardly there.
+            avatar_test::Conditions weak = conditions;
+            weak.noise_db = 0.0;
+            const std::vector<uint64_t> other = avatar_test::makePiece(contents.back(), 0, 4, weak, random);
+            const uint64_t half = broken == Broken::First ? 0xffffffffu : ~uint64_t{0xffffffffu};
+            for (size_t word = 0; word < other.size(); word++)
+            {
+                pieces.back()[word] = (pieces.back()[word] & ~half) | (other[word] & half);
+            }
+        }
+        for (int n = 0; n < kPieces; n++)
+        {
+            const size_t which = static_cast<size_t>(n) % pieces.size();
+            const Reception reception = decoder.decodePiece(pieces[which].data(), offset, start);
+            REQUIRE(reception.synced);
+            REQUIRE(reception.blocks.size() == 1);
+            CHECK(reception.blocks[0].complete);
+            CHECK(reception.blocks[0].video == contents[which].video);
+            with_one += reception.one_antenna ? 1 : 0;
+            second_tries += reception.second_try ? 1 : 0;
+            offset = reception.offset;
+            start = reception.burst_start;
+        }
+        if (noise_db > 15.0)
+        {
+            // All but every eighth one and the first.
+            CHECK(with_one >= kPieces * 7 / 8 - 3);
+            CHECK(second_tries <= 4);
+        }
+        else
+        {
+            CHECK(with_one <= 2);
+            CHECK(second_tries <= 6);
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // The transform of a symbol: a signal between two carriers that is off by the offset comes out as the sum says, with the
 // negative carriers first.
 TEST(Avatar, TransformsSymbols)
@@ -1727,6 +1801,18 @@ TEST(Avatar, ChoosesTheVideoRate)
         bench.run(60.0, 24.0f, {7.5, 5.3, 4.5});
         CHECK_EQ(bench.step, 2);
         CHECK_EQ(bench.ups, 1);
+    }
+    // It manages only because one antenna is enough for each piece: it does not try a step where both would be needed.
+    {
+        Bench bench;
+        bench.totals.one_antenna_db = 17.0f;
+        bench.totals.both_take = 1.6f;
+        bench.run(60.0, 24.0f, {6.4, 3.6, 3.2});
+        CHECK_EQ(bench.step, 2);
+        CHECK_EQ(bench.ups, 1);
+        bench.totals.one_antenna_db = 22.0f;
+        bench.run(10.0, 24.0f, {4.0, 3.6, 3.2});
+        CHECK_EQ(bench.step, 3);
     }
     // One that looked as if it could does a few times in five minutes.
     {

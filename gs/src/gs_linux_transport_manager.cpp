@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "android_analog_transport.h"
+#include "android_avatar_transport.h"
 #include "android_spectrum_transport.h"
 #include "android_wifi_scan_transport.h"
 #include "gs_camera_calibration_shared.h"
@@ -59,7 +60,7 @@ struct UsbRadio
     std::string path;
     std::string netdev;
     unsigned address = 0;
-    // RTL8822B or RTL8822E: the Spectrum and Analog modes can read the samples of its receiver.
+    // RTL8822B or RTL8822E: the Spectrum, Analog and Walksnail Avatar modes can read the samples of its receiver.
     bool gives_samples = false;
 };
 
@@ -515,6 +516,14 @@ bool udevIsBusy()
 
 //===================================================================================
 //===================================================================================
+// Reports whether a mode works on the samples of the receiver, which only some adapters give.
+bool needsSamples(TransportKind kind)
+{
+    return kind == TransportKind::Spectrum || kind == TransportKind::Analog || kind == TransportKind::Avatar;
+}
+
+//===================================================================================
+//===================================================================================
 // Reports whether a mode drives the radios through Devourer rather than the kernel.
 bool usesDevourer(TransportKind kind)
 {
@@ -611,6 +620,7 @@ struct LinuxTransportManager::Impl
     AndroidWifiScanTransport scan;
     AndroidSpectrumTransport spectrum;
     AndroidAnalogTransport analog;
+    AndroidAvatarTransport avatar;
     gs::openipc::OpenIpcWfbTransport wfb{raw};
     gs::openipc::OpenIpcApfpvTransport station{raw};
     std::array<bool, static_cast<size_t>(TransportKind::Count)> initialized = {};
@@ -647,6 +657,7 @@ struct LinuxTransportManager::Impl
         scan.stopUsbAdapter();
         spectrum.stopUsbAdapter();
         analog.stopUsbAdapter();
+        avatar.stopUsbAdapter();
         std::vector<OpenRadio> stopped;
         for (const auto& radio : descriptors)
         {
@@ -723,13 +734,13 @@ void LinuxTransportManager::Impl::resolvePorts(const gs::core::RXDescriptor& rx,
 
 //===================================================================================
 //===================================================================================
-// USB ports a mode may open, the preferred one first. The spectrum and analog video need an RTL8822B or
+// USB ports a mode may open, the preferred one first. The spectrum, analog video and Walksnail Avatar need an RTL8822B or
 // RTL8822E. That may be an adapter the other modes do not use: they take the first two, and a ground
 // station with two good receivers may have it as the third.
 std::vector<std::string> LinuxTransportManager::Impl::portsFor(TransportKind kind) const
 {
     std::vector<std::string> usable = slots.ports();
-    if (kind != TransportKind::Spectrum && kind != TransportKind::Analog)
+    if (!needsSamples(kind))
     {
         return usable;
     }
@@ -760,7 +771,7 @@ std::vector<std::string> LinuxTransportManager::Impl::portsFor(TransportKind kin
 
 //===================================================================================
 //===================================================================================
-// Ports with a radio that the mode should open now. The measuring modes and the analog mode use
+// Ports with a radio that the mode should open now. The modes with a driver of their own use
 // one radio: they get a list to try in this order while none is open.
 std::vector<std::string> LinuxTransportManager::Impl::portsToOpen(TransportKind kind) const
 {
@@ -794,7 +805,7 @@ bool LinuxTransportManager::Impl::isRefused(const UsbRadioAddress& radio) const
 
 //===================================================================================
 //===================================================================================
-// The transport that owns the radio itself in the Wi-Fi scan, Spectrum and Analog modes; nullptr
+// The transport that owns the radio itself in the Wi-Fi scan, Spectrum, Analog and Walksnail Avatar modes; nullptr
 // for the modes that share the raw transport.
 AndroidWifiScanTransport* LinuxTransportManager::Impl::measuringTransport(TransportKind kind)
 {
@@ -803,6 +814,7 @@ AndroidWifiScanTransport* LinuxTransportManager::Impl::measuringTransport(Transp
     case TransportKind::WifiChannelScan: return &scan;
     case TransportKind::Spectrum: return &spectrum;
     case TransportKind::Analog: return &analog;
+    case TransportKind::Avatar: return &avatar;
     default: return nullptr;
     }
 }
@@ -1081,7 +1093,7 @@ bool LinuxTransportManager::switchTransport(TransportKind kind)
 // Opens the radios at the given ports for the active Devourer mode.
 // The usbfs node is looked up by port at every open: it changes whenever an adapter
 // re-enumerates. The slot is pinned to the port so "RTL USB Adapter N" keeps its number when the
-// other adapter is missing or fails to start. The measuring modes and the analog mode use one
+// other adapter is missing or fails to start. The modes with a driver of their own use one
 // adapter: the first one that starts.
 void LinuxTransportManager::openRadios(const std::vector<std::string>& ports)
 {
@@ -1203,7 +1215,7 @@ void LinuxTransportManager::followDevourerRadios()
         {
             close_it = true;
         }
-        else if ((kind == TransportKind::Spectrum || kind == TransportKind::Analog) && !radio->gives_samples)
+        else if (needsSamples(kind) && !radio->gives_samples)
         {
             // These modes open any radio when there is no suitable one, to say what is wrong with
             // it. A suitable one replaces it.
@@ -1311,7 +1323,7 @@ void LinuxTransportManager::forwardTelemetry()
 
 //===================================================================================
 //===================================================================================
-// Supply the live OpenIPC or analog reception to the shared overlay.
+// Supply the live OpenIPC, analog or Walksnail Avatar reception to the shared overlay.
 void LinuxTransportManager::populateRadioOverlay(gs::imgui::TopOverlayData& input) const
 {
     if (const auto* link = dynamic_cast<const gs::openipc::OpenIpcTransportBase*>(m_active_transport))
@@ -1324,11 +1336,17 @@ void LinuxTransportManager::populateRadioOverlay(gs::imgui::TopOverlayData& inpu
         input.external_link_chips = m_impl->analog.overlayChips();
         input.external_video_quality = m_impl->analog.videoQuality();
     }
+    else if (m_active_transport == &m_impl->avatar)
+    {
+        input.external_link_chips = m_impl->avatar.overlayChips();
+        input.external_video_quality = m_impl->avatar.videoQuality();
+        input.air_record = gs::avatar::vtxReport().recording;
+    }
 }
 
 //===================================================================================
 //===================================================================================
-// Resolve the radio, station, scan, spectrum, analog or test backend for a menu selection.
+// Resolve the radio, station, scan, spectrum, analog, Walksnail Avatar or test backend for a menu selection.
 gs::core::ITransport& LinuxTransportManager::resolveTransport(TransportKind kind)
 {
     switch (kind)
@@ -1338,6 +1356,7 @@ gs::core::ITransport& LinuxTransportManager::resolveTransport(TransportKind kind
     case TransportKind::WifiChannelScan: return m_impl->scan;
     case TransportKind::Spectrum: return m_impl->spectrum;
     case TransportKind::Analog: return m_impl->analog;
+    case TransportKind::Avatar: return m_impl->avatar;
     case TransportKind::OpenIpcWfb: return m_impl->wfb;
     case TransportKind::OpenIpcApfpv: return m_impl->station;
     default: return m_impl->raw;

@@ -29,7 +29,7 @@ function(gs_write_usb_ids text file)
     file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${file} CONTENT "${ids}\n")
 endfunction()
 gs_write_usb_ids("${devices}" rtl_usb_ids.inc)
-# The adapters the Spectrum and Analog modes can use.
+# The adapters the Spectrum, Analog and Walksnail Avatar modes can use.
 set(sampling_devices "")
 foreach(chip RTL8822B RTL8812E)
     string(FIND "${devices}" "val ${chip}_DEVICE_IDS" begin)
@@ -41,6 +41,18 @@ endforeach()
 gs_write_usb_ids("${sampling_devices}" sampling_usb_ids.inc)
 configure_file(${GS_PIXELPILOT_DIR}/app/src/main/assets/gs.key ${CMAKE_CURRENT_BINARY_DIR}/gs.key COPYONLY)
 
+# The Walksnail Avatar mode; the Spectrum mode finds its transmitters with the decoder of it. The flags as on Android.
+set(avatar_signal
+    ${GS}/avatar/avatar_beacon.cpp
+    ${GS}/avatar/avatar_beacon_reader.cpp
+    ${GS}/avatar/avatar_decoder.cpp
+    ${GS}/avatar/avatar_fft.cpp
+    ${GS}/avatar/avatar_finder.cpp
+    ${GS}/avatar/avatar_ldpc.cpp
+    ${GS}/avatar/avatar_signal.cpp
+    ${GS}/avatar/avatar_unfolder.cpp)
+set_source_files_properties(${avatar_signal} PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math")
+
 add_library(gs_radio STATIC
     ../src/gs_linux_transport_manager.cpp
     ../src/gs_linux_radio_slots.cpp
@@ -51,20 +63,19 @@ add_library(gs_radio STATIC
     ${USB}/cpp/android_wifi_scan_transport.cpp
     ${USB}/cpp/android_spectrum_transport.cpp
     ${USB}/cpp/android_analog_transport.cpp
+    ${USB}/cpp/android_avatar_transport.cpp
     ${USB}/cpp/realtek_iq_capture.cpp
     ${USB}/cpp/realtek_iq_stream.cpp
     ${USB}/cpp/realtek_usb_speed.cpp
-    ${GS}/avatar/avatar_decoder.cpp
-    ${GS}/avatar/avatar_fft.cpp
-    ${GS}/avatar/avatar_finder.cpp
-    ${GS}/avatar/avatar_ldpc.cpp
-    ${GS}/avatar/avatar_signal.cpp
-    ${GS}/avatar/avatar_unfolder.cpp
+    ${avatar_signal}
+    ${GS}/avatar/avatar_link.cpp
+    ${GS}/avatar/avatar_receiver.cpp
+    ${GS}/avatar/avatar_stream.cpp
     ${GS_OPENIPC_GLUE_SOURCES})
 target_include_directories(gs_radio PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR} ../src ${GS} ${GS}/avatar ${GS}/shared ${GS}/utils ${GS}/imgui ${GS_COMPONENTS_COMMON_DIR}
     ${USB} ${USB}/cpp ${GS_OPENIPC_INCLUDE_DIRS})
-target_compile_definitions(gs_radio PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM=1 GS_ENABLE_ANALOG=1 IMGUI_IMPL_OPENGL_ES2)
+target_compile_definitions(gs_radio PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM=1 GS_ENABLE_ANALOG=1 GS_ENABLE_AVATAR=1 IMGUI_IMPL_OPENGL_ES2)
 # Rockchip boards decode OpenIPC H.265/H.264 in the MPP hardware decoder; FFmpeg's
 # software decoder cannot keep up there. The Makefile decides (it also links the
 # libraries) so both halves of the build agree.

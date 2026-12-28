@@ -418,6 +418,10 @@ public:
         double decoding_ms = 0.0;
         // Not counted: pieces that wait for a thread now.
         size_t waiting = 0;
+        // Not counted either, for pieces that are read with one of two antennas where that is enough: the quality with one, and
+        // how many times as long a piece takes with both.
+        std::optional<float> one_antenna_db;
+        float both_take = 1.0f;
     };
     // So many of them, 43 ms, that do not become fewer for kSlotsBehind slots mean that the threads do not keep up. A single
     // hold-up does not: on the Oculus Go Android sometimes takes all cores for up to 0.2 s, and the threads catch up
@@ -447,6 +451,8 @@ private:
         uint64_t holes = 0;
         double decoding_ms = 0.0;
         float quality_db = 0.0f;
+        std::optional<float> one_antenna_db;
+        float both_take = 1.0f;
     };
     // Sum over the newest ones.
     uint64_t holes(size_t slots) const;

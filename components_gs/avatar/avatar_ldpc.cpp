@@ -214,14 +214,23 @@ using Eight = uint16_t __attribute__((vector_size(16)));
 
 inline Eight loadEight(const uint16_t* from)
 {
+#if defined(__ARM_NEON) && !defined(__aarch64__)
+    // See loaded() in avatar_vector.h.
+    return vld1q_u16(from);
+#else
     Eight values;
     std::memcpy(&values, from, sizeof(values));
     return values;
+#endif
 }
 
 inline void storeEight(uint16_t* to, Eight values)
 {
+#if defined(__ARM_NEON) && !defined(__aarch64__)
+    vst1q_u16(to, values);
+#else
     std::memcpy(to, &values, sizeof(values));
+#endif
 }
 
 // The bits of all eight.

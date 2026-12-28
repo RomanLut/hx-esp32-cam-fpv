@@ -105,6 +105,10 @@ struct Reception
     // An answer of the VTX, as it sends for 1.5 s before its video. There is nothing to read in it.
     bool answer = false;
     std::vector<Block> blocks;
+    // Of a piece with two antennas: only one of them was used, as that was enough.
+    bool one_antenna = false;
+    // The first way was not enough, one antenna or both, so this piece is worse than others.
+    bool second_try = false;
 };
 
 //===================================================================================
@@ -127,7 +131,8 @@ public:
     Reception decode(const uint64_t* samples, size_t count, std::optional<double> offset);
 
     // The same for a piece of Unfolder::kWords words, see there. `start` is where the burst is expected to begin, as in
-    // Reception::burst_start; the signal is found faster then, and also when that is wrong.
+    // Reception::burst_start; the signal is found faster then, and also when that is wrong. Of two antennas, one alone is
+    // tried first when that is worth it.
     Reception decodePiece(const uint64_t* words, std::optional<double> offset, std::optional<double> start, PieceFormat format = PieceFormat::BothAntennas);
 
     // Bits for each carrier that the VTX was asked to send. Blocks that cannot be read are rarely tried with others then.
@@ -144,15 +149,30 @@ private:
         PaddedValues re;
         PaddedValues im;
     };
+    struct SymbolPlace
+    {
+        // Counted from the first one in the recording.
+        int number = 0;
+        // The samples were taken so much earlier than the symbol starts, which turns the carriers.
+        int early = 0;
+        // The first of them.
+        size_t from = 0;
+    };
     // A received symbol: its spectrum at each antenna, from carrier -1024 on.
     struct Symbol
     {
-        // Counted from the first one in the recording.
-        int number;
-        // The samples were taken so much earlier than the symbol starts, which turns the carriers.
-        int early;
+        SymbolPlace place;
         std::array<std::vector<float>, 2> re;
         std::array<std::vector<float>, 2> im;
+    };
+    // How the received pilots turn from each one to the next. Nothing has a value at first: there are nine for each symbol
+    // when a burst is searched, and clearing them would be 28 KB.
+    struct Turns
+    {
+        std::array<float, 2> power;
+        // For each half of the pilots and each antenna.
+        std::array<std::array<std::array<float, kPilots / 2>, 2>, 2> re;
+        std::array<std::array<std::array<float, kPilots / 2>, 2>, 2> im;
     };
     // Where the pilots were found.
     struct Match
@@ -199,15 +219,46 @@ private:
         int m_rest = 0;
     };
 
+    // Whether one antenna alone is enough for most pieces, and which one. That is the case with most signals, and it takes a
+    // third less time than both.
+    class OneAntennaWay
+    {
+    public:
+        // Otherwise both are to be used.
+        bool isNext();
+        void tried(bool worked);
+        size_t antenna() const { return m_antenna; }
+
+    private:
+        // The part of the tries that worked, over the last ten or so.
+        float m_worked = kAfterRest;
+        size_t m_antenna = 0;
+        int m_rest = 0;
+        uint32_t m_count = 0;
+
+        static constexpr float kAfterRest = 0.85f;
+    };
+
     void resample(const uint64_t* samples, size_t count, std::array<float, 2>& levels);
-    // What m_re and m_im hold.
-    Reception decodeSamples(Reception result, std::optional<double> offset, std::optional<double> expected);
+    // What m_re and m_im hold, or m_piece_re and m_piece_im. `quick`: only where the burst is expected and only with the last
+    // modulation, as there is another way when that fails.
+    Reception decodeSamples(Reception result, std::optional<double> offset, std::optional<double> expected, bool quick = false);
     // Start of a symbol, and how much the signal is off, within half a carrier.
     float findSymbols(std::optional<size_t> expected, size_t& start, double& offset) const;
-    void transformSymbols(size_t start, double offset);
+    // Of all symbols in m_symbols, first their places and then their spectra.
+    void placeSymbols(size_t start);
+    void transformSymbols();
+    void transformSymbol(const SymbolPlace& place, Symbol& symbol);
+    // Symbols that are needed to find the burst.
+    static constexpr int kLeastSymbols = 4;
+    void measureTurns(const Symbol& symbol, Layout layout, int burst_symbol, int shift, Turns& turns) const;
+    float fitOf(const Turns& turns, Layout layout, int burst_symbol) const;
+    static float pilotQuality(float sum, int symbols);
     Match findPilots(Layout layout, int shift, std::optional<int> expected = std::nullopt) const;
     Match findKnownPilots(int shift, std::optional<int> expected) const;
     Match searchPilots() const;
+    int symbolsIn(const Match& match, int place) const;
+    std::optional<int> placeOf(const Match& match) const;
     bool equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, bool refine, Points& points, float& error, float& shape);
     static bool isAnswer(const Points& points);
     template <int kBits, typename Run>
@@ -226,8 +277,12 @@ private:
     LdpcDecoder m_ldpc;
     FillingDecoder m_filling;
     QuickWay m_filling_way;
-    // Without refining the channel.
+    // Without refining the channel: for all that was received, and for one of two antennas.
     QuickWay m_plain_way;
+    QuickWay m_plain_quick_way;
+    OneAntennaWay m_one_antenna_way;
+    // One antenna after both together were not enough.
+    QuickWay m_rescue_way;
 
     // Taps of the resampler for each of its 28 phases.
     std::vector<float> m_taps;
@@ -238,8 +293,18 @@ private:
     size_t m_antennas = 2;
     std::array<std::vector<float>, 2> m_re;
     std::array<std::vector<float>, 2> m_im;
+    // Those of a piece, to be multiplied with the scale: half as much memory to write and to read.
+    bool m_is_piece = false;
+    std::array<std::vector<int16_t>, 2> m_piece_re;
+    std::array<std::vector<int16_t>, 2> m_piece_im;
+    std::array<float, 2> m_piece_scales = {};
+    // Samples of each.
+    size_t m_count = 0;
     std::vector<Symbol> m_symbols;
     size_t m_symbol_count = 0;
+    // The only one that is worked on, when each symbol goes from its samples to its points at once.
+    Symbol m_passing;
+    Turns m_turns;
     // Where the first of them starts, in resampled samples of the recording.
     int m_first_start = 0;
 

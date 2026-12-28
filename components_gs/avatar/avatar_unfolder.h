@@ -29,26 +29,39 @@ public:
     Unfolder();
 
     // The signal of kWords words is `centre_mhz` above the frequency that the adapter is tuned to; its centre is at 0 in
-    // the result, and its mean power is 1. For each antenna: real and imaginary parts, kOut of each. `levels` are how
-    // strong the antennas were in units of the converter.
-    void unfold(const uint64_t* words, int centre_mhz, const std::array<std::array<float*, 2>, 2>& out, std::array<float, 2>& levels);
+    // the result, and its mean power is 1 when it is multiplied with `scales`. For each antenna: real and imaginary parts,
+    // kOut of each. `levels` are how strong the antennas were in units of the converter.
+    void unfold(const uint64_t* words, int centre_mhz, const std::array<std::array<int16_t*, 2>, 2>& out, std::array<float, 2>& scales, std::array<float, 2>& levels);
+
+    // Only one of the two antennas of such a piece.
+    void unfoldAntenna(const uint64_t* words, size_t antenna, int centre_mhz, const std::array<int16_t*, 2>& out, float& scale, float& level);
 
     // How strong one antenna is in such a piece, without anything else: much faster.
     static float level(const uint64_t* words, size_t antenna);
 
     // The same two for a piece of an RTL8822E, with its only antenna.
-    void unfoldOne(const uint64_t* words, int centre_mhz, const std::array<float*, 2>& out, float& level);
+    void unfoldOne(const uint64_t* words, int centre_mhz, const std::array<int16_t*, 2>& out, float& scale, float& level);
     static float levelOfOne(const uint64_t* words);
     // Of a few words in a row.
     static float levelOfFew(const uint64_t* words, size_t count);
 
 private:
-    // Fills m_between for one antenna. `parts` are its early and then its late samples.
-    template <typename Value>
-    void fillAntenna(const std::array<const Value*, 4>& parts, int centre_mhz, size_t antenna, float& level, std::array<const int16_t*, 4>& inputs, std::array<float, 4>& scales);
+    template <size_t kAntennas, typename Value, typename PartsAt>
+    void unfoldChunks(const std::array<std::array<double, 12>, 2>& corrections, int centre_mhz, PartsAt partsAt, const std::array<int16_t*, 4>& out);
+    template <size_t kAntennas>
+    void unfoldBytes(const uint64_t* words, const std::array<size_t, kAntennas>& antennas, int centre_mhz, const std::array<int16_t*, 4>& out, float* scales, float* levels);
+    static float scaleOf(float level, double gain);
 
-    static constexpr size_t kMargin = 32;
-    // Early and late samples of an antenna, real and imaginary parts, with zeros around them.
+    // So many words at once.
+    static constexpr size_t kChunk = 256;
+    // The samples between are ready up to so many words before the end of a chunk.
+    static constexpr size_t kLateWords = 32;
+    // So many samples of the chunk before are still needed, and what whole vectors read beyond both ends.
+    static constexpr size_t kKept = 64;
+    static constexpr size_t kSpareEnd = 16;
+    static constexpr size_t kSampleRow = kSpareEnd + kKept + kChunk + kSpareEnd;
+    static constexpr size_t kBetweenRow = kSpareEnd + kKept + 2 * kChunk + kSpareEnd;
+    // Early and late samples of both antennas, real and imaginary parts.
     std::vector<int16_t> m_samples;
     // Those at 20 MS/s.
     std::vector<int16_t> m_between;

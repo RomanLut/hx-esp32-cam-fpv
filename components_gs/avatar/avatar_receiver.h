@@ -82,6 +82,8 @@ public:
         // While blocks arrive: recordings without one that could be read.
         uint64_t failed = 0;
         double decoding_ms = 0.0;
+        // Pieces that were read with only one of the two antennas, which was enough.
+        uint64_t one_antenna = 0;
         int calls = 0;
         // How often VideoRate went to a better or a worse step.
         uint32_t steps_up = 0;
@@ -153,6 +155,12 @@ private:
     VideoRate::Totals m_totals;
     Status m_status;
     std::optional<float> m_worst_quality;
+    // Pieces since the last one that tells how good the signal is.
+    int m_without_quality = 0;
+    // How long a piece takes with one of two antennas and with both, and the quality with one.
+    float m_one_ms = 0.0f;
+    float m_both_ms = 0.0f;
+    std::optional<float> m_one_antenna_db;
 
     // Messages for the VTX, also under m_link_mutex.
     VtxSettings m_vtx_settings;
@@ -193,7 +201,7 @@ private:
 
 //===================================================================================
 //===================================================================================
-// The packets for the beacons. One takes about 10 ms on a slow processor and is needed every 7 ms at first, so they are
+// The packets for the beacons. One takes about 3 ms on a slow processor and is needed every 7 ms at first, so they are
 // made before. They repeat with every call of the VTX.
 class BeaconPackets
 {

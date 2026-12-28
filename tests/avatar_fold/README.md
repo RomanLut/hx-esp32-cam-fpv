@@ -390,6 +390,19 @@ With a VTX that was just switched on, the video came by itself: 60 pictures per 
 
 This may also be what held the beacons back with Bluetooth switched on, see above. That is not tested.
 
+The same evening, on the Raspberry Pi 4 without a VTX, 8 to 27 % of the beacons still stayed in the adapter at 5735 MHz, and none at 5839 MHz: a busy Wi-Fi network was near the first one. The receiver finds the next packet right after the reset. Runs of 8 to 12 seconds, in turns:
+
+| | Beacons held back |
+| --- | --- |
+| As before | 76 to 355 of 915 to 1334 |
+| The check for a busy channel off, bits 14 and 15 of register 0x0520 | as many |
+| Another reset, right before the gate opens | as many |
+| No receive antennas (lowest byte of 0x0808) from the reset until the gate shuts | 0, in every run |
+
+- The antennas come back when the gate shuts. When they came back only with the next recording, the level was far too low.
+- The gain has to be set again at the same time. Without that, the 25 % of the frames without a beacon had 14.4 in place of 18.4 at antenna A and 15.0 in place of 13.0 at B. With it, the levels of all four pieces are the same as before, also in their first microseconds.
+- Another adapter on the same channel with the same IDs spoils such a test, and its own as well. Use made-up IDs when no VTX is needed.
+
 ## The ground station's receiver
 
 `link replay` with four recordings of `link`, 4000 pieces each, 27 December 2026, on the PC:
@@ -568,3 +581,21 @@ In the app on the Oculus Go, the same day, 50 seconds after the start of the vid
 | Processor | 1.5 to 1.7 ms for a piece; the whole app takes 1.2 cores |
 
 At the start 159 blocks were lost: the VTX begins with 6 bits per carrier, before it does what the beacons ask for. The ground station then asks for the least video for the first 3 seconds.
+
+### On the Raspberry Pi 4
+
+Two recordings of 4000 pieces from a real VTX, replayed at the speed of the reception with four threads at 1500 MHz. Processor time for each:
+
+| Step | 2 bits per carrier | 4 bits per carrier |
+|---|---|---|
+| As on the Oculus Go | 24.0 s | 27.1 s |
+| No clearing of memory that is written anyway | 19.0 s | 22.2 s |
+| Unfolding in chunks of 256 words, results in 16 bits | 14.6 s | 16.2 s |
+| Each symbol from its samples to its points at once | 12.7 s | 14.8 s |
+| One antenna alone where that is enough | 9.6 s | 11.9 s |
+
+The memory was the limit, not the calculations: with one thread a piece took 2.6 ms, with four at the same time 4.6 ms. The four cores share 1 MB of cache, and each thread had 260 KB of spectra and 170 KB of points between the steps.
+
+One antenna alone is tried first, the one that worked last. When a block is not complete with it, both are used, and when both fail together, one alone is tried. Of 7500 pieces in five recordings, all that were complete before still are, and 31 more. Every eighth piece takes both in any case, to measure the quality.
+
+The packets for the beacons took 7.6 ms each, longer than a frame. That does not matter for those that are made before, but a message for the VTX consists of several new ones in a row: all of them were late, and the VTX never got a setting. The filter, the turn and the best fit are one matrix now, and a packet takes 2.8 ms. It is the same to the last bit.

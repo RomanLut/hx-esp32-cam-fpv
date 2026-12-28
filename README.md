@@ -64,7 +64,7 @@ Open source digital FPV system based on esp32cam https://romanlut.github.io/hx-e
 - [x] telemetry sharing on RPI Bluetooth for Android Telemetry Viewer https://github.com/RomanLut/android-taranis-smartport-telemetry
 - [x] hx_esp32_rc BLE direct mode communication
 - [x] analog receiver in GS
-- [x] Walksnail Avatar reception in GS (Android, Oculus)
+- [x] Walksnail Avatar reception in GS
 - [x] **Release v0.7.5**
 - [ ] color grading on GS ?
 - [ ] tune image stabilization
@@ -282,7 +282,7 @@ Tested cards:
 | RTL8812BU / RTL8822BU | ? | + | + | + | + | - |
 | RTL8812EU | - | + | + | + | + | + |
 
-The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** card. RTL8812EU cards show 5.8 and 5.2 GHz, not 2.4 GHz. The [Analog](/doc/analog.md) mode, which shows the picture of an analog camera, works with the same cards. The [Walksnail Avatar](/doc/avatar.md) mode, which shows the picture of a Walksnail Avatar VTX, works with the same cards, but only on an Android, Oculus Go or Oculus Quest ground station.
+The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** card. RTL8812EU cards show 5.8 and 5.2 GHz, not 2.4 GHz. The [Analog](/doc/analog.md) mode, which shows the picture of an analog camera, works with the same cards. The [Walksnail Avatar](/doc/avatar.md) mode, which shows the picture of a Walksnail Avatar VTX, works with the same cards.
 
 On Radxa, Raspberry Pi and Linux, cards can be plugged in or swapped while the ground station is running, and it also starts without a card.
 

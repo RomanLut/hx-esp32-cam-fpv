@@ -7,6 +7,7 @@
 #include <cstring>
 #include <numbers>
 #include <type_traits>
+#include <utility>
 
 #include "avatar_vector.h"
 
@@ -138,10 +139,23 @@ inline void forRunsOfData(const Row& row, Run run)
 
 //===================================================================================
 //===================================================================================
+// Copies `count` values, a multiple of four. A memcpy() of 64 bytes is a call on 32-bit ARM.
+template <typename Count>
+inline void copyRun(const float* from, float* to, Count count)
+{
+    static_assert(count % 4 == 0);
+    for (size_t n = 0; n < count; n += 4)
+    {
+        store(to + n, load(from + n));
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Leaves the pilots out.
 inline void takeData(const Row& row, const CarrierValues& from, DataValues& to)
 {
-    forRunsOfData(row, [&](size_t at, size_t d, auto count) { std::memcpy(&to[d], &from[at], count * sizeof(float)); });
+    forRunsOfData(row, [&](size_t at, size_t d, auto count) { copyRun(&from[at], &to[d], count); });
 }
 
 //===================================================================================
@@ -149,7 +163,7 @@ inline void takeData(const Row& row, const CarrierValues& from, DataValues& to)
 // The other way round. The places of the pilots get no useful values.
 inline void putData(const Row& row, const DataValues& from, PaddedValues& to)
 {
-    forRunsOfData(row, [&](size_t at, size_t d, auto count) { std::memcpy(&to[at], &from[d], count * sizeof(float)); });
+    forRunsOfData(row, [&](size_t at, size_t d, auto count) { copyRun(&from[d], &to[at], count); });
     to.clearEnd();
 }
 
@@ -462,7 +476,7 @@ void RecordingDecoder::resample(const uint64_t* samples, size_t count, std::arra
 // angle between the two tells how much the signal is off. When that place is known, it is enough to look around it.
 float RecordingDecoder::findSymbols(std::optional<size_t> expected, size_t& start, double& offset) const
 {
-    const size_t count = m_re[0].size();
+    const size_t count = m_count;
     if (count < 4 * kSymbolSize)
     {
         return 0.0f;
@@ -477,26 +491,31 @@ float RecordingDecoder::findSymbols(std::optional<size_t> expected, size_t& star
     const size_t places = expected ? 2 * kNearStart : kSymbolSize;
     const size_t end = first_place + (expected ? places + kPrefix : kSymbolSize);
     const std::array<std::pair<size_t, size_t>, 2> parts = {{{first_place, std::min(end, size_t{kSymbolSize})}, {0, std::max(end, size_t{kSymbolSize}) - kSymbolSize}}};
-    for (size_t antenna = 0; antenna < m_antennas; antenna++)
+    const auto add = [&](const auto& all_re, const auto& all_im, float scale)
     {
+        const Four scales = all(scale);
         for (size_t s = 0; s < symbols; s++)
         {
-            const float* __restrict re = &m_re[antenna][s * kSymbolSize];
-            const float* __restrict im = &m_im[antenna][s * kSymbolSize];
+            const auto* __restrict re = &all_re[s * kSymbolSize];
+            const auto* __restrict im = &all_im[s * kSymbolSize];
             for (const auto& [from, until] : parts)
             {
                 for (size_t n = from; n < until; n += 4)
                 {
-                    const Four r = load(re + n);
-                    const Four i = load(im + n);
-                    const Four late_r = load(re + n + kFftSize);
-                    const Four late_i = load(im + n + kFftSize);
+                    const Four r = loadScaled(re + n, scales);
+                    const Four i = loadScaled(im + n, scales);
+                    const Four late_r = loadScaled(re + n + kFftSize, scales);
+                    const Four late_i = loadScaled(im + n + kFftSize, scales);
                     store(&same_re[n], load(&same_re[n]) + r * late_r + i * late_i);
                     store(&same_im[n], load(&same_im[n]) + r * late_i - i * late_r);
                     store(&power[n], load(&power[n]) + all(0.5f) * (r * r + i * i + late_r * late_r + late_i * late_i));
                 }
             }
         }
+    };
+    for (size_t antenna = 0; antenna < m_antennas; antenna++)
+    {
+        m_is_piece ? add(m_piece_re[antenna], m_piece_im[antenna], m_piece_scales[antenna]) : add(m_re[antenna], m_im[antenna], 1.0f);
     }
     double sum_re = 0.0;
     double sum_im = 0.0;
@@ -533,12 +552,10 @@ float RecordingDecoder::findSymbols(std::optional<size_t> expected, size_t& star
 
 //===================================================================================
 //===================================================================================
-// Spectra of all symbols that are there as a whole, without the part of the offset that is less than a carrier.
-void RecordingDecoder::transformSymbols(size_t start, double offset)
+// Finds the symbols that are there as a whole.
+void RecordingDecoder::placeSymbols(size_t start)
 {
-    static_assert(kFftSize == SymbolFft::kSize);
-    m_fft.setOffset(offset);
-    const int count = static_cast<int>(m_re[0].size());
+    const int count = static_cast<int>(m_count);
     m_symbol_count = 0;
     int first = 0;
     for (int number = -1; number * kSymbolSize < count; number++)
@@ -555,25 +572,121 @@ void RecordingDecoder::transformSymbols(size_t start, double offset)
             first = number;
             m_first_start = begins;
         }
-        if (m_symbols.size() == m_symbol_count)
-        {
-            Symbol symbol = {};
-            for (size_t antenna = 0; antenna < 2; antenna++)
-            {
-                symbol.re[antenna].resize(kFftSize);
-                symbol.im[antenna].resize(kFftSize);
-            }
-            m_symbols.push_back(std::move(symbol));
-        }
-        Symbol& symbol = m_symbols[m_symbol_count++];
-        symbol.number = number - first;
-        symbol.early = begins + kPrefix - from;
+        m_symbols.resize(std::max(m_symbols.size(), m_symbol_count + 1));
+        SymbolPlace& place = m_symbols[m_symbol_count++].place;
+        place.number = number - first;
+        place.early = begins + kPrefix - from;
+        place.from = static_cast<size_t>(from);
+    }
+}
 
-        for (size_t antenna = 0; antenna < m_antennas; antenna++)
+//===================================================================================
+//===================================================================================
+// The spectrum of one symbol, without the part of the offset that SymbolFft::setOffset() was told.
+void RecordingDecoder::transformSymbol(const SymbolPlace& place, Symbol& symbol)
+{
+    static_assert(kFftSize == SymbolFft::kSize);
+    symbol.place = place;
+    for (size_t antenna = 0; antenna < m_antennas; antenna++)
+    {
+        symbol.re[antenna].resize(kFftSize);
+        symbol.im[antenna].resize(kFftSize);
+        float* const to_re = symbol.re[antenna].data();
+        float* const to_im = symbol.im[antenna].data();
+        if (m_is_piece)
         {
-            m_fft.transform(&m_re[antenna][static_cast<size_t>(from)], &m_im[antenna][static_cast<size_t>(from)], symbol.re[antenna].data(), symbol.im[antenna].data());
+            m_fft.transform(&m_piece_re[antenna][place.from], &m_piece_im[antenna][place.from], m_piece_scales[antenna], to_re, to_im);
+            continue;
+        }
+        m_fft.transform(&m_re[antenna][place.from], &m_im[antenna][place.from], to_re, to_im);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+void RecordingDecoder::transformSymbols()
+{
+    for (size_t s = 0; s < m_symbol_count; s++)
+    {
+        transformSymbol(m_symbols[s].place, m_symbols[s]);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// How the received pilots turn from each one to the next, if they are where `burst_symbol` has them.
+void RecordingDecoder::measureTurns(const Symbol& symbol, Layout layout, int burst_symbol, int shift, Turns& turns) const
+{
+    turns.power = {1e-9f, 1e-9f};
+    const std::array<uint16_t, kPilots>& places = pilotPlaces(layout, burst_symbol);
+    for (size_t antenna = 0; antenna < m_antennas; antenna++)
+    {
+        const float* from_re = &symbol.re[antenna][static_cast<size_t>(shift + kMiddle - kCarriers / 2)];
+        const float* from_im = &symbol.im[antenna][static_cast<size_t>(shift + kMiddle - kCarriers / 2)];
+        for (size_t half = 0; half < 2; half++)
+        {
+            // One more, for the neighbour of the last one.
+            alignas(16) std::array<float, kHalfPilots + 4> re = {};
+            alignas(16) std::array<float, kHalfPilots + 4> im = {};
+            for (size_t k = 0; k < kHalfPilots; k++)
+            {
+                const size_t at = places[2 * k + half];
+                re[k] = from_re[at];
+                im[k] = from_im[at];
+            }
+            Four power = {};
+            for (size_t k = 0; k < kHalfPilots; k += 4)
+            {
+                const Four r = load(&re[k]);
+                const Four i = load(&im[k]);
+                const Four next_r = load(&re[k + 1]);
+                const Four next_i = load(&im[k + 1]);
+                power += r * r + i * i;
+                store(&turns.re[half][antenna][k], next_r * r + next_i * i);
+                store(&turns.im[half][antenna][k], next_i * r - next_r * i);
+            }
+            turns.power[half] += sumOf(power);
         }
     }
+}
+
+//===================================================================================
+//===================================================================================
+// How well they match those of a symbol of the burst, 0 to 1. Each half of the pilots by itself: only one is sent by a
+// transmitter with one antenna, the other is noise.
+float RecordingDecoder::fitOf(const Turns& turns, Layout layout, int burst_symbol) const
+{
+    const size_t half = turns.power[1] > turns.power[0] ? 1 : 0;
+    const std::array<float, kHalfPilots>& steps = pilotSteps(layout, burst_symbol)[half];
+    float same = 0.0f;
+    for (size_t antenna = 0; antenna < m_antennas; antenna++)
+    {
+        std::array<Four, 2> sum_re = {};
+        std::array<Four, 2> sum_im = {};
+        const float* turns_re = turns.re[half][antenna].data();
+        const float* turns_im = turns.im[half][antenna].data();
+        for (size_t k = 0; k < kHalfPilots; k += 8)
+        {
+            for (size_t part = 0; part < 2; part++)
+            {
+                const Four step = load(&steps[k + 4 * part]);
+                sum_re[part] += step * load(turns_re + k + 4 * part);
+                sum_im[part] += step * load(turns_im + k + 4 * part);
+            }
+        }
+        const float same_re = sumOf(sum_re[0] + sum_re[1]);
+        const float same_im = sumOf(sum_im[0] + sum_im[1]);
+        same += std::sqrt(same_re * same_re + same_im * same_im);
+    }
+    return same / turns.power[half];
+}
+
+//===================================================================================
+//===================================================================================
+// The mean of all symbols. Few of them fit by chance more easily than many.
+float RecordingDecoder::pilotQuality(float sum, int symbols)
+{
+    return symbols >= kLeastSymbols ? sum / static_cast<float>(symbols + 1) : 0.0f;
 }
 
 //===================================================================================
@@ -583,108 +696,44 @@ void RecordingDecoder::transformSymbols(size_t start, double offset)
 // the symbol of the burst that the first received one should be; the others are not tried then.
 RecordingDecoder::Match RecordingDecoder::findPilots(Layout layout, int shift, std::optional<int> expected) const
 {
-    // How the received pilots turn from each one to the next. There are only three sets of places for them, so all
-    // symbols of a burst can be compared with the same turns.
+    // There are only three sets of places for the pilots, so all symbols of a burst can be compared with the same turns.
     constexpr size_t kPlaces = 9;
-    struct Turns
-    {
-        bool known = false;
-        std::array<float, 2> power = {1e-9f, 1e-9f};
-        // For each half of the pilots and each antenna.
-        std::array<std::array<std::array<float, kHalfPilots>, 2>, 2> re;
-        std::array<std::array<std::array<float, kHalfPilots>, 2>, 2> im;
-    };
     std::vector<std::array<float, kBurstSymbols>> fits(m_symbol_count);
     for (size_t s = 0; s < m_symbol_count; s++)
     {
         const Symbol& symbol = m_symbols[s];
         std::array<Turns, kPlaces> all_turns;
-        const int from = expected ? std::clamp(*expected + symbol.number, 0, kBurstSymbols - 1) : 0;
+        std::array<bool, kPlaces> are_known = {};
+        const int from = expected ? std::clamp(*expected + symbol.place.number, 0, kBurstSymbols - 1) : 0;
         const int until = expected ? from + 1 : kBurstSymbols;
         for (int burst_symbol = from; burst_symbol < until; burst_symbol++)
         {
-            const Row& known = rowOf(layout, burst_symbol);
-            Turns& turns = all_turns[known.pilots[0]];
-            if (!turns.known)
+            const size_t places = rowOf(layout, burst_symbol).pilots[0];
+            if (!std::exchange(are_known[places], true))
             {
-                turns.known = true;
-                const std::array<uint16_t, kPilots>& places = pilotPlaces(layout, burst_symbol);
-                for (size_t antenna = 0; antenna < m_antennas; antenna++)
-                {
-                    const float* from_re = &symbol.re[antenna][static_cast<size_t>(shift + kMiddle - kCarriers / 2)];
-                    const float* from_im = &symbol.im[antenna][static_cast<size_t>(shift + kMiddle - kCarriers / 2)];
-                    for (size_t half = 0; half < 2; half++)
-                    {
-                        // One more, for the neighbour of the last one.
-                        alignas(16) std::array<float, kHalfPilots + 4> re = {};
-                        alignas(16) std::array<float, kHalfPilots + 4> im = {};
-                        for (size_t k = 0; k < kHalfPilots; k++)
-                        {
-                            const size_t at = places[2 * k + half];
-                            re[k] = from_re[at];
-                            im[k] = from_im[at];
-                        }
-                        Four power = {};
-                        for (size_t k = 0; k < kHalfPilots; k += 4)
-                        {
-                            const Four r = load(&re[k]);
-                            const Four i = load(&im[k]);
-                            const Four next_r = load(&re[k + 1]);
-                            const Four next_i = load(&im[k + 1]);
-                            power += r * r + i * i;
-                            store(&turns.re[half][antenna][k], next_r * r + next_i * i);
-                            store(&turns.im[half][antenna][k], next_i * r - next_r * i);
-                        }
-                        turns.power[half] += sumOf(power);
-                    }
-                }
+                measureTurns(symbol, layout, burst_symbol, shift, all_turns[places]);
             }
-            // Each half of the pilots by itself. Only one is sent by a transmitter with one antenna, the other is noise.
-            const size_t half = turns.power[1] > turns.power[0] ? 1 : 0;
-            const std::array<float, kHalfPilots>& steps = pilotSteps(layout, burst_symbol)[half];
-            float same = 0.0f;
-            for (size_t antenna = 0; antenna < m_antennas; antenna++)
-            {
-                std::array<Four, 2> sum_re = {};
-                std::array<Four, 2> sum_im = {};
-                const float* turns_re = turns.re[half][antenna].data();
-                const float* turns_im = turns.im[half][antenna].data();
-                for (size_t k = 0; k < kHalfPilots; k += 8)
-                {
-                    for (size_t part = 0; part < 2; part++)
-                    {
-                        const Four step = load(&steps[k + 4 * part]);
-                        sum_re[part] += step * load(turns_re + k + 4 * part);
-                        sum_im[part] += step * load(turns_im + k + 4 * part);
-                    }
-                }
-                const float same_re = sumOf(sum_re[0] + sum_re[1]);
-                const float same_im = sumOf(sum_im[0] + sum_im[1]);
-                same += std::sqrt(same_re * same_re + same_im * same_im);
-            }
-            fits[s][static_cast<size_t>(burst_symbol)] = same / turns.power[half];
+            fits[s][static_cast<size_t>(burst_symbol)] = fitOf(all_turns[places], layout, burst_symbol);
         }
     }
     Match best;
     best.layout = layout;
     best.shift = shift;
-    const int last = m_symbols[m_symbol_count - 1].number;
-    constexpr int kLeastSymbols = 4;
+    const int last = m_symbols[m_symbol_count - 1].place.number;
     for (int first = kLeastSymbols - 1 - last; first <= kBurstSymbols - kLeastSymbols; first++)
     {
         float sum = 0.0f;
         int inside = 0;
         for (size_t s = 0; s < m_symbol_count; s++)
         {
-            const int row = first + m_symbols[s].number;
+            const int row = first + m_symbols[s].place.number;
             if (row >= 0 && row < kBurstSymbols)
             {
                 sum += fits[s][static_cast<size_t>(row)];
                 inside++;
             }
         }
-        // Few symbols fit by chance more easily than many.
-        const float quality = inside >= kLeastSymbols ? sum / static_cast<float>(inside + 1) : 0.0f;
+        const float quality = pilotQuality(sum, inside);
         if (quality > best.quality)
         {
             best.quality = quality;
@@ -1016,8 +1065,8 @@ struct Share
     CarrierValues re;
     CarrierValues im;
     CarrierValues power;
-    // How much this antenna counts.
-    float trust = 0.0f;
+    // How much this antenna counts. Without a value here: with one, GCC clears all of this for every symbol, 42 KB.
+    float trust;
 
     void set(size_t n, Four in_re, Four in_im, Four channel_re, Four channel_im)
     {
@@ -1314,7 +1363,7 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
             same_re += re[k + 1] * re[k] + im[k + 1] * im[k];
             same_im += im[k + 1] * re[k] - re[k + 1] * im[k];
         }
-        const float known_slope = 2.0f * kPi * static_cast<float>(symbol.early) / kFftSize;
+        const float known_slope = 2.0f * kPi * static_cast<float>(symbol.place.early) / kFftSize;
         const float rest = std::remainder(std::atan2(same_im, same_re) + known_slope * spacing, 2.0f * kPi);
         Carriers& in = received[antenna];
         takeCarriers(symbol, antenna, match.shift, known_slope - rest / spacing, in);
@@ -1543,7 +1592,7 @@ void RecordingDecoder::takeBits(size_t symbols)
                 // The mask of the comparison is -1.
                 bytes -= reinterpret_cast<Bytes>(bytes == 0);
                 bytes = picked<15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0>(bytes, bytes);
-                std::memcpy(to + bit * kGroups + kDataCarriers - 16 - d, &bytes, sizeof(bytes));
+                stored(to + bit * kGroups + kDataCarriers - 16 - d, bytes);
             }
         }
     }
@@ -1572,8 +1621,7 @@ void RecordingDecoder::takeSigns(size_t parts, size_t stretches)
             const int8_t* from = &m_quantized[part * part_size + line];
             for (size_t stretch = 0; stretch < stretches; stretch++, from += stretch_size)
             {
-                Bytes bits;
-                std::memcpy(&bits, from, sizeof(bits));
+                const Bytes bits = loaded<Bytes>(from);
                 Bytes& one = ones[stretch / 8];
                 Bytes& known = sure[stretch / 8];
                 one = withHighest(one, bits);
@@ -1630,6 +1678,41 @@ void RecordingDecoder::QuickWay::tried(bool worked)
 {
     m_failures = worked ? 0 : m_failures + 1;
     m_rest = m_failures >= kMostFailures ? kRest : 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Every eighth piece takes both antennas in any case: only these tell how good the signal is.
+bool RecordingDecoder::OneAntennaWay::isNext()
+{
+    constexpr uint32_t kBothEvery = 8;
+    if (m_rest > 0)
+    {
+        m_rest--;
+        return false;
+    }
+    return ++m_count % kBothEvery != 0;
+}
+
+//===================================================================================
+//===================================================================================
+// A try that failed costs about as much as three save. After one, the other antenna has its turn.
+void RecordingDecoder::OneAntennaWay::tried(bool worked)
+{
+    constexpr float kSmoothing = 0.1f;
+    constexpr float kLeastWorked = 0.75f;
+    constexpr int kPieces = 64;
+    m_worked += kSmoothing * ((worked ? 1.0f : 0.0f) - m_worked);
+    if (worked)
+    {
+        return;
+    }
+    m_antenna = 1 - m_antenna;
+    if (m_worked < kLeastWorked)
+    {
+        m_worked = kAfterRest;
+        m_rest = kPieces;
+    }
 }
 
 //===================================================================================
@@ -1758,7 +1841,9 @@ Reception RecordingDecoder::decode(const uint64_t* samples, size_t count, std::o
 {
     Reception result;
     m_antennas = 2;
+    m_is_piece = false;
     resample(samples, count, result.levels);
+    m_count = m_re[0].size();
     return decodeSamples(std::move(result), offset, std::nullopt);
 }
 
@@ -1773,24 +1858,95 @@ Reception RecordingDecoder::decodePiece(const uint64_t* words, std::optional<dou
     m_antennas = format == PieceFormat::OneAntenna ? 1 : 2;
     for (size_t antenna = 0; antenna < m_antennas; antenna++)
     {
-        m_re[antenna].resize(Unfolder::kOut);
-        m_im[antenna].resize(Unfolder::kOut);
+        m_piece_re[antenna].resize(Unfolder::kOut);
+        m_piece_im[antenna].resize(Unfolder::kOut);
     }
+    m_is_piece = true;
+    m_count = Unfolder::kOut;
     Reception result;
     if (format == PieceFormat::OneAntenna)
     {
-        m_unfolder->unfoldOne(words, m_offset_mhz, {m_re[0].data(), m_im[0].data()}, result.levels[0]);
+        m_unfolder->unfoldOne(words, m_offset_mhz, {m_piece_re[0].data(), m_piece_im[0].data()}, m_piece_scales[0], result.levels[0]);
         return decodeSamples(std::move(result), offset, start);
     }
-    m_unfolder->unfold(words, m_offset_mhz, {{{m_re[0].data(), m_im[0].data()}, {m_re[1].data(), m_im[1].data()}}}, result.levels);
-    return decodeSamples(std::move(result), offset, start);
+    const auto isRead = [](const Reception& reception)
+    {
+        return reception.answer || std::any_of(reception.blocks.begin(), reception.blocks.end(), [](const Block& block) { return block.complete; });
+    };
+    const auto readWith = [&](size_t antenna)
+    {
+        Reception quick;
+        m_antennas = 1;
+        m_unfolder->unfoldAntenna(words, antenna, m_offset_mhz, {m_piece_re[0].data(), m_piece_im[0].data()}, m_piece_scales[0], quick.levels[antenna]);
+        quick.levels[1 - antenna] = Unfolder::level(words, 1 - antenna);
+        quick = decodeSamples(std::move(quick), offset, start, true);
+        quick.one_antenna = true;
+        m_antennas = 2;
+        return quick;
+    };
+    const bool is_known = offset && start;
+    if (is_known && m_one_antenna_way.isNext())
+    {
+        Reception quick = readWith(m_one_antenna_way.antenna());
+        const bool worked = isRead(quick);
+        m_one_antenna_way.tried(worked);
+        if (worked)
+        {
+            return quick;
+        }
+        result.second_try = true;
+    }
+    m_unfolder->unfold(words, m_offset_mhz, {{{m_piece_re[0].data(), m_piece_im[0].data()}, {m_piece_re[1].data(), m_piece_im[1].data()}}}, m_piece_scales, result.levels);
+    result = decodeSamples(std::move(result), offset, start);
+    // One that has nothing but noise can spoil what the other one receives.
+    if (is_known && result.synced && !isRead(result) && m_rescue_way.pays())
+    {
+        Reception quick = readWith(m_one_antenna_way.antenna());
+        const bool worked = isRead(quick);
+        m_rescue_way.tried(worked);
+        if (worked)
+        {
+            quick.second_try = true;
+            return quick;
+        }
+    }
+    return result;
+}
+
+//===================================================================================
+//===================================================================================
+// How many of the received symbols belong to the block at this place of the burst.
+int RecordingDecoder::symbolsIn(const Match& match, int place) const
+{
+    const int first = kHeaderSymbols + place * kBlockSymbols;
+    return static_cast<int>(std::count_if(m_symbols.begin(), m_symbols.begin() + static_cast<ptrdiff_t>(m_symbol_count), [&](const Symbol& symbol)
+    {
+        const int row = match.symbol + symbol.place.number;
+        return row >= first && row < first + kBlockSymbols;
+    }));
+}
+
+//===================================================================================
+//===================================================================================
+// The place in the burst of the block with enough symbols to be tried.
+std::optional<int> RecordingDecoder::placeOf(const Match& match) const
+{
+    for (int place = 0; place < kBlocks; place++)
+    {
+        if (symbolsIn(match, place) >= kSymbolsNeeded)
+        {
+            return place;
+        }
+    }
+    return {};
 }
 
 //===================================================================================
 //===================================================================================
 // From the signal at 22.4 MS/s to the blocks. `result` has the levels.
-Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double> offset, std::optional<double> expected)
+Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double> offset, std::optional<double> expected, bool quick)
 {
+    result.blocks.clear();
     size_t start = 0;
     double part = 0.0;
     if (expected)
@@ -1814,16 +1970,38 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
     {
         return result;
     }
-    transformSymbols(start, part);
-    if (m_symbol_count < 4)
+    placeSymbols(start);
+    m_fft.setOffset(part);
+    if (m_symbol_count < kLeastSymbols)
     {
         return result;
     }
 
     // The part of the offset jumps by a whole carrier when it passes half of one; the known offset tells where it is.
     Match match;
-    if (offset)
+    // When all is known already, each symbol goes from its samples to its points at once, and its pilots are only checked on
+    // the way. The spectra of all symbols are 260 KB, for which there is no room in the cache: the four threads of a
+    // Raspberry Pi 4 share 1 MB, and waited for the memory during more than a third of the time.
+    bool one_pass = offset && expected && m_layout_proven;
+    if (one_pass)
     {
+        match.layout = m_last_layout;
+        match.shift = static_cast<int>(std::lround(*offset - part));
+        match.symbol = static_cast<int>(std::lround((m_first_start - *expected * kUp / kDown) / kSymbolSize));
+        one_pass = placeOf(match).has_value();
+    }
+    if (quick && !one_pass)
+    {
+        return result;
+    }
+    if (one_pass)
+    {
+        // Until the pilots were seen.
+        match.quality = kLeastPilots;
+    }
+    else if (offset)
+    {
+        transformSymbols();
         const int shift = static_cast<int>(std::lround(*offset - part));
         if (expected)
         {
@@ -1836,6 +2014,7 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
     }
     else
     {
+        transformSymbols();
         match = searchPilots();
         m_layout_proven = false;
     }
@@ -1854,12 +2033,7 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
     for (int place = 0; place < kBlocks; place++)
     {
         const int first = kHeaderSymbols + place * kBlockSymbols;
-        const auto inside = [&](const Symbol& symbol)
-        {
-            const int row = match.symbol + symbol.number;
-            return row >= first && row < first + kBlockSymbols;
-        };
-        const int symbols = static_cast<int>(std::count_if(m_symbols.begin(), m_symbols.begin() + static_cast<ptrdiff_t>(m_symbol_count), inside));
+        const int symbols = symbolsIn(match, place);
         if (symbols < kSymbolsNeeded)
         {
             continue;
@@ -1868,16 +2042,22 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
         // The pilots alone are enough for a good signal; only a block that does not come out right is worth the refining,
         // and the other modulations. When nearly every block needs it, trying without is only lost time.
         const std::array<std::pair<int, bool>, 4> ways = {{{m_last_bits, false}, {m_last_bits, true}, {m_last_bits == 6 ? 4 : 6, true}, {m_last_bits == 2 ? 4 : 2, true}}};
-        const bool plain_pays = m_plain_way.pays();
+        QuickWay& plain_way = quick ? m_plain_quick_way : m_plain_way;
+        const bool plain_pays = plain_way.pays();
         // With a weak signal the other modulations took as long as the right one, for each block that was lost anyway.
-        const bool others_pay = !m_asked_bits || m_other_bits_way.pays();
+        const bool others_pay = !quick && (!m_asked_bits || m_other_bits_way.pays());
         bool has_shape = false;
         for (const auto& [bits, refine] : ways)
         {
-            const bool other = bits != m_last_bits && bits != m_asked_bits;
+            const bool other = bits != m_last_bits && (quick || bits != m_asked_bits);
             if ((!refine && !plain_pays) || (other && !others_pay))
             {
                 continue;
+            }
+            if (has_shape && std::exchange(one_pass, false))
+            {
+                // The second way needs the spectra again.
+                transformSymbols();
             }
             Block block;
             block.place = place;
@@ -1885,17 +2065,25 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
             block.bits_per_carrier = bits;
             size_t usable = 0;
             float errors = 0.0f;
+            float fits = 0.0f;
             for (size_t s = 0; s < m_symbol_count; s++)
             {
-                if (!inside(m_symbols[s]))
+                const int burst_symbol = match.symbol + m_symbols[s].place.number;
+                if (burst_symbol < first || burst_symbol >= first + kBlockSymbols)
                 {
                     continue;
                 }
-                const int burst_symbol = match.symbol + m_symbols[s].number;
+                if (one_pass)
+                {
+                    transformSymbol(m_symbols[s].place, m_passing);
+                    measureTurns(m_passing, match.layout, burst_symbol, match.shift, m_turns);
+                    fits += fitOf(m_turns, match.layout, burst_symbol);
+                }
+                const Symbol& symbol = one_pass ? m_passing : m_symbols[s];
                 float error = 1.0f;
                 float shape = 0.0f;
                 Points& points = m_points[usable];
-                if (!equalize(m_symbols[s], match, burst_symbol, bits, refine, points, error, shape))
+                if (!equalize(symbol, match, burst_symbol, bits, refine, points, error, shape))
                 {
                     errors += error;
                     continue;
@@ -1927,6 +2115,16 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
                 points.row = row;
                 usable++;
             }
+            if (one_pass)
+            {
+                result.pilots = pilotQuality(fits, symbols);
+                if (result.pilots < kLeastPilots)
+                {
+                    // The burst is not where it was expected.
+                    result.synced = false;
+                    return quick ? result : decodeSamples(std::move(result), offset, std::nullopt);
+                }
+            }
             // It is the same whatever is done with the points.
             has_shape = true;
             block.error_db = 10.0f * std::log10(errors / static_cast<float>(symbols));
@@ -1945,7 +2143,7 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
             }
             if (!refine)
             {
-                m_plain_way.tried(block.complete);
+                plain_way.tried(block.complete);
                 if (!block.complete)
                 {
                     continue;

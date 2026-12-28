@@ -392,8 +392,8 @@ private:
 //===================================================================================
 //===================================================================================
 // Matrix that gives the carriers `numbers` which come closest to a wave of one symbol: least squares, with a small
-// penalty for power. Row by row, one for each carrier: the real parts, then the imaginary ones.
-std::vector<float> bestFit(const std::vector<int>& numbers)
+// penalty for power. Row by row, one for each carrier.
+std::vector<Complex> bestFit(const std::vector<int>& numbers)
 {
     constexpr double kPenalty = 0.05;
     const size_t count = numbers.size();
@@ -438,18 +438,99 @@ std::vector<float> bestFit(const std::vector<int>& numbers)
             }
         }
     }
-    std::vector<float> fit(2 * count * kWifiSymbol);
+    std::vector<Complex> fit(count * kWifiSymbol);
     for (size_t row = 0; row < count; row++)
     {
-        for (size_t t = 0; t < kWifiSymbol; t++)
-        {
-            const Complex value = m[row * width + count + t];
-            fit[2 * row * kWifiSymbol + t] = static_cast<float>(value.real());
-            fit[(2 * row + 1) * kWifiSymbol + t] = static_cast<float>(value.imag());
-        }
+        std::copy_n(&m[row * width + count], kWifiSymbol, &fit[row * kWifiSymbol]);
     }
     return fit;
 }
+
+//===================================================================================
+//===================================================================================
+// The way from the samples of the beacon to the carriers of a symbol that follow it, as one matrix: the filter that makes
+// 40 MS/s, the turning to the beacon's place in the packet, and the best fit. All of them are sums that depend only on
+// where between two samples of the beacon the symbol starts, and there are only 25 such places. Step by step it was five
+// times as much work, and a Raspberry Pi 4 needed longer for a packet than a frame lasts: messages for the VTX, which
+// consist of several new packets in a row, were always late and never arrived.
+class BeaconToCarriers
+{
+public:
+    // Samples of the beacon that a symbol depends on, rounded up to whole vectors.
+    static constexpr size_t kInputs = 44;
+
+    // `turns_per_sample`: how far the beacon's place in the packet turns it from one sample at 40 MS/s to the next.
+    BeaconToCarriers(const std::vector<int>& numbers, double turns_per_sample, double level) : m_count(numbers.size()), m_values(kStarts * m_count * 2 * kInputs)
+    {
+        const Interpolator interpolator;
+        const std::vector<Complex> fit = bestFit(numbers);
+        std::vector<Complex> turned(fit.size());
+        for (size_t n = 0; n < fit.size(); n++)
+        {
+            turned[n] = fit[n] * std::polar(level, kTurn * std::remainder(turns_per_sample * static_cast<double>(n % kWifiSymbol), 1.0));
+        }
+        for (size_t start = 0; start < kStarts; start++)
+        {
+            for (size_t n = 0; n < m_count; n++)
+            {
+                std::array<Complex, kInputs> sums{};
+                for (size_t t = 0; t < kWifiSymbol; t++)
+                {
+                    const size_t place = start * kStartStep + t * kDown;
+                    const Complex factor = turned[n * kWifiSymbol + t];
+                    for (size_t tap = 0; tap < 2 * Interpolator::kHalf; tap++)
+                    {
+                        sums[place / kUp + tap] += factor * static_cast<double>(interpolator.taps[place % kUp][tap]);
+                    }
+                }
+                float* values = &m_values[(start * m_count + n) * 2 * kInputs];
+                for (size_t input = 0; input < kInputs; input++)
+                {
+                    values[input] = static_cast<float>(sums[input].real());
+                    values[kInputs + input] = static_cast<float>(sums[input].imag());
+                }
+            }
+        }
+    }
+
+    // The first of the kInputs samples of the beacon that `symbol` needs, counted from kMargin samples before it.
+    static constexpr size_t kMargin = 4 * Interpolator::kHalf;
+    static size_t firstInput(size_t symbol) { return kMargin + symbol * kWifiSymbol * kDown / kUp + 1 - Interpolator::kHalf; }
+
+    // Value of the carrier number `n`, before the turn of the first sample of the symbol. `re`, `im`: from firstInput() on.
+    std::array<float, 2> carrier(size_t symbol, size_t n, const float* re, const float* im) const
+    {
+        const size_t start = symbol * kWifiSymbol * kDown % kUp / kStartStep;
+        const float* row_re = &m_values[(start * m_count + n) * 2 * kInputs];
+        const float* row_im = row_re + kInputs;
+        // Four sums: with two, each addition has to wait for the one before.
+        Four re_re = {};
+        Four im_im = {};
+        Four re_im = {};
+        Four im_re = {};
+        for (size_t input = 0; input < kInputs; input += 4)
+        {
+            const Four in_re = load(re + input);
+            const Four in_im = load(im + input);
+            re_re += load(row_re + input) * in_re;
+            im_im += load(row_im + input) * in_im;
+            re_im += load(row_re + input) * in_im;
+            im_re += load(row_im + input) * in_re;
+        }
+        return {sumOf(re_re - im_im), sumOf(re_im + im_re)};
+    }
+
+private:
+    // A symbol is 20 and 8/50 samples of the beacon long, so each starts at a multiple of 2/50.
+    static constexpr size_t kStartStep = 2;
+    static constexpr size_t kStarts = kUp / kStartStep;
+    static_assert(kWifiSymbol * kDown % kStartStep == 0 && kUp % kStartStep == 0);
+    static_assert((kUp - kStartStep + (kWifiSymbol - 1) * kDown) / kUp + 2 * Interpolator::kHalf <= kInputs);
+
+    size_t m_count;
+    // For each start and carrier the real parts, then the imaginary ones.
+    std::vector<float> m_values;
+};
 
 } // namespace
 
@@ -613,8 +694,7 @@ struct BeaconPacketMaker::Plan
     double turns_per_sample = 0.0;
     // Carriers that follow the beacon, and the matrix that finds their values.
     std::vector<size_t> carriers;
-    std::vector<float> fit;
-    Interpolator interpolator;
+    std::optional<BeaconToCarriers> to_carriers;
     // The bits of the packet that are known before, as they go on air.
     std::vector<uint8_t> known;
     std::array<uint8_t, 127> scrambler = wifiScrambler();
@@ -649,7 +729,9 @@ BeaconPacketMaker::BeaconPacketMaker(double offset_hz)
             numbers.push_back(number);
         }
     }
-    plan->fit = bestFit(numbers);
+    // The largest value of 64QAM is 7, their mean power 42. With this the beacon uses them well and few values are cut.
+    const double level = 0.3 * std::sqrt(42.0);
+    plan->to_carriers.emplace(numbers, plan->turns_per_sample, level);
 
     plan->known.assign(kWifiSymbols * kWifiBits, 0);
     for (size_t n = 0; n < kPacketHeader.size() * 8; n++)
@@ -715,11 +797,9 @@ BeaconPacketMaker::~BeaconPacketMaker() = default;
 // bits that give these points, and the content that the scrambler makes into these bits.
 std::vector<uint8_t> BeaconPacketMaker::make(const BeaconMessage& message) const
 {
-    // The largest value of 64QAM is 7, their mean power 42. With this the beacon uses them well and few values are cut.
-    const double level = 0.3 * std::sqrt(42.0);
     const std::vector<Complex> beacon = makeBeaconWave(message);
-    // The interpolator looks a little ahead of the beacon and behind it.
-    constexpr size_t kMargin = 4 * Interpolator::kHalf;
+    // A symbol depends on samples a little before and behind it.
+    constexpr size_t kMargin = BeaconToCarriers::kMargin;
     std::vector<float> beacon_re(beacon.size() + 2 * kMargin);
     std::vector<float> beacon_im(beacon.size() + 2 * kMargin);
     for (size_t n = 0; n < beacon.size(); n++)
@@ -730,59 +810,22 @@ std::vector<uint8_t> BeaconPacketMaker::make(const BeaconMessage& message) const
     // All bits of the symbols, with room for a whole word at the end.
     std::vector<uint8_t> air(kWifiSymbols * kWifiBits / 8 + 72);
     std::vector<uint8_t> points(m_plan->carriers.size() * 6);
-    alignas(16) std::array<float, kWifiSymbol> wanted_re;
-    alignas(16) std::array<float, kWifiSymbol> wanted_im;
-    // How the beacon's place turns the samples of a symbol against its first one.
-    alignas(16) std::array<float, kWifiSymbol> turn_re;
-    alignas(16) std::array<float, kWifiSymbol> turn_im;
-    for (size_t t = 0; t < kWifiSymbol; t++)
-    {
-        const Complex turn = std::polar(level, kTurn * std::remainder(m_plan->turns_per_sample * static_cast<double>(t), 1.0));
-        turn_re[t] = static_cast<float>(turn.real());
-        turn_im[t] = static_cast<float>(turn.imag());
-    }
     unsigned before = 0;
     for (size_t symbol = 0; symbol < kWifiSymbols; symbol++)
     {
         const bool along = symbol >= kSymbolsBefore && symbol < kSymbolsBefore + kSymbolsAlong;
         if (along)
         {
-            const size_t start = (symbol - kSymbolsBefore) * kWifiSymbol;
-            const double turns = m_plan->turns_per_sample * static_cast<double>(start);
+            const size_t number = symbol - kSymbolsBefore;
+            const size_t input = BeaconToCarriers::firstInput(number);
+            const double turns = m_plan->turns_per_sample * static_cast<double>(number * kWifiSymbol);
             const Complex first = std::polar(1.0, kTurn * std::remainder(turns, 1.0));
-            const Four first_re = all(static_cast<float>(first.real()));
-            const Four first_im = all(static_cast<float>(first.imag()));
-            for (size_t t = 0; t < kWifiSymbol; t++)
-            {
-                const size_t place = (start + t) * kDown;
-                const size_t from = kMargin + place / kUp + 1 - Interpolator::kHalf;
-                const std::array<float, 2> value = filtered<2 * Interpolator::kHalf>(m_plan->interpolator.taps[place % kUp].data(), &beacon_re[from], &beacon_im[from]);
-                wanted_re[t] = value[0];
-                wanted_im[t] = value[1];
-            }
-            for (size_t t = 0; t < kWifiSymbol; t += 4)
-            {
-                const Four t_re = load(&turn_re[t]) * first_re - load(&turn_im[t]) * first_im;
-                const Four t_im = load(&turn_re[t]) * first_im + load(&turn_im[t]) * first_re;
-                const Four re = load(&wanted_re[t]);
-                const Four im = load(&wanted_im[t]);
-                store(&wanted_re[t], re * t_re - im * t_im);
-                store(&wanted_im[t], re * t_im + im * t_re);
-            }
+            const auto first_re = static_cast<float>(first.real());
+            const auto first_im = static_cast<float>(first.imag());
             for (size_t n = 0; n < m_plan->carriers.size(); n++)
             {
-                const float* fit_re = &m_plan->fit[2 * n * kWifiSymbol];
-                const float* fit_im = fit_re + kWifiSymbol;
-                Four sum_re = {};
-                Four sum_im = {};
-                for (size_t t = 0; t < kWifiSymbol; t += 4)
-                {
-                    const Four re = load(&wanted_re[t]);
-                    const Four im = load(&wanted_im[t]);
-                    sum_re += load(fit_re + t) * re - load(fit_im + t) * im;
-                    sum_im += load(fit_re + t) * im + load(fit_im + t) * re;
-                }
-                const unsigned bits = nearestLevel(sumOf(sum_re)) | nearestLevel(sumOf(sum_im)) << 3;
+                const auto [re, im] = m_plan->to_carriers->carrier(number, n, &beacon_re[input], &beacon_im[input]);
+                const unsigned bits = nearestLevel(re * first_re - im * first_im) | nearestLevel(re * first_im + im * first_re) << 3;
                 for (size_t bit = 0; bit < 6; bit++)
                 {
                     points[n * 6 + bit] = bits >> bit & 1;

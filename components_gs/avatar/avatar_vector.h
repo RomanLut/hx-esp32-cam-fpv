@@ -26,16 +26,53 @@ using Bytes = int8_t __attribute__((vector_size(16)));
 using SmallNumbers = uint8_t __attribute__((vector_size(16)));
 using Longs = uint64_t __attribute__((vector_size(16)));
 
-inline Four load(const float* from)
+// The next 16 bytes from any address. On 32-bit ARM, GCC makes a memcpy() of a vector with four registers of 4 bytes and
+// the stack, and the processor waits there each time: on a Raspberry Pi 4 a piece of the video took twice as long.
+template <typename Vector>
+inline Vector loaded(const void* from)
 {
-    Four values;
+#if defined(__ARM_NEON) && !defined(__aarch64__)
+    return reinterpret_cast<Vector>(vld1q_u8(static_cast<const uint8_t*>(from)));
+#else
+    Vector values;
     std::memcpy(&values, from, sizeof(values));
     return values;
+#endif
+}
+
+template <typename Vector>
+inline void stored(void* to, Vector values)
+{
+#if defined(__ARM_NEON) && !defined(__aarch64__)
+    vst1q_u8(static_cast<uint8_t*>(to), reinterpret_cast<uint8x16_t>(values));
+#else
+    std::memcpy(to, &values, sizeof(values));
+#endif
+}
+
+inline Four load(const float* from)
+{
+    return loaded<Four>(from);
 }
 
 inline void store(float* to, Four values)
 {
-    std::memcpy(to, &values, sizeof(values));
+    stored(to, values);
+}
+
+// Four samples, multiplied with `scale`, or as they are when they are floats already.
+inline Four loadScaled(const float* from, Four)
+{
+    return load(from);
+}
+
+inline Four loadScaled(const int16_t* from, Four scale)
+{
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    return vcvtq_f32_s32(vmovl_s16(vld1_s16(from))) * scale;
+#else
+    return Four{static_cast<float>(from[0]), static_cast<float>(from[1]), static_cast<float>(from[2]), static_cast<float>(from[3])} * scale;
+#endif
 }
 
 inline Four all(float value)
@@ -49,6 +86,27 @@ inline Vector picked(Vector a, Vector b)
 {
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 12
     // The compilers of the Raspberry Pi and the Radxa do not know the function below.
+#if defined(__ARM_NEON) && !defined(__aarch64__)
+    // And they make a table of these, which takes several times as long.
+    if constexpr (sizeof...(kPlaces) == 4)
+    {
+        constexpr std::array<int, 4> kAll = {kPlaces...};
+        const auto x = reinterpret_cast<uint32x4_t>(a);
+        const auto y = reinterpret_cast<uint32x4_t>(b);
+        if constexpr (kAll == std::array{0, 1, 4, 5})
+        {
+            return reinterpret_cast<Vector>(vcombine_u32(vget_low_u32(x), vget_low_u32(y)));
+        }
+        else if constexpr (kAll == std::array{2, 3, 6, 7})
+        {
+            return reinterpret_cast<Vector>(vcombine_u32(vget_high_u32(x), vget_high_u32(y)));
+        }
+        else if constexpr (kAll == std::array{kAll[0], kAll[0], kAll[0], kAll[0]} && kAll[0] < 4)
+        {
+            return reinterpret_cast<Vector>(vdupq_lane_u32(kAll[0] < 2 ? vget_low_u32(x) : vget_high_u32(x), kAll[0] % 2));
+        }
+    }
+#endif
     using Places = std::conditional_t<sizeof...(kPlaces) == 4, FourInts, std::conditional_t<sizeof...(kPlaces) == 8, Shorts, Bytes>>;
     return __builtin_shuffle(a, b, Places{kPlaces...});
 #else
@@ -70,6 +128,9 @@ inline Four sumsOf(Four a, Four b, Four c, Four d)
 {
 #if defined(__aarch64__)
     return vpaddq_f32(vpaddq_f32(a, b), vpaddq_f32(c, d));
+#elif defined(__ARM_NEON)
+    const auto pairs = [](Four x, Four y) { return vcombine_f32(vpadd_f32(vget_low_f32(x), vget_high_f32(x)), vpadd_f32(vget_low_f32(y), vget_high_f32(y))); };
+    return pairs(pairs(a, b), pairs(c, d));
 #else
     const Four ab = picked<0, 4, 2, 6>(a, b) + picked<1, 5, 3, 7>(a, b);
     const Four cd = picked<0, 4, 2, 6>(c, d) + picked<1, 5, 3, 7>(c, d);
@@ -173,7 +234,7 @@ inline Bytes sizeOf(Bytes a)
 
 inline void store(uint64_t* to, Longs values)
 {
-    std::memcpy(to, &values, sizeof(values));
+    stored(to, values);
 }
 
 // Collects a bit of each byte: the highest one of `next` comes in at the upper end, the others move down.
@@ -226,10 +287,8 @@ inline void transpose(Four& a, Four& b, Four& c, Four& d)
 // bits go to the upper end of 32 and come back with their sign.
 inline std::array<FourInts, 4> samplesAt(const uint64_t* from)
 {
-    FourInts first;
-    FourInts second;
-    std::memcpy(&first, from, sizeof(first));
-    std::memcpy(&second, from + 2, sizeof(second));
+    const auto first = loaded<FourInts>(from);
+    const auto second = loaded<FourInts>(from + 2);
     const FourInts low = picked<0, 2, 4, 6>(first, second);
     const FourInts high = picked<1, 3, 5, 7>(first, second);
     return {(low << 20) >> 20, (low << 8) >> 20, (high << 8) >> 20, (high << 20) >> 20};

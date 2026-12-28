@@ -127,17 +127,27 @@ std::vector<int16_t> makeRateTaps()
 
 inline Shorts load16(const int16_t* from)
 {
-    Shorts values;
-    std::memcpy(&values, from, sizeof(values));
-    return values;
+    return loaded<Shorts>(from);
 }
-inline void store16(int16_t* to, Shorts values) { std::memcpy(to, &values, sizeof(values)); }
+inline void store16(int16_t* to, Shorts values) { stored(to, values); }
+inline void storeHalves(int16_t* low, int16_t* high, Shorts values)
+{
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    vst1_s16(low, vget_low_s16(values));
+    vst1_s16(high, vget_high_s16(values));
+#else
+    std::memcpy(low, &values, 8);
+    std::memcpy(high, reinterpret_cast<const char*>(&values) + 8, 8);
+#endif
+}
 inline Shorts all16(int16_t value) { return Shorts{value, value, value, value, value, value, value, value}; }
 // The sums of neighbours: first those of a, then those of b.
 inline Shorts pairs16(Shorts a, Shorts b)
 {
 #if defined(__aarch64__)
     return vpaddq_s16(a, b);
+#elif defined(__ARM_NEON)
+    return vcombine_s16(vpadd_s16(vget_low_s16(a), vget_high_s16(a)), vpadd_s16(vget_low_s16(b), vget_high_s16(b)));
 #else
     return picked<0, 2, 4, 6, 8, 10, 12, 14>(a, b) + picked<1, 3, 5, 7, 9, 11, 13, 15>(a, b);
 #endif
@@ -245,10 +255,10 @@ inline double sumOf(FourInts a) { return static_cast<double>(a[0]) + a[1] + a[2]
 
 //===================================================================================
 //===================================================================================
-// Takes the bytes apart: kWords of each of the 8 bytes of a word.
-void takeApart(const uint64_t* words, int8_t* to)
+// Takes the bytes apart: `count` of each of the 8 bytes of a word.
+void takeApart(const uint64_t* words, size_t count, int8_t* to)
 {
-    for (size_t n = 0; n < Unfolder::kWords; n += 16)
+    for (size_t n = 0; n < count; n += 16)
     {
 #if defined(__aarch64__) || defined(__ARM_NEON)
         // Read the four bytes of both antennas separately, then separate the antennas.
@@ -258,8 +268,8 @@ void takeApart(const uint64_t* words, int8_t* to)
         const auto split = [&](size_t k)
         {
             const int8x16x2_t parts = vuzpq_s8(a.val[k], b.val[k]);
-            vst1q_s8(to + k * Unfolder::kWords + n, parts.val[0]);
-            vst1q_s8(to + (k + 4) * Unfolder::kWords + n, parts.val[1]);
+            vst1q_s8(to + k * count + n, parts.val[0]);
+            vst1q_s8(to + (k + 4) * count + n, parts.val[1]);
         };
         split(0);
         split(1);
@@ -282,7 +292,7 @@ void takeApart(const uint64_t* words, int8_t* to)
         step(a, b);
         for (size_t k = 0; k < 8; k++)
         {
-            std::memcpy(to + k * Unfolder::kWords + n, &b[k], sizeof(Bytes));
+            std::memcpy(to + k * count + n, &b[k], sizeof(Bytes));
         }
 #endif
     }
@@ -390,6 +400,53 @@ struct Correction
 
 //===================================================================================
 //===================================================================================
+// What is needed of an antenna's samples to correct them: sums over the early ones, then over the late ones.
+template <typename Value>
+class Moments
+{
+public:
+    void add(const std::array<const Value*, 4>& parts, size_t count)
+    {
+        for (size_t part = 0; part < 4; part += 2)
+        {
+            std::array<FourInts, 5> sums = m_sums[part / 2];
+            for (size_t n = 0; n < count; n += 16)
+            {
+                if constexpr (std::is_same_v<Value, int8_t>)
+                {
+                    const Bytes re = loaded<Bytes>(parts[part] + n);
+                    const Bytes im = loaded<Bytes>(parts[part + 1] + n);
+                    addSum(sums[0], re);
+                    addSum(sums[1], im);
+                    addProducts(sums[2], re, re);
+                    addProducts(sums[3], im, im);
+                    addProducts(sums[4], re, im);
+                }
+                else
+                {
+                    for (size_t half = 0; half < 16; half += 8)
+                    {
+                        const Shorts re = load16(parts[part] + n + half) >> 6;
+                        const Shorts im = load16(parts[part + 1] + n + half) >> 6;
+                        addSum16(sums[0], re);
+                        addSum16(sums[1], im);
+                        addProducts16(sums[2], re, re);
+                        addProducts16(sums[3], im, im);
+                        addProducts16(sums[4], re, im);
+                    }
+                }
+            }
+            m_sums[part / 2] = sums;
+        }
+    }
+    double sum(size_t late, size_t which) const { return sumOf(m_sums[late][which]); }
+
+private:
+    std::array<std::array<FourInts, 5>, 2> m_sums = {};
+};
+
+//===================================================================================
+//===================================================================================
 // How to take the mean values out and to make both parts of the samples equally strong and independent of each other, as
 // they are in the signal, then to turn the late samples back by what the centre of the signal turned since the early ones.
 //
@@ -397,7 +454,7 @@ struct Correction
 // mirror image of the signal about 27 dB below it. The chip corrects that only behind the converters, and the unfolding
 // makes it stronger. Measured in each piece, so that nothing has to be known about the adapter.
 template <typename Value>
-float findCorrections(const std::array<const Value*, 4>& parts, int centre_mhz, std::array<Correction, 2>& corrections, double& gain)
+float findCorrections(const Moments<Value>& moments, int centre_mhz, std::array<Correction, 2>& corrections, double& gain)
 {
     // How many units of the converter one of the RTL8822B is.
     constexpr double kFiner = std::is_same_v<Value, int8_t> ? 1.0 : 4.0;
@@ -407,42 +464,13 @@ float findCorrections(const std::array<const Value*, 4>& parts, int centre_mhz, 
     double both = 0.0;
     for (size_t part = 0; part < 4; part += 2)
     {
-        std::array<FourInts, 5> sums = {};
-        for (size_t n = 0; n < Unfolder::kWords; n += 16)
-        {
-            if constexpr (std::is_same_v<Value, int8_t>)
-            {
-                Bytes re;
-                std::memcpy(&re, parts[part] + n, sizeof(re));
-                Bytes im;
-                std::memcpy(&im, parts[part + 1] + n, sizeof(im));
-                addSum(sums[0], re);
-                addSum(sums[1], im);
-                addProducts(sums[2], re, re);
-                addProducts(sums[3], im, im);
-                addProducts(sums[4], re, im);
-            }
-            else
-            {
-                for (size_t half = 0; half < 16; half += 8)
-                {
-                    const Shorts re = load16(parts[part] + n + half) >> 6;
-                    const Shorts im = load16(parts[part + 1] + n + half) >> 6;
-                    addSum16(sums[0], re);
-                    addSum16(sums[1], im);
-                    addProducts16(sums[2], re, re);
-                    addProducts16(sums[3], im, im);
-                    addProducts16(sums[4], re, im);
-                }
-            }
-        }
         constexpr double kCount = static_cast<double>(Unfolder::kWords) * kFiner;
         constexpr double kSquares = kCount * kFiner;
-        means[part] = sumOf(sums[0]) / kCount;
-        means[part + 1] = sumOf(sums[1]) / kCount;
-        real += sumOf(sums[2]) / kSquares - means[part] * means[part];
-        imaginary += sumOf(sums[3]) / kSquares - means[part + 1] * means[part + 1];
-        both += sumOf(sums[4]) / kSquares - means[part] * means[part + 1];
+        means[part] = moments.sum(part / 2, 0) / kCount;
+        means[part + 1] = moments.sum(part / 2, 1) / kCount;
+        real += moments.sum(part / 2, 2) / kSquares - means[part] * means[part];
+        imaginary += moments.sum(part / 2, 3) / kSquares - means[part + 1] * means[part + 1];
+        both += moments.sum(part / 2, 4) / kSquares - means[part] * means[part + 1];
     }
     const double rest = real > 0.0 ? imaginary - both * both / real : 0.0;
     const double common = rest > 0.0 ? both / real : 0.0;
@@ -463,6 +491,23 @@ float findCorrections(const std::array<const Value*, 4>& parts, int centre_mhz, 
         }
     }
     return static_cast<float>(std::sqrt((real + imaginary) / 2));
+}
+
+//===================================================================================
+//===================================================================================
+// The same as plain numbers: those for the early samples, then for the late ones.
+template <typename Value>
+float correctionsOf(const Moments<Value>& moments, int centre_mhz, std::array<double, 12>& numbers, double& gain)
+{
+    std::array<Correction, 2> corrections;
+    const float level = findCorrections(moments, centre_mhz, corrections, gain);
+    for (size_t late = 0; late < 2; late++)
+    {
+        const Correction& from = corrections[late];
+        const std::array<double, 6> values = {from.real[0], from.real[1], from.imaginary[0], from.imaginary[1], from.more[0], from.more[1]};
+        std::copy(values.begin(), values.end(), numbers.begin() + static_cast<ptrdiff_t>(6 * late));
+    }
+    return level;
 }
 
 //===================================================================================
@@ -506,9 +551,9 @@ struct Turns
 //===================================================================================
 //===================================================================================
 // Corrects the samples and turns them back. A byte is taken 256 times as large, as the values of the RTL8822E already are, and a
-// product is divided by 32768.
+// product is divided by 32768. `first` is the number of the first one in the piece.
 template <typename Value>
-void correct(const Value* real, const Value* imaginary, const Correction& correction, int centre_mhz, int16_t* to_real, int16_t* to_imaginary)
+void correct(const Value* real, const Value* imaginary, const Correction& correction, int centre_mhz, size_t first, size_t count, int16_t* to_real, int16_t* to_imaginary)
 {
     const auto whole = [](double value) { return all16(static_cast<int16_t>(std::lround(std::clamp(value, -32767.0, 32767.0)))); };
     const std::array<Shorts, 2> by_real = {whole(correction.real[0] * 128), whole(correction.real[1] * 128)};
@@ -516,17 +561,15 @@ void correct(const Value* real, const Value* imaginary, const Correction& correc
     const std::array<Shorts, 2> more = {whole(correction.more[0]), whole(correction.more[1])};
     const int rest = centre_mhz % 10;
     const Turns& turns = Turns::of(rest);
-    size_t at = 0;
-    for (size_t n = 0; n < Unfolder::kWords; n += 16)
+    size_t at = first / 8 % Turns::kRepeat;
+    for (size_t n = 0; n < count; n += 16)
     {
         std::array<Shorts, 2> wide_re;
         std::array<Shorts, 2> wide_im;
         if constexpr (std::is_same_v<Value, int8_t>)
         {
-            Bytes re;
-            std::memcpy(&re, real + n, sizeof(re));
-            Bytes im;
-            std::memcpy(&im, imaginary + n, sizeof(im));
+            const Bytes re = loaded<Bytes>(real + n);
+            const Bytes im = loaded<Bytes>(imaginary + n);
             wide_re = {wideLow(re), wideHigh(re)};
             wide_im = {wideLow(im), wideHigh(im)};
         }
@@ -573,13 +616,10 @@ inline Shorts halfDifference(Shorts a, Shorts b)
 //===================================================================================
 //===================================================================================
 // The late sample is 1/16 of a word behind the early one. Subtract the early sample and an estimate of
-// the change in that time. The long part of the filter then needs just this difference. Include one place
-// beyond each end, where the estimate can still be nonzero.
-void takeDifference(const int16_t* early, int16_t* late)
+// the change in that time. The long part of the filter then needs just this difference.
+void takeDifference(const int16_t* early, int16_t* late, ptrdiff_t from, ptrdiff_t until)
 {
-    late[-1] = 0;
-    late[Unfolder::kWords] = 0;
-    for (ptrdiff_t n = -8; n < static_cast<ptrdiff_t>(Unfolder::kWords) + 8; n += 8)
+    for (ptrdiff_t n = from; n < until; n += 8)
     {
         const Shorts slope = halfDifference(load16(early + n + 1), load16(early + n - 1));
 #if defined(__aarch64__) || defined(__ARM_NEON)
@@ -631,13 +671,12 @@ inline Shorts middleSamples(const int16_t* early, const int16_t* difference, std
 
 //===================================================================================
 //===================================================================================
-// Interleave the early samples and those made by the filter, both at a quarter of the input scale.
-void fillBetween(const int16_t* early, int16_t* late, int16_t* to)
+// Interleave the early samples and those made by the filter, both at a quarter of the input scale. Sample 0 goes to `to`.
+void fillBetween(const int16_t* early, const int16_t* difference, ptrdiff_t from, ptrdiff_t until, int16_t* to)
 {
-    takeDifference(early, late);
-    for (size_t n = 0; n < Unfolder::kWords; n += 8)
+    for (ptrdiff_t n = from; n < until; n += 8)
     {
-        const Shorts middle = middleSamples(early + n, late + n, std::make_index_sequence<10>(), std::make_index_sequence<6>());
+        const Shorts middle = middleSamples(early + n, difference + n, std::make_index_sequence<10>(), std::make_index_sequence<6>());
         const Shorts known = times16(load16(early + n), all16(fixed(kTapScale)));
         store16(to + 2 * n, picked<0, 8, 1, 9, 2, 10, 3, 11>(known, middle));
         store16(to + 2 * n + 8, picked<4, 12, 5, 13, 6, 14, 7, 15>(known, middle));
@@ -649,8 +688,7 @@ void fillBetween(const int16_t* early, int16_t* late, int16_t* to)
 // Four consecutive output samples. Their places and the filters repeat every 28 samples. Use the same four
 // filters for both antennas and add up each set of products while they are still in registers.
 template <size_t kAntennas, size_t kFirst>
-inline void fourSamples(const std::array<const int16_t*, 4>& inputs, const std::array<float*, 4>& outputs,
-                        const std::array<float, 4>& scales, const int16_t* taps, size_t block)
+inline void fourSamples(const std::array<const int16_t*, 4>& inputs, const std::array<int16_t*, 4>& outputs, const int16_t* taps)
 {
     const auto filter = [taps](size_t k) { return load16(taps + (kFirst + k) * kDown % kUp * kRateTaps); };
     const Shorts a = filter(0), b = filter(1), c = filter(2), d = filter(3);
@@ -661,11 +699,7 @@ inline void fourSamples(const std::array<const int16_t*, 4>& inputs, const std::
     };
     const auto antenna = [&](size_t part)
     {
-        const Shorts re = change(inputs[part] + block * kDown);
-        const Shorts im = change(inputs[part + 1] + block * kDown);
-        const Shorts both = pairs16(re, im);
-        store(outputs[part] + block * kUp + kFirst, floatsLow(both) * all(scales[part]));
-        store(outputs[part + 1] + block * kUp + kFirst, floatsHigh(both) * all(scales[part + 1]));
+        storeHalves(outputs[part] + kFirst, outputs[part + 1] + kFirst, pairs16(change(inputs[part]), change(inputs[part + 1])));
     };
     antenna(0);
     if constexpr (kAntennas == 2)
@@ -676,20 +710,17 @@ inline void fourSamples(const std::array<const int16_t*, 4>& inputs, const std::
 
 //===================================================================================
 //===================================================================================
-// From 20 to 22.4 MS/s.
+// 28 samples at 22.4 MS/s from 25 at 20 MS/s. `inputs` are where the filter of the first one begins.
 template <size_t kAntennas>
-void changeRate(const std::array<const int16_t*, 4>& inputs, const std::array<float*, 4>& outputs, const std::array<float, 4>& scales, const int16_t* taps)
+inline void changeRate(const std::array<const int16_t*, 4>& inputs, const std::array<int16_t*, 4>& outputs, const int16_t* taps)
 {
-    for (size_t block = 0; block < Unfolder::kOut / kUp; block++)
-    {
-        fourSamples<kAntennas, 0>(inputs, outputs, scales, taps, block);
-        fourSamples<kAntennas, 4>(inputs, outputs, scales, taps, block);
-        fourSamples<kAntennas, 8>(inputs, outputs, scales, taps, block);
-        fourSamples<kAntennas, 12>(inputs, outputs, scales, taps, block);
-        fourSamples<kAntennas, 16>(inputs, outputs, scales, taps, block);
-        fourSamples<kAntennas, 20>(inputs, outputs, scales, taps, block);
-        fourSamples<kAntennas, 24>(inputs, outputs, scales, taps, block);
-    }
+    fourSamples<kAntennas, 0>(inputs, outputs, taps);
+    fourSamples<kAntennas, 4>(inputs, outputs, taps);
+    fourSamples<kAntennas, 8>(inputs, outputs, taps);
+    fourSamples<kAntennas, 12>(inputs, outputs, taps);
+    fourSamples<kAntennas, 16>(inputs, outputs, taps);
+    fourSamples<kAntennas, 20>(inputs, outputs, taps);
+    fourSamples<kAntennas, 24>(inputs, outputs, taps);
 }
 
 //===================================================================================
@@ -734,7 +765,7 @@ private:
 //===================================================================================
 // Computes the filters and reserves the memory.
 Unfolder::Unfolder()
-    : m_samples(8 * (kWords + 2 * kMargin)), m_between(4 * (2 * kWords + 2 * kMargin)), m_bytes(8 * kWords)
+    : m_samples(8 * kSampleRow), m_between(4 * kBetweenRow), m_bytes(8 * kChunk)
 {
     static const std::vector<int16_t> s_rate_taps = makeRateTaps();
     m_taps = s_rate_taps;
@@ -742,60 +773,162 @@ Unfolder::Unfolder()
 
 //===================================================================================
 //===================================================================================
-template <typename Value>
-void Unfolder::fillAntenna(const std::array<const Value*, 4>& parts, int centre_mhz, size_t antenna, float& level, std::array<const int16_t*, 4>& inputs, std::array<float, 4>& scales)
+// Does all steps for a few words, then for the next ones: what is between the steps stays in the fastest cache, and only the
+// result goes to the memory. On the Raspberry Pi 4 four threads need more than the memory can deliver, and one step after
+// the other over the whole piece wrote 320 KB more. Each step ends a little before the one ahead of it, as its filter
+// needs samples from both sides. Behind the last words there are zeros, like before the first ones.
+//
+// `partsAt(antenna, n)` gives the early and then the late samples from word n on; for antenna 0 first.
+template <size_t kAntennas, typename Value, typename PartsAt>
+void Unfolder::unfoldChunks(const std::array<std::array<double, 12>, 2>& corrections, int centre_mhz, PartsAt partsAt, const std::array<int16_t*, 4>& out)
 {
-    std::array<int16_t*, 4> samples;
-    for (size_t part = 0; part < 4; part++)
+    constexpr auto kLate = static_cast<ptrdiff_t>(kLateWords);
+    const auto samplesOf = [this](size_t antenna, size_t part) { return &m_samples[(4 * antenna + part) * kSampleRow + kSpareEnd + kKept]; };
+    // Its first sample is that of kLateWords before the chunk.
+    const auto betweenOf = [this](size_t antenna, size_t part) { return &m_between[(2 * antenna + part) * kBetweenRow + kSpareEnd + kKept]; };
+    std::fill(m_samples.begin(), m_samples.end(), int16_t{0});
+    std::fill(m_between.begin(), m_between.end(), int16_t{0});
+    size_t block = 0;
+    for (size_t first = 0; first <= kWords; first += kChunk)
     {
-        samples[part] = &m_samples[(4 * antenna + part) * (kWords + 2 * kMargin) + kMargin];
-    }
-    std::array<Correction, 2> corrections;
-    double gain = 1.0;
-    level = findCorrections(parts, centre_mhz, corrections, gain);
-    for (size_t part = 0; part < 4; part += 2)
-    {
-        correct(parts[part], parts[part + 1], corrections[part / 2], centre_mhz, samples[part], samples[part + 1]);
-    }
-    for (size_t part = 0; part < 2; part++)
-    {
-        int16_t* to = &m_between[(2 * antenna + part) * (2 * kWords + 2 * kMargin) + kMargin];
-        fillBetween(samples[part], samples[part + 2], to);
-        inputs[2 * antenna + part] = to - kRateBefore;
-        scales[2 * antenna + part] = static_cast<float>(1.0 / (std::max(level, 1e-3f) * std::numbers::sqrt2 * gain * kTapScale * kRateScale));
+        const bool behind = first == kWords;
+        const size_t count = behind ? 2 * kLateWords : kChunk;
+        const auto until = static_cast<ptrdiff_t>(count);
+        for (size_t antenna = 0; antenna < kAntennas; antenna++)
+        {
+            const std::array<int16_t*, 4> samples = {samplesOf(antenna, 0), samplesOf(antenna, 1), samplesOf(antenna, 2), samplesOf(antenna, 3)};
+            if (behind)
+            {
+                for (int16_t* part : samples)
+                {
+                    std::fill_n(part, count + kSpareEnd, int16_t{0});
+                }
+            }
+            else
+            {
+                const std::array<const Value*, 4> parts = partsAt(antenna, first);
+                for (size_t late = 0; late < 2; late++)
+                {
+                    const double* from = &corrections[antenna][6 * late];
+                    const Correction correction = {{from[0], from[1]}, {from[2], from[3]}, {from[4], from[5]}};
+                    correct(parts[2 * late], parts[2 * late + 1], correction, centre_mhz, first, count, samples[2 * late], samples[2 * late + 1]);
+                }
+            }
+            for (size_t part = 0; part < 2; part++)
+            {
+                takeDifference(samples[part], samples[part + 2], -8, until - 8);
+                fillBetween(samples[part], samples[part + 2], first == 0 ? 0 : -kLate, until - kLate, betweenOf(antenna, part) + 2 * kLate);
+            }
+        }
+        // Everything whose filter ends before the last sample that is there.
+        for (const size_t end = 2 * (first + count - kLateWords); block < kOut / kUp && block * kDown + kDown + kRateTaps <= end; block++)
+        {
+            const ptrdiff_t from = static_cast<ptrdiff_t>(block * kDown) - 2 * (static_cast<ptrdiff_t>(first) - kLate) - static_cast<ptrdiff_t>(kRateBefore);
+            std::array<const int16_t*, 4> inputs = {};
+            std::array<int16_t*, 4> outputs = {};
+            for (size_t part = 0; part < 2 * kAntennas; part++)
+            {
+                inputs[part] = betweenOf(part / 2, part % 2) + from;
+                outputs[part] = out[part] + block * kUp;
+            }
+            changeRate<kAntennas>(inputs, outputs, m_taps.data());
+        }
+        if (behind)
+        {
+            break;
+        }
+        for (size_t part = 0; part < 4 * kAntennas; part++)
+        {
+            int16_t* row = samplesOf(0, part);
+            std::copy_n(row + count - kKept, kKept, row - kKept);
+        }
+        for (size_t part = 0; part < 2 * kAntennas; part++)
+        {
+            int16_t* row = betweenOf(0, part);
+            std::copy_n(row + 2 * count - kKept, kKept, row - kKept);
+        }
     }
 }
 
 //===================================================================================
 //===================================================================================
-// The bytes of an antenna are the late sample and then the early one, each with the real part first.
-void Unfolder::unfold(const uint64_t* words, int centre_mhz, const std::array<std::array<float*, 2>, 2>& out, std::array<float, 2>& levels)
+// How the results have to be scaled.
+float Unfolder::scaleOf(float level, double gain)
 {
-    takeApart(words, m_bytes.data());
-    std::array<float, 4> scales;
-    std::array<const int16_t*, 4> inputs;
-    for (size_t antenna = 0; antenna < 2; antenna++)
-    {
-        const int8_t* bytes = &m_bytes[4 * antenna * kWords];
-        const std::array<const int8_t*, 4> parts = {bytes + 2 * kWords, bytes + 3 * kWords, bytes, bytes + kWords};
-        fillAntenna(parts, centre_mhz, antenna, levels[antenna], inputs, scales);
-    }
-    changeRate<2>(inputs, {out[0][0], out[0][1], out[1][0], out[1][1]}, scales, m_taps.data());
+    return static_cast<float>(1.0 / (std::max(level, 1e-3f) * std::numbers::sqrt2 * gain * kTapScale * kRateScale));
 }
 
 //===================================================================================
 //===================================================================================
-void Unfolder::unfoldOne(const uint64_t* words, int centre_mhz, const std::array<float*, 2>& out, float& level)
+// Those of the two antennas that are asked for. The bytes of an antenna are the late sample and then the early one, each
+// with the real part first.
+template <size_t kAntennas>
+void Unfolder::unfoldBytes(const uint64_t* words, const std::array<size_t, kAntennas>& antennas, int centre_mhz, const std::array<int16_t*, 4>& out, float* scales, float* levels)
+{
+    const auto partsOf = [&](size_t n) -> std::array<const int8_t*, 4>
+    {
+        const int8_t* bytes = &m_bytes[4 * antennas[n] * kChunk];
+        return {bytes + 2 * kChunk, bytes + 3 * kChunk, bytes, bytes + kChunk};
+    };
+    std::array<Moments<int8_t>, kAntennas> moments;
+    for (size_t first = 0; first < kWords; first += kChunk)
+    {
+        takeApart(words + first, kChunk, m_bytes.data());
+        for (size_t n = 0; n < kAntennas; n++)
+        {
+            moments[n].add(partsOf(n), kChunk);
+        }
+    }
+    std::array<std::array<double, 12>, 2> corrections = {};
+    for (size_t n = 0; n < kAntennas; n++)
+    {
+        double gain = 1.0;
+        levels[n] = correctionsOf(moments[n], centre_mhz, corrections[n], gain);
+        scales[n] = scaleOf(levels[n], gain);
+    }
+    unfoldChunks<kAntennas, int8_t>(corrections, centre_mhz, [&](size_t n, size_t first)
+    {
+        if (n == 0)
+        {
+            takeApart(words + first, kChunk, m_bytes.data());
+        }
+        return partsOf(n);
+    }, out);
+}
+
+//===================================================================================
+//===================================================================================
+void Unfolder::unfold(const uint64_t* words, int centre_mhz, const std::array<std::array<int16_t*, 2>, 2>& out, std::array<float, 2>& scales, std::array<float, 2>& levels)
+{
+    unfoldBytes<2>(words, {0, 1}, centre_mhz, {out[0][0], out[0][1], out[1][0], out[1][1]}, scales.data(), levels.data());
+}
+
+//===================================================================================
+//===================================================================================
+void Unfolder::unfoldAntenna(const uint64_t* words, size_t antenna, int centre_mhz, const std::array<int16_t*, 2>& out, float& scale, float& level)
+{
+    unfoldBytes<1>(words, {antenna}, centre_mhz, {out[0], out[1], nullptr, nullptr}, &scale, &level);
+}
+
+//===================================================================================
+//===================================================================================
+void Unfolder::unfoldOne(const uint64_t* words, int centre_mhz, const std::array<int16_t*, 2>& out, float& scale, float& level)
 {
     m_values.resize(4 * kWords);
     int16_t* values = m_values.data();
     takeApart(words, values);
     repairLateSamples(values, centre_mhz);
-    std::array<float, 4> scales = {};
-    std::array<const int16_t*, 4> inputs = {};
-    const std::array<const int16_t*, 4> parts = {values, values + kWords, values + 2 * kWords, values + 3 * kWords};
-    fillAntenna(parts, centre_mhz, 0, level, inputs, scales);
-    changeRate<1>(inputs, {out[0], out[1], nullptr, nullptr}, scales, m_taps.data());
+    const auto partsAt = [values](size_t, size_t first) -> std::array<const int16_t*, 4>
+    {
+        return {values + first, values + kWords + first, values + 2 * kWords + first, values + 3 * kWords + first};
+    };
+    Moments<int16_t> moments;
+    moments.add(partsAt(0, 0), kWords);
+    std::array<std::array<double, 12>, 2> corrections = {};
+    double gain = 1.0;
+    level = correctionsOf(moments, centre_mhz, corrections[0], gain);
+    scale = scaleOf(level, gain);
+    unfoldChunks<1, int16_t>(corrections, centre_mhz, partsAt, {out[0], out[1], nullptr, nullptr});
     // Four times as fine as with 8 bits.
     level *= 4.0f;
 }

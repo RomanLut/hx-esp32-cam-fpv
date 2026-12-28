@@ -12,6 +12,7 @@
 #include <thread>
 #include <utility>
 
+#include <sched.h>
 #include <sys/resource.h>
 
 #include "Log.h"
@@ -43,7 +44,7 @@ constexpr int kPieceGateTicks = 1000;
 // The packet of the next beacon goes to the adapter so long after the last opening: when it is closed again, and early
 // enough to be there for the next one. With pieces, BeaconSchedule knows it better.
 constexpr int kEarliestTicks = kGateTicks + 500;
-// A packet that is not prepared takes about 10 ms.
+// A packet that is not prepared takes about 3 ms on a Raspberry Pi 4.
 constexpr size_t kFramesAhead = 3;
 // A recording takes 6 to 9 ms on one core of the Oculus Go, and there is one every 5.4 ms.
 constexpr int kDecoders = 3;
@@ -99,6 +100,17 @@ constexpr int kUrgentDisplay = -8;
 constexpr int kDisplay = -4;
 void raiseThreadPriority(int priority = kUrgentAudio)
 {
+#ifndef __ANDROID__
+    // On Linux they get a real-time priority, below that of the thread that sends the pictures to the display. A thread
+    // hands its priority on to those it starts: the decoders would then leave nothing for the menu, so they start with the
+    // usual one.
+    sched_param parameters = {};
+    parameters.sched_priority = 11;
+    if (priority == kUrgentAudio && sched_setscheduler(0, SCHED_FIFO | SCHED_RESET_ON_FORK, &parameters) == 0)
+    {
+        return;
+    }
+#endif
     if (setpriority(PRIO_PROCESS, 0, priority) != 0)
     {
         LOGW("Avatar: the thread priority cannot be raised");
@@ -1277,7 +1289,7 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             }
             if (pieces)
             {
-                LOGI("Avatar: up to {} pieces waited for a thread; less video {} times, {} of them for that", receiver.takeMostWaiting(),
+                LOGI("Avatar: up to {} pieces waited for a thread, {} needed only one antenna; less video {} times, {} of them for that", receiver.takeMostWaiting(), status.one_antenna - logged.one_antenna,
                      status.steps_down - logged.steps_down, status.steps_for_backlog - logged.steps_for_backlog);
             }
             logged = status;

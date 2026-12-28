@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace gs::avatar
@@ -42,8 +43,13 @@ public:
     // How far the signal is off, in carriers. To be called before the first symbol.
     void setOffset(double carriers);
     void transform(const float* in_re, const float* in_im, float* out_re, float* out_im);
+    // The same with samples that have to be multiplied with `scale` first.
+    void transform(const int16_t* in_re, const int16_t* in_im, float scale, float* out_re, float* out_im);
 
 private:
+    template <typename Value>
+    void run(const Value* in_re, const Value* in_im, float scale, float* out_re, float* out_im);
+
     static constexpr size_t kParts = 8;
     static constexpr size_t kPartSize = kSize / kParts;
 

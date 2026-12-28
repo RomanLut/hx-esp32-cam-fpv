@@ -242,6 +242,18 @@
     nop
     .endm
 
+    # RTL8822B: makes the index in the gain registers count. Changes $2.
+    .macro SET_GAIN
+    .irp    reg, REG_GAIN_A, REG_GAIN_B
+    lw      $2, \reg($16)
+    nop
+    addiu   $2, -2
+    sw      $2, \reg($16)
+    addiu   $2, 2
+    sw      $2, \reg($16)
+    .endr
+    .endm
+
     .globl  start
 start:
 .ifdef RTL8822E
@@ -614,6 +626,24 @@ stop_due:
     lw      $2, S_P+P_EVENTS+12($sp)
     nop
     sw      $2, REG_RUN($16)
+.ifndef RTL8822E
+    # Near a busy Wi-Fi network the receiver finds the next packet right after the reset: 88 to 245 of 1055 beacons
+    # did not leave then, also with the reset right before the gate opens and with the check for a busy channel off (bits 14
+    # and 15 of register 0x0520). So it has no antennas until the gate shuts, when the gate opens before the next frame.
+    # It never does when only recording.
+    lw      $2, S_GATE($sp)
+    lw      $4, S_P+P_GATE_OPEN($sp)
+    nop
+    addu    $2, $2, $4
+    lw      $4, S_NEXT($sp)
+    nop
+    subu    $2, $2, $4
+    slti    $2, 0
+    bteqz   1f
+    li      $2, 0
+    sb      $2, REG_RUN($16)
+1:
+.endif
     PAUSE   RESET
     lbu     $2, REG_BASEBAND($5)
     or      $2, $3
@@ -623,14 +653,7 @@ stop_due:
     # or after a packet was sent. Without this, all four pieces of a frame were far too loud when no beacon had left before it:
     # one of three frames while the VTX repeats its blocks. Right after the reset, a change of the first antenna did nothing.
     PAUSE   SETTLING
-    .irp    reg, REG_GAIN_A, REG_GAIN_B
-    lw      $2, \reg($16)
-    nop
-    addiu   $2, -2
-    sw      $2, \reg($16)
-    addiu   $2, 2
-    sw      $2, \reg($16)
-    .endr
+    SET_GAIN
 .endif
     b       service
 
@@ -707,6 +730,21 @@ gate_due:
     lw      $2, S_GATE_VALUE($sp)
     nop
     sb      $2, REG_GATE($16)
+.ifndef RTL8822E
+    beqz    $2, 1f
+    # Shut, and what should leave has started. The antennas again, for the next frame. Not while recording: this would end
+    # a pause. The gain has to be set again: without that, it was 4 dB lower for one antenna and 2 dB higher for the other
+    # after each frame without a beacon.
+    lw      $3, S_ON($sp)
+    nop
+    bnez    $3, 1f
+    lw      $2, S_P+P_EVENTS+12($sp)
+    nop
+    sw      $2, REG_RUN($16)
+    SET_GAIN
+1:  lw      $2, S_GATE_VALUE($sp)
+    nop
+.endif
     lw      $3, S_GATE($sp)
     beqz    $2, 1f
     li      $2, 0

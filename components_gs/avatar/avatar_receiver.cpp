@@ -324,11 +324,28 @@ void Receiver::deliver(const Job& job)
                 smooth += (m_status.quality_db == 0.0f ? 1.0f : kSmoothing) * (strength - smooth);
             }
         }
+        m_status.one_antenna += reception.one_antenna ? 1 : 0;
         for (const Block& block : reception.blocks)
         {
             constexpr float kSmoothing = 0.05f;
             const float quality = -block.error_db;
-            m_status.quality_db += (m_status.quality_db == 0.0f ? 1.0f : kSmoothing) * (quality - m_status.quality_db);
+            if (reception.one_antenna)
+            {
+                m_one_antenna_db = m_one_antenna_db.value_or(quality) + kSmoothing * (quality - m_one_antenna_db.value_or(quality));
+                m_one_ms += (m_one_ms == 0.0f ? 1.0f : kSmoothing) * (static_cast<float>(job.decoding_ms) - m_one_ms);
+            }
+            // The quality is that of both antennas, of pieces that were not chosen because they are bad.
+            if (reception.one_antenna || reception.second_try)
+            {
+                m_without_quality++;
+            }
+            else
+            {
+                constexpr float kMostAtOnce = 0.4f;
+                const float weight = std::min(kSmoothing * static_cast<float>(1 + std::exchange(m_without_quality, 0)), kMostAtOnce);
+                m_status.quality_db += (m_status.quality_db == 0.0f ? 1.0f : weight) * (quality - m_status.quality_db);
+                m_both_ms += (m_both_ms == 0.0f ? 1.0f : weight) * (static_cast<float>(job.decoding_ms) - m_both_ms);
+            }
             m_status.bits_per_carrier = block.complete ? block.bits_per_carrier : m_status.bits_per_carrier;
         }
         const bool complete = std::any_of(reception.blocks.begin(), reception.blocks.end(), [](const Block& block) { return block.complete; });
@@ -340,6 +357,9 @@ void Receiver::deliver(const Job& job)
         if (!m_link.isReceiving())
         {
             m_status.quality_db = 0.0f;
+            m_one_ms = 0.0f;
+            m_both_ms = 0.0f;
+            m_one_antenna_db.reset();
             if (m_pieces && !m_rate_fixed)
             {
                 m_rate.pause();
@@ -355,6 +375,8 @@ void Receiver::deliver(const Job& job)
             m_totals.blocks_lost = m_status.blocks_lost;
             m_totals.decoding_ms = m_status.decoding_ms;
             m_totals.waiting = m_waiting_count;
+            m_totals.one_antenna_db = m_one_antenna_db;
+            m_totals.both_take = m_one_ms > 0.0f ? std::max(m_both_ms / m_one_ms, 1.0f) : 1.0f;
             const int before = m_rate.step();
             if (const std::optional<int> step = m_rate.add(m_totals, m_status.quality_db, m_thread_count))
             {

@@ -296,11 +296,14 @@ void SymbolFft::setOffset(double carriers)
 // The first step makes eight parts of 256 samples that are transformed on their own. Every eighth carrier comes from the
 // same part, so four parts side by side give four carriers side by side, and nothing has to be sorted. Such four and their
 // work memory take 16 KB: on the Oculus Go steps over all samples, with four times as much memory, took twice as long.
-void SymbolFft::transform(const float* in_re, const float* in_im, float* out_re, float* out_im)
+template <typename Value>
+void SymbolFft::run(const Value* in_re, const Value* in_im, float scale, float* out_re, float* out_im)
 {
     // For each of the 256 samples the real numbers of four parts, then the imaginary ones; the other four parts behind that.
     constexpr size_t kFourParts = 8 * kPartSize;
     constexpr size_t kAhead = 32;
+    constexpr size_t kSamplesAhead = 128 / sizeof(Value);
+    const Four scales = all(scale);
     float* const work = m_work.data();
     float* const more_work = m_more_work.data();
     const float* turns = m_turns.data();
@@ -309,14 +312,15 @@ void SymbolFft::transform(const float* in_re, const float* in_im, float* out_re,
         std::array<Complexes, 8> x;
         for (size_t part = 0; part < kParts; part++)
         {
-            x[part] = loadBoth(in_re + n + part * kPartSize, in_im + n + part * kPartSize);
+            x[part].re = loadScaled(in_re + n + part * kPartSize, scales);
+            x[part].im = loadScaled(in_im + n + part * kPartSize, scales);
         }
         // So many places at once are too much for the processor to fetch by itself what comes next.
         const size_t next = n / 4 % 4 * 2;
         for (size_t part = next; part < next + 2; part++)
         {
-            __builtin_prefetch(in_re + n + kAhead + part * kPartSize);
-            __builtin_prefetch(in_im + n + kAhead + part * kPartSize);
+            __builtin_prefetch(in_re + n + kSamplesAhead + part * kPartSize);
+            __builtin_prefetch(in_im + n + kSamplesAhead + part * kPartSize);
         }
         for (size_t line = 0; line < 4; line++)
         {
@@ -407,6 +411,20 @@ void SymbolFft::transform(const float* in_re, const float* in_im, float* out_re,
             store(out_im + to + 3 * kQuarter, b.im);
         }
     }
+}
+
+//===================================================================================
+//===================================================================================
+void SymbolFft::transform(const float* in_re, const float* in_im, float* out_re, float* out_im)
+{
+    run(in_re, in_im, 1.0f, out_re, out_im);
+}
+
+//===================================================================================
+//===================================================================================
+void SymbolFft::transform(const int16_t* in_re, const int16_t* in_im, float scale, float* out_re, float* out_im)
+{
+    run(in_re, in_im, scale, out_re, out_im);
 }
 
 } // namespace gs::avatar
