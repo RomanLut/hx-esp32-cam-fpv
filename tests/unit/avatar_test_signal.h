@@ -38,6 +38,8 @@ struct Conditions
     double phase_noise = 0.0;
     // Root mean square of the samples of a recording. Those of a piece have 8 bits and are 5 times as small.
     float level = 200.0f;
+    // An answer instead of the content: nearly all points are the same.
+    bool answer = false;
 };
 
 // The signal of an Avatar VTX for tests, made after the description of the format and not with the decoder's own steps.

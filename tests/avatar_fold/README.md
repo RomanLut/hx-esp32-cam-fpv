@@ -478,6 +478,21 @@ With the VTX on for three minutes and nothing else done on the headset: at most 
 
 For measurements with the VTX on: no `su`, and read the log afterwards.
 
+## The first seconds
+
+When the VTX is switched on, it answers for about 1.5 s before it sends video. In an answer nearly all carriers have the same value, so there is nothing to read, but the decoder tried it as video with every modulation. That took 7.2 ms for a piece on the Oculus Go, as much as four threads have. When the video began, up to 140 pieces waited, about 300 had been left out, and 84 of the first blocks were lost.
+
+The answers are easy to tell apart. The mean of the squares of the points, divided by the mean of their squared sizes, is 0.73 to 0.86 in a real answer and at most 0.05 in video, as its bits are scrambled. The decoder now stops there: 3.0 ms.
+
+Three starts of the VTX with that, in the app:
+
+| | Before | Now |
+| --- | --- | --- |
+| Most pieces that waited in the period of the start | 140 | 9, 17 and 9 |
+| Blocks lost in it | 84 | 12, 0 and 9 |
+
+In the second start 1095 pieces were left out and 25 beacons were late before the video began, as while the signal is searched for only four pieces may wait. Nothing of the picture is lost by that.
+
 ## Not known yet
 
 - How `full` does on a Raspberry Pi 4, whose USB is slower.

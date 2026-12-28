@@ -327,6 +327,23 @@ TEST(Avatar, DecodesPieces)
             CHECK(reception.blocks.size() == 1 && reception.blocks[0].complete);
         }
     }
+    // An answer of the VTX is known as one, also with a weak signal, and there is no answer in video that cannot be read.
+    for (const double noise_db : {25.0, 10.0, 5.0})
+    {
+        for (const bool answer : {true, false})
+        {
+            avatar_test::Conditions conditions;
+            conditions.noise_db = noise_db;
+            conditions.answer = answer;
+            RecordingDecoder decoder(static_cast<int>(conditions.offset_mhz));
+            const std::vector<uint64_t> piece = avatar_test::makePiece(makeContent(1, 900, random), 1, 2, conditions, random);
+            const Reception reception = decoder.decodePiece(piece.data(), {}, {});
+            REQUIRE(reception.synced);
+            CHECK_EQ(reception.answer, answer);
+            REQUIRE(reception.blocks.size() == 1);
+            CHECK(!answer || !reception.blocks[0].complete);
+        }
+    }
     const std::vector<uint64_t> silence(Unfolder::kWords);
     RecordingDecoder decoder(10);
     CHECK(!decoder.decodePiece(silence.data(), {}, {}).synced);

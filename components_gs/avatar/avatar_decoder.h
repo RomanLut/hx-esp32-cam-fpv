@@ -91,6 +91,8 @@ struct Reception
     // Shape of the received points: 1.0 for 2 or 4 of them, 1.3 to 1.4 for more. The VTX sends video with 4 or more and
     // everything before that with 2.
     float shape = 0.0f;
+    // An answer of the VTX, as it sends for 1.5 s before its video. There is nothing to read in it.
+    bool answer = false;
     std::vector<Block> blocks;
 };
 
@@ -196,6 +198,7 @@ private:
     Match findKnownPilots(int shift, std::optional<int> expected) const;
     Match searchPilots() const;
     bool equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, bool refine, Points& points, float& error, float& shape);
+    static bool isAnswer(const Points& points);
     template <int kBits, typename Run>
     static void forBits(const Points& points, size_t axis, size_t d, Run run);
     template <int kBits>

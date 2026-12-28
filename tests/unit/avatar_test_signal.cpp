@@ -129,6 +129,10 @@ std::array<std::vector<Complex>, 2> makeSignal(const Content& content, int place
                     bits[static_cast<size_t>(b)] = on_air[at] ^ (b > 0 ? 1 : 0);
                 }
                 point = Complex(levelOf(bits.data(), half), levelOf(&bits[static_cast<size_t>(half)], half)) / unit;
+                if (conditions.answer)
+                {
+                    point = Complex(d % 12 == 0 ? -1.0 : 1.0, 0.0);
+                }
             }
             else
             {

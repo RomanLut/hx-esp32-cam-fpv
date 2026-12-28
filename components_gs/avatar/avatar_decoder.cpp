@@ -1428,6 +1428,27 @@ bool RecordingDecoder::equalize(const Symbol& symbol, const Match& match, int bu
 
 //===================================================================================
 //===================================================================================
+// In an answer of the VTX nearly all points of a symbol lie on one line through the centre, 0.73 to 0.86 of 1 in a real
+// recording. The bits of a video are scrambled, so its points lie all around: up to 0.05, with any modulation.
+bool RecordingDecoder::isAnswer(const Points& points)
+{
+    Four all_square = {};
+    Four re = {};
+    Four im = {};
+    for (size_t d = 0; d < kDataCarriers; d += 4)
+    {
+        const Four x = load(&points.re[d]);
+        const Four y = load(&points.im[d]);
+        all_square += x * x + y * y;
+        re += x * x - y * y;
+        im += x * y;
+    }
+    constexpr float kLine = 0.4f;
+    return std::hypot(sumOf(re), 2.0f * sumOf(im)) > kLine * sumOf(all_square);
+}
+
+//===================================================================================
+//===================================================================================
 // How sure each bit of the points is: positive for 0. The levels of each axis are counted in Gray code, so the first bit
 // is the side of the axis, the second one tells the inner levels from the outer ones, and so on. Calls `run(bit, value)`
 // for the bits of an axis and the carriers from d on.
@@ -1884,6 +1905,14 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
             // It is the same whatever is done with the points.
             has_shape = true;
             block.error_db = 10.0f * std::log10(errors / static_cast<float>(symbols));
+            // To try all ways took so long that the threads were 250 ms behind when the video began, and its first blocks
+            // were lost.
+            if (usable > 0 && isAnswer(m_points[0]) && isAnswer(m_points[usable - 1]))
+            {
+                result.answer = true;
+                best = std::move(block);
+                break;
+            }
             if (usable > 0)
             {
                 withBits(bits, [this, usable](auto constant) { takeBits<decltype(constant)::value>(usable); });
