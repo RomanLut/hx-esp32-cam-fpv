@@ -102,12 +102,15 @@ See a list of all supported sensor/boards combinations below.
 
 **Ground station variants (VRX):**
 - **Radxa Zero 3W/3E** with **rtl8812au** wifi card(s) **(recommended)**
-- **Raspberry Pi Zero 2W** ... **Raspberry Pi 4B** with **RTL8812AU** or **RTL8812BU** USB Wi-Fi adapters
+- **Raspberry Pi 4B** with **RTL8812AU** or **RTL8812BU** USB Wi-Fi adapters
 - **Runcam WiFiLink VRX** - 5.8GHz only (experimental)
 - **Android Phone or Tablet with rtl8812au USB adapter**
 - **Oculus Quest 2/3 rtl88** USB adapter**
 - **Oculus Go with rtl881** USB adapter** (dedicated FPV goggles from a $30–40 used headset)
 - GS Software also can be run on x86_64 notebook on Ubuntu or Fedora Linux
+
+> [!NOTE]
+> Support for **Raspberry Pi 2**, **Raspberry Pi 3** and **Raspberry Pi Zero 2W** ground stations was dropped in version 0.7.5: they are not powerful enough to handle the new features.
 
 # Recommended hardware
 
@@ -132,7 +135,7 @@ The air unit can also record video directly to an SD card. To compensate for the
 
 JPEG image sizes vary depending on scene complexity. Adaptive JPEG compression dynamically adjusts the quality level to match the available bandwidth and maintain smooth streaming.
 
-The Ground Station can be a **Radxa Zero 3W**, **Raspberry Pi Zero 2W, up to Raspberry Pi 4**, equipped with Wi-Fi cards in monitor mode such as **Realtek 8812AU** (recommended), **Realtek 8821AU** or **AR9271**. Dual Wi-Fi cards can be used for diversity reception.
+The Ground Station can be a **Radxa Zero 3W** or **Raspberry Pi 4**, equipped with Wi-Fi cards in monitor mode such as **Realtek 8812AU** (recommended), **Realtek 8821AU** or **AR9271**. Dual Wi-Fi cards can be used for diversity reception.
 
 Since release 0.6.3, Android phone and Oculus Qeust 2/3 can be used for Ground station. Oculus Go is supported as well. **Realtek 8812AU** or **Realtek 8821AU** wifi card are still required for **Raw Broadcast** mode. In **APFPV mode**, built-in wifi can be used.
 
@@ -250,8 +253,7 @@ Hint: For quick start, you can use Android GS and esp32cam in APFPV mode.
 | GS Hardware Variant | 2.4GHz | 5.8GHz | Building Guide |
 |---------------------|:------:|:------:|----------------|
 | Radxa Zero 3W/3E | + | + | [Building guide](/doc/ground_station_radxa_zero_3.md) |
-| Raspberry Pi Zero 2W | + | + | [Building guide](/doc/ground_station_raspberry_pi_zero_2w.md) |
-| Raspberry Pi 2/3/4 | + | + | [Building guide](/doc/ground_station_raspberry_pi_2_3_4.md) |
+| Raspberry Pi 4 | + | + | [Building guide](/doc/ground_station_raspberry_pi_2_3_4.md) |
 | Android | + | + | [Building guide](/doc/ground_station_android.md) |
 | Oculus Quest | + | + | [Building guide](/doc/ground_station_oculus_quest.md) |
 | Oculus Go | + | + | [Building guide](/doc/ground_station_oculus_go.md) |
@@ -260,6 +262,8 @@ Hint: For quick start, you can use Android GS and esp32cam in APFPV mode.
 | Emax Wyvern Link VRX | + | + | [Building guide](/doc/ground_station_emax_wyvern_link.md) |
 | Ubuntu | + | + | [Building guide](/doc/ground_station_ubuntu.md) |
 | Fedora Linux Workstation | + | + | [Building guide](/doc/ground_station_fedora.md) |
+
+Raspberry Pi 2, 3 and Zero 2W are not supported since version 0.7.5.
 
 ## Supported network cards
 

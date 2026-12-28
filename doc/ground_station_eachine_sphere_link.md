@@ -8,6 +8,6 @@ Use the guide for the platform where the adapter will be connected:
 * [Oculus Quest Ground Station](/doc/ground_station_oculus_quest.md)
 * [Ubuntu Ground Station](/doc/ground_station_ubuntu.md)
 * [Radxa Zero 3W/3E Ground Station](/doc/ground_station_radxa_zero_3.md)
-* [Raspberry Pi Ground Station](/doc/ground_station_raspberry_pi_zero_2w.md)
+* [Raspberry Pi 4 Ground Station](/doc/ground_station_raspberry_pi_2_3_4.md)
 
 The **RTL8812AU** adapter supports **2.4GHz** and **5.8GHz** operation when used with compatible Ground Station software and regional channel configuration.

@@ -2,7 +2,7 @@
 
 * Can original **Raspberry Pi Zero W** be used as GS?
   
-  No, RPI0W does not have enough performance to decode 800x600 MJPEG stream with it's CPU. Moreveover, **RPI Zero 2W** support will be probably dropped soon. Recommended air unit is **Radxa Zero 3W/E**.
+  No, RPI0W does not have enough performance to decode 800x600 MJPEG stream with it's CPU. Support for **RPI Zero 2W**, **RPI 2** and **RPI 3** was dropped in version 0.7.5 too: they are not powerful enough to handle the new features. Recommended ground station is **Radxa Zero 3W/E**.
 
 * Do I need to pair Air unit and GS in **Raw Broadcast mode**?
 
