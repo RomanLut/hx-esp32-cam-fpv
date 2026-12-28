@@ -246,14 +246,21 @@ private:
     void drawOpenIpcApfpvLinkRows();
     void drawOpenIpcApfpvAdapterMenu();
     void drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcCameraPictureMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcCameraLinkMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcOsdMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcOsdElementsMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcOsdElementMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcCameraChoiceMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcCameraPasswordMenu(Ground2Air_Config_Packet& config);
     void drawTextKeyboardMenu(Ground2Air_Config_Packet& config);
-    // The Record on Camera row of Camera Settings at item.
-    void drawOpenIpcCameraRecordsItem(const OpenIpcCameraValues& values, int item);
+    // A row of the camera settings pages that opens the choices of a setting. True when it
+    // did (the page must not be drawn further).
+    bool drawOpenIpcCameraChoiceItem(const OpenIpcCameraSettings& camera, OpenIpcCameraSetting setting, int item);
+    // A row of the camera settings pages that switches a setting on and off.
+    void drawOpenIpcCameraSwitchItem(const OpenIpcCameraSettings& camera, OpenIpcCameraSetting setting, int item);
+    // The progress or error line of the camera settings pages.
+    void drawOpenIpcCameraMessage(const OpenIpcCameraSettings& camera);
     // Starts reading the OpenIPC camera's video settings (its stored password first, then
     // camera_passwords) and re-arms the password prompt.
     void loadOpenIpcCameraSettings();

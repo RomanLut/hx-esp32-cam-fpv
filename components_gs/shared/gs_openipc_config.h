@@ -55,7 +55,6 @@ struct OpenIpcConfig
     int wifi_channel = 161;
     int bandwidth_mhz = 20;
     uint32_t link_id = 7669206;
-    bool adaptive_link = true;
     bool fec_adaptation = true;
     int tx_power = 30;
     int tx_mcs = 1;
@@ -193,6 +192,25 @@ enum class OpenIpcCameraSetting
     // records.enabled: majestic records the video to the camera's SD card (MP4 files
     // under records.path), "true" or "false".
     Records,
+    // broadcast.stbc and broadcast.ldpc of the camera's /etc/wfb.yaml (wfb-ng firmware),
+    // "true" or "false": how it transmits the video. In effect after a camera restart.
+    Stbc,
+    Ldpc,
+};
+
+//===================================================================================
+//===================================================================================
+// What is known of the camera's radio settings (Stbc, Ldpc). They are on another web page
+// than the video settings and are read when the Link page opens.
+enum class OpenIpcCameraRadioState
+{
+    // Not read yet.
+    Unknown,
+    Available,
+    // The camera's web UI has no such settings.
+    Missing,
+    // No usable reply.
+    Failed,
 };
 
 //===================================================================================
@@ -246,6 +264,10 @@ struct OpenIpcCameraValues
     bool records = false;
     // APFPV: the video mode last set from the camera's list, empty when none was.
     std::string video_mode;
+    // stbc and ldpc are valid while radio is Available.
+    OpenIpcCameraRadioState radio = OpenIpcCameraRadioState::Unknown;
+    bool stbc = false;
+    bool ldpc = false;
 };
 
 // Menu name of a setting ("Resolution", "Video Mode").
@@ -270,6 +292,8 @@ struct OpenIpcCameraSettings
     std::string password;
     // APFPV: the video modes the camera offers, empty if it did not list them.
     std::vector<std::string> video_modes;
+    // The saved radio settings differ from those the camera transmits with.
+    bool restart_needed = false;
 };
 
 // Name of a state for the MCP snapshot and tests ("ready", "need_password", ...).
@@ -328,6 +352,11 @@ public:
     // Changes one setting (value as majestic's JSON wants it: "1920x1080", "60",
     // "h265", "true") and reads the settings back.
     virtual void applyOpenIpcCameraSetting(OpenIpcCameraSetting setting, const std::string& value) = 0;
+    // WFB-ng: reads the camera's radio settings (Stbc, Ldpc), after the video settings.
+    virtual void loadOpenIpcCameraRadio() = 0;
+    // WFB-ng: restarts the camera, which puts its saved radio settings into effect, and
+    // waits until it answers again (about half a minute without video).
+    virtual void restartOpenIpcCamera() = 0;
     virtual OpenIpcCameraSettings openIpcCameraSettings() const = 0;
 };
 

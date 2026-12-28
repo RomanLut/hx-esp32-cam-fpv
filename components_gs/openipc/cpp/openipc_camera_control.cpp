@@ -24,6 +24,16 @@ constexpr const char* kLiveRecordsPath = "/api/v1/set?records.enabled=";
 constexpr int kApfpvReadBackAttempts = 5;
 // majestic's Prometheus page; served without a password (about 10 KB).
 constexpr const char* kMetricsPath = "/metrics";
+// Web UI page of the wfb-ng radio settings: GET shows them, a POSTed form saves them to
+// /etc/wfb.yaml and redirects (303). wifibroadcast and alink read that file at the start.
+constexpr const char* kRadioPagePath = "/cgi-bin/wfb.cgi?tab=broadcast";
+constexpr const char* kRadioSetPath = "/cgi-bin/wfb.cgi";
+constexpr const char* kRestartPath = "/cgi-bin/restart.cgi";
+// The camera takes about half a minute to restart; then the link comes back.
+constexpr int64_t kRestartTimeoutMs = 120000;
+constexpr int kRestartPollMs = 1000;
+// An uptime this much shorter than expected means a restart (clock rounding, slow replies).
+constexpr int64_t kUptimeSlackS = 5;
 // Temperature reads, and how long a read stays valid without a newer one.
 constexpr int64_t kTemperaturePeriodMs = 5000;
 constexpr int64_t kTemperatureFreshMs = 15000;
@@ -264,6 +274,65 @@ bool isNumber(const std::string& value)
 
 //===================================================================================
 //===================================================================================
+// The setting is one of the wfb-ng radio settings of the camera's web UI.
+bool isRadioSetting(OpenIpcCameraSetting setting)
+{
+    return setting == OpenIpcCameraSetting::Stbc || setting == OpenIpcCameraSetting::Ldpc;
+}
+
+//===================================================================================
+//===================================================================================
+// Value of a metric without labels in a Prometheus text ("name 63"); false when missing.
+bool metricValue(const std::string& metrics, const std::string& name, double& value)
+{
+    const std::string key = name + " ";
+    size_t pos = 0;
+    while ((pos = metrics.find(key, pos)) != std::string::npos)
+    {
+        // A sample line, not the "# HELP"/"# TYPE" comments that also name it.
+        if (pos == 0 || metrics[pos - 1] == '\n')
+        {
+            const char* start = metrics.c_str() + pos + key.size();
+            char* end = nullptr;
+            value = std::strtod(start, &end);
+            if (end != start)
+            {
+                return true;
+            }
+        }
+        pos += key.size();
+    }
+    return false;
+}
+
+//===================================================================================
+//===================================================================================
+// State of a switch in a page of the camera's web UI (<input type="checkbox" id="stbc"
+// ... checked>); false when the page has no such switch.
+bool switchState(const std::string& page, const std::string& id, bool& on)
+{
+    const size_t at = page.find("id=\"" + id + "\"");
+    if (at == std::string::npos)
+    {
+        return false;
+    }
+    const size_t start = page.rfind('<', at);
+    const size_t end = page.find('>', at);
+    if (start == std::string::npos || end == std::string::npos)
+    {
+        return false;
+    }
+    const std::string tag = page.substr(start, end - start);
+    if (tag.find("type=\"checkbox\"") == std::string::npos)
+    {
+        return false;
+    }
+    on = tag.find(" checked") != std::string::npos;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
 // A JSON string literal.
 std::string jsonString(const std::string& value)
 {
@@ -405,6 +474,46 @@ void OpenIpcCameraControl::apply(OpenIpcCameraSetting setting, const std::string
 
 //===================================================================================
 //===================================================================================
+// Queues reading the radio settings.
+void OpenIpcCameraControl::loadRadio()
+{
+    Command command;
+    command.kind = Command::Kind::LoadRadio;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_api != OpenIpcCameraApi::Majestic || !m_settings.loaded ||
+            m_settings.state != OpenIpcCameraSettingsState::Ready)
+        {
+            return;
+        }
+        m_settings.state = OpenIpcCameraSettingsState::Loading;
+        m_settings.message = "Reading the link settings...";
+    }
+    enqueue(std::move(command));
+}
+
+//===================================================================================
+//===================================================================================
+// Queues restarting the camera.
+void OpenIpcCameraControl::restart()
+{
+    Command command;
+    command.kind = Command::Kind::Restart;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_api != OpenIpcCameraApi::Majestic || !m_settings.loaded ||
+            m_settings.state != OpenIpcCameraSettingsState::Ready)
+        {
+            return;
+        }
+        m_settings.state = OpenIpcCameraSettingsState::Saving;
+        m_settings.message = "Restarting the camera...";
+    }
+    enqueue(std::move(command));
+}
+
+//===================================================================================
+//===================================================================================
 // Drops queued work, aborts the request in flight and forgets the values.
 void OpenIpcCameraControl::reset()
 {
@@ -415,6 +524,8 @@ void OpenIpcCameraControl::reset()
     m_settings.state = OpenIpcCameraSettingsState::Idle;
     m_settings.api = m_api;
     m_cancel.store(true);
+    m_radio_known = false;
+    m_uptime_s = -1;
     m_temperature_wanted = false;
     m_temperature_c.store(0);
     m_temperature_ms.store(0);
@@ -450,24 +561,46 @@ int OpenIpcCameraControl::temperature() const
 // node_hwmon_temp_celsius of majestic's /metrics ("node_hwmon_temp_celsius 63").
 bool OpenIpcCameraControl::parseTemperature(const std::string& metrics, int& celsius)
 {
-    static const std::string kName = "node_hwmon_temp_celsius ";
-    size_t pos = 0;
-    while ((pos = metrics.find(kName, pos)) != std::string::npos)
+    double value = 0.0;
+    if (!metricValue(metrics, "node_hwmon_temp_celsius", value))
     {
-        // A sample line, not the "# HELP"/"# TYPE" comments that also name it.
-        if (pos == 0 || metrics[pos - 1] == '\n')
-        {
-            char* end = nullptr;
-            const double value = std::strtod(metrics.c_str() + pos + kName.size(), &end);
-            if (end != metrics.c_str() + pos + kName.size())
-            {
-                celsius = static_cast<int>(value + 0.5);
-                return true;
-            }
-        }
-        pos += kName.size();
+        return false;
     }
-    return false;
+    celsius = static_cast<int>(value + 0.5);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// The camera's clock minus its boot time. Not the boot time itself: that moves when the
+// camera sets its clock.
+bool OpenIpcCameraControl::parseUptime(const std::string& metrics, int64_t& seconds)
+{
+    double now = 0.0;
+    double boot = 0.0;
+    if (!metricValue(metrics, "node_time_seconds", now) || !metricValue(metrics, "node_boot_time_seconds", boot) ||
+        now < boot)
+    {
+        return false;
+    }
+    seconds = static_cast<int64_t>(now - boot);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Reads both switches of the wfb.cgi page.
+bool OpenIpcCameraControl::parseRadio(const std::string& page, OpenIpcCameraValues& values)
+{
+    bool stbc = false;
+    bool ldpc = false;
+    if (!switchState(page, "stbc", stbc) || !switchState(page, "ldpc", ldpc))
+    {
+        return false;
+    }
+    values.stbc = stbc;
+    values.ldpc = ldpc;
+    return true;
 }
 
 //===================================================================================
@@ -577,13 +710,12 @@ void OpenIpcCameraControl::run()
             generation = m_generation;
             m_cancel.store(false);
         }
-        if (command.kind == Command::Kind::Load)
+        switch (command.kind)
         {
-            runLoad(command, generation);
-        }
-        else
-        {
-            runApply(command, generation);
+            case Command::Kind::Load: runLoad(command, generation); break;
+            case Command::Kind::Apply: runApply(command, generation); break;
+            case Command::Kind::LoadRadio: runLoadRadio(generation); break;
+            case Command::Kind::Restart: runRestart(generation); break;
         }
     }
 }
@@ -669,7 +801,17 @@ void OpenIpcCameraControl::runApply(const Command& command, uint64_t generation)
         return;
     }
     bool read_ok = false;
-    const bool changed = readBack(command, result, read_ok);
+    bool changed = false;
+    if (isRadioSetting(command.setting))
+    {
+        readRadio(result, generation);
+        read_ok = result.values.radio == OpenIpcCameraRadioState::Available;
+        changed = read_ok && openIpcCameraSettingValue(command.setting, result.values) == command.value;
+    }
+    else
+    {
+        changed = readBack(command, result, read_ok);
+    }
     if (!read_ok)
     {
         result.message = "Saved (could not read it back)";
@@ -684,6 +826,184 @@ void OpenIpcCameraControl::runApply(const Command& command, uint64_t generation)
         // POST and does nothing with it).
         LOGW("OpenIPC camera ignored {} = {}", openIpcCameraSettingName(command.setting), command.value);
         result.message = "Not saved: camera ignored it";
+    }
+    publish(generation, result);
+}
+
+//===================================================================================
+//===================================================================================
+// Reads the radio settings for the Link page.
+void OpenIpcCameraControl::runLoadRadio(uint64_t generation)
+{
+    OpenIpcCameraSettings result = settings();
+    if (!result.loaded)
+    {
+        return;
+    }
+    result.state = OpenIpcCameraSettingsState::Ready;
+    result.message.clear();
+    if (readRadio(result, generation) == 401)
+    {
+        result = {};
+        result.state = OpenIpcCameraSettingsState::NeedPassword;
+        result.message = "Camera password changed";
+    }
+    else if (result.values.radio == OpenIpcCameraRadioState::Missing)
+    {
+        result.message = "Not available on this camera";
+    }
+    else if (result.values.radio == OpenIpcCameraRadioState::Failed)
+    {
+        result.message = "No reply from the camera";
+    }
+    publish(generation, result);
+}
+
+//===================================================================================
+//===================================================================================
+// Reads the wfb.cgi page, and finds out whether the camera restarted since the last time:
+// then it transmits with what the file says now.
+int OpenIpcCameraControl::readRadio(OpenIpcCameraSettings& settings, uint64_t generation)
+{
+    int64_t uptime = -1;
+    const bool uptime_ok = readUptime(uptime) == UptimeReply::Known;
+    const int64_t uptime_ms = steadyClockMs();
+    std::string page;
+    std::string error;
+    const int status = request("GET", kRadioPagePath, settings.password, "", page, error);
+    if (status != 200)
+    {
+        // An older web UI has no such page (404).
+        settings.values.radio = status == 404 ? OpenIpcCameraRadioState::Missing : OpenIpcCameraRadioState::Failed;
+        return status;
+    }
+    if (!parseRadio(page, settings.values))
+    {
+        settings.values.radio = OpenIpcCameraRadioState::Missing;
+        return status;
+    }
+    settings.values.radio = OpenIpcCameraRadioState::Available;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (generation != m_generation)
+    {
+        return status;
+    }
+    const bool restarted = uptime_ok && m_uptime_s >= 0 &&
+                           uptime + kUptimeSlackS < m_uptime_s + (uptime_ms - m_uptime_ms) / 1000;
+    if (!m_radio_known || restarted)
+    {
+        m_radio_known = true;
+        m_radio_stbc = settings.values.stbc;
+        m_radio_ldpc = settings.values.ldpc;
+    }
+    if (uptime_ok)
+    {
+        m_uptime_s = uptime;
+        m_uptime_ms = uptime_ms;
+    }
+    settings.restart_needed = settings.values.stbc != m_radio_stbc || settings.values.ldpc != m_radio_ldpc;
+    LOGI("OpenIPC camera radio: STBC {} LDPC {}{}",
+         settings.values.stbc ? 1 : 0,
+         settings.values.ldpc ? 1 : 0,
+         settings.restart_needed ? ", restart needed" : "");
+    return status;
+}
+
+//===================================================================================
+//===================================================================================
+// Reads the camera's uptime. The page is empty (200, no content) while majestic has no
+// picture from the image sensor, for example after a start at which the sensor failed: such
+// a camera answers, and its other pages and the link work.
+OpenIpcCameraControl::UptimeReply OpenIpcCameraControl::readUptime(int64_t& seconds)
+{
+    std::string body;
+    std::string error;
+    if (request("GET", kMetricsPath, "", "", body, error) == 0)
+    {
+        return UptimeReply::NoReply;
+    }
+    return parseUptime(body, seconds) ? UptimeReply::Known : UptimeReply::Unknown;
+}
+
+//===================================================================================
+//===================================================================================
+// Restarts the camera and waits for it. The restart is seen by the camera's uptime: a lost
+// reply on a weak link looks like a camera that is away, and the web server still answers
+// for a moment after the request. A camera that does not tell its uptime (readUptime())
+// has restarted when it was away and answers again.
+void OpenIpcCameraControl::runRestart(uint64_t generation)
+{
+    OpenIpcCameraSettings result = settings();
+    if (!result.loaded)
+    {
+        return;
+    }
+    result.state = OpenIpcCameraSettingsState::Ready;
+    int64_t uptime_before = 0;
+    const bool uptime_known = readUptime(uptime_before) == UptimeReply::Known;
+    const int64_t start_ms = steadyClockMs();
+    std::string body;
+    std::string error;
+    const int status = request("POST", kRestartPath, result.password, "restart=1", body, error);
+    // 0 is no failure: the camera may be gone before its reply is.
+    if (status >= 400)
+    {
+        result.message = "Not restarted: HTTP " + std::to_string(status);
+        publish(generation, result);
+        return;
+    }
+    LOGI("OpenIPC camera restart requested");
+    bool restarted = false;
+    bool answers = false;
+    bool was_away = false;
+    while (!restarted && steadyClockMs() - start_ms < kRestartTimeoutMs)
+    {
+        if (!pause(kRestartPollMs))
+        {
+            return;
+        }
+        int64_t uptime = 0;
+        const UptimeReply reply = readUptime(uptime);
+        const int64_t waited_s = (steadyClockMs() - start_ms) / 1000;
+        answers = reply != UptimeReply::NoReply;
+        was_away = was_away || !answers;
+        if (reply == UptimeReply::Known)
+        {
+            restarted = uptime_known ? uptime + kUptimeSlackS < uptime_before + waited_s
+                                     : uptime < waited_s + kUptimeSlackS;
+        }
+        else
+        {
+            restarted = answers && was_away;
+        }
+    }
+    if (restarted)
+    {
+        LOGI("OpenIPC camera is back after {} s", (steadyClockMs() - start_ms) / 1000);
+        // The camera transmits with what it saved.
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_radio_known = false;
+        }
+        const OpenIpcCameraValues saved = result.values;
+        result.restart_needed = false;
+        if (readRadio(result, generation) != 200)
+        {
+            result.values = saved;
+        }
+        result.message = "Camera restarted";
+    }
+    else if (answers)
+    {
+        LOGW("OpenIPC camera did not restart");
+        result.message = "Camera did not restart";
+    }
+    else
+    {
+        LOGW("OpenIPC camera did not come back");
+        result.loaded = false;
+        result.state = OpenIpcCameraSettingsState::Unreachable;
+        result.message = "No reply after the restart";
     }
     publish(generation, result);
 }
@@ -734,6 +1054,15 @@ std::string OpenIpcCameraControl::currentVideoMode(const std::vector<std::string
 int OpenIpcCameraControl::sendChange(const Command& command, const std::string& password, std::string& error)
 {
     std::string body;
+    if (isRadioSetting(command.setting))
+    {
+        const std::string form = std::string("action=update&") +
+                                 (command.setting == OpenIpcCameraSetting::Stbc ? "stbc=" : "ldpc=") +
+                                 (command.value == "true" ? "1" : "0");
+        // The page answers a saved form with a redirect.
+        const int status = request("POST", kRadioSetPath, password, form, body, error);
+        return status >= 300 && status < 400 ? 200 : status;
+    }
     if (m_api == OpenIpcCameraApi::Majestic)
     {
         return request("POST", kSetPath, password, settingJson(command.setting, command.value), body, error);
@@ -790,6 +1119,9 @@ bool OpenIpcCameraControl::readBack(const Command& command, OpenIpcCameraSetting
             continue;
         }
         values.video_mode = settings.values.video_mode;
+        values.radio = settings.values.radio;
+        values.stbc = settings.values.stbc;
+        values.ldpc = settings.values.ldpc;
         if (command.setting == OpenIpcCameraSetting::VideoMode)
         {
             // air_man_ap answered that it applied the mode.
@@ -869,6 +1201,7 @@ void OpenIpcCameraControl::publish(uint64_t generation, const OpenIpcCameraSetti
         m_settings.values = settings.values;
         m_settings.password = settings.password;
         m_settings.video_modes = settings.video_modes;
+        m_settings.restart_needed = settings.restart_needed;
         return;
     }
     m_settings = settings;
@@ -947,6 +1280,8 @@ std::string OpenIpcCameraControl::settingJson(OpenIpcCameraSetting setting, cons
             return value == "true" || value == "false" ? "{\"records\":{\"enabled\":" + value + "}}" : std::string();
         case OpenIpcCameraSetting::VideoMode:
         case OpenIpcCameraSetting::FlipImage:
+        case OpenIpcCameraSetting::Stbc:
+        case OpenIpcCameraSetting::Ldpc:
             break;
     }
     return {};
@@ -959,6 +1294,11 @@ bool OpenIpcCameraControl::accepts(const OpenIpcCameraSettings& settings,
                                    OpenIpcCameraSetting setting,
                                    const std::string& value)
 {
+    if (isRadioSetting(setting))
+    {
+        return settings.api == OpenIpcCameraApi::Majestic && (value == "true" || value == "false") &&
+               settings.values.radio == OpenIpcCameraRadioState::Available;
+    }
     if (settings.api == OpenIpcCameraApi::Majestic)
     {
         return !settingJson(setting, value).empty();
@@ -1026,7 +1366,7 @@ std::vector<std::string> OpenIpcCameraControl::replyLines(const std::string& rep
 //===================================================================================
 // One HTTP/1.0 request as root with the password (the server closes after the reply).
 // No Host header: HTTP/1.0 needs none, majestic ignores it, and the camera's address
-// differs between the modes.
+// differs between the modes. The body is JSON or a web form ("stbc=1").
 std::string OpenIpcCameraControl::buildRequest(const std::string& method,
                                                const std::string& path,
                                                const std::string& password,
@@ -1037,7 +1377,8 @@ std::string OpenIpcCameraControl::buildRequest(const std::string& method,
     request += "Connection: close\r\n";
     if (!body.empty())
     {
-        request += "Content-Type: application/json\r\n";
+        request += std::string("Content-Type: ") +
+                   (body.front() == '{' ? "application/json" : "application/x-www-form-urlencoded") + "\r\n";
         request += "Content-Length: " + std::to_string(body.size()) + "\r\n";
     }
     request += "\r\n";

@@ -390,7 +390,6 @@ void OpenIpcWfbTransport::applyConfig()
         m_camera_control->reset();
     }
     const OpenIpcSession::Config config = sessionConfig();
-    m_session.setAdaptiveLinkEnabled(config.adaptive_link);
     m_session.setFecAdaptationEnabled(config.fec_adaptation);
     m_session.setTxParams(config.tx);
 }
@@ -403,7 +402,6 @@ OpenIpcSession::Config OpenIpcWfbTransport::sessionConfig() const
     OpenIpcSession::Config config;
     config.key_path = keyPath();
     config.link_id = s_openipcConfig.link_id;
-    config.adaptive_link = s_openipcConfig.adaptive_link;
     config.fec_adaptation = s_openipcConfig.fec_adaptation;
     config.tx.mcs_index = static_cast<uint8_t>(s_openipcConfig.tx_mcs);
     config.tx.bandwidth_mhz = s_openipcConfig.bandwidth_mhz;
@@ -470,6 +468,22 @@ void OpenIpcWfbTransport::applyOpenIpcCameraSetting(OpenIpcCameraSetting setting
 
 //===================================================================================
 //===================================================================================
+// Reads the camera's radio settings.
+void OpenIpcWfbTransport::loadOpenIpcCameraRadio()
+{
+    m_camera_control->loadRadio();
+}
+
+//===================================================================================
+//===================================================================================
+// Restarts the camera.
+void OpenIpcWfbTransport::restartOpenIpcCamera()
+{
+    m_camera_control->restart();
+}
+
+//===================================================================================
+//===================================================================================
 // State and values of the camera settings.
 OpenIpcCameraSettings OpenIpcWfbTransport::openIpcCameraSettings() const
 {
@@ -521,7 +535,12 @@ std::vector<OpenIpcStatsRow> OpenIpcWfbTransport::openIpcStatsRows() const
     rows.push_back({"RSSI", text});
     appendVideoStatsRows(rows);
     rows.push_back({"Packets", count(m_status.link.video_packets)});
-    rows.push_back({"FEC fixed", count(m_status.link.video_fec_recovered)});
+    // Data packets / all packets of a block, as the camera announced them (alink changes
+    // them with the signal), and the packets it repaired. One row for both: the list
+    // already fills the height of the screen.
+    const OpenIpcWfbLink::Counters& link = m_status.link;
+    const std::string block = link.video_fec_k > 0 ? count(link.video_fec_k) + "/" + count(link.video_fec_n) : "-";
+    rows.push_back({"FEC", block + ", " + count(link.video_fec_recovered) + " fixed"});
     rows.push_back({"Lost", count(m_status.link.video_lost)});
     // Our link id, but not decryptable with gs.key (another camera, or before its key).
     rows.push_back({"Decrypt errors", count(m_status.link.video_decrypt_errors)});

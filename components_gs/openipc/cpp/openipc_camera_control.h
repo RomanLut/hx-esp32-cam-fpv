@@ -24,7 +24,9 @@ namespace gs::openipc
 // bytes travel through exchange (the tunnel TCP client in WFB-ng mode, the station's
 // TCP client in APFPV mode); the class only builds requests and reads replies. While
 // asked to (pollTemperature), the idle worker also reads the chip temperature from
-// majestic's /metrics every few seconds.
+// majestic's /metrics every few seconds. The radio settings of wfb-ng firmware (STBC,
+// LDPC) are on a page of the camera's web UI (wfb.cgi): the camera uses them after a
+// restart, which this class can also ask for.
 class OpenIpcCameraControl
 {
 public:
@@ -51,6 +53,10 @@ public:
     // Changes one setting and reads the settings back; ignored before they were loaded
     // and for a setting or value the camera's API does not take.
     void apply(OpenIpcCameraSetting setting, const std::string& value);
+    // Reads the radio settings (Majestic API); ignored before the settings were loaded.
+    void loadRadio();
+    // Restarts the camera and waits until it answers again (Majestic API).
+    void restart();
     // The session ended or the camera changed: drops queued work, aborts the request
     // in flight and forgets the values (state Idle).
     void reset();
@@ -63,6 +69,10 @@ public:
     int temperature() const;
     // node_hwmon_temp_celsius of majestic's /metrics text; false when missing.
     static bool parseTemperature(const std::string& metrics, int& celsius);
+    // Seconds since the camera started, from the same text; false when missing.
+    static bool parseUptime(const std::string& metrics, int64_t& seconds);
+    // STBC and LDPC switches of the web UI's wfb.cgi page; false when it has none.
+    static bool parseRadio(const std::string& page, OpenIpcCameraValues& values);
 
     // Value at a dotted path ("video0.size") of a JSON document: strings unescaped,
     // numbers and literals as written. False when the path is missing.
@@ -70,7 +80,7 @@ public:
     // The video settings in majestic's config.json.
     static bool parseValues(const std::string& json, OpenIpcCameraValues& values);
     // POST body for one setting ({"video0":{"fps":60}}), empty for an invalid value and
-    // for the APFPV settings.
+    // for the APFPV and radio settings.
     static std::string settingJson(OpenIpcCameraSetting setting, const std::string& value);
     // The setting and value can be applied to a camera with these settings.
     static bool accepts(const OpenIpcCameraSettings& settings, OpenIpcCameraSetting setting, const std::string& value);
@@ -101,6 +111,8 @@ private:
         {
             Load,
             Apply,
+            LoadRadio,
+            Restart,
         };
         Kind kind = Kind::Load;
         std::vector<std::string> passwords;
@@ -114,6 +126,19 @@ private:
     void run();
     void runLoad(const Command& command, uint64_t generation);
     void runApply(const Command& command, uint64_t generation);
+    void runLoadRadio(uint64_t generation);
+    void runRestart(uint64_t generation);
+    // Reads the wfb.cgi page into settings (radio state, values, restart_needed); the
+    // HTTP status, 0 without a reply.
+    int readRadio(OpenIpcCameraSettings& settings, uint64_t generation);
+    // The camera's uptime from /metrics.
+    enum class UptimeReply
+    {
+        NoReply,
+        Unknown,    // the camera answers, but tells no uptime
+        Known
+    };
+    UptimeReply readUptime(int64_t& seconds);
     // APFPV: reads air_man_ap's video modes and the current one into settings.
     void loadVideoModes(OpenIpcCameraSettings& settings);
     // Sends the change of command; the HTTP status (200 also for an air_man_ap command
@@ -152,6 +177,14 @@ private:
     std::atomic<bool> m_cancel{false};
     bool m_stop = false;
     std::thread m_thread;
+    // The radio settings the camera transmits with: those of its file when it started, or
+    // when they were read first. Only a restart (seen by its uptime) replaces them.
+    bool m_radio_known = false;
+    bool m_radio_stbc = false;
+    bool m_radio_ldpc = false;
+    // The camera's uptime at the last radio read and when that was, -1: unknown.
+    int64_t m_uptime_s = -1;
+    int64_t m_uptime_ms = 0;
     // Temperature reads are due (pollTemperature) and when the last one started.
     bool m_temperature_wanted = false;
     int64_t m_temperature_poll_ms = 0;

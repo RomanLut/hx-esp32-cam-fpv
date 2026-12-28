@@ -66,6 +66,8 @@ enum class OSDMenuId
     OpenIpcOsdElement,
     OpenIpcCameraChoice,
     OpenIpcCameraPassword,
+    OpenIpcCameraPicture,
+    OpenIpcCameraLink,
     TextKeyboard,
     AnalogChannel,
     AnalogPicture,

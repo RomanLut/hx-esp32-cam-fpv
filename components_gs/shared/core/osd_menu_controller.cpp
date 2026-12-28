@@ -1030,6 +1030,8 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::OpenIpcOsdElement: this->drawOpenIpcOsdElementMenu(config); break;
         case OSDMenuId::OpenIpcCameraChoice: this->drawOpenIpcCameraChoiceMenu(config); break;
         case OSDMenuId::OpenIpcCameraPassword: this->drawOpenIpcCameraPasswordMenu(config); break;
+        case OSDMenuId::OpenIpcCameraPicture: this->drawOpenIpcCameraPictureMenu(config); break;
+        case OSDMenuId::OpenIpcCameraLink: this->drawOpenIpcCameraLinkMenu(config); break;
         case OSDMenuId::TextKeyboard: this->drawTextKeyboardMenu(config); break;
         case OSDMenuId::AnalogChannel: this->drawAnalogChannelMenu(); break;
         case OSDMenuId::AnalogPicture: this->drawAnalogPictureMenu(); break;
@@ -4036,24 +4038,6 @@ struct OpenIpcCameraChoice
 // How the menu shows a value: codecs in capitals.
 static std::string openIpcCameraValueLabel(OpenIpcCameraSetting setting, const std::string& value)
 {
-    if (setting == OpenIpcCameraSetting::Bitrate)
-    {
-        const int kbps = std::atoi(value.c_str());
-        if (kbps <= 0)
-        {
-            return "Auto";
-        }
-        char text[32];
-        if (kbps % 1024 == 0)
-        {
-            snprintf(text, sizeof(text), "%d Mbit/s", kbps / 1024);
-        }
-        else
-        {
-            snprintf(text, sizeof(text), "%.1f Mbit/s", kbps / 1024.0);
-        }
-        return text;
-    }
     if (setting == OpenIpcCameraSetting::Codec)
     {
         std::string upper = value;
@@ -4089,11 +4073,7 @@ static std::vector<OpenIpcCameraChoice> openIpcCameraChoices(OpenIpcCameraSettin
             }
             break;
         case OpenIpcCameraSetting::Bitrate:
-            choices.push_back({"0"});
-            for (int mbps : {4, 6, 8, 10, 12, 15, 20, 25, 30})
-            {
-                choices.push_back({std::to_string(mbps * 1024)});
-            }
+            // Set by the camera's alink, not from the menu.
             break;
         case OpenIpcCameraSetting::Codec:
             choices.push_back({"h264"});
@@ -4109,6 +4089,8 @@ static std::vector<OpenIpcCameraChoice> openIpcCameraChoices(OpenIpcCameraSettin
         case OpenIpcCameraSetting::Mirror:
         case OpenIpcCameraSetting::FlipImage:
         case OpenIpcCameraSetting::Records:
+        case OpenIpcCameraSetting::Stbc:
+        case OpenIpcCameraSetting::Ldpc:
             break;
     }
     const std::string current = openIpcCameraSettingValue(setting, camera.values);
@@ -5442,36 +5424,14 @@ void OSDMenuController::drawOpenIpcMainMenu(Ground2Air_Config_Packet& /*config*/
         }
     }
 
-    if (apfpv)
-    {
-        // The station follows the camera's channel width up to this.
-        char buf[64];
-        snprintf(buf, sizeof(buf), "Max Width: %d MHz##openipc_apfpv_width", oc.apfpv_max_width_mhz);
-        if (this->drawMenuItem(buf, 2))
-        {
-            oc.apfpv_max_width_mhz = oc.apfpv_max_width_mhz >= 80 ? 20 : oc.apfpv_max_width_mhz * 2;
-            commitOpenIpcConfig();
-        }
-    }
-    else
-    {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "Bandwidth: %d MHz##openipc_bw", oc.bandwidth_mhz);
-        if (this->drawMenuItem(buf, 2))
-        {
-            oc.bandwidth_mhz = oc.bandwidth_mhz >= 40 ? 20 : 40;
-            commitOpenIpcConfig();
-        }
-    }
-
-    if (this->drawMenuItem("Camera Settings...##openipc_camera", 3))
+    if (this->drawMenuItem("Camera Settings...##openipc_camera", 2))
     {
         this->loadOpenIpcCameraSettings();
         this->goForward(OSDMenuId::OpenIpcCameraSettings, 0);
         return;
     }
 
-    if (this->drawMenuItem("Ground Station Settings...##openipc_gs", 4))
+    if (this->drawMenuItem("Ground Station Settings...##openipc_gs", 3))
     {
         this->goForward(OSDMenuId::GSSettings, 0);
         return;
@@ -5545,7 +5505,7 @@ void OSDMenuController::drawOpenIpcChannelMenu(Ground2Air_Config_Packet& /*confi
 
 //===================================================================================
 //===================================================================================
-// OpenIPC link settings: TX adapter, adaptive link, uplink radio parameters, the link id
+// OpenIPC link settings: TX adapter, channel width, FEC adaptation, uplink radio parameters, the link id
 // and a short link status (the counters are on the Statistics overlay). APFPV has no
 // wfb-ng uplink: its adapter carries both TX and RX.
 void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/)
@@ -5576,10 +5536,11 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
         }
     }
 
-    snprintf(buf, sizeof(buf), "Adaptive Link: %s##openipc_alink", oc.adaptive_link ? "On" : "Off");
+    // The GS side only: the camera's width is set on the camera, and both must match.
+    snprintf(buf, sizeof(buf), "GS Bandwidth: %d MHz##openipc_bw", oc.bandwidth_mhz);
     if (this->drawMenuItem(buf, 1))
     {
-        oc.adaptive_link = !oc.adaptive_link;
+        oc.bandwidth_mhz = oc.bandwidth_mhz >= 40 ? 20 : 40;
         commitOpenIpcConfig();
     }
 
@@ -5615,14 +5576,15 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
     snprintf(buf, sizeof(buf), "<>TX MCS: %d##openipc_mcs", oc.tx_mcs);
     this->drawMenuItem(buf, 4);
 
-    snprintf(buf, sizeof(buf), "TX STBC: %s##openipc_stbc", oc.tx_stbc ? "On" : "Off");
+    // What the GS sends; the camera's STBC and LDPC are on Camera Settings -> Link.
+    snprintf(buf, sizeof(buf), "GS TX STBC: %s##openipc_stbc", oc.tx_stbc ? "On" : "Off");
     if (this->drawMenuItem(buf, 5))
     {
         oc.tx_stbc = !oc.tx_stbc;
         commitOpenIpcConfig();
     }
 
-    snprintf(buf, sizeof(buf), "TX LDPC: %s##openipc_ldpc", oc.tx_ldpc ? "On" : "Off");
+    snprintf(buf, sizeof(buf), "GS TX LDPC: %s##openipc_ldpc", oc.tx_ldpc ? "On" : "Off");
     if (this->drawMenuItem(buf, 6))
     {
         oc.tx_ldpc = !oc.tx_ldpc;
@@ -5677,7 +5639,7 @@ void OSDMenuController::drawOpenIpcApfpvAdapterMenu()
 
 //===================================================================================
 //===================================================================================
-// APFPV link settings: the station adapter, its TX power, whether a lost
+// APFPV link settings: the station adapter, its TX power, the channel width, whether a lost
 // camera is looked for on every channel, the SSID and the join state.
 void OSDMenuController::drawOpenIpcApfpvLinkRows()
 {
@@ -5705,8 +5667,16 @@ void OSDMenuController::drawOpenIpcApfpvLinkRows()
     snprintf(buf, sizeof(buf), "<>GS TX Power: %d##openipc_apfpv_txp", oc.tx_power);
     this->drawMenuItem(buf, 1);
 
-    snprintf(buf, sizeof(buf), "Full Scan on Loss: %s##openipc_apfpv_scan", oc.apfpv_full_scan ? "On" : "Off");
+    // The station follows the camera's channel width up to this.
+    snprintf(buf, sizeof(buf), "Max Width: %d MHz##openipc_apfpv_width", oc.apfpv_max_width_mhz);
     if (this->drawMenuItem(buf, 2))
+    {
+        oc.apfpv_max_width_mhz = oc.apfpv_max_width_mhz >= 80 ? 20 : oc.apfpv_max_width_mhz * 2;
+        commitOpenIpcConfig();
+    }
+
+    snprintf(buf, sizeof(buf), "Full Scan on Loss: %s##openipc_apfpv_scan", oc.apfpv_full_scan ? "On" : "Off");
+    if (this->drawMenuItem(buf, 3))
     {
         oc.apfpv_full_scan = !oc.apfpv_full_scan;
         commitOpenIpcConfig();
@@ -5733,133 +5703,238 @@ void OSDMenuController::drawOpenIpcApfpvLinkRows()
 
 //===================================================================================
 //===================================================================================
-// OpenIPC camera settings: the camera's OSD and its lens profile.
-void OSDMenuController::drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& /*config*/)
+// A row that shows a camera setting and opens its choices. Before the settings are read it
+// shows "-" and opens nothing, so the rows keep their places.
+bool OSDMenuController::drawOpenIpcCameraChoiceItem(const OpenIpcCameraSettings& camera,
+                                                    OpenIpcCameraSetting setting,
+                                                    int item)
 {
-    this->drawMenuTitle("OpenIPC -> Camera Settings");
-
-    if (this->drawMenuItem("OSD...##openipc_osd", 0))
+    const std::string current = openIpcCameraSettingValue(setting, camera.values);
+    std::string label = camera.loaded ? openIpcCameraValueLabel(setting, current) : std::string("-");
+    if (camera.loaded && setting == OpenIpcCameraSetting::VideoMode && current.empty())
     {
-        this->goForward(OSDMenuId::OpenIpcOsd, 0);
+        // No mode of the camera's list was set yet.
+        label = camera.values.size + " " + std::to_string(camera.values.fps) + " fps";
+    }
+    const std::string caption = std::string(openIpcCameraSettingName(setting)) + ": " + label + "##openipc_cam_" +
+                                std::to_string(static_cast<int>(setting));
+    if (!this->drawMenuChoiceItem(caption.c_str(), item) || !camera.loaded ||
+        (setting == OpenIpcCameraSetting::VideoMode && camera.video_modes.empty()))
+    {
+        return false;
+    }
+    this->m_camera_choice_setting = setting;
+    const std::vector<OpenIpcCameraChoice> options = openIpcCameraChoices(setting, camera);
+    int selected = -1;
+    for (size_t i = 0; i < options.size(); i++)
+    {
+        selected = options[i].value == current ? static_cast<int>(i) : selected;
+    }
+    this->goToChoices(OSDMenuId::OpenIpcCameraChoice, selected);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// A row that switches a camera setting on and off, "-" while its value is not known. The
+// radio settings are only sent when nothing else is on the way: a restart takes long.
+void OSDMenuController::drawOpenIpcCameraSwitchItem(const OpenIpcCameraSettings& camera,
+                                                    OpenIpcCameraSetting setting,
+                                                    int item)
+{
+    const bool radio = setting == OpenIpcCameraSetting::Stbc || setting == OpenIpcCameraSetting::Ldpc;
+    const bool known = camera.loaded && (!radio || camera.values.radio == OpenIpcCameraRadioState::Available);
+    const bool on = openIpcCameraSettingValue(setting, camera.values) == "true";
+    const std::string caption = std::string(openIpcCameraSettingName(setting)) + ": " +
+                                (!known ? "-" : (on ? "On" : "Off")) + "##openipc_cam_" +
+                                std::to_string(static_cast<int>(setting));
+    if (this->drawMenuItem(caption.c_str(), item) && known &&
+        (!radio || camera.state == OpenIpcCameraSettingsState::Ready))
+    {
+        s_openipcControl->applyOpenIpcCameraSetting(setting, on ? "false" : "true");
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// "Saving...", "Saved" or the error of the last request to the camera.
+void OSDMenuController::drawOpenIpcCameraMessage(const OpenIpcCameraSettings& camera)
+{
+    if (camera.state == OpenIpcCameraSettingsState::Unsupported || camera.message.empty())
+    {
         return;
     }
+    const std::string line = camera.message + "##openipc_cam_status";
+    if (camera.state == OpenIpcCameraSettingsState::Unreachable ||
+        camera.state == OpenIpcCameraSettingsState::Error ||
+        camera.state == OpenIpcCameraSettingsState::NeedPassword)
+    {
+        this->drawStatusError(line.c_str());
+    }
+    else
+    {
+        this->drawStatus(line.c_str());
+    }
+}
 
-    if (this->drawMenuItem("Lens Correction...##openipc_lens", 1))
+//===================================================================================
+//===================================================================================
+// Camera Settings -> Picture: the camera's video settings and the lens profile.
+void OSDMenuController::drawOpenIpcCameraPictureMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    this->drawMenuTitle("Camera Settings -> Picture");
+
+    const OpenIpcCameraSettings camera =
+        s_openipcControl != nullptr ? s_openipcControl->openIpcCameraSettings() : OpenIpcCameraSettings();
+    int item = 0;
+    if (camera.state != OpenIpcCameraSettingsState::Unsupported)
+    {
+        if (camera.api == OpenIpcCameraApi::Apfpv)
+        {
+            // APFPV firmware: its video modes and Flip Image.
+            if (this->drawOpenIpcCameraChoiceItem(camera, OpenIpcCameraSetting::VideoMode, item++))
+            {
+                return;
+            }
+            this->drawOpenIpcCameraSwitchItem(camera, OpenIpcCameraSetting::FlipImage, item++);
+        }
+        else
+        {
+            // No bitrate: the camera's alink sets it from the GS reports and would soon
+            // replace a value chosen here.
+            for (OpenIpcCameraSetting setting :
+                 {OpenIpcCameraSetting::Size, OpenIpcCameraSetting::Fps, OpenIpcCameraSetting::Codec})
+            {
+                if (this->drawOpenIpcCameraChoiceItem(camera, setting, item++))
+                {
+                    return;
+                }
+            }
+            this->drawOpenIpcCameraSwitchItem(camera, OpenIpcCameraSetting::Flip, item++);
+            this->drawOpenIpcCameraSwitchItem(camera, OpenIpcCameraSetting::Mirror, item++);
+        }
+    }
+
+    if (this->drawMenuItem("Lens Correction...##openipc_lens", item))
     {
         this->m_lens_correction_original = s_lensCorrectionState;
         this->goForward(OSDMenuId::GSLensCorrection, 0);
         return;
     }
 
-    // The camera's video settings, read from its web API (WFB-ng over the wfb-ng tunnel,
+    drawLargeGapIfTallScreen();
+    this->drawOpenIpcCameraMessage(camera);
+
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Camera Settings -> Link (WFB-ng): how the camera transmits. alink leaves STBC and LDPC as
+// they are saved on the camera, which uses them after a restart. Restarting ends the video
+// for about half a minute, so it is a row of its own, shown only when there is a reason.
+void OSDMenuController::drawOpenIpcCameraLinkMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    this->drawMenuTitle("Camera Settings -> Link");
+
+    const OpenIpcCameraSettings camera =
+        s_openipcControl != nullptr ? s_openipcControl->openIpcCameraSettings() : OpenIpcCameraSettings();
+    const bool ready = camera.loaded && camera.state == OpenIpcCameraSettingsState::Ready;
+    if (m_draw_mode == DrawMode::Interactive && ready && camera.values.radio == OpenIpcCameraRadioState::Unknown)
+    {
+        // The page was opened while the video settings were still being read.
+        s_openipcControl->loadOpenIpcCameraRadio();
+    }
+
+    this->drawOpenIpcCameraSwitchItem(camera, OpenIpcCameraSetting::Stbc, 0);
+    this->drawOpenIpcCameraSwitchItem(camera, OpenIpcCameraSetting::Ldpc, 1);
+    if (camera.loaded && camera.restart_needed)
+    {
+        if (this->drawMenuItem("Restart Camera to Apply##openipc_cam_restart", 2) && ready)
+        {
+            s_openipcControl->restartOpenIpcCamera();
+        }
+    }
+
+    drawLargeGapIfTallScreen();
+    this->drawOpenIpcCameraMessage(camera);
+    this->drawStatus("STBC needs 2 TX antennas##openipc_cam_stbc_hint");
+
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// OpenIPC camera settings: pages for the picture, the radio link (WFB-ng) and the OSD,
+// recording on the camera, and getting in touch with the camera.
+void OSDMenuController::drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& /*config*/)
+{
+    this->drawMenuTitle("OpenIPC -> Camera Settings");
+
+    // The camera's settings, read from its web server (WFB-ng over the wfb-ng tunnel,
     // APFPV over the station's link; builds without OpenIPC report Unsupported).
     const OpenIpcCameraSettings camera =
         s_openipcControl != nullptr ? s_openipcControl->openIpcCameraSettings() : OpenIpcCameraSettings();
     const bool supported = camera.state != OpenIpcCameraSettingsState::Unsupported;
-    if (supported && camera.loaded && camera.api == OpenIpcCameraApi::Apfpv)
+    int item = 0;
+
+    if (this->drawMenuItem("Picture...##openipc_picture", item++))
     {
-        // APFPV firmware: its video modes and Flip Image; aalink sets the bitrate.
-        const OpenIpcCameraValues& values = camera.values;
-        const std::string mode = !values.video_mode.empty()
-                                     ? values.video_mode
-                                     : values.size + " " + std::to_string(values.fps) + " fps";
-        const std::string caption = "Video Mode: " + mode + "##openipc_cam_mode";
-        if (this->drawMenuChoiceItem(caption.c_str(), 2) && !camera.video_modes.empty())
+        this->goForward(OSDMenuId::OpenIpcCameraPicture, 0);
+        return;
+    }
+
+    if (supported && camera.api == OpenIpcCameraApi::Majestic)
+    {
+        if (this->drawMenuItem("Link...##openipc_cam_link", item++))
         {
-            this->m_camera_choice_setting = OpenIpcCameraSetting::VideoMode;
-            const std::vector<OpenIpcCameraChoice> options = openIpcCameraChoices(OpenIpcCameraSetting::VideoMode, camera);
-            int selected = -1;
-            for (size_t i = 0; i < options.size(); i++)
-            {
-                selected = options[i].value == values.video_mode ? static_cast<int>(i) : selected;
-            }
-            this->goToChoices(OSDMenuId::OpenIpcCameraChoice, selected);
+            s_openipcControl->loadOpenIpcCameraRadio();
+            this->goForward(OSDMenuId::OpenIpcCameraLink, 0);
             return;
         }
-        const bool flipped = values.flip && values.mirror;
-        if (this->drawMenuItem(flipped ? "Flip Image: On##openipc_cam_flip_image" : "Flip Image: Off##openipc_cam_flip_image",
-                               3))
-        {
-            s_openipcControl->applyOpenIpcCameraSetting(OpenIpcCameraSetting::FlipImage, flipped ? "false" : "true");
-        }
-        this->drawOpenIpcCameraRecordsItem(values, 4);
     }
-    else if (supported && camera.loaded)
+
+    if (this->drawMenuItem("OSD...##openipc_osd", item++))
     {
-        const OpenIpcCameraValues& values = camera.values;
-        const OpenIpcCameraSetting choices[] = {OpenIpcCameraSetting::Size,
-                                                OpenIpcCameraSetting::Fps,
-                                                OpenIpcCameraSetting::Bitrate,
-                                                OpenIpcCameraSetting::Codec};
-        int item = 2;
-        for (OpenIpcCameraSetting setting : choices)
-        {
-            const std::string caption = std::string(openIpcCameraSettingName(setting)) + ": " +
-                                        openIpcCameraValueLabel(setting, openIpcCameraSettingValue(setting, values)) +
-                                        "##openipc_cam_" + std::to_string(static_cast<int>(setting));
-            if (this->drawMenuChoiceItem(caption.c_str(), item))
-            {
-                this->m_camera_choice_setting = setting;
-                const std::vector<OpenIpcCameraChoice> options = openIpcCameraChoices(setting, camera);
-                const std::string current = openIpcCameraSettingValue(setting, values);
-                int selected = -1;
-                for (size_t i = 0; i < options.size(); i++)
-                {
-                    selected = options[i].value == current ? static_cast<int>(i) : selected;
-                }
-                this->goToChoices(OSDMenuId::OpenIpcCameraChoice, selected);
-                return;
-            }
-            item++;
-        }
-        if (this->drawMenuItem(values.flip ? "Flip: On##openipc_cam_flip" : "Flip: Off##openipc_cam_flip", item++))
-        {
-            s_openipcControl->applyOpenIpcCameraSetting(OpenIpcCameraSetting::Flip, values.flip ? "false" : "true");
-        }
-        if (this->drawMenuItem(values.mirror ? "Mirror: On##openipc_cam_mirror" : "Mirror: Off##openipc_cam_mirror",
-                               item++))
-        {
-            s_openipcControl->applyOpenIpcCameraSetting(OpenIpcCameraSetting::Mirror, values.mirror ? "false" : "true");
-        }
-        this->drawOpenIpcCameraRecordsItem(values, item++);
+        this->goForward(OSDMenuId::OpenIpcOsd, 0);
+        return;
     }
-    else if (supported && camera.state == OpenIpcCameraSettingsState::NeedPassword && menuKeyboardAvailable())
+
+    if (supported)
     {
-        if (this->drawMenuItem("Enter Camera Password...##openipc_cam_password", 2))
+        this->drawOpenIpcCameraSwitchItem(camera, OpenIpcCameraSetting::Records, item++);
+    }
+
+    if (supported && camera.state == OpenIpcCameraSettingsState::NeedPassword && menuKeyboardAvailable())
+    {
+        if (this->drawMenuItem("Enter Camera Password...##openipc_cam_password", item))
         {
             this->m_keyboard.reset("");
             this->goForward(OSDMenuId::TextKeyboard, 0);
             return;
         }
     }
-    else if (supported && (camera.state == OpenIpcCameraSettingsState::Unreachable ||
-                           camera.state == OpenIpcCameraSettingsState::Error ||
-                           camera.state == OpenIpcCameraSettingsState::NeedPassword))
+    else if (camera.state == OpenIpcCameraSettingsState::Unreachable ||
+             camera.state == OpenIpcCameraSettingsState::Error ||
+             camera.state == OpenIpcCameraSettingsState::NeedPassword)
     {
-        if (this->drawMenuItem("Retry##openipc_cam_retry", 2))
+        if (this->drawMenuItem("Retry##openipc_cam_retry", item))
         {
             this->loadOpenIpcCameraSettings();
         }
     }
 
     drawLargeGapIfTallScreen();
-    if (supported && !camera.message.empty())
+    this->drawOpenIpcCameraMessage(camera);
+    if (camera.state == OpenIpcCameraSettingsState::NeedPassword && !menuKeyboardAvailable())
     {
-        const std::string line = camera.message + "##openipc_cam_status";
-        if (camera.state == OpenIpcCameraSettingsState::Unreachable ||
-            camera.state == OpenIpcCameraSettingsState::Error ||
-            camera.state == OpenIpcCameraSettingsState::NeedPassword)
-        {
-            this->drawStatusError(line.c_str());
-        }
-        else
-        {
-            this->drawStatus(line.c_str());
-        }
-        if (camera.state == OpenIpcCameraSettingsState::NeedPassword && !menuKeyboardAvailable())
-        {
-            this->drawStatus("Set camera_passwords in gs.ini##openipc_cam_hint");
-        }
+        this->drawStatus("Set camera_passwords in gs.ini##openipc_cam_hint");
     }
     // The OSD settings belong to the camera; an APFPV camera is known once joined.
     const std::string camera_key = currentOpenIpcCameraKey();
@@ -5905,19 +5980,6 @@ void OSDMenuController::drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& 
 
 //===================================================================================
 //===================================================================================
-// Record on Camera: switches majestic's recording to the camera's SD card.
-void OSDMenuController::drawOpenIpcCameraRecordsItem(const OpenIpcCameraValues& values, int item)
-{
-    if (this->drawMenuItem(values.records ? "Record on Camera: On##openipc_cam_records"
-                                          : "Record on Camera: Off##openipc_cam_records",
-                           item))
-    {
-        s_openipcControl->applyOpenIpcCameraSetting(OpenIpcCameraSetting::Records, values.records ? "false" : "true");
-    }
-}
-
-//===================================================================================
-//===================================================================================
 // Starts reading the camera's video settings with its stored password first, then the
 // camera_passwords list.
 void OSDMenuController::loadOpenIpcCameraSettings()
@@ -5955,8 +6017,7 @@ bool OSDMenuController::menuKeyboardAvailable()
 
 //===================================================================================
 //===================================================================================
-// Choices of one camera setting (Resolution, FPS, Bitrate, Codec, an APFPV camera's
-// Video Mode); picking one writes it to the camera.
+// Choices of one camera setting (Resolution, FPS, Codec, an APFPV camera's Video Mode); picking one writes it to the camera.
 void OSDMenuController::drawOpenIpcCameraChoiceMenu(Ground2Air_Config_Packet& /*config*/)
 {
     const OpenIpcCameraSetting setting = this->m_camera_choice_setting;

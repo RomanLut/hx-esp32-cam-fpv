@@ -63,7 +63,6 @@ public:
         std::function<void(const uint8_t*, size_t)> tunnel_in;
         std::string key_path;
         uint32_t link_id = kDefaultLinkId;
-        bool adaptive_link = true;
         bool fec_adaptation = true;
         OpenIpcWfbLink::TxParams tx = {};
     };
@@ -157,7 +156,6 @@ public:
     void watchChannel(int channel);
     ChannelStats channelStats() const;
 
-    void setAdaptiveLinkEnabled(bool enabled);
     // Applied on the worker thread, which owns the link.
     void setFecAdaptationEnabled(bool enabled);
     void setTxParams(const OpenIpcWfbLink::TxParams& params);
@@ -231,7 +229,6 @@ private:
     bool m_stop = false;
     std::thread m_thread;
     std::atomic<bool> m_running = {false};
-    std::atomic<bool> m_adaptive_link = {true};
     std::atomic<bool> m_fec_adaptation = {true};
     std::atomic<bool> m_fec_adaptation_dirty = {false};
     std::atomic<bool> m_live_video_suspended = {false};

@@ -39,24 +39,25 @@ The Linux GS is out of scope. No audio.
   otherwise the station restarts with a sweep of every channel after the remembered one
   and the camera's boot channels (165, 157), for up to 40 s ("Connected on channel N").
 - In OpenIPC mode the main menu is the OpenIPC menu: Search & Connect..., Wifi Channel,
-  Bandwidth, Camera Settings... (OSD...: font, Mavlink OSD on/off (it hides the MSP OSD
-  too), Mavlink Elements... for the MAVLink element positions, detected protocol; Lens
-  Correction...; the camera's video settings, see below), Ground Station
-  Settings.... (The esp32 menu names its pages Camera Settings... and Ground Station
+  Camera Settings... (Picture...: the camera's video settings, see below, and Lens
+  Correction...; Link... in WFB-ng mode: the camera's STBC and LDPC, see below; OSD...:
+  font, Mavlink OSD on/off (it hides the MSP OSD too), Mavlink Elements... for the MAVLink
+  element positions, detected protocol; Record on Camera), Ground Station Settings.... (The esp32 menu names its pages Camera Settings... and Ground Station
   Settings... too.) In OpenIPC APFPV mode Wifi Channel moves the
   camera's access point while joined (`set_ap_channel` to the camera's air_man on TCP
   12355; the station follows the channel switch) and only sets the channel to look on
-  while not joined; Bandwidth is Max Width (20/40/80 MHz, the widest the station
-  accepts). Ground Station Settings is the shared esp32 page (display,
+  while not joined. Ground Station Settings is the shared esp32 page (display,
   postprocessing, recordings and playback, Exit); rows that only apply to JPEG video are
   hidden, and air-unit keys (air recording, resolution cycling) do nothing. Its Wifi and
   UART Settings... (esp32 band, TX power and interfaces) is replaced in the OpenIPC modes
   by Link and Wifi Settings... and Telemetry.... Link and Wifi Settings holds the GS
   side of the camera link: in WFB-ng mode RAW TX Interface (the one adapter that
   transmits, all adapters receive; the same GS setting as in the esp32 RAW mode, "auto"
-  is the first adapter, and a failed send is retried on another adapter), Adaptive Link,
-  FEC Adaptation, the GS TX power/MCS/STBC/LDPC of the uplink, the link id and a short
-  status (key error, adapters and RSSI); in APFPV mode APFPV Adapter, GS TX Power, Full Scan on Loss
+  is the first adapter, and a failed send is retried on another adapter),
+  GS Bandwidth (20/40 MHz; must match the width set on the camera), FEC Adaptation, the
+  TX power/MCS and GS TX STBC/LDPC of the uplink, the link id and a short
+  status (key error, adapters and RSSI); in APFPV mode APFPV Adapter, GS TX Power, Max Width
+  (20/40/80 MHz, the widest the station accepts), Full Scan on Loss
   (sweep all channels when the camera is not where it was), the SSID and the join
   state. The main menu shows the same short status. Telemetry... has Telemetry UART,
   HXRC BLE Key, BLE Telemetry Share and the telemetry counters (detected protocol,
@@ -70,12 +71,13 @@ The Linux GS is out of scope. No audio.
   (bitrate, frame rate, packets, FEC-restored and lost packets, last minute) and the
   link rows: WFB-ng channel and width, link id, key, adapters, TX adapter, RSSI, video
   format, frame rate, bitrate, decoded frames, RX drops (worker queue full), packets,
-  FEC fixed, lost, decrypt errors, uplink sent/failed, adaptive-link reports and the
+  FEC ("10/15, 3 fixed": data / all packets of a block, as the camera announces them, and
+  the repaired packets), lost, decrypt errors, uplink sent/failed, adaptive-link reports and the
   telemetry protocol and bytes; APFPV the SSID, GS and camera addresses, joined camera
   and channel, the counters it has and the camera's reply to the last command. The same
   rows are in the MCP snapshot (`openipc_stats`).
 - Camera video settings (both OpenIPC modes): Camera Settings reads the camera's Resolution,
-  FPS, Bitrate (majestic's 1024-based Mbit/s, Auto = 0), Codec (H264/H265), Flip and
+  FPS, Codec (H264/H265), Flip and
   Mirror from majestic's web API (`GET /api/v1/config.json`, Basic auth as root) and
   writes a change with `POST /api/v1/config` (`{"video0":{"fps":90}}`), then reads the
   settings back; a size, fps or codec change makes majestic rebuild its streams. A value
@@ -111,8 +113,21 @@ The Linux GS is out of scope. No audio.
   walking the grid column by column (past the end of a column to the next one), Vol+
   held: type the key, Vol- held: cancel, Vol+ held 3 s: OK, Vol- held 3 s: delete the
   last character. Other apps show "Set camera_passwords in gs.ini". APFPV key frame
-  requests use the password that worked here, else `apfpv_web_login`. Note that a
-  camera running alink changes the bitrate itself.
+  requests use the password that worked here, else `apfpv_web_login`. The
+  camera's alink sets bitrate, FEC and radio rate together from the GS reports
+  (`/etc/txprofiles.conf`), so the menu has no bitrate setting. The GS has no switch for the reports: without them alink goes to its
+  fallback profile (1 Mbit/s, MCS 0, FEC 2/3) after a second. A fixed bitrate needs alink
+  stopped on the camera (`alink_drone &` in `/etc/rc.local`).
+- Camera radio settings (WFB-ng): Camera Settings -> Link shows STBC and LDPC of the
+  camera's `/etc/wfb.yaml`, read from the web UI's page (`GET /cgi-bin/wfb.cgi?tab=broadcast`,
+  the checkboxes `stbc` and `ldpc`) and saved with its form (`POST /cgi-bin/wfb.cgi`,
+  `action=update&ldpc=1`, answered with a 303). alink has no column for them: it reads them
+  at its start and repeats them in every `set_radio`, so a saved value is in effect after a
+  camera restart. "Restart Camera to Apply" appears while the saved values differ from those
+  in use (`POST /cgi-bin/restart.cgi`); the GS sees the restart by the uptime in `/metrics` (an empty page while the image sensor gives no picture: then by the camera going away and answering again),
+  not by a missing reply, and waits up to two minutes. STBC needs two TX antennas on the
+  camera. MCS, FEC and channel width of the camera are not offered: alink overrides them from
+  `/etc/txprofiles.conf`. Firmware without that page shows "Not available on this camera".
 - Telemetry forwarding: every telemetry datagram from the camera (wfb-ng radio port
   0x10, APFPV UDP 14550) is also written to the GS telemetry UART and the BLE telemetry
   share, as in the esp32 modes. In WFB-ng mode the GS telemetry input (USB UART, HXRC
@@ -151,10 +166,8 @@ The Linux GS is out of scope. No audio.
 - Recording writes MP4 (no re-encoding); the Recordings list shows AVI and MP4 together;
   playback of both goes through the same renderer (postprocessing applies). Starting a
   recording asks the camera for a keyframe in an adaptive-link report, so it does not
-  wait for the next GOP. With Adaptive Link off no reports are sent (the tunnel still
-  announces its session key), and the recording starts at the camera's next regular
-  keyframe (up to one GOP later); until then the file has no samples. An APFPV camera is
-  asked over HTTP (majestic `GET /request/idr`).
+  wait for the next GOP. An APFPV camera is asked over HTTP (majestic
+  `GET /request/idr`).
 
 ## Architecture
 

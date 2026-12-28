@@ -888,7 +888,12 @@ std::string buildOpenIpcCameraSettingsJson()
         << "\"codec\":\"" << jsonEscape(settings.values.codec) << "\","
         << "\"flip\":" << (settings.values.flip ? "true" : "false") << ','
         << "\"mirror\":" << (settings.values.mirror ? "true" : "false") << ','
-        << "\"records\":" << (settings.values.records ? "true" : "false") << '}';
+        << "\"records\":" << (settings.values.records ? "true" : "false") << ','
+        << "\"radio_available\":"
+        << (settings.values.radio == OpenIpcCameraRadioState::Available ? "true" : "false") << ','
+        << "\"stbc\":" << (settings.values.stbc ? "true" : "false") << ','
+        << "\"ldpc\":" << (settings.values.ldpc ? "true" : "false") << ','
+        << "\"restart_needed\":" << (settings.restart_needed ? "true" : "false") << '}';
     return out.str();
 }
 

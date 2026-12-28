@@ -69,7 +69,6 @@ void OpenIpcSession::start(const Config& config, InjectFrame inject)
     m_config = config;
     m_inject = std::move(inject);
     m_pending_tx_params = config.tx;
-    m_adaptive_link.store(config.adaptive_link);
     m_fec_adaptation.store(config.fec_adaptation);
     m_fec_adaptation_dirty.store(false);
 
@@ -347,14 +346,6 @@ bool OpenIpcSession::sendTunnelIp(const uint8_t* packet, size_t size)
     }
     m_queue_cv.notify_one();
     return true;
-}
-
-//===================================================================================
-//===================================================================================
-// Enables or disables the adaptive-link reports.
-void OpenIpcSession::setAdaptiveLinkEnabled(bool enabled)
-{
-    m_adaptive_link.store(enabled);
 }
 
 //===================================================================================
@@ -750,9 +741,10 @@ void OpenIpcSession::periodicWork(std::chrono::steady_clock::time_point now)
             m_link->requestKeyframe();
         }
         // A keyframe request goes out at once: a recording starts at the next keyframe.
-        // The request travels in the adaptive-link report, so with Adaptive Link off a
-        // recording starts at the camera's next regular keyframe (one GOP at most).
-        if (m_adaptive_link.load() && (keyframe_requested || now - m_last_alink_tp >= kAlinkInterval))
+        // The request travels in the adaptive-link report. The reports cannot be switched
+        // off: without them the camera's alink goes to its fallback profile (1 Mbit/s at
+        // the slowest radio rate).
+        if (keyframe_requested || now - m_last_alink_tp >= kAlinkInterval)
         {
             m_last_alink_tp = now;
             if (m_link->sendAdaptiveLinkReport())

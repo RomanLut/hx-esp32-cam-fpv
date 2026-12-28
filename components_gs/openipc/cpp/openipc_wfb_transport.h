@@ -77,6 +77,8 @@ public:
     void loadOpenIpcCameraSettings(const std::vector<std::string>& passwords) override;
     void tryOpenIpcCameraPassword(const std::string& password) override;
     void applyOpenIpcCameraSetting(OpenIpcCameraSetting setting, const std::string& value) override;
+    void loadOpenIpcCameraRadio() override;
+    void restartOpenIpcCamera() override;
     OpenIpcCameraSettings openIpcCameraSettings() const override;
 
     std::vector<gs::imgui::ExternalLinkChip> overlayChips() const override;

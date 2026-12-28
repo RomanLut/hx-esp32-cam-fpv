@@ -600,7 +600,9 @@ const RAW = 'ESP32 RAW Broadcast';
 // Menu paths of the OpenIPC camera pages (from the OpenIPC main menu).
 const OSD_PAGE = ['Camera Settings', 'OSD'];
 const ELEMENTS_PAGE = [...OSD_PAGE, 'Mavlink Elements'];
-const LENS_PAGE = ['Camera Settings', 'Lens Correction'];
+const PICTURE_PAGE = ['Camera Settings', 'Picture'];
+const CAMERA_LINK_PAGE = ['Camera Settings', 'Link'];
+const LENS_PAGE = [...PICTURE_PAGE, 'Lens Correction'];
 const LINK_PAGE = ['Ground Station Settings', 'Link and Wifi Settings'];
 
 // What the MAVLink OSD shows for TelemetryInjector.mavlinkBurst(), drawn with INAV's
@@ -661,10 +663,14 @@ const TESTS = [
             assert(/RAW TX Interface: \S/.test(menu.lines[0]), `first row "${menu.lines[0]}"`);
             assert(Gs.value(menu, 'Link ID') === '7669206', `Link ID ${Gs.value(menu, 'Link ID')}`);
             // The menu keeps short lines; the counters are on the Statistics overlay.
+            assert(/^(20|40) MHz$/.test(Gs.value(menu, 'GS Bandwidth') || ''), `GS Bandwidth "${Gs.value(menu, 'GS Bandwidth')}"`);
+            assert(Gs.findLine(menu, 'Adaptive Link') < 0, 'the Adaptive Link switch is still on the Link page');
             assert(menu.lines.every((l) => !/Uplink:|Packets:|Decrypt errors:|Video:/.test(l)), 'counter lines are still on the Link page');
             const before = await s.openIpcStats();
             assert(before.Key === 'loaded', `Key ${before.Key}`);
             assert(Number.isFinite(Steps.statsCount(before, 'Uplink sent')), 'no Uplink sent row');
+            // "10/15, 3 fixed" once the camera's session key arrived, "-, 0 fixed" without a camera.
+            assert(/^(\d+\/\d+|-), \d+ fixed$/.test(before.FEC || ''), `FEC row "${before.FEC}"`);
             await sleep(3000);
             const after = await s.openIpcStats();
             const sent = Steps.statsCount(after, 'Uplink sent') - Steps.statsCount(before, 'Uplink sent');
@@ -1109,7 +1115,7 @@ const TESTS = [
     },
     {
         name: 'openipc-camera-settings',
-        description: 'Camera Settings read the camera\'s video settings (wfb-ng tunnel / APFPV station, known passwords) and change Mirror (APFPV firmware: Flip Image, video modes listed) on the camera',
+        description: 'Camera Settings -> Picture reads the camera\'s video settings (wfb-ng tunnel / APFPV station, known passwords) and changes Mirror (APFPV firmware: Flip Image, video modes listed) on the camera',
         run: async (s) =>
         {
             const apfpv = OPENIPC === OPENIPC_MODES.apfpv;
@@ -1119,16 +1125,18 @@ const TESTS = [
                 await s.waitApfpvJoined();
             }
             const video = await s.waitOpenIpcVideo();
-            await s.gs.goto('Camera Settings');
+            await s.gs.goto(...PICTURE_PAGE);
             const settings = await s.waitCameraSettled();
             assert(settings.state === 'ready', `state ${settings.state}: ${settings.message}`);
             assert(settings.api === (apfpv ? 'apfpv' : 'majestic'), `camera API ${settings.api}`);
             assert(settings.size === `${video.width}x${video.height}`, `camera size ${settings.size}, video ${video.width}x${video.height}`);
             assert(settings.codec.toUpperCase() === video.codec, `camera codec ${settings.codec}, video ${video.codec}`);
             const menu = await s.gs.menu();
-            assert(Gs.value(menu, 'Codec') === settings.codec.toUpperCase(), `Codec row "${Gs.value(menu, 'Codec')}"`);
+            // The camera's adaptive link sets the bitrate.
+            assert(Gs.findLine(menu, 'Bitrate') < 0, 'a Bitrate row is shown');
+            assert(Gs.findLine(menu, 'Lens Correction') >= 0, 'no Lens Correction row');
             // The APFPV firmware changes size and fps together as a video mode, and turns
-            // the picture (flip and mirror together); aalink sets the bitrate.
+            // the picture (flip and mirror together).
             const setting = apfpv ? 'Flip Image' : 'Mirror';
             const valueOf = (camera) => (apfpv ? camera.flip && camera.mirror : camera.mirror);
             if (apfpv)
@@ -1136,13 +1144,13 @@ const TESTS = [
                 assert(settings.video_modes > 0, 'the camera listed no video modes');
                 const mode = settings.video_mode || `${settings.size} ${settings.fps} fps`;
                 assert(Gs.value(menu, 'Video Mode') === mode, `Video Mode row "${Gs.value(menu, 'Video Mode')}", expected "${mode}"`);
-                assert(/\(aalink\)$/.test(Gs.value(menu, 'Bitrate') || ''), `Bitrate line "${Gs.value(menu, 'Bitrate')}"`);
                 assert(Gs.findLine(menu, 'Resolution') < 0 && Gs.findLine(menu, 'Mirror') < 0, 'majestic rows shown for an APFPV camera');
             }
             else
             {
                 assert(Gs.value(menu, 'Resolution') === settings.size, `Resolution row "${Gs.value(menu, 'Resolution')}"`);
                 assert(Gs.value(menu, 'FPS') === String(settings.fps), `FPS row "${Gs.value(menu, 'FPS')}"`);
+                assert(Gs.value(menu, 'Codec') === settings.codec.toUpperCase(), `Codec row "${Gs.value(menu, 'Codec')}"`);
             }
             const before = valueOf(settings);
             let changed = false;
@@ -1154,7 +1162,7 @@ const TESTS = [
                 assert(saved.state === 'ready' && saved.message === 'Saved' && valueOf(saved) === !before,
                        `after the change: ${saved.state} "${saved.message}" ${setting} ${valueOf(saved)}`);
                 // Read again from the camera.
-                await s.gs.goto('Camera Settings');
+                await s.gs.goto(...PICTURE_PAGE);
                 const reread = await s.waitCameraSettled();
                 assert(reread.state === 'ready' && valueOf(reread) === !before, `read back: ${reread.state} ${setting} ${valueOf(reread)}`);
                 assert(Gs.value(await s.gs.menu(), setting) === (!before ? 'On' : 'Off'), `${setting} row does not show the change`);
@@ -1167,7 +1175,7 @@ const TESTS = [
             {
                 if (changed)
                 {
-                    await s.gs.goto('Camera Settings');
+                    await s.gs.goto(...PICTURE_PAGE);
                     await s.waitCameraSettled();
                     await s.gs.enter(setting);
                     await s.waitCameraSettled();
@@ -1176,6 +1184,58 @@ const TESTS = [
             }
             const modes = apfpv ? `, ${settings.video_modes} video modes (${settings.video_mode || 'none set'})` : '';
             return `${settings.size} ${settings.fps} fps ${settings.bitrate_kbps} kbit/s ${settings.codec}${modes}; ${setting} ${before} -> ${!before} -> ${before}`;
+        },
+    },
+    {
+        name: 'openipc-camera-link',
+        description: 'Camera Settings -> Link reads the camera\'s STBC and LDPC; a changed LDPC is saved and offers a restart, changed back it does not (the camera is not restarted)',
+        firmware: 'wfb',
+        needsCamera: true,
+        run: async (s) =>
+        {
+            await s.setMode(OPENIPC);
+            await s.waitOpenIpcVideo();
+            const restartRow = async () => Gs.findLine(await s.gs.menu(), 'Restart Camera to Apply') >= 0;
+            // The page reads the radio settings by itself after the video settings.
+            const open = async () =>
+            {
+                await s.gs.goto(...CAMERA_LINK_PAGE);
+                return await s.gs.waitFor('radio settings', async () =>
+                {
+                    const settings = await s.cameraSettings();
+                    return settings.state === 'ready' && settings.radio_available ? settings : null;
+                }, 30000, 500);
+            };
+            const settings = await open();
+            const menu = await s.gs.menu();
+            assert(Gs.value(menu, 'STBC') === (settings.stbc ? 'On' : 'Off'), `STBC row "${Gs.value(menu, 'STBC')}"`);
+            assert(Gs.value(menu, 'LDPC') === (settings.ldpc ? 'On' : 'Off'), `LDPC row "${Gs.value(menu, 'LDPC')}"`);
+            assert(!settings.restart_needed && !(await restartRow()), 'a restart is offered without a change');
+            let changed = false;
+            try
+            {
+                await s.gs.enter('LDPC');
+                changed = true;
+                const saved = await s.waitCameraSettled();
+                assert(saved.message === 'Saved' && saved.ldpc === !settings.ldpc, `after the change: "${saved.message}" LDPC ${saved.ldpc}`);
+                assert(saved.restart_needed && await restartRow(), 'no restart offered after the change');
+                await s.gs.enter('LDPC');
+                const restored = await s.waitCameraSettled();
+                changed = restored.ldpc !== settings.ldpc;
+                assert(!changed, `restore: "${restored.message}" LDPC ${restored.ldpc}`);
+                assert(!restored.restart_needed && !(await restartRow()), 'a restart is offered for the values in use');
+            }
+            finally
+            {
+                if (changed)
+                {
+                    await open();
+                    await s.gs.enter('LDPC');
+                    await s.waitCameraSettled();
+                }
+                await s.gs.closeMenu();
+            }
+            return `STBC ${settings.stbc}, LDPC ${settings.ldpc} -> ${!settings.ldpc} -> ${settings.ldpc}`;
         },
     },
     {

@@ -34,6 +34,7 @@ add_executable(gs_mode_switch_tests
     test_mode_switch.cpp
     test_mjpeg_loopback.cpp
     test_recordings.cpp
+    test_openipc_wfb_link.cpp
     fake_usb_radio.cpp
     analog_signal.cpp
     avatar_test_signal.cpp

@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -416,6 +417,136 @@ struct FakeApfpvCamera
     }
 };
 
+//===================================================================================
+//===================================================================================
+// A fake camera with wfb-ng firmware: config.json, the web UI's wfb.cgi page (its switches
+// as the RunCam's camera sends them), the restart page and the uptime in /metrics.
+struct FakeWfbCamera
+{
+    std::mutex mutex;
+    bool has_radio_page = true;
+    bool restarts = true;
+    bool stbc = true;
+    bool ldpc = true;
+    int64_t uptime_s = 1000;
+    // Without a picture from the image sensor /metrics is an empty page (seen on the RunCam).
+    bool sensor = true;
+    bool sensor_after_restart = true;
+    // Requests without an answer: a camera that is away, or a lossy link.
+    int lost_replies = 0;
+    int lost_after_restart = 2;
+    std::vector<std::string> posts;
+
+    static std::string ok(const std::string& body)
+    {
+        // The web UI's pages have no Content-Length.
+        return "HTTP/1.0 200 OK\r\nContent-type: text/html; charset=UTF-8\r\nConnection: close\r\n\r\n" + body;
+    }
+
+    static std::string radioSwitch(const std::string& id, bool on)
+    {
+        return "<input type=\"hidden\" id=\"" + id + "_off\" name=\"" + id + "\" value=\"0\">\n" +
+               "<input type=\"checkbox\" id=\"" + id + "\" name=\"" + id +
+               "\" value=\"1\" class=\"form-check-input\" " + (on ? "checked" : "") + ">\n";
+    }
+
+    bool exchange(const std::string& request, std::string& reply, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const std::string line = request.substr(0, request.find(" HTTP/"));
+        if (lost_replies > 0)
+        {
+            lost_replies--;
+            error = "No reply from the camera";
+            return false;
+        }
+        if (line == "GET /metrics" && !sensor)
+        {
+            reply = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+            return true;
+        }
+        if (line == "GET /metrics")
+        {
+            reply = ok("# TYPE node_boot_time_seconds gauge\nnode_boot_time_seconds 1798446815\n"
+                       "# TYPE node_time_seconds gauge\nnode_time_seconds " +
+                       std::to_string(1798446815 + uptime_s) + "\n");
+            return true;
+        }
+        if (line == "GET /api/v1/config.json")
+        {
+            reply = ok(kConfigJson);
+            return true;
+        }
+        if (line.compare(0, 5, "POST ") == 0)
+        {
+            // Web UI pages take forms, majestic's API takes JSON.
+            const bool page = line.find("/cgi-bin/") != std::string::npos;
+            CHECK((request.find("Content-Type: application/x-www-form-urlencoded\r\n") != std::string::npos) == page);
+            posts.push_back(line.substr(5) + " " + request.substr(request.find("\r\n\r\n") + 4));
+        }
+        if (line == "POST /api/v1/config")
+        {
+            reply = ok("{}");
+            return true;
+        }
+        if (line == "GET /cgi-bin/wfb.cgi?tab=broadcast" && has_radio_page)
+        {
+            reply = ok("<html>" + radioSwitch("stbc", stbc) + radioSwitch("ldpc", ldpc) + "</html>");
+            return true;
+        }
+        if (line == "POST /cgi-bin/wfb.cgi" && has_radio_page)
+        {
+            stbc = posts.back().find("&stbc=") == std::string::npos ? stbc : posts.back().back() == '1';
+            ldpc = posts.back().find("&ldpc=") == std::string::npos ? ldpc : posts.back().back() == '1';
+            reply = "HTTP/1.0 303 See Other\r\nLocation: /\r\nConnection: close\r\n\r\n";
+            return true;
+        }
+        if (line == "POST /cgi-bin/restart.cgi")
+        {
+            if (restarts)
+            {
+                uptime_s = 1;
+                sensor = sensor_after_restart;
+                lost_replies = lost_after_restart;
+            }
+            reply = ok("Restarting");
+            return true;
+        }
+        reply = "HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\n";
+        return true;
+    }
+};
+
+//===================================================================================
+//===================================================================================
+// A control connected to the fake camera, with its settings loaded.
+std::unique_ptr<OpenIpcCameraControl> connectTo(FakeWfbCamera& camera)
+{
+    auto control = std::make_unique<OpenIpcCameraControl>(
+        OpenIpcCameraApi::Majestic,
+        [&camera](uint16_t, const std::string& request, std::string& reply, const std::atomic<bool>*, std::string& error)
+        {
+            return camera.exchange(request, reply, error);
+        });
+    control->load({"12345678"});
+    CHECK(waitSettled(*control).state == OpenIpcCameraSettingsState::Ready);
+    return control;
+}
+
+//===================================================================================
+//===================================================================================
+// Restarts the camera and waits for the result, which takes longer than other requests.
+OpenIpcCameraSettings restartAndWait(OpenIpcCameraControl& control)
+{
+    control.restart();
+    OpenIpcCameraSettings settings = waitSettled(control);
+    for (int i = 0; i < 5 && settings.state == OpenIpcCameraSettingsState::Saving; i++)
+    {
+        settings = waitSettled(control);
+    }
+    return settings;
+}
+
 }
 
 TEST(OpenIpcCameraControl, Base64)
@@ -800,4 +931,156 @@ TEST(OpenIpcCameraControl, UsesTheApfpvFirmwaresVideoModesAndFlipPage)
     {
         CHECK(request.compare(0, 5, "POST ") != 0);
     }
+}
+
+TEST(OpenIpcCameraControl, ReadsTheUptimeAndTheRadioSwitches)
+{
+    int64_t uptime = 0;
+    CHECK(OpenIpcCameraControl::parseUptime(
+        "# HELP node_boot_time_seconds x\nnode_boot_time_seconds 1798446815\nnode_time_seconds 1798448783\n", uptime));
+    CHECK_EQ(uptime, static_cast<int64_t>(1968));
+    CHECK(!OpenIpcCameraControl::parseUptime("node_time_seconds 1798448783\n", uptime));
+    OpenIpcCameraValues values;
+    const std::string on = FakeWfbCamera::radioSwitch("stbc", true);
+    const std::string off = FakeWfbCamera::radioSwitch("ldpc", false);
+    REQUIRE(OpenIpcCameraControl::parseRadio(on + off, values));
+    CHECK(values.stbc);
+    CHECK(!values.ldpc);
+    // A page without one of the switches (another tab, a login page).
+    CHECK(!OpenIpcCameraControl::parseRadio(on, values));
+    CHECK(!OpenIpcCameraControl::parseRadio("", values));
+}
+
+TEST(OpenIpcCameraControl, SavesTheRadioSettingsAndRestartsTheCamera)
+{
+    using S = OpenIpcCameraSetting;
+    FakeWfbCamera camera;
+    const auto control = connectTo(camera);
+    // Not sent before they were read.
+    control->apply(S::Stbc, "false");
+    CHECK(control->settings().state == OpenIpcCameraSettingsState::Ready);
+    control->loadRadio();
+    OpenIpcCameraSettings settings = waitSettled(*control);
+    REQUIRE(settings.values.radio == OpenIpcCameraRadioState::Available);
+    CHECK(settings.values.stbc);
+    CHECK(settings.values.ldpc);
+    CHECK(!settings.restart_needed);
+    CHECK(settings.message.empty());
+    CHECK(camera.posts.empty());
+
+    // Saved, but the camera still transmits with the old value.
+    control->apply(S::Stbc, "false");
+    settings = waitSettled(*control);
+    CHECK_EQ(settings.message, std::string("Saved"));
+    CHECK(!settings.values.stbc);
+    CHECK(settings.restart_needed);
+    REQUIRE(camera.posts.size() == 1u);
+    CHECK_EQ(camera.posts[0], std::string("/cgi-bin/wfb.cgi action=update&stbc=0"));
+
+    // Back to the value in use: nothing to restart for.
+    control->apply(S::Stbc, "true");
+    CHECK(!waitSettled(*control).restart_needed);
+    control->apply(S::Ldpc, "false");
+    CHECK(waitSettled(*control).restart_needed);
+    // Another setting leaves the radio settings as they are, reading all of them again too.
+    control->apply(S::Fps, "60");
+    CHECK(waitSettled(*control).restart_needed);
+    control->load({"12345678"});
+    waitSettled(*control);
+    control->loadRadio();
+    CHECK(waitSettled(*control).restart_needed);
+
+    settings = restartAndWait(*control);
+    CHECK(settings.state == OpenIpcCameraSettingsState::Ready);
+    CHECK_EQ(settings.message, std::string("Camera restarted"));
+    CHECK(!settings.restart_needed);
+    CHECK(!settings.values.ldpc);
+    CHECK_EQ(camera.posts.back(), std::string("/cgi-bin/restart.cgi restart=1"));
+}
+
+// The restart is recognised whichever side of it the image sensor failed on.
+TEST(OpenIpcCameraControl, RestartsACameraWhoseSensorFails)
+{
+    for (const auto& [before, after] : {std::pair{true, false}, std::pair{false, false}, std::pair{false, true}})
+    {
+        FakeWfbCamera camera;
+        camera.sensor = before;
+        camera.sensor_after_restart = after;
+        const auto control = connectTo(camera);
+        control->loadRadio();
+        waitSettled(*control);
+        control->apply(OpenIpcCameraSetting::Ldpc, "false");
+        CHECK(waitSettled(*control).restart_needed);
+        const OpenIpcCameraSettings settings = restartAndWait(*control);
+        CHECK(settings.state == OpenIpcCameraSettingsState::Ready);
+        CHECK_EQ(settings.message, std::string("Camera restarted"));
+        CHECK(!settings.restart_needed);
+        CHECK(!settings.values.ldpc);
+    }
+}
+
+TEST(OpenIpcCameraControl, NoticesACameraThatWasSwitchedOffAndOn)
+{
+    FakeWfbCamera camera;
+    const auto control = connectTo(camera);
+    control->loadRadio();
+    waitSettled(*control);
+    control->apply(OpenIpcCameraSetting::Ldpc, "false");
+    CHECK(waitSettled(*control).restart_needed);
+    {
+        std::lock_guard<std::mutex> lock(camera.mutex);
+        camera.uptime_s = 30;
+    }
+    control->loadRadio();
+    CHECK(!waitSettled(*control).restart_needed);
+}
+
+TEST(OpenIpcCameraControl, ALostReplyIsNoRestart)
+{
+    FakeWfbCamera camera;
+    camera.restarts = false;
+    const auto control = connectTo(camera);
+    control->loadRadio();
+    waitSettled(*control);
+    control->apply(OpenIpcCameraSetting::Ldpc, "false");
+    waitSettled(*control);
+    control->restart();
+    {
+        std::lock_guard<std::mutex> lock(camera.mutex);
+        camera.lost_replies = 1;
+    }
+    // Still waiting: the camera went quiet once, but its uptime goes on.
+    std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+    CHECK(control->settings().state == OpenIpcCameraSettingsState::Saving);
+    // Leaving the mode ends the wait.
+    control->reset();
+    CHECK(control->settings().state == OpenIpcCameraSettingsState::Idle);
+}
+
+TEST(OpenIpcCameraControl, ACameraWithoutTheRadioPage)
+{
+    FakeWfbCamera camera;
+    camera.has_radio_page = false;
+    const auto control = connectTo(camera);
+    control->loadRadio();
+    OpenIpcCameraSettings settings = waitSettled(*control);
+    CHECK(settings.state == OpenIpcCameraSettingsState::Ready);
+    CHECK(settings.values.radio == OpenIpcCameraRadioState::Missing);
+    CHECK_EQ(settings.message, std::string("Not available on this camera"));
+    control->apply(OpenIpcCameraSetting::Stbc, "true");
+    waitSettled(*control);
+    CHECK(camera.posts.empty());
+
+    // No answer: tried again when the page is opened again.
+    {
+        std::lock_guard<std::mutex> lock(camera.mutex);
+        camera.has_radio_page = true;
+        camera.lost_replies = 2;
+    }
+    control->loadRadio();
+    settings = waitSettled(*control);
+    CHECK(settings.values.radio == OpenIpcCameraRadioState::Failed);
+    CHECK_EQ(settings.message, std::string("No reply from the camera"));
+    control->loadRadio();
+    CHECK(waitSettled(*control).values.radio == OpenIpcCameraRadioState::Available);
 }

@@ -779,7 +779,6 @@ void SettingsStorage::loadOpenIpcConfig()
     {
         config.link_id = static_cast<uint32_t>(std::strtoul(section["link_id"].c_str(), nullptr, 10));
     }
-    readIniBool(section, "adaptive_link", config.adaptive_link);
     readIniBool(section, "fec_adaptation", config.fec_adaptation);
     readIniInt(section, "tx_power", config.tx_power);
     readIniInt(section, "tx_mcs", config.tx_mcs);
@@ -912,7 +911,6 @@ void SettingsStorage::saveOpenIpcConfig()
     section["wifi_channel"] = std::to_string(config.wifi_channel);
     section["bandwidth_mhz"] = std::to_string(config.bandwidth_mhz);
     section["link_id"] = std::to_string(config.link_id);
-    section["adaptive_link"] = std::to_string(config.adaptive_link ? 1 : 0);
     section["fec_adaptation"] = std::to_string(config.fec_adaptation ? 1 : 0);
     section["tx_power"] = std::to_string(config.tx_power);
     section["tx_mcs"] = std::to_string(config.tx_mcs);

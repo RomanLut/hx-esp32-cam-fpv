@@ -52,7 +52,7 @@ public:
 
     //===================================================================================
     //===================================================================================
-    // Cumulative link counters (since init or the last resetCounters()).
+    // Cumulative link counters since init, and the FEC of the video stream.
     struct Counters
     {
         uint64_t frames_matched = 0;
@@ -60,6 +60,10 @@ public:
         uint64_t video_decrypt_errors = 0;
         uint64_t video_fec_recovered = 0;
         uint64_t video_lost = 0;
+        // Data packets and all packets of a FEC block in the camera's current video
+        // session, 0 before its first session key.
+        uint32_t video_fec_k = 0;
+        uint32_t video_fec_n = 0;
         uint64_t video_outgoing = 0;
         uint64_t video_bytes = 0;
         uint64_t telemetry_packets = 0;

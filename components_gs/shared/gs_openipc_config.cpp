@@ -148,6 +148,8 @@ const char* openIpcCameraSettingName(OpenIpcCameraSetting setting)
         case OpenIpcCameraSetting::VideoMode: return "Video Mode";
         case OpenIpcCameraSetting::FlipImage: return "Flip Image";
         case OpenIpcCameraSetting::Records: return "Record on Camera";
+        case OpenIpcCameraSetting::Stbc: return "STBC";
+        case OpenIpcCameraSetting::Ldpc: return "LDPC";
     }
     return "";
 }
@@ -168,6 +170,8 @@ std::string openIpcCameraSettingValue(OpenIpcCameraSetting setting, const OpenIp
         case OpenIpcCameraSetting::VideoMode: return values.video_mode;
         case OpenIpcCameraSetting::FlipImage: return values.flip && values.mirror ? "true" : "false";
         case OpenIpcCameraSetting::Records: return values.records ? "true" : "false";
+        case OpenIpcCameraSetting::Stbc: return values.stbc ? "true" : "false";
+        case OpenIpcCameraSetting::Ldpc: return values.ldpc ? "true" : "false";
     }
     return {};
 }

@@ -453,10 +453,10 @@ void OpenIpcTransportBase::sendTelemetryUplink(const uint8_t* data, size_t size)
 
 //===================================================================================
 //===================================================================================
-// "Adapters: 2", the short link line of the menus (RSSI is on the top line).
+// "Wifi Adapters: 2", the short link line of the menus (RSSI is on the top line).
 std::string OpenIpcTransportBase::adapterStatusLine() const
 {
-    return "Adapters: " + std::to_string(m_raw.activeUsbAdapterCount());
+    return "Wifi Adapters: " + std::to_string(m_raw.activeUsbAdapterCount());
 }
 
 //===================================================================================

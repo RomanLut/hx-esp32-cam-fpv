@@ -1,5 +1,6 @@
 #include "openipc_wfb_link.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -77,6 +78,30 @@ uint16_t ipChecksum(const uint8_t* data, size_t len)
 }
 
 }
+
+//===================================================================================
+//===================================================================================
+// Reads the FEC block size of a wfb-ng Aggregator. It is private there, and the wfb-ng
+// sources are used unmodified; an explicit instantiation may name private members, and
+// the friend functions it defines pass them on.
+int aggregatorFecK(const Aggregator& aggregator);
+int aggregatorFecN(const Aggregator& aggregator);
+
+template <int Aggregator::*K, int Aggregator::*N>
+struct AggregatorFecAccess
+{
+    friend int aggregatorFecK(const Aggregator& aggregator)
+    {
+        return aggregator.*K;
+    }
+
+    friend int aggregatorFecN(const Aggregator& aggregator)
+    {
+        return aggregator.*N;
+    }
+};
+
+template struct AggregatorFecAccess<&Aggregator::fec_k, &Aggregator::fec_n>;
 
 //===================================================================================
 //===================================================================================
@@ -307,6 +332,9 @@ void OpenIpcWfbLink::collectStatistics()
     m_counters.video_fec_recovered += m_video->count_p_fec_recovered;
     m_counters.video_lost += m_video->count_p_lost;
     m_counters.video_outgoing += m_video->count_p_outgoing;
+    // -1 before the first session key. A FEC change on the camera starts a new session.
+    m_counters.video_fec_k = static_cast<uint32_t>(std::max(0, aggregatorFecK(*m_video)));
+    m_counters.video_fec_n = static_cast<uint32_t>(std::max(0, aggregatorFecN(*m_video)));
     m_counters.telemetry_packets += m_telemetry->count_p_outgoing;
     m_counters.tunnel_rx_packets += m_tunnel->count_p_outgoing;
     m_video->clear_stats();

@@ -131,6 +131,12 @@ public:
     void applyOpenIpcCameraSetting(OpenIpcCameraSetting /* setting */, const std::string& /* value */) override
     {
     }
+    void loadOpenIpcCameraRadio() override
+    {
+    }
+    void restartOpenIpcCamera() override
+    {
+    }
     OpenIpcCameraSettings openIpcCameraSettings() const override
     {
         return {};
