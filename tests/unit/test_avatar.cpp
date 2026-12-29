@@ -1259,15 +1259,16 @@ TEST(Avatar, CorrectsWords)
         filling.begin(kWords);
         for (size_t n = 0; n < kCodeBits; n++)
         {
-            uint64_t missing = 0;
-            uint64_t ones = 0;
+            std::array<uint16_t, kWords / 16> missing = {};
+            std::array<uint16_t, kWords / 16> ones = {};
             for (size_t w = 0; w < kWords; w++)
             {
                 const bool is_missing = random() % 100 < (w == kMissing ? 70 : w == kWrong ? 0 : w % 30);
-                missing |= static_cast<uint64_t>(is_missing) << w;
-                ones |= static_cast<uint64_t>(!is_missing && words[w][n] != 0) << w;
+                const bool is_one = (words[w][n] != 0) != (w == kWrong && n == 1000);
+                missing[w / 16] = static_cast<uint16_t>(missing[w / 16] | (is_missing ? 1 : 0) << w % 16);
+                ones[w / 16] = static_cast<uint16_t>(ones[w / 16] | (!is_missing && is_one ? 1 : 0) << w % 16);
             }
-            filling.set(FillingDecoder::placeOf(n), missing, n == 1000 ? ones ^ uint64_t{1} << kWrong : ones);
+            filling.set<kWords / 16>(FillingDecoder::placeOf(n), missing.data(), ones.data());
         }
         const uint64_t all = (uint64_t{1} << kWords) - 1;
         CHECK_EQ(filling.correct(), all & ~(uint64_t{1} << kWrong) & ~(uint64_t{1} << kMissing));
@@ -2777,14 +2778,15 @@ TEST(Avatar, ChoosesTheVideoRate)
         bench.run(10.0, 24.0f, {3.3, 2.9, 2.6});
         CHECK_EQ(bench.step, 3);
     }
-    // One that looked as if it could does a few times in five minutes.
+    // One that looked as if it could tries it twice. The other way up is the one at the start.
     {
         Bench bench;
         bench.run(300.0, 24.0f, {7.5, 2.9, 2.6});
-        CHECK(bench.ups >= 3 && bench.ups <= 14);
+        CHECK_EQ(bench.step, 2);
+        CHECK(bench.ups >= 2 && bench.ups <= 3);
     }
-    // No piece waits, but the threads take all cores and leave no time to show the pictures: back after some seconds, and the
-    // next attempts wait longer and longer.
+    // No piece waits, but the threads take all cores and leave no time to show the pictures: back after some seconds, and
+    // after a second attempt not again.
     {
         Bench bench;
         bench.run(3.0, 24.0f, {5.9, 2.9, 2.6});
@@ -2792,9 +2794,53 @@ TEST(Avatar, ChoosesTheVideoRate)
         bench.run(3.0, 24.0f, {5.9, 2.9, 2.6});
         CHECK_EQ(bench.step, 2);
         CHECK(bench.rate.fellBehind());
-        bench.run(294.0, 24.0f, {5.9, 2.9, 2.6});
-        CHECK(bench.ups >= 3 && bench.ups <= 8);
+        const int then = bench.pieces;
+        bench.run(100.0, 24.0f, {5.9, 2.9, 2.6});
+        CHECK(bench.changed <= then);
+        CHECK_EQ(bench.ups, 1);
+        bench.run(500.0, 24.0f, {5.9, 2.9, 2.6});
+        CHECK_EQ(bench.step, 2);
+        CHECK_EQ(bench.ups, 2);
         CHECK_EQ(bench.left_out, 0);
+        // It does as soon as there is enough time.
+        bench.run(10.0, 24.0f, {3.8, 2.2, 2.0});
+        CHECK_EQ(bench.step, 3);
+        CHECK_EQ(bench.ups, 3);
+        CHECK_EQ(bench.left_out, 0);
+    }
+    // The same with a signal that gets better and worse all the time, as on a Radxa ZERO 3, and after losing it.
+    {
+        Bench bench;
+        for (int time = 0; time < 40; time++)
+        {
+            bench.run(10.0, time % 2 == 0 ? 20.5f : 24.0f, {5.5, 3.0, 2.7});
+        }
+        CHECK_EQ(bench.step, 2);
+        CHECK(bench.ups <= 3);
+        const int ups = bench.ups;
+        bench.rate.pause();
+        bench.step = bench.rate.step();
+        bench.run(60.0, 24.0f, {5.5, 3.0, 2.7});
+        CHECK_EQ(bench.step, 2);
+        CHECK_EQ(bench.ups, ups + 1);
+    }
+    // Something else took the processor during the first attempt, or for a moment later on: it goes back to the best one.
+    {
+        Bench bench;
+        bench.run(1.0, 24.0f, {3.4, 2.7, 2.5});
+        CHECK_EQ(bench.step, 3);
+        bench.run(4.0, 24.0f, {6.0, 2.7, 2.5});
+        CHECK_EQ(bench.step, 2);
+        bench.run(130.0, 24.0f, {3.4, 2.7, 2.5});
+        CHECK_EQ(bench.step, 3);
+        bench.run(30.0, 24.0f, {3.4, 2.7, 2.5});
+        for (int time = 0; time < 3; time++)
+        {
+            bench.run(4.0, 24.0f, {6.0, 4.5, 4.0});
+            CHECK_EQ(bench.step, 2);
+            bench.run(40.0, 24.0f, {3.4, 2.7, 2.5});
+            CHECK_EQ(bench.step, 3);
+        }
     }
     // As measured on a Raspberry Pi 4, which is not even to try, and on an Oculus Go.
     {

@@ -514,6 +514,8 @@ public:
     static constexpr double kMostLoad = 0.7;
     // What is expected before it is tried: the threads disturb each other, so it gets more than that.
     static constexpr double kMostExpectedLoad = 0.55;
+    // The same when failed attempts have shown how much more it gets, so that is in the expected load already.
+    static constexpr double kMostKnownLoad = 0.65;
     // The same for the others, which only have to keep up: a slower one saves little time.
     static constexpr double kMostExpectedOfOthers = 0.8;
     // To be called for each piece while blocks arrive. Returns the new step when it should change.
@@ -532,6 +534,9 @@ private:
     static constexpr uint64_t kSlot = 40;
     static constexpr size_t kSlotsPerSecond = 14;
     static constexpr int kUsualWait = 3 * kSlotsPerSecond;
+    // A step that fails before that was wrong from the beginning.
+    static constexpr int kSoon = 20 * kSlotsPerSecond;
+    static constexpr int kLongestWait = 120 * kSlotsPerSecond;
 
     struct Slot
     {
@@ -543,11 +548,18 @@ private:
         std::optional<float> one_antenna_db;
         float both_take = 1.0f;
     };
+    struct Choice
+    {
+        int step = 0;
+        double expected_load = 0.0;
+    };
     // Sum over the newest ones.
     uint64_t holes(size_t slots) const;
     // The part of the time that the threads were at work, over the newest ones.
     double load(size_t slots, int threads) const;
-    int bestStep(size_t slots, int threads) const;
+    Choice bestStep(size_t slots, int threads) const;
+    bool isKnownTooMuch(double expected_load) const;
+    void learnLoad(int threads);
     void wentWrong();
     std::optional<int> change(int step);
 
@@ -570,6 +582,13 @@ private:
     bool m_went_up = false;
     bool m_fell_behind = false;
     float m_tried_db = 0.0f;
+    // About the attempts with the best step that were too much for the processor, one after the other: how many there were, how
+    // many times the expected load they got at least, and the slots since the last one.
+    int m_too_much = 0;
+    double m_times_expected = 1.0;
+    int m_since_too_much = 0;
+    // For the current step.
+    double m_expected_load = 0.0;
 
     static constexpr int kSettling = 2;
 };

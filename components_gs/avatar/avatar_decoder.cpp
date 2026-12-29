@@ -64,7 +64,6 @@ constexpr size_t kMeanStep = 32;
 // takeBits() asks for the points so many places ahead. All of them are 170 KB, too much for a cache that four threads share,
 // and a processor that works strictly in order (Cortex-A55) stands still until each one has come.
 constexpr size_t kPointsAhead = 96;
-constexpr size_t kPlacesAhead = 24;
 constexpr size_t kCacheLine = 64;
 
 //===================================================================================
@@ -357,11 +356,11 @@ RecordingDecoder::RecordingDecoder(int offset_mhz)
 
 //===================================================================================
 //===================================================================================
-// Where correct() finds the bits of the first code word of a block, in the order of the air. The groups of bits of the
-// n-th word lie kCodeBits / bits_per_carrier * n groups behind those of the first one, going round at the end.
-const std::vector<RecordingDecoder::BitPlace>& RecordingDecoder::placesOf(int bits_per_carrier)
+// Which bits of the code words the lines of m_quantized have. The groups of bits of the n-th word lie
+// kCodeBits / bits_per_carrier * n groups behind those of the first one, going round at the end.
+const std::vector<RecordingDecoder::LinePlace>& RecordingDecoder::placesOf(int bits_per_carrier)
 {
-    std::vector<BitPlace>& places = m_places[static_cast<size_t>(bits_per_carrier / 2 - 1)];
+    std::vector<LinePlace>& places = m_places[static_cast<size_t>(bits_per_carrier / 2 - 1)];
     if (places.empty())
     {
         const int groups_of_word = kCodeBits / bits_per_carrier;
@@ -374,11 +373,8 @@ const std::vector<RecordingDecoder::BitPlace>& RecordingDecoder::placesOf(int bi
             const int group = place / (kDataCarriers * bits_per_carrier) * kDataCarriers + kDataCarriers - 1 - carrier;
             const int line = place % bits_per_carrier * groups_of_word + group % groups_of_word;
             const auto bit = static_cast<size_t>(bitOfWord(i));
-            places[static_cast<size_t>(i)] = {static_cast<uint16_t>(group), static_cast<uint16_t>(group / groups_of_word), static_cast<uint16_t>(line),
-                                              static_cast<uint16_t>(bit), static_cast<uint16_t>(FillingDecoder::placeOf(bit))};
+            places[static_cast<size_t>(line)] = {static_cast<uint16_t>(bit), static_cast<uint16_t>(FillingDecoder::placeOf(bit)), static_cast<uint16_t>(group / groups_of_word)};
         }
-        const auto part = [groups_of_word](const BitPlace& place) { return place.line / groups_of_word; };
-        std::sort(places.begin(), places.end(), [&part](const BitPlace& a, const BitPlace& b) { return std::pair(part(a), a.place) < std::pair(part(b), b.place); });
     }
     return places;
 }
@@ -1989,10 +1985,12 @@ void RecordingDecoder::takeHalfBits(size_t symbols, int bits_per_carrier, float 
 {
     constexpr size_t kGroups = static_cast<size_t>(kBlockSymbols) * kDataCarriers;
     constexpr float kMeanSize = 20.0f;
-    m_quantized.assign(kGroups * static_cast<size_t>(bits_per_carrier), 0);
+    m_quantized.resize(kGroups * kMostBits);
+    m_has_row = {};
     for (size_t s = 0; s < symbols; s++)
     {
         const HalfReader::Points& points = m_half_points[s];
+        m_has_row[static_cast<size_t>(points.row)] = true;
         m_half->takeBits(points, bits_per_carrier, kMeanSize / std::max(size, 1e-9f), &m_quantized[static_cast<size_t>(points.row) * kDataCarriers], kGroups);
     }
 }
@@ -2052,10 +2050,12 @@ void RecordingDecoder::takeBits(size_t symbols)
     // A bit that was not received is 0, and only that.
     constexpr auto kOne = static_cast<int8_t>(LdpcDecoder::kMostSure);
     constexpr Bytes kMost = {kOne, kOne, kOne, kOne, kOne, kOne, kOne, kOne, kOne, kOne, kOne, kOne, kOne, kOne, kOne, kOne};
-    m_quantized.assign(kGroups * kBits, 0);
+    m_quantized.resize(kGroups * kMostBits);
+    m_has_row = {};
     for (size_t s = 0; s < symbols; s++)
     {
         const Points& points = m_points[s];
+        m_has_row[static_cast<size_t>(points.row)] = true;
         int8_t* to = &m_quantized[static_cast<size_t>(points.row) * kDataCarriers];
         for (size_t d = 0; d < kDataCarriers; d += 16)
         {
@@ -2088,43 +2088,107 @@ void RecordingDecoder::takeBits(size_t symbols)
     }
 }
 
+namespace
+{
+
 //===================================================================================
 //===================================================================================
-// Tells which bits of m_quantized are 1 and which of them are sure, for all code words side by side.
-void RecordingDecoder::takeSigns(size_t parts, size_t stretches)
+// 16 lines of m_quantized with all stretches side by side, for kVectors * 16 code words. Each word has a line in another
+// stretch, and to fetch the bits of the words one by one took several times as long: the Cortex-A55 waits for each number
+// that it needs as the address of the next one.
+template <size_t kVectors>
+class TurnedLines
+{
+public:
+    static constexpr size_t kLines = 16;
+
+    // `part` consists of stretches of `size` lines. `line` is a multiple of kLines and goes up from 0.
+    void take(const int8_t* part, size_t size, size_t line, const std::array<bool, kBlockSymbols>& has_row)
+    {
+        // At the earliest after so many lines a stretch goes on in another symbol, with 4 bits per carrier.
+        constexpr size_t kSymbolEnds = 192;
+        static_assert(kDataCarriers % kSymbolEnds == 0 && kCodeBits / 2 % kSymbolEnds == 0 && kCodeBits / 4 % kSymbolEnds == 0 && kCodeBits / 6 % kSymbolEnds == 0);
+        if (line % kSymbolEnds == 0)
+        {
+            for (size_t stretch = 0; stretch < kWords; stretch++)
+            {
+                const bool has = has_row[(stretch * size + line) / kDataCarriers];
+                m_begins[stretch] = has ? part + stretch * size : m_nothing.data();
+                m_steps[stretch] = has ? ~size_t{0} : 0;
+            }
+        }
+        // Each cache line is needed four times. The next ones are asked for in four turns, as the processor waits when too
+        // many are on their way.
+        const size_t turn = line / kLines % (kCacheLine / kLines);
+        for (size_t v = 0; v < kVectors; v++)
+        {
+            std::array<Bytes, 16> rows;
+            for (size_t n = 0; n < rows.size(); n++)
+            {
+                const int8_t* const from = m_begins[v * 16 + n] + (line & m_steps[v * 16 + n]);
+                if (n % (kCacheLine / kLines) == turn)
+                {
+                    __builtin_prefetch(from + kCacheLine);
+                }
+                rows[n] = loaded<Bytes>(from);
+            }
+            transpose(rows);
+            for (size_t n = 0; n < kLines; n++)
+            {
+                stored(&m_lines[n][v * 16], rows[n]);
+                stored(&m_lines[n][kWords + v * 16], rows[n]);
+            }
+        }
+    }
+    // The bits of all words, one word after the other, when the first one has its bit in this stretch.
+    const int8_t* words(size_t line, size_t stretch) const { return &m_lines[line][stretch]; }
+
+private:
+    static constexpr size_t kWords = kVectors * 16;
+
+    // Twice, one behind the other, for the words that go round at the end.
+    alignas(16) std::array<std::array<int8_t, 2 * kWords>, kLines> m_lines;
+    // Of each stretch. Those of symbols that were not received read zeros, and always the same ones.
+    std::array<const int8_t*, kWords> m_begins;
+    std::array<size_t, kWords> m_steps;
+    alignas(16) std::array<int8_t, 16> m_nothing = {};
+};
+
+} // namespace
+
+//===================================================================================
+//===================================================================================
+// Tells m_filling which bits of m_quantized are 1 and which are not sure.
+template <size_t kVectors>
+void RecordingDecoder::fillFilling(const std::vector<LinePlace>& places)
 {
     // Of kMostSure, with a mean size of 20. The checks can find 9 % of the bits besides the 4 of 12 symbols that a recording
     // lacks. With 4 that is what a signal of 22 dB leaves unsure, and few of the sure ones are wrong: of 48 words 3 to 12
     // were left for LdpcDecoder in seven recordings. With 3 it was 6 to 16, and with 5 the checks often got stuck.
-    constexpr int8_t kUnsure = 4;
-    constexpr int8_t kRest = 127 - kUnsure;
-    constexpr Bytes kToSure = {kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest, kRest};
-    static_assert(LdpcDecoder::kMostSure + kRest < 256);
-    const size_t stretch_size = kCodeBits / parts;
-    const size_t part_size = stretch_size * stretches;
-    for (size_t part = 0; part < parts; part++)
+    const Bytes unsure = Bytes{} + int8_t{4};
+    constexpr size_t kParts = 2 * kVectors;
+    constexpr size_t kStretch = kCodeBits / kParts;
+    TurnedLines<kVectors> turned;
+    const LinePlace* place = places.data();
+    for (size_t part = 0; part < kParts; part++)
     {
-        for (size_t line = 0; line < stretch_size; line += 16)
+        for (size_t line = 0; line < kStretch; line += turned.kLines)
         {
-            std::array<Bytes, 8> ones = {};
-            std::array<Bytes, 8> sure = {};
-            const int8_t* from = &m_quantized[part * part_size + line];
-            for (size_t stretch = 0; stretch < stretches; stretch++, from += stretch_size)
+            turned.take(&m_quantized[part * kStretch * kVectors * 16], kStretch, line, m_has_row);
+            for (size_t n = 0; n < turned.kLines; n++, place++)
             {
-                // Once for each cache line, and not for all stretches at the same time.
-                if (line % kCacheLine == stretch % 4 * 16)
+                const int8_t* const from = turned.words(n, place->stretch);
+                std::array<Bytes, 2 * kVectors> masks;
+                for (size_t v = 0; v < kVectors; v++)
                 {
-                    __builtin_prefetch(from + 2 * kCacheLine);
+                    const Bytes bits = loaded<Bytes>(from + v * 16);
+                    masks[v] = reinterpret_cast<Bytes>(sizeOf(bits) <= unsure);
+                    masks[kVectors + v] = reinterpret_cast<Bytes>(bits < -unsure);
                 }
-                const Bytes bits = loaded<Bytes>(from);
-                Bytes& one = ones[stretch / 8];
-                Bytes& known = sure[stretch / 8];
-                one = withHighest(one, bits);
-                // The sum has the highest bit when the size is above the limit.
-                known = withHighest(known, reinterpret_cast<Bytes>(reinterpret_cast<SmallNumbers>(sizeOf(bits)) + reinterpret_cast<SmallNumbers>(kToSure)));
+                std::array<uint16_t, 8> numbers;
+                storeBits(numbers, masks);
+                m_filling.set<kVectors>(place->filling, numbers.data(), numbers.data() + kVectors);
             }
-            storeColumns(&m_line_ones[part * stretch_size + line], ones);
-            storeColumns(&m_line_sure[part * stretch_size + line], sure);
         }
     }
 }
@@ -2303,7 +2367,7 @@ void RecordingDecoder::OneAntennaWay::tried(bool worked)
 void RecordingDecoder::correct(Block& block)
 {
     const int words = kWordsPerBit * block.bits_per_carrier;
-    const std::vector<BitPlace>& places = placesOf(block.bits_per_carrier);
+    const std::vector<LinePlace>& places = placesOf(block.bits_per_carrier);
     const std::vector<uint8_t>& scrambler = scramblerBytes();
     constexpr size_t kInfoBytes = kInfoBits / 8;
     const uint64_t all_words = ~uint64_t{0} >> (64 - words);
@@ -2317,19 +2381,8 @@ void RecordingDecoder::correct(Block& block)
     content.resize(static_cast<size_t>(words) * kInfoBytes);
     if (m_filling_way.pays())
     {
-        takeSigns(static_cast<size_t>(block.bits_per_carrier), static_cast<size_t>(words));
         m_filling.begin(static_cast<size_t>(words));
-        // Each line begins with another word.
-        const auto turned = [words, all_words](uint64_t bits, int by) { return (bits >> by | bits << (words - by)) & all_words; };
-        for (size_t n = 0; n < places.size(); n++)
-        {
-            const BitPlace& place = places[n];
-            const BitPlace& later = places[std::min(n + kPlacesAhead, places.size() - 1)];
-            __builtin_prefetch(&m_line_sure[later.line]);
-            __builtin_prefetch(&m_line_ones[later.line]);
-            const uint64_t sure = turned(m_line_sure[place.line], place.stretch);
-            m_filling.set(place.filling, ~sure & all_words, turned(m_line_ones[place.line], place.stretch) & sure);
-        }
+        withBits(block.bits_per_carrier, [&](auto constant) { fillFilling<decltype(constant)::value / 2>(places); });
         const uint64_t filled = m_filling.correct();
         if (m_known.right == 0)
         {
@@ -2359,7 +2412,7 @@ void RecordingDecoder::correct(Block& block)
         }
         if (left_word == nullptr)
         {
-            collectWords(places, static_cast<size_t>(block.bits_per_carrier), static_cast<size_t>(words), all_words & ~m_known.right);
+            withBits(block.bits_per_carrier, [&](auto constant) { collectWords<decltype(constant)::value / 2>(places, all_words & ~m_known.right); });
             left_word = m_left_words.data();
         }
         std::copy_n(left_word, kCodeBits, m_ldpc.bits());
@@ -2385,9 +2438,12 @@ void RecordingDecoder::correct(Block& block)
     {
         // The next block has none of them.
         m_known.place = -1;
-        for (size_t at = 0; at < content.size(); at++)
+        // As pointers: with the vectors themselves the compiler goes byte by byte, which took 2 % of all time.
+        uint8_t* const to = content.data();
+        const uint8_t* const mask = scrambler.data();
+        for (size_t at = 0; at < static_cast<size_t>(words) * kInfoBytes; at++)
         {
-            content[at] ^= scrambler[at];
+            to[at] ^= mask[at];
         }
         block.complete = readContent(content, block);
     }
@@ -2395,39 +2451,55 @@ void RecordingDecoder::correct(Block& block)
 
 //===================================================================================
 //===================================================================================
-// Fills m_left_words with the words of the mask `which`, all in one pass. Each word has bits in nearly every cache line of
-// m_quantized, 110 KB with 6 bits per carrier: when every word fetched its own, that took a third of the time.
-void RecordingDecoder::collectWords(const std::vector<BitPlace>& places, size_t parts, size_t words, uint64_t which)
+// Fills m_left_words with the words of the mask `which`, all in one pass.
+template <size_t kVectors>
+void RecordingDecoder::collectWords(const std::vector<LinePlace>& places, uint64_t which)
 {
-    const size_t stretch_size = kCodeBits / parts;
-    const size_t part_size = stretch_size * words;
-    std::array<std::array<uint16_t, 2>, kCodeBits> place_of_line;
-    for (const BitPlace& place : places)
+    constexpr size_t kParts = 2 * kVectors;
+    constexpr size_t kStretch = kCodeBits / kParts;
+    constexpr size_t kAtOnce = 16;
+    const auto count = static_cast<size_t>(std::popcount(which));
+    std::array<Bytes, kVectors> wanted = {};
+    for (size_t n = 0; n < count; n++, which &= which - 1)
     {
-        place_of_line[place.line] = {place.place, place.bit};
+        wanted[n / kAtOnce][n % kAtOnce] = static_cast<int8_t>(std::countr_zero(which));
     }
-    m_left_words.resize(static_cast<size_t>(std::popcount(which)) * kCodeBits);
-    for (size_t part = 0; part < parts; part++)
+    // 16 words side by side, then the next 16.
+    const size_t groups = (count + kAtOnce - 1) / kAtOnce;
+    m_left_by_bit.resize(groups * kCodeBits * kAtOnce);
+    TurnedLines<kVectors> turned;
+    const LinePlace* place = places.data();
+    for (size_t part = 0; part < kParts; part++)
     {
-        const int8_t* const from = &m_quantized[part * part_size];
-        for (size_t begin = 0; begin < stretch_size; begin += kCacheLine)
+        for (size_t line = 0; line < kStretch; line += turned.kLines)
         {
-            const size_t end = std::min(begin + kCacheLine, stretch_size);
-            for (size_t stretch = 0; stretch < words; stretch++)
+            turned.take(&m_quantized[part * kStretch * kVectors * 16], kStretch, line, m_has_row);
+            for (size_t n = 0; n < turned.kLines; n++, place++)
             {
-                __builtin_prefetch(from + stretch * stretch_size + end);
-            }
-            const std::array<uint16_t, 2>* const line_places = &place_of_line[part * stretch_size];
-            int8_t* to = m_left_words.data();
-            for (uint64_t left = which; left != 0; left &= left - 1, to += kCodeBits)
-            {
-                // Each word lies one stretch behind the one before it, and goes round at the end of the part.
-                const size_t behind = static_cast<size_t>(std::countr_zero(left)) * stretch_size;
-                for (size_t line = begin; line < end; line++)
+                const int8_t* const from = turned.words(n, place->stretch);
+                int8_t* to = &m_left_by_bit[place->bit * kAtOnce];
+                for (size_t group = 0; group < groups; group++, to += kCodeBits * kAtOnce)
                 {
-                    const size_t place = line_places[line][0] + behind;
-                    to[line_places[line][1]] = from[place < part_size ? place : place - part_size];
+                    stored(to, bytesAt<kVectors>(from, wanted[group]));
                 }
+            }
+        }
+    }
+    m_left_words.resize(count * kCodeBits);
+    for (size_t first = 0; first < count; first += kAtOnce)
+    {
+        const size_t words = std::min(kAtOnce, count - first);
+        for (size_t bit = 0; bit < kCodeBits; bit += kAtOnce)
+        {
+            std::array<Bytes, kAtOnce> rows;
+            for (size_t n = 0; n < kAtOnce; n++)
+            {
+                rows[n] = loaded<Bytes>(&m_left_by_bit[(first * kCodeBits + (bit + n) * kAtOnce)]);
+            }
+            transpose(rows);
+            for (size_t n = 0; n < words; n++)
+            {
+                stored(&m_left_words[(first + n) * kCodeBits + bit], rows[n]);
             }
         }
     }

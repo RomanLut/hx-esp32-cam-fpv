@@ -237,37 +237,90 @@ inline void store(uint64_t* to, Longs values)
     stored(to, values);
 }
 
-// Collects a bit of each byte: the highest one of `next` comes in at the upper end, the others move down.
-inline Bytes withHighest(Bytes bits, Bytes next)
+// 16 rows of 16 bytes become columns.
+inline void transpose(std::array<Bytes, 16>& rows)
 {
+    for (int round = 0; round < 4; round++)
+    {
+        std::array<Bytes, 16> next;
+        for (size_t n = 0; n < 8; n++)
+        {
+            next[2 * n] = picked<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(rows[n], rows[n + 8]);
+            next[2 * n + 1] = picked<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(rows[n], rows[n + 8]);
+        }
+        rows = next;
+    }
+}
+
+// A bit for each byte of the masks, which are 0 or -1: a number for each mask, the first byte lowest.
+template <size_t kCount>
+inline void storeBits(std::array<uint16_t, 8>& to, const std::array<Bytes, kCount>& masks)
+{
+    static_assert(kCount == 2 || kCount == 4 || kCount == 6);
 #if defined(__aarch64__) || defined(__ARM_NEON)
-    return vreinterpretq_s8_u8(vsriq_n_u8(vreinterpretq_u8_s8(next), vreinterpretq_u8_s8(bits), 1));
+    constexpr SmallNumbers kBits = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const auto bitsOf = [&](size_t n) { return reinterpret_cast<uint8x16_t>(reinterpret_cast<SmallNumbers>(masks[n]) & kBits); };
+#endif
+#if defined(__aarch64__)
+    const uint8x16_t first = vpaddq_u8(bitsOf(0), bitsOf(1));
+    uint8x16_t second = first;
+    uint8x16_t third = first;
+    if constexpr (kCount > 2)
+    {
+        second = vpaddq_u8(bitsOf(2), bitsOf(3));
+    }
+    if constexpr (kCount > 4)
+    {
+        third = vpaddq_u8(bitsOf(4), bitsOf(5));
+    }
+    vst1q_u16(to.data(), vreinterpretq_u16_u8(vpaddq_u8(vpaddq_u8(first, second), vpaddq_u8(third, third))));
 #else
-    return reinterpret_cast<Bytes>((reinterpret_cast<SmallNumbers>(next) & 0x80) | (reinterpret_cast<SmallNumbers>(bits) >> 1));
+    for (size_t n = 0; n < kCount; n++)
+    {
+#if defined(__ARM_NEON)
+        const uint8x16_t bits = bitsOf(n);
+        const uint8x8_t pairs = vpadd_u8(vget_low_u8(bits), vget_high_u8(bits));
+        const uint8x8_t fours = vpadd_u8(pairs, pairs);
+        to[n] = vget_lane_u16(vreinterpret_u16_u8(vpadd_u8(fours, fours)), 0);
+#elif defined(__SSE2__)
+        to[n] = static_cast<uint16_t>(_mm_movemask_epi8(reinterpret_cast<__m128i>(masks[n])));
+#else
+        to[n] = 0;
+        for (int bit = 0; bit < 16; bit++)
+        {
+            to[n] = static_cast<uint16_t>(to[n] | (masks[n][bit] & 1) << bit);
+        }
+#endif
+    }
 #endif
 }
 
-// 16 numbers of 8 bytes: the first ones of all rows, lowest first, then the second ones and so on.
-inline void storeColumns(uint64_t* to, const std::array<Bytes, 8>& rows)
+// 16 of the 16, 32 or 48 bytes from `from` on.
+template <size_t kVectors>
+inline Bytes bytesAt(const int8_t* from, Bytes places)
 {
-    std::array<Shorts, 8> twos;
-    for (size_t n = 0; n < 4; n++)
+#if defined(__aarch64__)
+    const auto which = reinterpret_cast<uint8x16_t>(places);
+    if constexpr (kVectors == 3)
     {
-        twos[n] = reinterpret_cast<Shorts>(picked<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(rows[2 * n], rows[2 * n + 1]));
-        twos[n + 4] = reinterpret_cast<Shorts>(picked<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(rows[2 * n], rows[2 * n + 1]));
+        return vqtbl3q_s8(int8x16x3_t{{vld1q_s8(from), vld1q_s8(from + 16), vld1q_s8(from + 32)}}, which);
     }
-    for (size_t half = 0; half < 2; half++, to += 8)
+    else if constexpr (kVectors == 2)
     {
-        const Shorts* const from = &twos[4 * half];
-        const FourInts low_a = reinterpret_cast<FourInts>(picked<0, 8, 1, 9, 2, 10, 3, 11>(from[0], from[1]));
-        const FourInts low_b = reinterpret_cast<FourInts>(picked<4, 12, 5, 13, 6, 14, 7, 15>(from[0], from[1]));
-        const FourInts high_a = reinterpret_cast<FourInts>(picked<0, 8, 1, 9, 2, 10, 3, 11>(from[2], from[3]));
-        const FourInts high_b = reinterpret_cast<FourInts>(picked<4, 12, 5, 13, 6, 14, 7, 15>(from[2], from[3]));
-        store(to, reinterpret_cast<Longs>(picked<0, 4, 1, 5>(low_a, high_a)));
-        store(to + 2, reinterpret_cast<Longs>(picked<2, 6, 3, 7>(low_a, high_a)));
-        store(to + 4, reinterpret_cast<Longs>(picked<0, 4, 1, 5>(low_b, high_b)));
-        store(to + 6, reinterpret_cast<Longs>(picked<2, 6, 3, 7>(low_b, high_b)));
+        return vqtbl2q_s8(int8x16x2_t{{vld1q_s8(from), vld1q_s8(from + 16)}}, which);
     }
+    else
+    {
+        return vqtbl1q_s8(vld1q_s8(from), which);
+    }
+#else
+    Bytes bytes;
+    for (int n = 0; n < 16; n++)
+    {
+        bytes[n] = from[places[n]];
+    }
+    return bytes;
+#endif
 }
 
 // Rows become columns.

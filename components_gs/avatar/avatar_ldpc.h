@@ -47,17 +47,18 @@ public:
 
     // Where set() wants a bit of the code words.
     static constexpr size_t placeOf(size_t bit) { return bit / kTurn * kStride + bit % kTurn; }
-    // How many code words there are. To be called before set().
+    // How many code words there are: 16, 32, 48 or 64. To be called before set().
     void begin(size_t words) { m_words = words; }
-    // The words in which a bit is missing and those in which it is 1; a missing one has to be 0. To be called for all
-    // bits before each correct().
-    void set(size_t place, uint64_t missing, uint64_t ones)
+    // The words in which a bit is missing and those in which it is 1; a missing one has to be 0. Each number has 16 words,
+    // and there are `kParts` of them. To be called for all bits before each correct().
+    template <size_t kParts>
+    void set(size_t place, const uint16_t* missing, const uint16_t* ones)
     {
         uint16_t* to = &m_bits[place];
-        for (size_t first = 0; first < m_words; first += kAtOnce, to += kPartSize)
+        for (size_t part = 0; part < kParts; part++, to += kPartSize)
         {
-            to[0] = static_cast<uint16_t>(missing >> first);
-            to[kOnes] = static_cast<uint16_t>(ones >> first);
+            to[0] = missing[part];
+            to[kOnes] = ones[part];
         }
     }
     // Returns those of the words that fulfil all checks.

@@ -229,18 +229,15 @@ private:
         One,
         Both,
     };
-    // Where m_quantized has a bit of the first code word. The bits of a carrier each have a part of their own there, which
-    // consists of a stretch for each code word.
-    struct BitPlace
+    // What a line of m_quantized is. The bits of a carrier each have a part of their own there, which consists of a stretch
+    // for each code word, and a line has the same place in all stretches of its part.
+    struct LinePlace
     {
-        // In the part, and the same as the stretch and the place in it.
-        uint16_t place;
-        uint16_t stretch;
-        // The place in the stretch, counted on over all parts.
-        uint16_t line;
-        // Which bit of the word it is, and its place in m_filling.
+        // Which bit of a word it is, and its place in m_filling.
         uint16_t bit;
         uint16_t filling;
+        // Where the first word has it. Each word lies one stretch behind the one before it, and goes round at the end.
+        uint16_t stretch;
     };
     // Whether a quick way is worth trying: one that failed several times is left out for a while.
     class QuickWay
@@ -330,13 +327,16 @@ private:
     void addSizes(const Points& points);
     template <int kBits>
     void takeBits(size_t symbols);
-    void takeSigns(size_t parts, size_t stretches);
     void takeCarriers(const Symbol& symbol, size_t antenna, int shift, float slope, Carriers& to) const;
     void correct(Block& block);
-    void collectWords(const std::vector<BitPlace>& places, size_t parts, size_t words, uint64_t which);
+    // Both for kVectors * 16 code words.
+    template <size_t kVectors>
+    void fillFilling(const std::vector<LinePlace>& places);
+    template <size_t kVectors>
+    void collectWords(const std::vector<LinePlace>& places, uint64_t which);
     static bool readContent(const std::vector<uint8_t>& bits, Block& block);
     // One part of m_quantized after the other.
-    const std::vector<BitPlace>& placesOf(int bits_per_carrier);
+    const std::vector<LinePlace>& placesOf(int bits_per_carrier);
 
     const int m_offset_mhz;
     SymbolFft m_fft;
@@ -390,12 +390,13 @@ private:
 
     // The received bits of a block, in the order of the air.
     std::vector<int8_t> m_quantized;
-    // Whether they are 1 and whether that is sure: a number for each line, with a bit for each stretch.
-    std::array<uint64_t, kCodeBits> m_line_ones;
-    std::array<uint64_t, kCodeBits> m_line_sure;
+    // Which of its symbols were received. The others have old values.
+    std::array<bool, kBlockSymbols> m_has_row = {};
     // The bits of the code words that are left for m_ldpc, one word after the other, each as m_ldpc takes it.
     std::vector<int8_t> m_left_words;
-    std::array<std::vector<BitPlace>, 3> m_places;
+    // The same with 16 words side by side.
+    std::vector<int8_t> m_left_by_bit;
+    std::array<std::vector<LinePlace>, 3> m_places;
     int m_last_bits = kMostBits;
     std::optional<int> m_asked_bits;
     // With others than these two.

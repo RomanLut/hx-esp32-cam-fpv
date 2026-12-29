@@ -283,6 +283,30 @@ std::array<FillingPlaces, kGroups> makeFillingPlaces()
 
 const std::array<FillingPlaces, kGroups> s_filling_places = makeFillingPlaces();
 
+//===================================================================================
+//===================================================================================
+// For each group the others that share bits with it, a bit for each.
+constexpr std::array<uint32_t, kGroups> makeNeighbours()
+{
+    std::array<uint32_t, kGroups> neighbours = {};
+    for (size_t a = 0; a < kGroups; a++)
+    {
+        for (size_t b = 0; b < kGroups; b++)
+        {
+            for (size_t column = 0; column < kColumns; column++)
+            {
+                if (a != b && kBase[a][column] >= 0 && kBase[b][column] >= 0)
+                {
+                    neighbours[a] |= 1u << b;
+                }
+            }
+        }
+    }
+    return neighbours;
+}
+
+constexpr std::array<uint32_t, kGroups> kNeighbours = makeNeighbours();
+
 // In these orders the checks of real recordings, which lack a third of all bits, needed the fewest rounds, 4 and 7 % less
 // than one after the other.
 constexpr std::array<uint8_t, kGroups> kFillingOrder = {9, 11, 3, 5, 7, 8, 4, 0, 1, 2, 6, 10};
@@ -294,10 +318,13 @@ constexpr std::array<uint8_t, kGroups> kAskingOrder = {11, 9, 4, 7, 0, 5, 2, 6, 
 template <size_t kEdges>
 bool fillGroup(const FillingPlaces& places, uint16_t* all_missing, uint16_t* all_ones, uint16_t inverted)
 {
+    const ptrdiff_t ones_behind = all_ones - all_missing;
     const Eight all_inverted = Eight{} + inverted;
     Eight filled = {};
     for (const std::array<uint16_t, kMostEdges>& from : places.from)
     {
+        // The compiler reads `from` again after each number that is stored, as that could have changed it. These it keeps.
+        uint16_t* at[kEdges];
         Eight missing[kEdges];
         Eight ones[kEdges];
         Eight any = {};
@@ -305,8 +332,9 @@ bool fillGroup(const FillingPlaces& places, uint16_t* all_missing, uint16_t* all
         Eight sum = all_inverted;
         for (size_t edge = 0; edge < kEdges; edge++)
         {
-            missing[edge] = loadEight(all_missing + from[edge]);
-            ones[edge] = loadEight(all_ones + from[edge]);
+            at[edge] = all_missing + from[edge];
+            missing[edge] = loadEight(at[edge]);
+            ones[edge] = loadEight(at[edge] + ones_behind);
             several |= any & missing[edge];
             any |= missing[edge];
             sum ^= ones[edge];
@@ -316,8 +344,8 @@ bool fillGroup(const FillingPlaces& places, uint16_t* all_missing, uint16_t* all
         filled |= single;
         for (size_t edge = 0; edge < kEdges; edge++)
         {
-            storeEight(all_missing + from[edge], missing[edge] & ~single);
-            storeEight(all_ones + from[edge], ones[edge] | (sum & missing[edge]));
+            storeEight(at[edge], missing[edge] & ~single);
+            storeEight(at[edge] + ones_behind, ones[edge] | (sum & missing[edge]));
         }
     }
     if (allBits(filled) == 0)
@@ -430,6 +458,8 @@ void askGroup(const Places& places, int8_t* word, int8_t* messages, Bytes invert
     constexpr size_t kAtOnce = 2;
     for (size_t v = 0; v < kVectors; v += kAtOnce, messages += kAtOnce * kEdges * kWide)
     {
+        // See fillGroup().
+        int8_t* at[kEdges][kAtOnce];
         Bytes without[kEdges][kAtOnce];
         Bytes sign[kAtOnce] = {inverted, inverted};
         // More than that does not count.
@@ -439,7 +469,8 @@ void askGroup(const Places& places, int8_t* word, int8_t* messages, Bytes invert
         {
             for (size_t n = 0; n < kAtOnce; n++)
             {
-                Bytes bit = load(word + places.from[v + n][edge]);
+                at[edge][n] = word + places.from[v + n][edge];
+                Bytes bit = load(at[edge][n]);
                 if constexpr (!kFirst)
                 {
                     bit = subSaturated(bit, load(messages + (edge * kAtOnce + n) * kWide));
@@ -461,7 +492,7 @@ void askGroup(const Places& places, int8_t* word, int8_t* messages, Bytes invert
                 const Bytes flip = negative(exclusive(sign[n], without[edge][n]));
                 const Bytes said = subSaturated(exclusive(value, flip), flip);
                 store(messages + (edge * kAtOnce + n) * kWide, said);
-                store(word + places.from[v + n][edge], addSaturated(without[edge][n], said));
+                store(at[edge][n], addSaturated(without[edge][n], said));
             }
         }
     }
@@ -577,26 +608,37 @@ uint16_t FillingDecoder::correctPart(uint16_t* missing)
     }
     const auto missingWords = [missing]
     {
-        Eight words = {};
-        for (size_t n = 0; n < kOnes; n += 8)
+        // Four sums, as the processor would wait for a single one.
+        std::array<Eight, 4> words = {};
+        static_assert(kOnes % (8 * words.size()) == 0);
+        for (size_t n = 0; n < kOnes; n += 8 * words.size())
         {
-            words |= loadEight(missing + n);
+            for (size_t k = 0; k < words.size(); k++)
+            {
+                words[k] |= loadEight(missing + n + 8 * k);
+            }
         }
-        return allBits(words);
+        return allBits((words[0] | words[1]) | (words[2] | words[3]));
     };
     const auto invertedOf = [](size_t g) { return static_cast<uint16_t>(g == kInvertedGroup ? 0xffff : 0); };
     uint16_t still_missing = missingWords();
-    while (still_missing != 0)
+    // A group has nothing more to do until another one that shares bits with it has filled some in.
+    uint32_t waiting = (1u << kGroups) - 1;
+    while (still_missing != 0 && waiting != 0)
     {
-        bool filled = false;
         for (const size_t g : kFillingOrder)
         {
+            if ((waiting >> g & 1) == 0)
+            {
+                continue;
+            }
+            waiting &= ~(1u << g);
             const FillingPlaces& places = s_filling_places[g];
-            filled |= s_groups[g].count == kMostEdges ? fillGroup<kMostEdges>(places, missing, ones, invertedOf(g)) : fillGroup<kMostEdges - 1>(places, missing, ones, invertedOf(g));
-        }
-        if (!filled)
-        {
-            break;
+            const bool filled = s_groups[g].count == kMostEdges ? fillGroup<kMostEdges>(places, missing, ones, invertedOf(g)) : fillGroup<kMostEdges - 1>(places, missing, ones, invertedOf(g));
+            if (filled)
+            {
+                waiting |= kNeighbours[g];
+            }
         }
         still_missing = missingWords();
     }
@@ -611,10 +653,37 @@ uint16_t FillingDecoder::correctPart(uint16_t* missing)
 
 //===================================================================================
 //===================================================================================
-// Turns 64 bits of all words at a time into 64 bits of each.
+// Turns 16 bits of 16 words at a time into 16 bits of each, or 64 bits of all words where the processor has no
+// instruction that adds neighbours in all of a vector.
 void FillingDecoder::information(uint8_t* bytes) const
 {
     constexpr size_t kInfoBytes = kInfoBits / 8;
+#if defined(__aarch64__)
+    constexpr uint8x16_t kFirstHighest = {128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1};
+    const uint16_t* part = &m_bits[kOnes];
+    for (size_t word = 0; word < m_words; word += kAtOnce, part += kPartSize, bytes += kAtOnce * kInfoBytes)
+    {
+        for (size_t first = 0; first < kInfoBits; first += 16)
+        {
+            // The lower and the upper eight words of each number.
+            const uint8x16x2_t halves = vld2q_u8(reinterpret_cast<const uint8_t*>(part + placeOf(first)));
+            for (size_t half = 0; half < 2; half++)
+            {
+                const auto bitsOf = [&](uint8_t which) { return vandq_u8(vtstq_u8(halves.val[half], vdupq_n_u8(which)), kFirstHighest); };
+                const uint8x16_t low = vpaddq_u8(vpaddq_u8(bitsOf(1), bitsOf(2)), vpaddq_u8(bitsOf(4), bitsOf(8)));
+                const uint8x16_t high = vpaddq_u8(vpaddq_u8(bitsOf(16), bitsOf(32)), vpaddq_u8(bitsOf(64), bitsOf(128)));
+                std::array<uint16_t, 8> two_bytes;
+                vst1q_u16(two_bytes.data(), vreinterpretq_u16_u8(vpaddq_u8(low, high)));
+                uint8_t* to = bytes + half * 8 * kInfoBytes + first / 8;
+                for (const uint16_t& value : two_bytes)
+                {
+                    std::memcpy(to, &value, sizeof(value));
+                    to += kInfoBytes;
+                }
+            }
+        }
+    }
+#else
     for (size_t first = 0; first < kInfoBits; first += 64)
     {
         uint64_t rows[64] = {};
@@ -646,6 +715,7 @@ void FillingDecoder::information(uint8_t* bytes) const
             std::memcpy(bytes + word * kInfoBytes + first / 8, &bits, sizeof(bits));
         }
     }
+#endif
 }
 
 //===================================================================================

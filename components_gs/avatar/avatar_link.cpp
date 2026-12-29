@@ -916,6 +916,7 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
     }
     const Totals before = *m_before;
     m_before = totals;
+    m_since_too_much = std::min(m_since_too_much + 1, kLongestWait);
     if (m_settling > 0)
     {
         m_settling--;
@@ -932,6 +933,7 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
     }
     if (m_behind >= kSlotsBehind && kVideoSteps[static_cast<size_t>(m_step)].modulation > kVideoSteps[kLeast].modulation)
     {
+        learnLoad(threads);
         wentWrong();
         m_fell_behind = true;
         return change(m_step - 1);
@@ -951,6 +953,10 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
         m_slots.pop_front();
     }
     m_passed++;
+    if (m_step == kMost && m_passed >= kSoon)
+    {
+        m_too_much = 0;
+    }
 
     // Of 80 pieces, and of 560.
     constexpr uint64_t kAtOnce = 6;
@@ -973,6 +979,7 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
     // differ too little from each other for that.
     if (m_step == kMost && m_slots.size() >= static_cast<size_t>(kUsualWait) && load(m_slots.size(), threads) > kMostLoad)
     {
+        learnLoad(threads);
         wentWrong();
         m_fell_behind = true;
         return change(m_step - 1);
@@ -990,14 +997,49 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
         return {};
     }
     m_starting = false;
-    const int best = bestStep(needed, threads);
-    if (best <= m_step)
+    const Choice best = bestStep(needed, threads);
+    if (best.step <= m_step)
     {
         return {};
     }
     m_went_up = true;
     m_tried_db = quality_db;
-    return change(best);
+    m_expected_load = best.expected_load;
+    return change(best.step);
+}
+
+//===================================================================================
+//===================================================================================
+// The best step was too much for the processor. A Radxa ZERO 3 needed 1.4 to 1.6 times as long for it as for the one
+// before, not 1.3 times. It tried it every 20 s, as the signal seemed to get better each time, and lost 5 to 13 pictures each time.
+// When the step worked for a while before, something else has changed, which says nothing about the next attempt.
+void VideoRate::learnLoad(int threads)
+{
+    if (m_step != kMost || !m_went_up || m_passed >= kSoon || m_expected_load <= 0.0)
+    {
+        return;
+    }
+    // Threads that fall behind are too busy as well, even if there are only a few slots to see it by.
+    const double got = std::max(m_slots.empty() ? 0.0 : load(m_slots.size(), threads), kMostLoad);
+    // More than that is not the step itself but something else, so a fast processor is not held back for long by it.
+    constexpr double kMostTimes = 1.5;
+    const double times = std::clamp(got / m_expected_load, 1.0, kMostTimes);
+    m_times_expected = m_too_much == 0 ? times : std::min(m_times_expected, times);
+    m_too_much++;
+    m_since_too_much = 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the best step would fail as it did before. One failure may have had another reason, such as a program that was
+// starting, so there is a second attempt after some time. From then on the load has to be lower than it was.
+bool VideoRate::isKnownTooMuch(double expected_load) const
+{
+    if (m_too_much == 0 || (m_too_much == 1 && m_since_too_much >= kLongestWait))
+    {
+        return false;
+    }
+    return expected_load * m_times_expected > kMostKnownLoad;
 }
 
 //===================================================================================
@@ -1006,11 +1048,9 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
 void VideoRate::wentWrong()
 {
     m_starting = false;
-    constexpr int kSoon = 20 * kSlotsPerSecond;
-    constexpr int kLongest = 120 * kSlotsPerSecond;
     if (m_went_up && m_passed < kSoon)
     {
-        m_wait = std::min(2 * m_wait, kLongest);
+        m_wait = std::min(2 * m_wait, kLongestWait);
     }
     m_went_up = false;
 }
@@ -1043,7 +1083,7 @@ double VideoRate::load(size_t slots, int threads) const
 //===================================================================================
 //===================================================================================
 // The best one that the signal and the processor should manage, by the newest slots.
-int VideoRate::bestStep(size_t slots, int threads) const
+VideoRate::Choice VideoRate::bestStep(size_t slots, int threads) const
 {
     float mean_db = 0.0f;
     float worst_db = std::numeric_limits<float>::max();
@@ -1058,7 +1098,7 @@ int VideoRate::bestStep(size_t slots, int threads) const
     // A piece takes 1.15 times as long with modulation 3 as with 2, and up to 1.3 times as long with 4 as with 3, when the
     // processor has enough time.
     double expected_load = load(slots, threads);
-    int best = m_step;
+    Choice best = {m_step, expected_load};
     for (int step = m_step + 1; step <= m_most; step++)
     {
         const VideoStep& next = kVideoSteps[static_cast<size_t>(step)];
@@ -1068,13 +1108,14 @@ int VideoRate::bestStep(size_t slots, int threads) const
         const bool needs_both = newest.one_antenna_db && *newest.one_antenna_db < next.needed_db;
         // With fewer copies, each block has fewer chances.
         constexpr double kMostHoles = 0.01;
+        const double with_antennas = expected_load * (needs_both ? newest.both_take : 1.0f);
         const double most_load = step == kMost ? kMostExpectedLoad : kMostExpectedOfOthers;
         constexpr float kFadeDb = 1.5f;
-        if (std::pow(failed, next.frames) > kMostHoles || expected_load * (needs_both ? newest.both_take : 1.0f) > most_load || mean_db < next.needed_db || worst_db < next.needed_db - kFadeDb)
+        if (std::pow(failed, next.frames) > kMostHoles || with_antennas > most_load || (step == kMost && isKnownTooMuch(with_antennas)) || mean_db < next.needed_db || worst_db < next.needed_db - kFadeDb)
         {
             break;
         }
-        best = step;
+        best = {step, with_antennas};
     }
     return best;
 }
