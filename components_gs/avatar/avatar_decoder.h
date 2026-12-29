@@ -102,7 +102,7 @@ struct Reception
     // Shape of the received points: 1.0 for 2 or 4 of them, 1.3 to 1.4 for more. The VTX sends video with 4 or more and
     // everything before that with 2.
     float shape = 0.0f;
-    // An answer of the VTX, as it sends for 1.5 s before its video. There is nothing to read in it.
+    // A BPSK reply before video starts. During binding its identity is in Block::messages.
     bool answer = false;
     std::vector<Block> blocks;
     // Of a piece with two antennas: only one of them was used, as that was enough.
@@ -134,6 +134,9 @@ public:
     // Reception::burst_start; the signal is found faster then, and also when that is wrong. Of two antennas, one alone is
     // tried first when that is worth it.
     Reception decodePiece(const uint64_t* words, std::optional<double> offset, std::optional<double> start, PieceFormat format = PieceFormat::BothAntennas);
+
+    // Only binding needs the ID in the BPSK replies before video.
+    void readReplies(bool enabled) { m_read_replies = enabled; }
 
     // Bits for each carrier that the VTX was asked to send. Blocks that cannot be read are rarely tried with others then.
     // Not for a VTX that changes them from burst to burst.
@@ -273,6 +276,8 @@ private:
     int symbolsIn(const Match& match, int place) const;
     std::optional<int> placeOf(const Match& match) const;
     bool equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, bool refine, Points& points, float& error, float& shape);
+    bool m_read_replies = false;
+    void readReply(size_t symbols, Block& block);
     static bool isAnswer(const Points& points);
     template <int kBits, typename Run>
     static void forBits(const Points& points, size_t axis, size_t d, Run run);

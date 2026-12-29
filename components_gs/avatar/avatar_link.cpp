@@ -132,8 +132,219 @@ bool isPieceDamaged(uint32_t number, uint32_t frame_start, uint32_t sent)
 
 //===================================================================================
 //===================================================================================
+// Begin the AVATAR-OPENRF binding sequence with a fresh receiver ID.
+Binding::Binding(uint32_t goggles, size_t shift) : m_goggles(goggles), m_shift(shift % kCallShiftsHz.size())
+{
+}
+
+//===================================================================================
+//===================================================================================
+// Each handshake step has its own confirmation window.
+void Binding::enter(Stage stage)
+{
+    m_stage = stage;
+    m_since = m_last_signal = m_now;
+    m_replies = 0;
+    m_answered_since.reset();
+}
+
+//===================================================================================
+//===================================================================================
+// A VTX hears only beacons near its own frequency while it binds too, see kCallShiftsHz. The search stays where something
+// answers, but not for long without enough replies that name a VTX: a late one may belong to the frequency before, or the
+// VTX is gone or another one. After its restart the VTX looks for us on ten channels. That took it 2 to 11 s, so each
+// frequency gets longer then. Another one is needed when our oscillator has moved in the meantime.
+void Binding::searchElsewhere()
+{
+    constexpr int64_t kSearchMs = 2000;
+    constexpr int64_t kAnswerMs = 700;
+    constexpr int64_t kConfirmMs = 4000;
+    constexpr int64_t kRestartMs = 20000;
+    bool over = false;
+    if (m_stage == Stage::Searching)
+    {
+        const bool silent = !m_last_answer || m_now - *m_last_answer >= kAnswerMs;
+        over = (m_candidates.empty() && silent && m_now - m_shifted >= kSearchMs) || (m_answered_since && m_now - *m_answered_since >= kConfirmMs);
+    }
+    else if (m_stage == Stage::Reconnecting)
+    {
+        over = m_now - std::max(m_since, m_shifted) >= kRestartMs;
+    }
+    if (over)
+    {
+        m_shift = (m_shift + 1) % kCallShiftsHz.size();
+        m_shifted = m_now;
+        m_left_unanswered = !m_answered_since;
+        m_replies = 0;
+        m_candidates.clear();
+        m_answered_since.reset();
+        m_last_answer.reset();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Only replies explicitly advertising bind mode can select a target. After the VTX
+// restarts it must name our new ID before video can confirm the binding.
+void Binding::received(const Reception& reception)
+{
+    if ((m_stage == Stage::Searching || m_stage == Stage::Reconnecting) && reception.answer)
+    {
+        // A VTX that has just restarted answers three frames after the first call, and beacons are asked for ahead. An earlier
+        // answer is one to the frequency before. When a later one is too, searchElsewhere() finds out.
+        constexpr auto kSoonestAnswerMs = static_cast<int64_t>((kFramesAhead + 2) * kFrameUs / 1000);
+        if (!m_last_answer && m_left_unanswered && m_now - m_shifted < kSoonestAnswerMs)
+        {
+            m_shift = (m_shift + kCallShiftsHz.size() - 1) % kCallShiftsHz.size();
+        }
+        m_last_answer = m_now;
+        if (!m_answered_since)
+        {
+            m_answered_since = m_now;
+        }
+    }
+    if (m_stage == Stage::Assigning && reception.synced)
+    {
+        m_last_signal = m_now;
+    }
+    for (const Block& block : reception.blocks)
+    {
+        if (m_stage == Stage::Verifying && block.complete && !block.video.empty())
+        {
+            if (m_replies == 0 || m_now - m_last_signal > 1000)
+            {
+                m_video_start = m_now;
+                m_replies = 0;
+            }
+            m_last_signal = m_now;
+            if (++m_replies >= 10 && m_now - m_video_start >= 5000)
+            {
+                enter(Stage::Bound);
+            }
+            return;
+        }
+        if (block.messages.empty() || (m_stage != Stage::Searching && m_stage != Stage::Reconnecting))
+        {
+            continue;
+        }
+        MessageReader reader;
+        bool counted = false;
+        reader.on_identity = [&](uint32_t goggles, uint32_t vtx)
+        {
+            constexpr uint32_t any = 0xffffffffu;
+            if (counted || !vtx || vtx == any)
+            {
+                return;
+            }
+            counted = true;
+            if (m_stage == Stage::Searching && goggles == any)
+            {
+                if (m_first_reply < 0)
+                {
+                    m_first_reply = m_now;
+                }
+                if (m_candidates.empty())
+                {
+                    m_answered_since = m_now;
+                }
+                ++m_candidates[vtx];
+            }
+            else if (m_stage == Stage::Reconnecting && goggles == m_goggles && vtx == m_target && ++m_replies >= 2)
+            {
+                enter(Stage::Verifying);
+            }
+        };
+        // BPSK device records can start immediately, without the four video prefix bytes.
+        reader.read(block.messages, 0);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Use the adapter frame clock so the search timestamp and the connected level ramp
+// stay aligned even when USB skips a packet. Keep the pair bit clear after restart.
+std::optional<BeaconMessage> Binding::beacon(int64_t frame, int channel_mhz)
+{
+    m_now = static_cast<int64_t>(frame * kFrameUs / 1000.0);
+    const int64_t elapsed = m_now - m_since;
+    if (m_stage == Stage::Failed || m_stage == Stage::Multiple || m_stage == Stage::Bound)
+    {
+        return {};
+    }
+    // The VTX leaves bind mode after about two minutes.
+    if (m_first_reply < 0 ? m_now >= 60000 : m_now - m_first_reply >= 115000)
+    {
+        enter(Stage::Failed);
+        return {};
+    }
+    if (m_stage == Stage::Searching && !m_candidates.empty() && m_now - *m_answered_since >= 1000)
+    {
+        uint32_t candidate = 0;
+        for (const auto& [id, replies] : m_candidates)
+        {
+            if (replies >= 2)
+            {
+                if (candidate)
+                {
+                    enter(Stage::Multiple);
+                    return {};
+                }
+                candidate = id;
+            }
+        }
+        // Only right after a reply: late ones from the frequency before have ended by now, and the VTX would not hear us here.
+        constexpr int64_t kFreshMs = 200;
+        if (candidate && m_candidates.at(candidate) >= 3 && m_last_answer && m_now - *m_last_answer < kFreshMs)
+        {
+            m_target = candidate;
+            enter(Stage::Assigning);
+        }
+    }
+    else if (m_stage == Stage::Assigning && (m_now - m_last_signal >= 700 || elapsed >= 6000))
+    {
+        enter(Stage::Reconnecting);
+    }
+    else if (m_stage == Stage::Verifying && m_now - m_last_signal >= 2500)
+    {
+        enter(Stage::Reconnecting);
+    }
+
+    searchElsewhere();
+
+    BeaconContent content;
+    content.channel_mhz = channel_mhz;
+    content.number = static_cast<int>(frame);
+    content.goggles = m_goggles;
+    if (m_target)
+    {
+        content.vtx = m_target;
+    }
+    if (m_stage == Stage::Assigning || m_stage == Stage::Verifying)
+    {
+        content.connected_for = static_cast<int>(std::lround((m_now - m_since) * 1000.0 / kFrameUs));
+        // Use the ordinary connected beacon for assignment. Verify at the lowest
+        // video rate, which both adapter families can decode without rate negotiation.
+        content.modulation = m_stage == Stage::Assigning ? kUsualModulation : 2;
+    }
+    BeaconMessage message = makeBeaconMessage(content);
+    if (m_stage == Stage::Searching || m_stage == Stage::Assigning)
+    {
+        message[4] |= 1;
+    }
+    // Both binding searches use 03 here, including the addressed search after restart.
+    message[15] = 3;
+    return message;
+}
+
+//===================================================================================
+//===================================================================================
+// A binding owns the beacons until it confirms video or fails.
 Link::Link(const LinkSettings& settings) : m_settings(settings), m_plan(settings.video == VideoMode::AllBlocks ? piecePlan() : roundPlan()), m_shift(settings.shift % kCallShiftsHz.size()), m_step(kVideoSteps[VideoRate::kFirst])
 {
+    if (settings.bind)
+    {
+        m_binding.emplace(settings.goggles, settings.shift);
+    }
 }
 
 //===================================================================================
@@ -170,6 +381,10 @@ BeaconMessage Link::repeatRequest(int number, int modulation) const
 std::vector<BeaconMessage> Link::beacons() const
 {
     std::vector<BeaconMessage> messages;
+    if (isBinding())
+    {
+        return messages;
+    }
     for (int number = 0; number < kLoop + kLoopLength; number++)
     {
         messages.push_back(message(number, kUsualModulation));
@@ -220,10 +435,32 @@ void Link::callAgain(int64_t frame)
 
 //===================================================================================
 //===================================================================================
+// The VTX hears no difference: the next beacon is one of a link that stands since long. It left after two pairings of three
+// when a new call began instead, as nothing was sent for more than a second while the radio started again. It was in its
+// bind mode then, without another press of the button, and answered no ordinary call.
+void Link::goOnAfterBinding()
+{
+    m_settings.vtx = m_binding->vtx();
+    m_shift = m_binding->shift();
+    // The numbers of the beacons go on, as only their last five bits are sent.
+    static_assert(kLoop % 32 == 0 && kLoopLength == 32);
+    m_call = m_frame / kLoopLength * kLoopLength - kLoop - kLoopLength;
+    m_last_block = m_frame;
+    m_answered = true;
+    m_answers = 0;
+    m_videos = 0;
+}
+
+//===================================================================================
+//===================================================================================
 // First beacons of goggles that search, then of goggles that are connected with this VTX. That works without waiting
 // for its answer.
 std::optional<BeaconMessage> Link::beaconFor(int64_t frame)
 {
+    if (isBinding())
+    {
+        return m_binding->beacon(frame, m_settings.channel_mhz);
+    }
     if (frame < m_call)
     {
         return {};
@@ -313,6 +550,11 @@ bool Link::isReceiving() const
 //===================================================================================
 void Link::received(const Recording& recording, const Reception& reception)
 {
+    const bool was_binding = isBinding();
+    if (was_binding)
+    {
+        m_binding->received(reception);
+    }
     if (!m_started)
     {
         m_started = true;
@@ -321,6 +563,10 @@ void Link::received(const Recording& recording, const Reception& reception)
     m_clock += static_cast<int32_t>(recording.start - m_last_start);
     m_last_start = recording.start;
     m_frame = std::max<int64_t>(0, (m_clock - m_plan.first_beacon) / kFrameTicks);
+    if (was_binding && !isBinding())
+    {
+        goOnAfterBinding();
+    }
 
     const bool complete = std::any_of(reception.blocks.begin(), reception.blocks.end(), [](const Block& block) { return block.complete; });
     if (complete)

@@ -214,14 +214,13 @@ void StreamJoiner::join(const std::vector<uint8_t>& video)
 //===================================================================================
 //===================================================================================
 // A block's messages start with two lengths.
-void MessageReader::read(const std::vector<uint8_t>& messages)
+void MessageReader::read(const std::vector<uint8_t>& messages, size_t at)
 {
     if (on_empty && std::all_of(messages.begin(), messages.end(), [](uint8_t byte) { return byte == 0; }))
     {
         on_empty();
         return;
     }
-    size_t at = 4;
     while (at + kFrameHeader + kFrameSum <= messages.size())
     {
         const uint8_t* frame = &messages[at];

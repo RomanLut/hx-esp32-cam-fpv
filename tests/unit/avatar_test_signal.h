@@ -40,8 +40,9 @@ struct Conditions
     // Root mean square of the samples of a recording. Those of a piece are 5 times as small with 8 bits, and 4 times as small
     // with 10.
     float level = 200.0f;
-    // An answer instead of the content: nearly all points are the same.
+    // A BPSK reply, with the carrier repetition used during discovery.
     bool answer = false;
+    bool repeated = true;
 };
 
 // The signal of an Avatar VTX for tests, made after the description of the format and not with the decoder's own steps.

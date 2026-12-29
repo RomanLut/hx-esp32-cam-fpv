@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -138,15 +139,71 @@ constexpr std::array<VideoStep, 4> kVideoSteps = {{{2, 3, 0.0f}, {2, 1, 8.0f}, {
 
 //===================================================================================
 //===================================================================================
+// Direct binding uses a new receiver identity and requires the physical bind button on the VTX.
+class Binding
+{
+public:
+    enum class Stage
+    {
+        Idle,
+        Searching,
+        Assigning,
+        Reconnecting,
+        Verifying,
+        Bound,
+        Multiple,
+        Failed,
+    };
+
+    // Its beacons are asked for so many frames ahead. They depend on the replies, so none can be prepared before, and on the
+    // Oculus Go one takes up to 30 ms while the replies are decoded.
+    static constexpr int kFramesAhead = 12;
+
+    // `shift` is the place in kCallShiftsHz to begin with.
+    explicit Binding(uint32_t goggles, size_t shift = 0);
+    Stage stage() const { return m_stage; }
+    // Where the beacons have to go. It changes while no VTX is found.
+    size_t shift() const { return m_shift; }
+    uint32_t vtx() const { return m_target; }
+    void received(const Reception& reception);
+    std::optional<BeaconMessage> beacon(int64_t frame, int channel_mhz);
+
+private:
+    void enter(Stage stage);
+    void searchElsewhere();
+
+    const uint32_t m_goggles;
+    size_t m_shift;
+    // When it changed last, and whether nothing had answered at the one before. Since then: when a VTX without video was
+    // last heard, and since when, or since when one of m_candidates.
+    int64_t m_shifted = 0;
+    bool m_left_unanswered = false;
+    std::optional<int64_t> m_last_answer;
+    std::optional<int64_t> m_answered_since;
+    uint32_t m_target = 0;
+    Stage m_stage = Stage::Searching;
+    std::map<uint32_t, int> m_candidates;
+    int64_t m_now = 0;
+    int64_t m_since = 0;
+    int64_t m_first_reply = -1;
+    int64_t m_last_signal = 0;
+    int64_t m_video_start = 0;
+    int m_replies = 0;
+};
+
+//===================================================================================
+//===================================================================================
+// Radio settings for one session, including an optional direct bind.
 struct LinkSettings
 {
     int channel_mhz = 5735;
-    // The IDs of the goggles that the VTX was bound with, and its own.
+    // The receiver ID (copied or generated) and the VTX ID. Binding discovers its own target.
     uint32_t goggles = 0;
     uint32_t vtx = 0;
     VideoMode video = VideoMode::Rounds;
     // With VideoMode::AllBlocks.
     PieceFormat pieces = PieceFormat::BothAntennas;
+    bool bind = false;
     // The place in kCallShiftsHz to begin with: the one that a VTX answered last.
     size_t shift = 0;
 };
@@ -162,12 +219,17 @@ public:
     explicit Link(const LinkSettings& settings);
     const RecordingPlan& plan() const { return m_plan; }
 
-    // Every beacon that will be needed but for commands, to prepare them.
+    // Until a new VTX is bound. Then this becomes an ordinary link with it, without a pause.
+    bool isBinding() const { return m_binding && m_binding->stage() != Binding::Stage::Bound; }
+    Binding::Stage bindingStage() const { return m_binding ? m_binding->stage() : Binding::Stage::Idle; }
+    uint32_t boundVtx() const { return m_binding ? m_binding->vtx() : 0; }
+
+    // Ordinary link beacons can be prepared in advance. Binding depends on live replies.
     std::vector<BeaconMessage> beacons() const;
     // What to send in a frame, nothing in most. To be asked for each frame once, in order.
     std::optional<BeaconMessage> beaconFor(int64_t frame);
     // Where the last one of beaconFor() has to go, a place in kCallShiftsHz.
-    size_t shift() const { return m_shift; }
+    size_t shift() const { return isBinding() ? m_binding->shift() : m_shift; }
     // A message for the VTX, sent twice when the link stands. Nothing when another one is under way.
     void send(const std::vector<uint8_t>& message);
     bool isSending() const { return !m_command.empty(); }
@@ -214,10 +276,12 @@ private:
     BeaconMessage repeatRequest(int number, int modulation) const;
     VideoStep stepOf(int64_t number) const;
     void callAgain(int64_t frame);
+    void goOnAfterBinding();
     void followSignal(double start);
     void followOffset(const Reception& reception);
 
-    const LinkSettings m_settings;
+    LinkSettings m_settings;
+    std::optional<Binding> m_binding;
     const RecordingPlan& m_plan;
 
     // Beacons.

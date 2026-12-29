@@ -76,7 +76,8 @@ enum class OSDMenuId
     AvatarPicture,
     AvatarPictureFormat,
     AvatarVtx,
-    AvatarVtxPower
+    AvatarVtxPower,
+    AvatarBind
 };
 
 namespace gs::menu

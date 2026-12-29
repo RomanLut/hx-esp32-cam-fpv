@@ -62,6 +62,7 @@ public:
     std::optional<int> newGain();
     std::optional<BeaconMessage> beaconFor(int64_t frame);
     size_t beaconShift() const;
+    bool isBinding() const;
     std::vector<BeaconMessage> beacons() const;
     // For tests: this from now on, instead of what VideoRate chooses.
     void askFor(const VideoStep& step);
@@ -74,6 +75,8 @@ public:
 
     struct Status
     {
+        Binding::Stage binding = Binding::Stage::Idle;
+        uint32_t binding_vtx = 0;
         // Counted from the start.
         uint64_t recordings = 0;
         uint64_t left_out = 0;
@@ -218,8 +221,8 @@ public:
 
     // Makes those that are missing, on several threads, until `wanted` says no. `shift` is a place in kCallShiftsHz.
     void prepare(const std::vector<BeaconMessage>& messages, size_t shift, int threads, const std::function<bool()>& wanted);
-    // Makes it when it is not there.
-    Packet packet(const BeaconMessage& message, size_t shift);
+    // Makes it when it is not there. `keep` is for those that come again.
+    Packet packet(const BeaconMessage& message, size_t shift, bool keep = false);
 
 private:
     Packet find(const BeaconMessage& message, size_t shift) const;
@@ -230,6 +233,43 @@ private:
     const std::vector<uint8_t> m_header;
     mutable std::mutex m_mutex;
     std::array<std::map<BeaconMessage, Packet>, kCallShiftsHz.size()> m_packets;
+};
+
+//===================================================================================
+//===================================================================================
+// Makes the packets that cannot be prepared, on a thread of its own and some frames ahead. The thread that sends may not do
+// it: the adapter takes a packet only for a small part of each frame, which passed meanwhile. A third of the beacons with
+// the new ID was late then on the Oculus Go, and a VTX that missed them kept its old pairing.
+class BeaconQueue
+{
+public:
+    using Packet = BeaconPackets::Packet;
+
+    // `make` gets each frame once, in order, but none that has passed. It returns nullptr when there is nothing to send.
+    // `on_start` is called first on the thread.
+    BeaconQueue(size_t frames, std::function<Packet(int64_t frame)> make, std::function<void()> on_start);
+    ~BeaconQueue();
+    BeaconQueue(const BeaconQueue&) = delete;
+    BeaconQueue& operator=(const BeaconQueue&) = delete;
+
+    // The one for this frame, or nothing when it is not made yet. Forgets those for earlier frames.
+    std::optional<Packet> at(int64_t frame);
+    // How far ahead from now on. Those that are made stay.
+    void setFrames(size_t frames);
+
+private:
+    void work();
+
+    size_t m_frames;
+    const std::function<Packet(int64_t frame)> m_make;
+    const std::function<void()> m_on_start;
+    std::mutex m_mutex;
+    std::condition_variable m_changed;
+    std::deque<std::pair<int64_t, Packet>> m_ready;
+    int64_t m_wanted = 0;
+    bool m_ended = false;
+    // Last, as it uses all others.
+    std::thread m_thread;
 };
 
 //===================================================================================

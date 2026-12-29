@@ -12,6 +12,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -249,8 +250,434 @@ constexpr LinkSettings kSettings = {5735, 0x11223344, 0x55667788, VideoMode::Rou
 
 //===================================================================================
 //===================================================================================
-// All modulations and all places in the burst, with echoes and an error of the carrier, close to the weakest signal that
-// each modulation needs.
+// Both adapter formats must recover the same ID from single and repeated BPSK symbols.
+TEST(Avatar, BindingReplies)
+{
+    std::mt19937 random(15);
+    avatar_test::Content content;
+    std::vector<uint8_t> identity(29);
+    identity[0] = 1;
+    const std::array<uint8_t, 8> ids = {255, 255, 255, 255, 0x19, 0x23, 0x45, 0x67};
+    std::copy(ids.begin(), ids.end(), identity.begin() + 3);
+    content.messages = frameOf(identity);
+    for (const PieceFormat format : {PieceFormat::BothAntennas, PieceFormat::OneAntenna})
+    {
+        for (const bool repeated : {true, false})
+        {
+            avatar_test::Conditions conditions;
+            conditions.answer = true;
+            conditions.repeated = repeated;
+            conditions.noise_db = 23;
+            conditions.carrier_error = 31200;
+            if (repeated)
+            {
+                // Capture only the last seven symbols while the adapter is still aligning.
+                conditions.late_us += 5 * kSymbolUs;
+            }
+            RecordingDecoder decoder(10);
+            decoder.readReplies(true);
+            const auto samples = avatar_test::makePiece(content, 1, 2, conditions, random, format);
+            const auto reception = decoder.decodePiece(samples.data(), {}, {}, format);
+            REQUIRE(reception.answer);
+            REQUIRE(reception.blocks.size() == 1);
+            CHECK(reception.blocks.front().messages == content.messages);
+            CHECK(!reception.blocks.front().complete);
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// What a VTX answers that names these IDs.
+Reception identityReply(uint32_t goggles, uint32_t vtx)
+{
+    std::vector<uint8_t> identity(29);
+    identity[0] = 1;
+    for (int n = 0; n < 4; ++n)
+    {
+        identity[3 + n] = static_cast<uint8_t>(goggles >> (24 - 8 * n));
+        identity[7 + n] = static_cast<uint8_t>(vtx >> (24 - 8 * n));
+    }
+    Reception result;
+    result.answer = true;
+    result.synced = true;
+    result.blocks.resize(1);
+    result.blocks.front().messages = frameOf(identity);
+    return result;
+}
+
+//===================================================================================
+//===================================================================================
+// Check the over-the-air sequence, target selection and video confirmation.
+TEST(Avatar, BindingHandshake)
+{
+    constexpr uint32_t me = 0x19123456;
+    constexpr uint32_t vtx = 0x19000021;
+    const auto reply = identityReply;
+    const Reception any = reply(0xffffffffu, vtx);
+    const Reception ours = reply(me, vtx);
+    Binding binding(me);
+    auto beacon = binding.beacon(0, 5735);
+    REQUIRE(beacon);
+    CHECK((*beacon)[3] == 0x48 && (*beacon)[4] == 1 && (*beacon)[15] == 3 && (*beacon)[21] == 255);
+    Reception corrupt = any;
+    corrupt.blocks.front().messages.back() ^= 1;
+    for (int n = 0; n < 3; ++n)
+    {
+        binding.received(corrupt);
+        binding.received(reply(0x19000000, vtx + 1));
+    }
+    binding.beacon(180, 5735);
+    CHECK(binding.stage() == Binding::Stage::Searching);
+    for (int n = 0; n < 3; ++n)
+    {
+        binding.received(any);
+    }
+    // They have ended, so the VTX may not hear us any more.
+    binding.beacon(325, 5735);
+    CHECK(binding.stage() == Binding::Stage::Searching);
+    binding.received(any);
+    beacon = binding.beacon(330, 5735);
+    REQUIRE(beacon);
+    CHECK((*beacon)[3] == 0xc8 && ((*beacon)[4] & 1) && (*beacon)[24] == 0x21);
+    beacon = binding.beacon(440, 5735);
+    REQUIRE(beacon);
+    CHECK((*beacon)[3] == 0x48 && !((*beacon)[4] & 1) && (*beacon)[24] == 0x21 && (*beacon)[15] == 3);
+    binding.received(any);
+    binding.received(reply(me, vtx + 1));
+    binding.received(ours);
+    CHECK(binding.stage() == Binding::Stage::Reconnecting);
+    binding.received(ours);
+    beacon = binding.beacon(450, 5735);
+    REQUIRE(beacon);
+    CHECK((*beacon)[3] == 0xc8 && !((*beacon)[4] & 1));
+    Reception video;
+    video.blocks.push_back(blockWith(1, {1, 2, 3}));
+    for (int frame = 450; frame <= 1150; frame += 50)
+    {
+        CHECK(binding.stage() == Binding::Stage::Verifying);
+        binding.beacon(frame, 5735);
+        binding.received(video);
+    }
+    CHECK(binding.stage() == Binding::Stage::Bound);
+    CHECK_EQ(binding.vtx(), vtx);
+    CHECK(!binding.beacon(1151, 5735));
+
+    Binding multiple(me);
+    for (int n = 0; n < 3; ++n)
+    {
+        multiple.received(any);
+        multiple.received(reply(0xffffffffu, vtx + 1));
+    }
+    CHECK(!multiple.beacon(150, 5735));
+    CHECK(multiple.stage() == Binding::Stage::Multiple);
+    Binding absent(me);
+    CHECK(!absent.beacon(9000, 5735));
+    CHECK(absent.stage() == Binding::Stage::Failed);
+}
+
+//===================================================================================
+//===================================================================================
+// A VTX in bind mode may only hear one of the frequencies. The search stays where it is answered.
+TEST(Avatar, BindingSearchesOtherFrequencies)
+{
+    // Frames until something answers, and the frequency that it heard.
+    for (const auto& [answered, heard] : {std::pair<int, size_t>{100, 0}, {281, 0}, {300, 1}, {600, 2}, {840, 2}, {900, 0}})
+    {
+        Binding binding(0x19123456);
+        std::set<size_t> tried;
+        for (int frame = 0; frame <= answered; frame++)
+        {
+            REQUIRE(binding.beacon(frame, 5735));
+            tried.insert(binding.shift());
+        }
+        CHECK_EQ(tried.size(), static_cast<size_t>(std::min(answered / 280 + 1, 3)));
+        // Signals of its answer before its ID can be read, then a pause that is short enough.
+        Reception answer;
+        answer.synced = true;
+        answer.answer = true;
+        for (int frame = answered + 1; frame < answered + 500; frame++)
+        {
+            if (frame % 90 == (answered + 1) % 90)
+            {
+                binding.received(answer);
+            }
+            binding.beacon(frame, 5735);
+            CHECK_EQ(binding.shift(), heard);
+        }
+        // It went away without a reply.
+        for (int frame = answered + 500; frame < answered + 800; frame++)
+        {
+            binding.beacon(frame, 5735);
+        }
+        CHECK(binding.shift() != heard);
+        CHECK(binding.stage() == Binding::Stage::Searching);
+    }
+    LinkSettings settings = kSettings;
+    settings.bind = true;
+    settings.shift = 2;
+    CHECK_EQ(Link(settings).shift(), 2u);
+}
+
+//===================================================================================
+//===================================================================================
+// One reply is no VTX yet: it may have heard the frequency before, or be gone. The search goes on without more of them.
+TEST(Avatar, BindingForgetsSingleReplies)
+{
+    constexpr uint32_t me = 0x19123456;
+    constexpr uint32_t vtx = 0x19000021;
+    for (const bool foreign : {false, true})
+    {
+        Binding binding(me);
+        std::set<size_t> tried;
+        for (int frame = 0; frame < 2500; frame++)
+        {
+            REQUIRE(binding.beacon(frame, 5735));
+            // Those of a VTX that belongs to other goggles keep coming.
+            if (foreign ? frame % 80 == 0 : frame == 100)
+            {
+                binding.received(identityReply(foreign ? 0x19000000 : 0xffffffffu, vtx));
+            }
+            tried.insert(binding.shift());
+        }
+        CHECK_EQ(tried.size(), 3u);
+        CHECK(binding.stage() == Binding::Stage::Searching);
+        for (int frame = 2500; frame < 2700 && binding.stage() == Binding::Stage::Searching; frame++)
+        {
+            binding.beacon(frame, 5735);
+            if (frame % 10 == 0)
+            {
+                binding.received(identityReply(0xffffffffu, vtx));
+            }
+        }
+        CHECK(binding.stage() == Binding::Stage::Assigning);
+        CHECK_EQ(binding.vtx(), vtx);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// A VTX that hears one frequency, or two after our oscillator moved, with replies that come late. It has to be found and
+// bound at a frequency that it hears, whenever it gets ready.
+TEST(Avatar, BindingWithSelectiveVtx)
+{
+    constexpr uint32_t me = 0x19123456;
+    constexpr uint32_t vtx = 0x19000021;
+    for (const size_t heard : {0, 1, 2})
+    {
+        for (const size_t heard_later : {0, 1, 2})
+        {
+            for (const int delay : {2, 6, 10, 25, 60})
+            {
+                for (int ready = 0; ready < 900; ready += 71)
+                {
+                    Binding binding(me);
+                    std::map<int, Reception> replies;
+                    int restarted = 0;
+                    int last_heard = 0;
+                    size_t bound_at = kCallShiftsHz.size();
+                    for (int frame = 0; frame < 16000 && binding.stage() != Binding::Stage::Bound && binding.stage() != Binding::Stage::Failed; frame++)
+                    {
+                        const std::optional<BeaconMessage> beacon = binding.beacon(frame, 5735);
+                        if (!beacon)
+                        {
+                            break;
+                        }
+                        const bool connected = ((*beacon)[3] & 0x80) != 0;
+                        const bool pairing = ((*beacon)[4] & 1) != 0;
+                        // It takes the ID and restarts, which needs some seconds.
+                        if (!restarted && connected && pairing && binding.shift() == heard)
+                        {
+                            restarted = frame + 700;
+                        }
+                        if (restarted ? frame >= restarted && !pairing && binding.shift() == heard_later : frame >= ready && pairing && binding.shift() == heard)
+                        {
+                            Reception reply = identityReply(restarted ? me : 0xffffffffu, vtx);
+                            if (restarted && connected)
+                            {
+                                reply = {};
+                                reply.synced = true;
+                                reply.blocks.push_back(blockWith(1, {1, 2, 3}));
+                            }
+                            replies.emplace(frame + Binding::kFramesAhead + delay, reply);
+                            last_heard = frame;
+                        }
+                        if (const auto now = replies.find(frame); now != replies.end())
+                        {
+                            binding.received(now->second);
+                            bound_at = binding.shift();
+                        }
+                    }
+                    CHECK(binding.stage() == Binding::Stage::Bound);
+                    CHECK(restarted > 0 && last_heard > restarted);
+                    CHECK_EQ(binding.vtx(), vtx);
+                    CHECK_EQ(bound_at, heard_later);
+                }
+            }
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Without a beacon in each frame the VTX leaves, and goes back to its bind mode. So the link goes on after a binding.
+TEST(Avatar, BindingBecomesALink)
+{
+    constexpr uint32_t me = 0x19123456;
+    constexpr uint32_t vtx = 0x19000021;
+    for (const VideoMode video : {VideoMode::AllBlocks, VideoMode::Rounds})
+    {
+        LinkSettings settings = kSettings;
+        settings.goggles = me;
+        settings.vtx = 0x55667788;
+        settings.video = video;
+        settings.bind = true;
+        settings.shift = 1;
+        Link link(settings);
+        CHECK(link.beacons().empty());
+        int assigned = 0;
+        int bound = 0;
+        int others = 0;
+        for (int frame = 0; frame < 6000 && (!bound || frame < bound + 1500); frame++)
+        {
+            const std::optional<BeaconMessage> beacon = link.beaconFor(frame + Binding::kFramesAhead);
+            const bool connected = beacon && ((*beacon)[3] & 0x80) != 0;
+            const bool pairing = beacon && ((*beacon)[4] & 1) != 0;
+            assigned = !assigned && connected && pairing ? frame : assigned;
+            if (bound)
+            {
+                // Rounds have frames without a beacon and others that only ask for the last blocks again.
+                CHECK(beacon || video == VideoMode::Rounds);
+                others += beacon && (*beacon)[0] == 0 ? 0 : 1;
+                if (beacon && (*beacon)[0] == 0)
+                {
+                    CHECK(connected && !pairing);
+                    CHECK_EQ((*beacon)[24], 0x21);
+                    CHECK_EQ((*beacon)[20], 0x56);
+                    CHECK_EQ((*beacon)[4] >> 3, (frame + Binding::kFramesAhead) % 32);
+                    // The highest level: the link is not new.
+                    CHECK_EQ((*beacon)[12], 0x66);
+                }
+                CHECK_EQ(link.calls(), 1);
+                CHECK_EQ(link.shift(), 1u);
+            }
+            CHECK(bound || beacon);
+            Reception reception;
+            if (!assigned || (connected && !pairing) || bound)
+            {
+                reception = assigned ? Reception{} : identityReply(0xffffffffu, vtx);
+                reception.synced = true;
+                if (assigned)
+                {
+                    reception.blocks.push_back(blockWith(1, {1, 2, 3}));
+                }
+            }
+            else if (frame > assigned + 120)
+            {
+                reception = identityReply(me, vtx);
+            }
+            const RecordingPlan& plan = link.plan();
+            const auto recording = static_cast<uint32_t>(plan.starts.size()) * static_cast<uint32_t>(frame / plan.frames_per_round);
+            link.received({recording, static_cast<uint32_t>(frame) * kFrameTicks, 0}, reception);
+            if (!bound && !link.isBinding())
+            {
+                bound = frame;
+                CHECK(link.bindingStage() == Binding::Stage::Bound);
+                CHECK_EQ(link.boundVtx(), vtx);
+                CHECK(link.isReceiving());
+                CHECK(!link.beacons().empty());
+            }
+        }
+        CHECK(bound > 0);
+        CHECK(video == VideoMode::Rounds || others == 0);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The thread that makes the packets stays ahead, and leaves out what has passed when it was too slow.
+TEST(Avatar, BeaconQueueStaysAhead)
+{
+    std::mutex mutex;
+    std::vector<int64_t> made;
+    const auto numberOfMade = [&]
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return made.size();
+    };
+    const auto waitFor = [](const std::function<bool()>& done)
+    {
+        for (int n = 0; n < 5000 && !done(); n++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return done();
+    };
+    bool started = false;
+    BeaconQueue queue(
+        4,
+        [&](int64_t frame) -> BeaconQueue::Packet
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            made.push_back(frame);
+            return frame == 2 ? nullptr : std::make_shared<const std::vector<uint8_t>>(1, static_cast<uint8_t>(frame));
+        },
+        [&] { started = true; });
+    REQUIRE(waitFor([&] { return numberOfMade() == 4; }));
+    CHECK(started);
+    for (int64_t frame = 0; frame < 50; frame++)
+    {
+        // The same one until the next frame is wanted.
+        REQUIRE(waitFor([&] { return queue.at(frame).has_value(); }));
+        const std::optional<BeaconQueue::Packet> packet = queue.at(frame);
+        REQUIRE(packet);
+        CHECK(frame == 2 ? *packet == nullptr : (**packet)[0] == frame);
+    }
+    REQUIRE(waitFor([&] { return numberOfMade() == 53; }));
+    CHECK(!queue.at(200));
+    REQUIRE(waitFor([&] { return queue.at(200).has_value() && numberOfMade() == 57; }));
+    const std::lock_guard<std::mutex> lock(mutex);
+    CHECK_EQ(made[52], 52);
+    CHECK_EQ(made[53], 200);
+    CHECK_EQ(made[56], 203);
+}
+
+//===================================================================================
+//===================================================================================
+// Late radio replies cannot replace a saved pairing after the user cancels or switches methods.
+TEST(Avatar, BindingCancellation)
+{
+    setSettings({});
+    startPairing();
+    finishPairing(1, 2, 5735);
+    CHECK(takePaired());
+    startBinding();
+    const uint32_t id = bindingId();
+    CHECK_EQ(id >> 24, 0x19u);
+    CHECK(!pairingWanted());
+    finishPairing(3, 4, 5770);
+    CHECK_EQ(settings().vtx, 2u);
+    cancelPairing();
+    finishPairing(id, 4, 5770, true);
+    CHECK(!takePaired());
+    CHECK_EQ(settings().vtx, 2u);
+    CHECK_EQ(settings().channel_mhz, 5735);
+    startBinding();
+    failBinding(bindingId(), "No reply");
+    CHECK_EQ(settings().vtx, 2u);
+    CHECK_EQ(bindingError(), "No reply");
+    startBinding();
+    finishPairing(bindingId(), 4, 5770, true);
+    CHECK(takePaired());
+    CHECK_EQ(settings().vtx, 4u);
+    CHECK_EQ(settings().channel_mhz, 5770);
+    CHECK(bindingError().empty());
+    setSettings({});
+}
+
+//===================================================================================
+//===================================================================================
+// Decode video blocks at each supported modulation.
 TEST(Avatar, DecodesBlocks)
 {
     std::mt19937 random(1);

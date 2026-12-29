@@ -1,6 +1,7 @@
 #include "gs_avatar_settings.h"
 
 #include <mutex>
+#include <random>
 #include <utility>
 
 namespace gs::avatar
@@ -12,6 +13,8 @@ namespace
 std::mutex s_mutex;
 Settings s_settings;
 bool s_pairing = false;
+uint32_t s_binding_id = 0;
+std::string s_binding_error;
 bool s_paired = false;
 VtxRequests s_requests;
 VtxReport s_vtx_report;
@@ -197,34 +200,103 @@ void setSettings(const Settings& settings)
 
 //===================================================================================
 //===================================================================================
-// The IDs so far stay until others are read.
-void startPairing()
+// Generate an Avatar receiver ID independently of any goggles the user has paired before.
+void startBinding()
 {
+    std::random_device random;
     const std::lock_guard<std::mutex> lock(s_mutex);
-    s_pairing = true;
-}
-
-//===================================================================================
-//===================================================================================
-void cancelPairing()
-{
-    const std::lock_guard<std::mutex> lock(s_mutex);
+    uint32_t id = 0x19000000u | (random() & 0x00ffffffu);
+    if (id == s_settings.goggles)
+    {
+        id ^= 1;
+    }
+    s_binding_id = id;
+    s_vtx_report = {};
+    s_binding_error.clear();
     s_pairing = false;
 }
 
 //===================================================================================
 //===================================================================================
-bool pairingWanted()
+// Zero selects the ordinary link or passive pairing.
+uint32_t bindingId()
 {
     const std::lock_guard<std::mutex> lock(s_mutex);
-    return s_pairing || !s_settings.isPaired();
+    return s_binding_id;
 }
 
 //===================================================================================
 //===================================================================================
-void finishPairing(uint32_t goggles, uint32_t vtx)
+// Leave the saved link untouched on a failed bind.
+void failBinding(uint32_t id, const char* reason)
 {
     const std::lock_guard<std::mutex> lock(s_mutex);
+    if (id && id == s_binding_id)
+    {
+        s_binding_id = 0;
+        s_binding_error = reason;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Keep the reason available in Search & Connect until the next pairing action.
+std::string bindingError()
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    return s_binding_error;
+}
+
+//===================================================================================
+//===================================================================================
+// The IDs so far stay until others are read.
+void startPairing()
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    s_binding_id = 0;
+    s_binding_error.clear();
+    s_pairing = true;
+}
+
+//===================================================================================
+//===================================================================================
+// Stop either pairing method without changing the saved IDs.
+void cancelPairing()
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    s_binding_id = 0;
+    s_binding_error.clear();
+    s_pairing = false;
+}
+
+//===================================================================================
+//===================================================================================
+// Only passive pairing listens for goggles.
+bool pairingWanted()
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    return !s_binding_id && (s_pairing || !s_settings.isPaired());
+}
+
+//===================================================================================
+//===================================================================================
+// Commit the IDs and channel together, ignoring replies from a superseded operation.
+void finishPairing(uint32_t goggles, uint32_t vtx, int channel_mhz, bool direct)
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    const bool current_binding = s_binding_id != 0 && goggles == s_binding_id;
+    const bool passive = !s_binding_id && (s_pairing || !s_settings.isPaired() || !channel_mhz);
+    if (direct ? !current_binding : !passive)
+    {
+        return;
+    }
+    s_binding_id = 0;
+    s_binding_error.clear();
+    if (channel_mhz)
+    {
+        s_settings.channel_mhz = channel_mhz;
+    }
+    s_requests = {};
     // Each VTX has its own values: another one may have a better cooling or be mounted the other way round. What was chosen
     // before any was paired is for the first one.
     if (vtx != s_settings.vtx)

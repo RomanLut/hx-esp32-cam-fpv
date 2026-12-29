@@ -1663,6 +1663,91 @@ const std::vector<uint8_t>& scramblerBytes()
 
 //===================================================================================
 //===================================================================================
+// Read the identity record in a BPSK reply. The search response carries two copies of each bit,
+// 768 carriers apart. After the VTX switches modes all 1536 carriers can carry distinct bits.
+void RecordingDecoder::readReply(size_t symbols, Block& block)
+{
+    std::array<const Points*, kBlockSymbols> rows{};
+    double correlation = 0;
+    double magnitude = 0;
+    for (size_t s = 0; s < symbols; ++s)
+    {
+        const Points& points = m_points[s];
+        rows[points.row] = &points;
+        for (int d = 0; d < kDataCarriers / 2; ++d)
+        {
+            const float product = points.re[d] * points.re[d + kDataCarriers / 2];
+            correlation += product;
+            magnitude += std::abs(product);
+        }
+    }
+
+    const bool repeated = correlation > 0.15 * magnitude;
+    const int width = repeated ? kDataCarriers / 2 : kDataCarriers;
+    const int stride = repeated ? 2593 : 5185;
+    constexpr int kBytes = kInfoBits / 8;
+    std::array<uint8_t, 2 * kBytes> data{};
+    const auto& mask = scramblerBytes();
+    const auto readWord = [&](int word)
+    {
+        std::array<float, kCodeBits> soft{};
+        float total = 0;
+        int count = 0;
+        for (int i = 0; i < kCodeBits; ++i)
+        {
+            const int at = (word * kCodeBits + i) * stride % (kBlockSymbols * width);
+            if (const Points* row = rows[at / width])
+            {
+                const int d = width - 1 - at % width;
+                const float value = row->re[d] + (repeated ? row->re[d + width] : 0.0f);
+                soft[bitOfWord(i)] = -value * row->signs[0];
+                total += std::abs(value);
+                ++count;
+            }
+        }
+        if (!(total > 0))
+        {
+            return false;
+        }
+        const float scale = 20.0f * count / total;
+        // A short device record leaves zeros after byte 60. Use this extra information only
+        // if ordinary error correction failed. MessageReader also checks both frame sums.
+        for (int attempt = 0; attempt < (word == 0 ? 2 : 1); ++attempt)
+        {
+            for (int i = 0; i < kCodeBits; ++i)
+            {
+                float value = soft[i] * scale;
+                if (attempt && i >= 60 * 8 && i < kInfoBits)
+                {
+                    value += (mask[i / 8] >> (7 - i % 8) & 1) ? -30.0f : 30.0f;
+                }
+                constexpr float limit = LdpcDecoder::kMostSure;
+                m_ldpc.bits()[i] = static_cast<int8_t>(std::round(std::clamp(value, -limit, limit)));
+            }
+            if (m_ldpc.correct(40))
+            {
+                const int start = word * kBytes;
+                m_ldpc.information(data.data() + start);
+                for (int n = start; n < start + kBytes; ++n)
+                {
+                    data[n] ^= mask[n];
+                }
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!readWord(0) || data[7] != kRecordMark)
+    {
+        return;
+    }
+    const size_t size = (uint32_t(data[3]) << 24 | data[4] << 16 | data[5] << 8 | data[6]) / 32;
+    const size_t available = size > kBytes - kRecordHeader && readWord(1) ? data.size() : kBytes;
+    block.messages.assign(data.begin() + kRecordHeader, data.begin() + std::min(kRecordHeader + size, available));
+}
+
+//===================================================================================
+//===================================================================================
 // After some failures the way rests, and the first failure after that makes it rest again.
 bool RecordingDecoder::QuickWay::pays()
 {
@@ -2065,7 +2150,9 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
     {
         const int first = kHeaderSymbols + place * kBlockSymbols;
         const int symbols = symbolsIn(match, place);
-        if (symbols < kSymbolsNeeded)
+        // The repeated BPSK reply can yield its ID from six symbols while the adapter
+        // is still aligning its capture window. Video needs the usual eight.
+        if (symbols < (m_read_replies ? 6 : kSymbolsNeeded))
         {
             continue;
         }
@@ -2164,7 +2251,15 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
             if (usable > 0 && isAnswer(m_points[0]) && isAnswer(m_points[usable - 1]))
             {
                 result.answer = true;
+                if (m_read_replies)
+                {
+                    readReply(usable, block);
+                }
                 best = std::move(block);
+                break;
+            }
+            if (symbols < kSymbolsNeeded)
+            {
                 break;
             }
             if (usable > 0)

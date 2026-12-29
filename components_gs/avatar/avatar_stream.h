@@ -106,7 +106,7 @@ public:
     // copy of it. It makes no difference whether it was asked to repeat or heard nothing. Goggles hardly ever need a
     // repetition, but here all blocks are repeated, see kRecordingSlots, so it is every fourth block.
     std::function<void()> on_empty;
-    // The VTX tells to which goggles it is bound and its own ID. It does so while it is not connected.
+    // Device information names the receiver (0xffffffff in bind mode) and the VTX.
     std::function<void(uint32_t goggles, uint32_t vtx)> on_identity;
     // The VTX tells the size of its picture when it starts, and when that changes. It sends the new one only after an
     // answer: this message, given to BeaconContent::command piece by piece, see commandPieces().
@@ -116,7 +116,7 @@ public:
     // Whether the VTX records in its own memory. It tells that every 5 seconds, and at once when it changes.
     std::function<void(bool recording)> on_recording;
 
-    void read(const std::vector<uint8_t>& messages);
+    void read(const std::vector<uint8_t>& messages, size_t at = 4);
 
 private:
     void readOne(const uint8_t* data, size_t size);

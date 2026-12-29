@@ -808,12 +808,54 @@ namespace
 
 //===================================================================================
 //===================================================================================
-// An RTL8812BU or RTL8812EU in the Avatar mode, with a VTX that is always there and no goggles: first the recordings that
-// listen for those, with nothing in them, then the pieces of the VTX. Packs the banks as realtek_schedule.S and
+// An RTL8812BU or RTL8812EU in Avatar mode. Simulates quiet goggles, optional binding replies and
+// then video. Packs the banks as realtek_schedule.S and
 // realtek_pieces.S do. Antenna B of the RTL8812EU receives 5 dB more than A.
 class FakeAvatarReceiver
 {
 public:
+    // Send discovery replies, silence during the VTX restart, addressed replies or video.
+    enum class Signal
+    {
+        Discovery,
+        Silent,
+        Addressed,
+        Video,
+    };
+    std::atomic<Signal> signal{Signal::Video};
+
+    void prepareBinding(uint32_t receiver)
+    {
+        std::mt19937 random(17);
+        avatar_test::Conditions conditions;
+        conditions.answer = true;
+        for (const uint32_t id : {0xffffffffu, receiver})
+        {
+            avatar_test::Content content;
+            auto& data = content.messages;
+            data = {0xff, 0x5a, 0x0f, 29, 0, 0x85, 1, 0, 2};
+            for (int shift = 24; shift >= 0; shift -= 8)
+            {
+                data.push_back(static_cast<uint8_t>(id >> shift));
+            }
+            data.insert(data.end(), {0x19, 0x11, 0x22, 0x33});
+            data.resize(35);
+            unsigned sum = 0;
+            for (size_t i = 6; i < data.size(); ++i)
+            {
+                sum += data[i];
+            }
+            data.push_back(static_cast<uint8_t>(sum));
+            data.push_back(static_cast<uint8_t>(sum >> 8));
+            for (int n = 0; n < 4; ++n)
+            {
+                conditions.late_us = 6.5 + (n >= 2 ? 4 * gs::avatar::kSymbolUs : 0.0);
+                m_replies.push_back(avatar_test::makePiece(content, n, 2, conditions, random));
+            }
+        }
+        signal = Signal::Discovery;
+    }
+
     explicit FakeAvatarReceiver(fakeusb::Chip chip)
         : m_one_antenna(chip == fakeusb::Chip::Rtl8822E)
     {
@@ -868,7 +910,14 @@ public:
             }
         }
         static const std::vector<uint64_t> s_silence(8192);
-        const auto* bank = reinterpret_cast<const uint8_t*>((m_sends_pieces ? m_pieces[m_antenna][m_bank % 8] : s_silence).data());
+        if (m_packet == 0)
+        {
+            m_signal = m_sends_pieces ? signal.load() : Signal::Silent;
+        }
+        const auto& samples = m_signal == Signal::Silent ? s_silence :
+                              m_signal == Signal::Video ? m_pieces[m_antenna][m_bank % 8] :
+                              m_replies[(m_signal == Signal::Discovery ? 0 : 4) + part];
+        const auto* bank = reinterpret_cast<const uint8_t*>(samples.data());
         constexpr size_t kLarge = 16352;
         constexpr size_t kHeader = 24;
         constexpr size_t kBank = 65536;
@@ -918,6 +967,8 @@ public:
 
 private:
     const bool m_one_antenna;
+    Signal m_signal = Signal::Silent;
+    std::vector<std::vector<uint64_t>> m_replies;
     // Of each antenna with the RTL8812EU. The first ones have both with the RTL8812BU.
     std::array<std::vector<std::vector<uint64_t>>, 2> m_pieces;
     size_t m_antenna = 0;
@@ -929,6 +980,49 @@ private:
     uint32_t m_steering = 0;
 };
 
+}
+
+//===================================================================================
+//===================================================================================
+// Run direct binding through the USB transport, including the handoff to ordinary video.
+TEST(ModeSwitch, AvatarDirectBinding)
+{
+    constexpr auto chip = fakeusb::Chip::Rtl8822B;
+    FakeAvatarReceiver receiver(chip);
+    RunningGs gs(TransportKind::APFPV);
+    gs::avatar::setSettings({});
+    fakeusb::setChip(chip);
+    REQUIRE(gs.chooseMode(TransportKind::Avatar));
+    gs::avatar::startBinding();
+    const uint32_t id = gs::avatar::bindingId();
+    receiver.prepareBinding(id);
+    fakeusb::setBulkSource([&receiver](int, uint8_t* buffer, int) { return receiver.nextPacket(buffer); });
+    REQUIRE(gs.openAdapter() >= 0);
+    const AndroidAvatarTransport& avatar = gs.manager().avatarTransport();
+    const auto prompted = [&](const char* text)
+    {
+        return waitUntil([&]() { return avatar.getTransportMessage().find(text) != std::string::npos; }, std::chrono::seconds(15));
+    };
+    REQUIRE(prompted("keep it powered"));
+    CHECK(fakeusb::counters().packets_sent > 0);
+    receiver.signal = FakeAvatarReceiver::Signal::Silent;
+    REQUIRE(prompted("restart"));
+    receiver.signal = FakeAvatarReceiver::Signal::Addressed;
+    REQUIRE(prompted("checking video"));
+    CHECK(!gs::avatar::settings().isPaired());
+    const int starts = fakeusb::programStarts();
+    receiver.signal = FakeAvatarReceiver::Signal::Video;
+    REQUIRE(waitUntil([]() { return gs::avatar::settings().isPaired(); }, std::chrono::seconds(15)));
+    CHECK_EQ(gs::avatar::settings().goggles, id);
+    CHECK_EQ(gs::avatar::settings().vtx, 0x19112233u);
+    CHECK(waitUntil([&]() { return avatar.videoQuality() > 0.5f; }, std::chrono::seconds(30)));
+    // The VTX would leave during a pause.
+    CHECK_EQ(fakeusb::programStarts(), starts);
+    const int sent = fakeusb::counters().packets_sent;
+    CHECK(waitUntil([&]() { return fakeusb::counters().packets_sent > sent + 100; }));
+    CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+    fakeusb::setBulkSource(nullptr);
+    gs::avatar::setSettings({});
 }
 
 //===================================================================================

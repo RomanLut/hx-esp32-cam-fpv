@@ -97,6 +97,7 @@ private:
         Starting,
         // Also as long as the IDs of the goggles and the VTX are not known.
         Pairing,
+        Binding,
         // Makes the beacons and listens whether the goggles are off.
         Preparing,
         GogglesOn,
@@ -122,15 +123,15 @@ private:
     void tune(IRadio& radio, const gs::avatar::Channel& channel);
     void pair(IRadio& radio, RealtekIqStream& stream);
     void listen(RealtekIqStream& stream, const gs::avatar::Channel& channel, const Heard& heard);
-    void receiveVtx(IRadio& radio, RealtekIqStream& stream, const gs::avatar::Channel& channel, const gs::avatar::Settings& settings);
-    void collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings, int power);
+    void receiveVtx(IRadio& radio, RealtekIqStream& stream, const gs::avatar::Channel& channel, const gs::avatar::Settings& settings, uint32_t binding_id);
+    void collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, gs::avatar::Settings settings, uint32_t binding_id, int power);
     void send(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, gs::avatar::BeaconPackets& packets, Sending& sending);
     // That of the adapter in use.
     int wantedPower() const { return m_tx_powers.load().of(adapterSlot()); }
     void applyPower(IRadio& radio, int power);
     static gs::avatar::Receiver::VtxSettings vtxSettingsOf(const gs::avatar::Settings& settings, const gs::avatar::VtxRequests& requests);
     // Whether the settings still ask for the same link.
-    bool isWanted(const gs::avatar::Settings& settings) const;
+    bool isWanted(const gs::avatar::Settings& settings, uint32_t binding_id) const;
     void setState(State state);
 
     void onNal(const uint8_t* data, size_t size);

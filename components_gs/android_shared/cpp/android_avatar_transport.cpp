@@ -371,6 +371,8 @@ struct AndroidAvatarTransport::Sending
     std::atomic<uint32_t> late = {0};
     // Not sent, as the one before was still in the adapter.
     std::atomic<uint32_t> missed = {0};
+    // Most beacons of a binding are not known in advance, and are made while the pieces are decoded.
+    std::atomic<uint32_t> longest_making_us = {0};
 };
 
 //===================================================================================
@@ -519,7 +521,23 @@ std::string AndroidAvatarTransport::getTransportMessage() const
     switch (m_state)
     {
     case State::Pairing:
-        return "Pairing: switch on the goggles and the VTX";
+        if (const std::string error = gs::avatar::bindingError(); !error.empty())
+        {
+            return error;
+        }
+        return "Switch on goggles and VTX, or choose Bind New VTX";
+    case State::Binding:
+        switch (m_status.binding)
+        {
+        case gs::avatar::Binding::Stage::Assigning:
+            return "Binding VTX - keep it powered on";
+        case gs::avatar::Binding::Stage::Reconnecting:
+            return "Binding: waiting for the VTX to restart";
+        case gs::avatar::Binding::Stage::Verifying:
+            return "Binding: checking video";
+        default:
+            return "Press the bind button on the VTX";
+        }
     case State::GogglesOn:
         return "Switch off your Avatar goggles";
     case State::Preparing:
@@ -721,7 +739,7 @@ void AndroidAvatarTransport::controlLoop()
             const gs::avatar::Settings settings = gs::avatar::settings();
             const gs::avatar::Channel& channel = channelOf(settings.channel_mhz);
             tune(*radio, channel);
-            receiveVtx(*radio, stream, channel, settings);
+            receiveVtx(*radio, stream, channel, settings, gs::avatar::bindingId());
         }
     }
     catch (const std::exception& ex)
@@ -797,10 +815,7 @@ void AndroidAvatarTransport::pair(IRadio& radio, RealtekIqStream& stream)
                    if (ids && ids->vtx)
                    {
                        LOGI("Avatar: paired on {} MHz", channel.mhz);
-                       gs::avatar::Settings settings = gs::avatar::settings();
-                       settings.channel_mhz = channel.mhz;
-                       gs::avatar::setSettings(settings);
-                       gs::avatar::finishPairing(ids->goggles, *ids->vtx);
+                       gs::avatar::finishPairing(ids->goggles, *ids->vtx, channel.mhz);
                    }
                    // Goggles without a VTX yet: it may come at any time.
                    steps = ids ? 0 : steps + 1;
@@ -907,19 +922,19 @@ gs::avatar::Receiver::VtxSettings AndroidAvatarTransport::vtxSettingsOf(const gs
 
 //===================================================================================
 //===================================================================================
-bool AndroidAvatarTransport::isWanted(const gs::avatar::Settings& settings) const
+bool AndroidAvatarTransport::isWanted(const gs::avatar::Settings& settings, uint32_t binding_id) const
 {
     gs::avatar::Settings now = gs::avatar::settings();
     // These can change at any time.
     now.vtx_values = settings.vtx_values;
-    return now == settings && !controlStopRequested() && !gs::avatar::pairingWanted();
+    return now == settings && !controlStopRequested() && gs::avatar::bindingId() == binding_id && !gs::avatar::pairingWanted();
 }
 
 //===================================================================================
 //===================================================================================
-// Takes the place of the goggles until the settings ask for something else. Two of them would disturb each other, so it
-// listens for the real ones first. The beacons are made at the same time.
-void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, const gs::avatar::Channel& channel, const gs::avatar::Settings& settings)
+// Listen before sending. During direct binding wait for all nearby Avatar goggles on
+// this channel to go quiet, since a search initially addresses any VTX in bind mode.
+void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, const gs::avatar::Channel& channel, const gs::avatar::Settings& settings, uint32_t binding_id)
 {
     LOGI("Avatar: receiving on {} MHz", channel.mhz);
     gs::avatar::clearStatistics();
@@ -929,7 +944,8 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
     const bool pieces = mode == gs::avatar::VideoMode::AllBlocks;
     // Longer than the receiver, which fills it. An empty one stands for the end of a picture.
     VideoQueue video([this](const std::vector<uint8_t>& nal) { nal.empty() ? onPictureEnd() : onNal(nal.data(), nal.size()); });
-    gs::avatar::Receiver receiver({settings.channel_mhz, settings.goggles, settings.vtx, mode, pieceFormat(), m_call_shift}, pieces ? kPieceDecoders : kDecoders,
+    const uint32_t goggles = binding_id ? binding_id : settings.goggles;
+    gs::avatar::Receiver receiver({settings.channel_mhz, goggles, settings.vtx, mode, pieceFormat(), binding_id != 0, m_call_shift}, pieces ? kPieceDecoders : kDecoders,
                                   {[&video](const uint8_t* data, size_t size) { video.add(data, size); },
                                    [&video] { video.add(nullptr, 0); },
                                    [this](const uint8_t* data, size_t size) { m_telemetry.feed(data, size); },
@@ -950,7 +966,7 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
         listen(stream, channel, [&](const BeaconReader::Found* found)
                {
                    const std::optional<gs::avatar::BeaconIds> ids = found != nullptr && found->message ? gs::avatar::beaconIds(*found->message) : std::nullopt;
-                   if (ids && ids->goggles == settings.goggles)
+                   if (ids && (binding_id || ids->goggles == goggles))
                    {
                        if (silent >= 0)
                        {
@@ -964,23 +980,41 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
                    {
                        silent++;
                    }
-                   return isWanted(settings) && (silent < kStepsUntilSilent || !prepared);
+                   return isWanted(settings, binding_id) && (silent < kStepsUntilSilent || !prepared);
                });
     }
-    if (!isWanted(settings))
+    if (!isWanted(settings, binding_id))
     {
         return;
     }
-    // Those for the other frequencies, which the second call needs. They would take the time from the decoding of a video.
+    // Those for the other frequencies, which the second call needs. They would take the time from the decoding of a video, so
+    // they wait while there is one. They are needed after it: on the Oculus Go one of ten beacons that were not prepared was late.
     std::atomic<bool> calls_ended = {false};
-    const Worker preparing_others(calls_ended, [&, first = m_call_shift]
+    const auto pause_for_video = [&]
+    {
+        while (!calls_ended && receiver.status().receiving)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        return !calls_ended;
+    };
+    const Worker preparing_others(calls_ended, [&, first = m_call_shift]() mutable
                                   {
-                                      for (size_t n = 1; n < gs::avatar::kCallShiftsHz.size(); n++)
+                                      // After a binding there are none yet. Those that a link needs all the time are made when they
+                                      // are sent for the first time.
+                                      size_t n = 1;
+                                      while (!calls_ended && receiver.isBinding())
                                       {
-                                          packets.prepare(receiver.beacons(), (first + n) % gs::avatar::kCallShiftsHz.size(), 1, [&] { return !calls_ended && !receiver.status().receiving; });
+                                          std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                                          first = receiver.beaconShift();
+                                          n = 0;
+                                      }
+                                      for (; n < gs::avatar::kCallShiftsHz.size(); n++)
+                                      {
+                                          packets.prepare(receiver.beacons(), (first + n) % gs::avatar::kCallShiftsHz.size(), 1, pause_for_video);
                                       }
                                   });
-    setState(State::Receiving);
+    setState(binding_id ? State::Binding : State::Receiving);
     const int power = wantedPower();
     applyPower(radio, power);
     const auto start = [&]
@@ -1012,7 +1046,7 @@ void AndroidAvatarTransport::receiveVtx(IRadio& radio, RealtekIqStream& stream, 
                                                        sending.failed = true;
                                                    }
                                                });
-                           collect(radio, stream, receiver, sending, settings, power);
+                           collect(radio, stream, receiver, sending, settings, binding_id, power);
                        }
                        // The last beacon has to leave the adapter.
                        std::this_thread::sleep_for(std::chrono::microseconds(3 * kFrameTicks / kTicksPerUs));
@@ -1041,7 +1075,7 @@ void AndroidAvatarTransport::applyPower(IRadio& radio, int power)
 //===================================================================================
 //===================================================================================
 // Hands the recordings to the decoders, and does what they say about the time and the gain of the next ones.
-void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, const gs::avatar::Settings& settings, int power)
+void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs::avatar::Receiver& receiver, Sending& sending, gs::avatar::Settings settings, uint32_t binding_id, int power)
 {
     const bool pieces = videoMode() == gs::avatar::VideoMode::AllBlocks;
     const gs::avatar::RecordingPlan& plan = pieces ? gs::avatar::piecePlan() : gs::avatar::roundPlan();
@@ -1078,6 +1112,7 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
     Clock::time_point next_log = published + kLogPeriod;
     gs::avatar::VtxRequests requests;
     gs::avatar::Receiver::VtxSettings vtx_settings;
+    std::optional<std::pair<gs::avatar::Binding::Stage, size_t>> logged_binding;
     Clock::time_point next_settings = Clock::now();
     while (true)
     {
@@ -1085,7 +1120,7 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         if (const Clock::time_point now = Clock::now(); now >= next_settings)
         {
             next_settings = now + kSettingsPeriod;
-            if (!isWanted(settings))
+            if (!isWanted(settings, binding_id))
             {
                 break;
             }
@@ -1095,9 +1130,53 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
                 power = wanted_power;
                 applyPower(radio, power);
             }
-            requests = gs::avatar::waitingRequests();
-            vtx_settings = vtxSettingsOf(wanted, requests);
-            receiver.setVtx(vtx_settings);
+            if (binding_id)
+            {
+                const auto status = receiver.status();
+                using Stage = gs::avatar::Binding::Stage;
+                if (const std::pair now(status.binding, status.shift); now != logged_binding)
+                {
+                    logged_binding = now;
+                    // The numbers belong to the step that ended.
+                    LOGI("Avatar: binding, step {}, beacons at {:+.0f} kHz; before: {} beacons, {} late, {} missed, one took up to {:.1f} ms, {} recordings of {} with a signal", static_cast<int>(status.binding),
+                         gs::avatar::kCallShiftsHz[status.shift] / 1000, sending.sent - sent, sending.late - late, sending.missed - missed, sending.longest_making_us.exchange(0) / 1000.0,
+                         status.with_signal - logged.with_signal, status.recordings - logged.recordings);
+                    logged = status;
+                    sent = sending.sent;
+                    late = sending.late;
+                    missed = sending.missed;
+                }
+                if (status.binding == Stage::Bound)
+                {
+                    m_call_shift = status.shift;
+                    gs::avatar::finishPairing(binding_id, status.binding_vtx, settings.channel_mhz, true);
+                    // The link goes on, see Link::goOnAfterBinding(). The user may have cancelled the binding meanwhile.
+                    settings = gs::avatar::settings();
+                    if (settings.goggles != binding_id || settings.vtx != status.binding_vtx)
+                    {
+                        break;
+                    }
+                    binding_id = 0;
+                    setState(State::Receiving);
+                    published = now;
+                    next_log = now + kLogPeriod;
+                    continue;
+                }
+                if (status.binding == Stage::Failed || status.binding == Stage::Multiple)
+                {
+                    gs::avatar::failBinding(binding_id, status.binding == Stage::Multiple ?
+                        "Multiple VTXs in bind mode" : "Binding failed: no confirmed video");
+                    break;
+                }
+                const std::lock_guard<std::mutex> lock(m_status_mutex);
+                m_status.binding = status.binding;
+            }
+            else
+            {
+                requests = gs::avatar::waitingRequests();
+                vtx_settings = vtxSettingsOf(wanted, requests);
+                receiver.setVtx(vtx_settings);
+            }
         }
         if (const std::optional<Recordings::Recording> recording = recordings.next())
         {
@@ -1176,7 +1255,7 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         }
 
         const Clock::time_point now = Clock::now();
-        if (now - published < kStatusPeriod)
+        if (binding_id || now - published < kStatusPeriod)
         {
             continue;
         }
@@ -1368,13 +1447,35 @@ void AndroidAvatarTransport::send(IRadio& radio, RealtekIqStream& stream, gs::av
     // There is room for the next beacon.
     bool checked = false;
     std::deque<gs::avatar::BeaconPackets::Packet> next;
+    const auto packetFor = [&](int64_t frame) -> gs::avatar::BeaconPackets::Packet
+    {
+        const std::optional<gs::avatar::BeaconMessage> message = receiver.beaconFor(frame);
+        const Clock::time_point start = Clock::now();
+        gs::avatar::BeaconPackets::Packet packet = message ? packets.packet(*message, receiver.beaconShift(), !receiver.isBinding()) : nullptr;
+        const auto making = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+        sending.longest_making_us = std::max<uint32_t>(sending.longest_making_us, making);
+        return packet;
+    };
+    // Instead of `next` when it begins with a binding, as no packet is prepared then.
+    std::optional<gs::avatar::BeaconQueue> queue;
+    bool binding = receiver.isBinding();
+    if (binding)
+    {
+        queue.emplace(gs::avatar::Binding::kFramesAhead, packetFor, [] { raiseThreadPriority(); });
+    }
+    const auto dropFirst = [&]
+    {
+        if (!queue)
+        {
+            next.pop_front();
+        }
+    };
     int failed = 0;
     while (!sending.ended)
     {
-        while (next.size() < kFramesAhead)
+        while (!queue && next.size() < kFramesAhead)
         {
-            const std::optional<gs::avatar::BeaconMessage> message = receiver.beaconFor(schedule.frame() + static_cast<int64_t>(next.size()));
-            next.push_back(message ? packets.packet(*message, receiver.beaconShift()) : nullptr);
+            next.push_back(packetFor(schedule.frame() + static_cast<int64_t>(next.size())));
         }
         const std::optional<int64_t> now = sending.now();
         if (!now)
@@ -1395,11 +1496,17 @@ void AndroidAvatarTransport::send(IRadio& radio, RealtekIqStream& stream, gs::av
             std::this_thread::sleep_for(std::chrono::microseconds(std::min<int64_t>(wait / kTicksPerUs + 1, 20000)));
             continue;
         }
-        const gs::avatar::BeaconPackets::Packet packet = next.front();
+        const std::optional<gs::avatar::BeaconPackets::Packet> ready = queue ? queue->at(schedule.frame()) : next.front();
+        if (!ready && !step.late)
+        {
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            continue;
+        }
+        const gs::avatar::BeaconPackets::Packet packet = ready.value_or(nullptr);
         if (packet == nullptr || step.late)
         {
-            sending.late += packet != nullptr ? 1 : 0;
-            next.pop_front();
+            sending.late += packet != nullptr || !ready ? 1 : 0;
+            dropFirst();
             schedule.done(false);
             checked = false;
             continue;
@@ -1415,14 +1522,19 @@ void AndroidAvatarTransport::send(IRadio& radio, RealtekIqStream& stream, gs::av
             if (!checked)
             {
                 sending.missed++;
-                next.pop_front();
+                dropFirst();
                 schedule.done(false);
             }
             // Reading took its time.
             continue;
         }
-        next.pop_front();
+        dropFirst();
         checked = false;
+        if (binding && !receiver.isBinding())
+        {
+            binding = false;
+            queue->setFrames(kFramesAhead);
+        }
         sending.sent++;
         failed = radio.send_packet(packet->data(), packet->size()) ? 0 : failed + 1;
         schedule.done(failed == 0);

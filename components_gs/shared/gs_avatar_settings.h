@@ -74,7 +74,7 @@ struct Settings
 {
     // The channel as the goggles show it.
     int channel_mhz = 5735;
-    // The goggles that the VTX was bound with, and the VTX itself. 0 is not known yet.
+    // The receiver ID (copied from goggles or generated here) and the VTX ID. Zero means unknown.
     uint32_t goggles = 0;
     uint32_t vtx = 0;
     // The value for each of vtxSettings() that was changed here for this VTX, by its number.
@@ -140,13 +140,17 @@ void setVtxReport(const VtxReport& report);
 // time, when nobody expects it.
 void toggleVtxRecording();
 
-// To pair, the IDs are read from the goggles while they are connected with the VTX. Goes on until both are known. Without
-// IDs that is all the mode can do.
+// Listen to existing goggles by default when no IDs are saved. Direct binding is opt-in.
+// The temporary receiver ID also identifies the request, so cancelled sessions cannot save late results.
+void startBinding();
+uint32_t bindingId();
+void failBinding(uint32_t id, const char* reason);
+std::string bindingError();
 void startPairing();
 void cancelPairing();
 bool pairingWanted();
-// By the receiver: the IDs were read.
-void finishPairing(uint32_t goggles, uint32_t vtx);
+// Save a passive discovery or a confirmed direct binding, including the channel, in one update.
+void finishPairing(uint32_t goggles, uint32_t vtx, int channel_mhz = 0, bool direct = false);
 // Whether that happened since the last call; the settings have to be saved then.
 bool takePaired();
 

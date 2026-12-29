@@ -1047,6 +1047,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::AvatarPictureFormat: this->drawAvatarPictureFormatMenu(); break;
         case OSDMenuId::AvatarVtx: this->drawAvatarVtxMenu(); break;
         case OSDMenuId::AvatarVtxPower: this->drawAvatarVtxPowerMenu(); break;
+        case OSDMenuId::AvatarBind: this->drawAvatarBindMenu(); break;
         case OSDMenuId::AvatarChannel: this->drawAvatarChannelMenu(); break;
     }
 
@@ -5346,7 +5347,7 @@ void OSDMenuController::drawAvatarVtxPowerMenu()
 
 //===================================================================================
 //===================================================================================
-// Rows of the Search & Connect page for an Avatar VTX: its channel, and the pairing.
+// Keep the existing goggles binding or explicitly replace it with a new receiver ID.
 void OSDMenuController::drawAvatarConnectItems()
 {
     const gs::avatar::Settings settings = gs::avatar::settings();
@@ -5359,10 +5360,10 @@ void OSDMenuController::drawAvatarConnectItems()
         return;
     }
 
-    // Without a pairing it goes on anyway.
     const bool pairing = gs::avatar::pairingWanted();
+    const bool binding = gs::avatar::bindingId() != 0;
     // The space keeps the dots in the text: at the end they would be the mark of a page.
-    if (this->drawMenuItem(pairing && settings.isPaired() ? "Cancel Pairing##avatar_pair" : "Pair... ##avatar_pair", 2))
+    if (this->drawMenuItem(pairing && settings.isPaired() ? "Cancel Pairing##avatar_pair" : "Pair with Goggles... ##avatar_pair", 2))
     {
         if (pairing && settings.isPaired())
         {
@@ -5376,7 +5377,25 @@ void OSDMenuController::drawAvatarConnectItems()
         return;
     }
 
+    if (this->drawMenuItem(binding ? "Cancel Binding##avatar_bind" : "Bind New VTX...##avatar_bind", 3))
+    {
+        if (binding)
+        {
+            gs::avatar::cancelPairing();
+            this->close();
+        }
+        else
+        {
+            this->goForward(OSDMenuId::AvatarBind, 1);
+        }
+        return;
+    }
+
     drawLargeGapIfTallScreen();
+    if (const std::string error = gs::avatar::bindingError(); !error.empty())
+    {
+        this->drawStatusError(error.c_str());
+    }
     if (settings.isPaired())
     {
         snprintf(buf, sizeof(buf), "Goggles %08X, VTX %08X##avatar_ids", static_cast<unsigned>(settings.goggles), static_cast<unsigned>(settings.vtx));
@@ -5412,6 +5431,26 @@ void OSDMenuController::drawAvatarChannelMenu()
     }
 
     if (exit || this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Default to Cancel because a VTX remembers only one receiver.
+void OSDMenuController::drawAvatarBindMenu()
+{
+    this->drawMenuTitle("Bind New VTX?");
+    this->drawStatusError("Replaces the current goggles binding");
+    this->drawStatus("Switch off the goggles first");
+    if (this->drawMenuItem("Bind without goggles", 0))
+    {
+        gs::avatar::startBinding();
+        this->close();
+        return;
+    }
+    if (this->drawMenuItem("Cancel", 1) || this->exitKeyPressed())
     {
         this->goBack();
     }

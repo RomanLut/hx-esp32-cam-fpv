@@ -256,6 +256,7 @@ void Receiver::work()
             const std::lock_guard<std::mutex> lock(m_link_mutex);
             offset = m_link.offset();
             modulation = m_status.step.modulation;
+            decoder.readReplies(m_link.isBinding());
         }
         const auto start = std::chrono::steady_clock::now();
         if (m_pieces)
@@ -313,6 +314,14 @@ void Receiver::deliver(const Job& job)
         const std::lock_guard<std::mutex> lock(m_link_mutex);
         repeated = !m_pieces || m_status.step.frames > 1;
         m_link.received(job.recording, reception);
+        m_status.decoding_ms += job.decoding_ms;
+        m_status.with_signal += reception.synced ? 1 : 0;
+        // A bind verifies video locally. Do not display it, record it or send the previous
+        // VTX's camera settings while the new identity is still provisional.
+        if (m_link.isBinding())
+        {
+            return;
+        }
         call_frame = m_link.callFrame();
         if (!m_pieces)
         {
@@ -321,8 +330,6 @@ void Receiver::deliver(const Job& job)
                 m_new_gain = gain;
             }
         }
-        m_status.decoding_ms += job.decoding_ms;
-        m_status.with_signal += reception.synced ? 1 : 0;
         if (!m_pieces && !reception.blocks.empty())
         {
             for (size_t antenna = 0; antenna < reception.levels.size(); antenna++)
@@ -553,7 +560,7 @@ std::optional<BeaconMessage> Receiver::beaconFor(int64_t frame)
 
 //===================================================================================
 //===================================================================================
-// Only the thread that calls beaconFor() changes it.
+// While binding a reply can change it after beaconFor(). The beacon may go to either frequency then.
 size_t Receiver::beaconShift() const
 {
     const std::lock_guard<std::mutex> lock(m_link_mutex);
@@ -596,10 +603,20 @@ float Receiver::takeWorstQuality()
 
 //===================================================================================
 //===================================================================================
+bool Receiver::isBinding() const
+{
+    const std::lock_guard<std::mutex> lock(m_link_mutex);
+    return m_link.isBinding();
+}
+
+//===================================================================================
+//===================================================================================
 Receiver::Status Receiver::status() const
 {
     const std::lock_guard<std::mutex> lock(m_link_mutex);
     Status status = m_status;
+    status.binding = m_link.bindingStage();
+    status.binding_vtx = m_link.boundVtx();
     status.receiving = m_link.isReceiving();
     status.in_step = m_link.isInStep();
     status.calls = m_link.calls();
@@ -655,10 +672,19 @@ void BeaconPackets::prepare(const std::vector<BeaconMessage>& messages, size_t s
 
 //===================================================================================
 //===================================================================================
-BeaconPackets::Packet BeaconPackets::packet(const BeaconMessage& message, size_t shift)
+BeaconPackets::Packet BeaconPackets::packet(const BeaconMessage& message, size_t shift, bool keep)
 {
-    const Packet found = find(message, shift);
-    return found != nullptr ? found : make(message, shift);
+    if (Packet found = find(message, shift); found != nullptr)
+    {
+        return found;
+    }
+    Packet made = make(message, shift);
+    if (keep)
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_packets[shift].emplace(message, made);
+    }
+    return made;
 }
 
 //===================================================================================
@@ -678,6 +704,83 @@ BeaconPackets::Packet BeaconPackets::make(const BeaconMessage& message, size_t s
     const std::vector<uint8_t> content = m_makers[shift].make(message);
     packet.insert(packet.end(), content.begin(), content.end());
     return std::make_shared<const std::vector<uint8_t>>(std::move(packet));
+}
+
+//===================================================================================
+//===================================================================================
+BeaconQueue::BeaconQueue(size_t frames, std::function<Packet(int64_t frame)> make, std::function<void()> on_start)
+    : m_frames(frames),
+      m_make(std::move(make)),
+      m_on_start(std::move(on_start)),
+      m_thread([this] { work(); })
+{
+}
+
+//===================================================================================
+//===================================================================================
+BeaconQueue::~BeaconQueue()
+{
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_ended = true;
+    }
+    m_changed.notify_one();
+    m_thread.join();
+}
+
+//===================================================================================
+//===================================================================================
+std::optional<BeaconQueue::Packet> BeaconQueue::at(int64_t frame)
+{
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    if (frame > m_wanted)
+    {
+        m_wanted = frame;
+        while (!m_ready.empty() && m_ready.front().first < frame)
+        {
+            m_ready.pop_front();
+        }
+        m_changed.notify_one();
+    }
+    return !m_ready.empty() && m_ready.front().first == frame ? std::optional(m_ready.front().second) : std::nullopt;
+}
+
+//===================================================================================
+//===================================================================================
+void BeaconQueue::setFrames(size_t frames)
+{
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_frames = frames;
+    }
+    m_changed.notify_one();
+}
+
+//===================================================================================
+//===================================================================================
+// Goes on with the frame that is wanted when it fell behind.
+void BeaconQueue::work()
+{
+    m_on_start();
+    int64_t next = 0;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    while (true)
+    {
+        m_changed.wait(lock, [&] { return m_ended || next < m_wanted + static_cast<int64_t>(m_frames); });
+        if (m_ended)
+        {
+            return;
+        }
+        const int64_t frame = std::max(next, m_wanted);
+        next = frame + 1;
+        lock.unlock();
+        Packet packet = m_make(frame);
+        lock.lock();
+        if (frame >= m_wanted)
+        {
+            m_ready.emplace_back(frame, std::move(packet));
+        }
+    }
 }
 
 //===================================================================================

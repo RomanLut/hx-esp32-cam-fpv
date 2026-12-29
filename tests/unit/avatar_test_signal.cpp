@@ -83,6 +83,21 @@ std::array<std::vector<Complex>, 2> makeSignal(const Content& content, int place
     {
         on_air[static_cast<size_t>(placeOnAir(i, bits_per_carrier))] = coded[static_cast<size_t>(i / kCodeBits * kCodeBits + bitOfWord(i))];
     }
+    if (conditions.answer)
+    {
+        const int width = conditions.repeated ? 768 : 1536;
+        const int stride = conditions.repeated ? 2593 : 5185;
+        for (int i = 0; i < width * kBlockSymbols; ++i)
+        {
+            const int at = stride * i % (width * kBlockSymbols);
+            const int d = at / width * kDataCarriers + width - 1 - at % width;
+            on_air[d] = coded[i / kCodeBits * kCodeBits + bitOfWord(i)];
+            if (conditions.repeated)
+            {
+                on_air[d + width] = on_air[d];
+            }
+        }
+    }
     const double unit = bits_per_carrier == 6 ? std::sqrt(42.0) : bits_per_carrier == 4 ? std::sqrt(10.0) : std::sqrt(2.0);
     const int half = bits_per_carrier / 2;
 
@@ -131,7 +146,7 @@ std::array<std::vector<Complex>, 2> makeSignal(const Content& content, int place
                 point = Complex(levelOf(bits.data(), half), levelOf(&bits[static_cast<size_t>(half)], half)) / unit;
                 if (conditions.answer)
                 {
-                    point = Complex(d % 12 == 0 ? -1.0 : 1.0, 0.0);
+                    point = Complex(on_air[data_row * kDataCarriers + d] ? 1.0 : -1.0, 0.0);
                 }
             }
             else
