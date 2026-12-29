@@ -237,6 +237,7 @@ private:
     void drawAvatarMainMenu();
     void drawAvatarConnectItems();
     void drawAvatarUnpairMenu();
+    void drawAvatarFormatStorageMenu();
     void drawAvatarChannelMenu();
     void drawAvatarPictureMenu();
     void drawAvatarPictureFormatMenu();

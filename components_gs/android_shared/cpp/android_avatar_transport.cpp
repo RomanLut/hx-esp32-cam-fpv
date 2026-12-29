@@ -584,11 +584,6 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAvatarTransport::overlayChips() 
     {
         chips.push_back({"VTX " + std::to_string(std::lround(m_status.vtx->celsius)) + " C", false});
     }
-    // For its own recordings. A VTX without a memory needs no permanent hint.
-    if (const std::optional<gs::avatar::VtxStorage>& storage = m_status.storage; storage && !storage->missing)
-    {
-        chips.push_back({"VTX " + gs::avatar::storageName(storage->free_tenths, false), gs::avatar::isVtxStorageLow(storage->free_tenths, false)});
-    }
     return chips;
 }
 
@@ -931,6 +926,10 @@ gs::avatar::Receiver::VtxSettings AndroidAvatarTransport::vtxSettingsOf(const gs
     if (requests.recording)
     {
         all[*requests.recording ? gs::avatar::kStartRecordingSetting : gs::avatar::kStopRecordingSetting] = gs::avatar::settingValue(0);
+    }
+    if (requests.format_storage)
+    {
+        all[gs::avatar::kFormatStorageSetting] = gs::avatar::settingValue(0);
     }
     return all;
 }
@@ -1324,6 +1323,11 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         {
             done.recording = requests.recording;
         }
+        done.format_storage = requests.format_storage && isDone(gs::avatar::kFormatStorageSetting);
+        if (requests.format_storage && status.settings_taken.count(gs::avatar::kFormatStorageSetting) != 0)
+        {
+            LOGI("Avatar: the VTX formats its storage");
+        }
         using Progress = gs::avatar::VtxReport::Progress;
         gs::avatar::VtxReport report;
         const size_t told = status.settings_taken.size() + status.settings_ignored.size();
@@ -1341,7 +1345,9 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         if (status.receiving && status.storage)
         {
             report.storage = gs::avatar::storageName(status.storage->free_tenths, status.storage->missing) + (status.storage->free_tenths > 0 ? " free" : "");
-            report.storage_low = gs::avatar::isVtxStorageLow(status.storage->free_tenths, status.storage->missing);
+            report.has_storage = !status.storage->missing;
+            gs::avatar::learnVtxStorage(settings.vtx, status.storage->free_tenths);
+            report.storage_low = gs::avatar::isVtxStorageLow(settings.vtx, status.storage->free_tenths, status.storage->missing);
         }
         if (status.storage && (!before.storage || status.storage->missing != before.storage->missing ||
                                status.storage->free_tenths != before.storage->free_tenths))

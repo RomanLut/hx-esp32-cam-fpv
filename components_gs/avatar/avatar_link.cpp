@@ -452,10 +452,12 @@ std::vector<BeaconMessage> Link::beacons() const
 //===================================================================================
 //===================================================================================
 // The VTX starts anew too, so nothing is known about its signal but where it is. The frequency stays when it heard this one.
+// What was not sent completely is dropped: it may be another VTX, which must not format its memory for the one before.
 void Link::callAgain(int64_t frame)
 {
     m_call = frame;
     m_calls++;
+    m_command.clear();
     m_command_piece.reset();
     if (!m_answered)
     {

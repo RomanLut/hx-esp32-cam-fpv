@@ -33,7 +33,8 @@ constexpr int bitsOf(int modulation)
 // The VTX does something for these, and does not only remember a value.
 constexpr bool isAction(uint8_t setting)
 {
-    return setting == kPictureSizeSetting || setting == kStartRecordingSetting || setting == kStopRecordingSetting;
+    return setting == kPictureSizeSetting || setting == kStartRecordingSetting || setting == kStopRecordingSetting ||
+           setting == kFormatStorageSetting;
 }
 
 } // namespace
@@ -448,6 +449,11 @@ void Receiver::sendMessages(int64_t call_frame)
             }
         }
         m_status.settings_ignored.clear();
+        // There may be new recordings by now, or it is another VTX.
+        if (m_setting_tries.erase(kFormatStorageSetting) != 0)
+        {
+            m_status.settings_ignored.insert(kFormatStorageSetting);
+        }
         m_size_answer.reset();
     }
     if (m_link.isSending() || !m_link.isReceiving())

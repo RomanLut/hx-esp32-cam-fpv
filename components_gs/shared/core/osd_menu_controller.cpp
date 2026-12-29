@@ -333,7 +333,7 @@ void OSDMenuController::resetImageStabilizationStepMultiplier()
 
 //===================================================================================
 //===================================================================================
-// Formats the AIR SD status line from raw status flags and capacity values.
+// Formats the Air Storage status line from raw status flags and capacity values.
 std::string OSDMenuController::formatAirStorageStatusLine(bool detected,
                                                           bool error,
                                                           bool slow,
@@ -345,7 +345,7 @@ std::string OSDMenuController::formatAirStorageStatusLine(bool detected,
 {
     const char* suffix = error ? " Error" : (slow ? " Slow" : "");
     std::string line = formatStorageLine(
-        "AIR SD",
+        "Air Storage",
         detected && !error ? detected_label : missing_label,
         free_space_gb16 / 16.0,
         total_space_gb16 / 16.0,
@@ -360,11 +360,11 @@ std::string OSDMenuController::formatAirStorageStatusLine(bool detected,
 
 //===================================================================================
 //===================================================================================
-// Formats the GS SD status line from the current ground storage snapshot.
+// Formats the GS Storage status line from the current ground storage snapshot.
 std::string OSDMenuController::formatGroundStorageStatusLine(const GroundStorageStatus& status) const
 {
     return formatStorageLine(
-        "GS SD",
+        "GS Storage",
         status.free_space_bytes >= kGSMinFreeSpaceBytes ? "Ok" : "Low space",
         static_cast<double>(status.free_space_bytes) / (1024.0 * 1024.0 * 1024.0),
         static_cast<double>(status.total_space_bytes) / (1024.0 * 1024.0 * 1024.0));
@@ -385,7 +385,7 @@ void OSDMenuController::drawStorageStatus(const std::string& line, bool low)
 
 //===================================================================================
 //===================================================================================
-// The GS SD line, the same in all modes. The ID only has to differ from the other lines of the page.
+// The GS Storage line, the same in all modes. The ID only has to differ from the other lines of the page.
 void OSDMenuController::drawGroundStorageStatus(const char* id)
 {
     const GroundStorageStatus status = s_recordingsStorage->groundStorageStatus();
@@ -1071,6 +1071,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::AvatarVtx: this->drawAvatarVtxMenu(); break;
         case OSDMenuId::AvatarVtxPower: this->drawAvatarVtxPowerMenu(); break;
         case OSDMenuId::AvatarUnpair: this->drawAvatarUnpairMenu(); break;
+        case OSDMenuId::AvatarFormatStorage: this->drawAvatarFormatStorageMenu(); break;
         case OSDMenuId::AvatarChannel: this->drawAvatarChannelMenu(); break;
     }
 
@@ -5182,7 +5183,8 @@ void OSDMenuController::drawAvatarMainMenu()
     const gs::avatar::VtxReport report = gs::avatar::vtxReport();
     if (!report.storage.empty())
     {
-        this->drawStorageStatus("VTX Storage: " + report.storage + "##avatar_status_vtx", report.storage_low);
+        const bool formatting = gs::avatar::waitingRequests().format_storage;
+        this->drawStorageStatus("VTX Storage: " + (formatting ? "Formatting" : report.storage) + "##avatar_status_vtx", report.storage_low && !formatting);
     }
 
     if (this->exitKeyPressed())
@@ -5327,6 +5329,14 @@ void OSDMenuController::drawAvatarVtxMenu()
         return;
     }
     const bool adjusted = this->drawAvatarVtxSettings(gs::avatar::VtxSetting::Page::Vtx, 1);
+    // Behind the settings, among which the power is counted too, and the row that resets them.
+    const std::vector<gs::avatar::VtxSetting>& all = gs::avatar::vtxSettings();
+    const auto item = 1 + std::count_if(all.begin(), all.end(), [](const gs::avatar::VtxSetting& setting) { return setting.page == gs::avatar::VtxSetting::Page::Vtx; });
+    if (gs::avatar::vtxReport().has_storage && this->drawMenuItem("Format Storage...##avatar_format_storage", static_cast<int>(item), true))
+    {
+        this->goForward(OSDMenuId::AvatarFormatStorage, 1);
+        return;
+    }
     this->drawAvatarVtxReport();
 
     if (!adjusted && this->exitKeyPressed())
@@ -5447,6 +5457,33 @@ void OSDMenuController::drawAvatarUnpairMenu()
         return;
     }
     if (this->drawMenuItem("Cancel", 1) || this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Begins at Cancel: nothing brings the recordings back.
+void OSDMenuController::drawAvatarFormatStorageMenu()
+{
+    this->drawMenuTitle("Format VTX Storage?");
+    if (this->drawMenuItem("Format", 0))
+    {
+        gs::avatar::formatVtxStorage();
+        this->goBack();
+        return;
+    }
+    const bool cancelled = this->drawMenuItem("Cancel", 1);
+    if (gs::avatar::vtxReport().connected)
+    {
+        this->drawStatus("Deletes all recordings in the VTX##avatar_format_storage_status");
+    }
+    else
+    {
+        this->drawStatusError("The VTX is not connected##avatar_format_storage_status");
+    }
+    if (cancelled || this->exitKeyPressed())
     {
         this->goBack();
     }

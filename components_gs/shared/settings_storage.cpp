@@ -21,6 +21,8 @@ namespace
 
 // And the ID of the VTX: what was chosen for it.
 constexpr const char* kAvatarVtxSection = "avatar_vtx_";
+// In that section: gs::avatar::Settings::most_free_tenths.
+constexpr const char* kAvatarVtxMostFree = "most_free_tenths";
 
 //===================================================================================
 //===================================================================================
@@ -390,6 +392,12 @@ void SettingsStorage::loadGroundStationConfig()
             {
                 const auto vtx = static_cast<uint32_t>(std::strtoul(name.c_str() + strlen(kAvatarVtxSection), nullptr, 16));
                 (vtx == avatar.vtx ? avatar.vtx_values : avatar.other_vtx_values[vtx]) = readAvatarVtxValues(section);
+                // The VTX tells it with 16 bits.
+                const int most_free = std::atoi(section.get(kAvatarVtxMostFree).c_str());
+                if (most_free > 0 && most_free <= 0xffff)
+                {
+                    avatar.most_free_tenths[vtx] = static_cast<uint32_t>(most_free);
+                }
             }
         }
         // An older version had those of one VTX only.
@@ -615,6 +623,10 @@ void SettingsStorage::saveGroundStationConfig()
         for (const auto& [vtx, values] : avatar.other_vtx_values)
         {
             writeAvatarVtxValues((*this)[kAvatarVtxSection + hexId(vtx)], values);
+        }
+        for (const auto& [vtx, tenths] : avatar.most_free_tenths)
+        {
+            (*this)[kAvatarVtxSection + hexId(vtx)][kAvatarVtxMostFree] = std::to_string(tenths);
         }
     }
     (*this)["gs"]["apfpv_camera_id"] = std::to_string(s_groundstation_config.apfpvPreferredCameraId);

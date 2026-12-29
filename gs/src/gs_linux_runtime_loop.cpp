@@ -743,7 +743,7 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             }
             //------------------------------------------------
 
-            if (currentTransportKind() == gs::core::TransportKind::Avatar && gs::avatar::takePaired())
+            if (currentTransportKind() == gs::core::TransportKind::Avatar && gs::avatar::takeUnsaved())
             {
                 s_settingsStorage.saveGroundStationConfig();
             }

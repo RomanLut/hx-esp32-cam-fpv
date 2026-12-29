@@ -797,7 +797,7 @@ TEST(Avatar, BindingCancellation)
     CHECK(pairingWanted());
     finishPairing(1, 2, 5735);
     CHECK(!pairingWanted());
-    CHECK(takePaired());
+    CHECK(takeUnsaved());
     startBinding();
     const uint32_t id = bindingId();
     CHECK_EQ(id >> 24, 0x19u);
@@ -806,7 +806,7 @@ TEST(Avatar, BindingCancellation)
     CHECK_EQ(settings().vtx, 2u);
     cancelPairing();
     finishPairing(id, 4, 5770, true);
-    CHECK(!takePaired());
+    CHECK(!takeUnsaved());
     CHECK_EQ(settings().vtx, 2u);
     CHECK_EQ(settings().channel_mhz, 5735);
     startBinding();
@@ -815,7 +815,7 @@ TEST(Avatar, BindingCancellation)
     CHECK_EQ(bindingError(), "No reply");
     startBinding();
     finishPairing(bindingId(), 4, 5770, true);
-    CHECK(takePaired());
+    CHECK(takeUnsaved());
     CHECK_EQ(settings().vtx, 4u);
     CHECK_EQ(settings().channel_mhz, 5770);
     CHECK(bindingError().empty());
@@ -830,7 +830,7 @@ TEST(Avatar, Unpair)
     setSettings({});
     startPairing();
     finishPairing(1, 2, 5770);
-    CHECK(takePaired());
+    CHECK(takeUnsaved());
     Settings changed = settings();
     changed.vtx_values[4] = 9;
     setSettings(changed);
@@ -845,14 +845,14 @@ TEST(Avatar, Unpair)
     finishPairing(id, 2, 5770, true);
     finishPairing(1, 2, 5770);
     CHECK(!settings().isPaired());
-    CHECK(!takePaired());
+    CHECK(!takeUnsaved());
     startPairing();
     finishPairing(1, 3, 5770);
     CHECK(settings().vtx_values.empty());
     startPairing();
     finishPairing(1, 2, 5770);
     CHECK(settings().vtx_values == changed.vtx_values);
-    CHECK(takePaired());
+    CHECK(takeUnsaved());
     setSettings({});
 }
 
@@ -1573,10 +1573,28 @@ TEST(Avatar, ReadsMessages)
     CHECK(gs::avatar::storageName(258, false) == "25.8 GB");
     CHECK(gs::avatar::storageName(0, false) == "Full");
     CHECK(gs::avatar::storageName(0, true) == "None");
-    CHECK(gs::avatar::isVtxStorageLow(0, false));
-    CHECK(gs::avatar::isVtxStorageLow(3, false));
-    CHECK(!gs::avatar::isVtxStorageLow(4, false));
-    CHECK(!gs::avatar::isVtxStorageLow(0, true));
+
+    // Low is less than 5% of the memory: of 8 GB at first, then of the most that was ever free, for each VTX.
+    gs::avatar::setSettings({});
+    gs::avatar::takeUnsaved();
+    using gs::avatar::isVtxStorageLow;
+    gs::avatar::learnVtxStorage(1, 0);
+    gs::avatar::learnVtxStorage(1, 75);
+    CHECK(!gs::avatar::takeUnsaved());
+    CHECK(isVtxStorageLow(1, 0, false));
+    CHECK(isVtxStorageLow(1, 3, false));
+    CHECK(!isVtxStorageLow(1, 4, false));
+    CHECK(!isVtxStorageLow(1, 0, true));
+    gs::avatar::learnVtxStorage(1, 284);
+    CHECK(gs::avatar::takeUnsaved());
+    gs::avatar::learnVtxStorage(1, 14);
+    CHECK(!gs::avatar::takeUnsaved());
+    CHECK(isVtxStorageLow(1, 14, false));
+    CHECK(!isVtxStorageLow(1, 15, false));
+    CHECK(!isVtxStorageLow(2, 4, false));
+    gs::avatar::learnVtxStorage(0, 284);
+    CHECK(!gs::avatar::takeUnsaved());
+    gs::avatar::setSettings({});
 
     // The short status of a real VTX.
     std::vector<uint8_t> from_vtx(4);
@@ -1650,6 +1668,45 @@ TEST(Avatar, TogglesTheRecordingOfTheVtx)
     gs::avatar::toggleVtxRecording();
     CHECK(wanted() == false);
     gs::avatar::finishRequests({std::nullopt, false});
+    gs::avatar::setVtxReport({});
+}
+
+//===================================================================================
+//===================================================================================
+// It deletes recordings, so it only happens to the VTX that is connected now, and once.
+TEST(Avatar, FormatsTheStorageOfTheConnectedVtxOnly)
+{
+    const auto wanted = [] { return gs::avatar::waitingRequests().format_storage; };
+    gs::avatar::VtxReport report;
+    gs::avatar::setVtxReport(report);
+    gs::avatar::formatVtxStorage();
+    CHECK(!wanted());
+    // One without a memory.
+    report.connected = true;
+    gs::avatar::setVtxReport(report);
+    gs::avatar::formatVtxStorage();
+    CHECK(!wanted());
+    report.has_storage = true;
+    gs::avatar::setVtxReport(report);
+    gs::avatar::formatVtxStorage();
+    CHECK(wanted());
+    // Other requests are finished without it.
+    gs::avatar::finishRequests({std::nullopt, true});
+    gs::avatar::setVtxReport(report);
+    CHECK(wanted());
+    gs::avatar::finishRequests({std::nullopt, std::nullopt, true});
+    CHECK(!wanted());
+    // The link ends before the VTX has confirmed it.
+    gs::avatar::formatVtxStorage();
+    CHECK(wanted());
+    gs::avatar::setVtxReport({});
+    CHECK(!wanted());
+    gs::avatar::setVtxReport(report);
+    CHECK(!wanted());
+    gs::avatar::formatVtxStorage();
+    gs::avatar::startBinding();
+    CHECK(!wanted());
+    gs::avatar::cancelPairing();
     gs::avatar::setVtxReport({});
 }
 
@@ -2068,6 +2125,14 @@ TEST(Avatar, CallsAgain)
     fake.run(1300, true);
     CHECK(fake.link.isReceiving());
     CHECK(fake.link.isInStep());
+    // A message for this connection is not for the next one.
+    while (fake.link.calls() == calls + 1)
+    {
+        fake.link.send(std::vector<uint8_t>(13, 0x77));
+        CHECK(fake.link.isSending());
+        fake.run(1, false);
+    }
+    CHECK(!fake.link.isSending());
 }
 
 //===================================================================================
@@ -2430,7 +2495,9 @@ TEST(Avatar, SendsSettingUntilConfirmed)
             for (int64_t frame = number / 4 * 3 - 3; frame < number / 4 * 3; frame++)
             {
                 const std::optional<BeaconMessage> beacon = receiver.beaconFor(frame);
-                if (beacon && (*beacon)[0] == 0 && frame >= 256 && (*beacon)[25] != 0)
+                // Those that search have the clock there.
+                const bool connected = beacon && ((*beacon)[3] & 0x80) != 0;
+                if (connected && (*beacon)[0] == 0 && frame >= 256 && (*beacon)[25] != 0)
                 {
                     sent.insert(sent.end(), beacon->begin() + 26, beacon->begin() + 26 + ((*beacon)[25] >> 2));
                 }
@@ -2478,6 +2545,23 @@ TEST(Avatar, SendsSettingUntilConfirmed)
     sent.clear();
     run(80, nullptr);
     CHECK(sent.empty());
+    // Formatting is not for the VTX of the next connection.
+    receiver.setVtx({{kFormatStorageSetting, settingValue(0)}});
+    run(20, nullptr);
+    CHECK(!sent.empty());
+    CHECK(receiver.status().settings_ignored.empty());
+    const int calls_before = receiver.status().calls;
+    silent = true;
+    for (int n = 0; n < 100 && receiver.status().calls == calls_before; n++)
+    {
+        run(10, nullptr);
+    }
+    REQUIRE(receiver.status().calls > calls_before);
+    silent = false;
+    sent.clear();
+    run(300, nullptr);
+    CHECK(sent.empty());
+    CHECK(receiver.status().settings_ignored == std::set<uint8_t>({kFormatStorageSetting}));
 }
 
 //===================================================================================

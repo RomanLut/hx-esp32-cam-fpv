@@ -1,5 +1,6 @@
 #include "gs_avatar_settings.h"
 
+#include <algorithm>
 #include <mutex>
 #include <random>
 #include <utility>
@@ -15,7 +16,7 @@ Settings s_settings;
 bool s_pairing = false;
 uint32_t s_binding_id = 0;
 std::string s_binding_error;
-bool s_paired = false;
+bool s_unsaved = false;
 VtxRequests s_requests;
 VtxReport s_vtx_report;
 
@@ -133,6 +134,7 @@ void askVtx(const VtxRequests& requests)
     const std::lock_guard<std::mutex> lock(s_mutex);
     s_requests.format = requests.format ? requests.format : s_requests.format;
     s_requests.recording = requests.recording ? requests.recording : s_requests.recording;
+    s_requests.format_storage |= requests.format_storage;
 }
 
 //===================================================================================
@@ -157,6 +159,10 @@ void finishRequests(const VtxRequests& requests)
     {
         s_requests.recording.reset();
     }
+    if (requests.format_storage)
+    {
+        s_requests.format_storage = false;
+    }
 }
 
 //===================================================================================
@@ -172,11 +178,30 @@ std::string storageName(uint32_t free_tenths, bool missing)
 
 //===================================================================================
 //===================================================================================
-// The VTX does not tell the size of its memory. The smallest ones have 8 GB, and 5% of that are 0.4 GB.
-bool isVtxStorageLow(uint32_t free_tenths, bool missing)
+// To be called with each report: the menu may put back settings that it read just before.
+void learnVtxStorage(uint32_t vtx, uint32_t free_tenths)
 {
-    constexpr uint32_t kLowTenths = 4;
-    return !missing && free_tenths < kLowTenths;
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    if (vtx == 0 || free_tenths <= kLeastStorageTenths)
+    {
+        return;
+    }
+    uint32_t& most = s_settings.most_free_tenths[vtx];
+    if (free_tenths > most)
+    {
+        most = free_tenths;
+        s_unsaved = true;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+bool isVtxStorageLow(uint32_t vtx, uint32_t free_tenths, bool missing)
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    const auto known = s_settings.most_free_tenths.find(vtx);
+    const uint32_t size = known != s_settings.most_free_tenths.end() ? std::max(known->second, kLeastStorageTenths) : kLeastStorageTenths;
+    return !missing && free_tenths * 20 < size;
 }
 
 //===================================================================================
@@ -193,6 +218,10 @@ void setVtxReport(const VtxReport& report)
 {
     const std::lock_guard<std::mutex> lock(s_mutex);
     s_vtx_report = report;
+    if (!report.connected)
+    {
+        s_requests.format_storage = false;
+    }
 }
 
 //===================================================================================
@@ -204,6 +233,17 @@ void toggleVtxRecording()
     if (s_vtx_report.connected)
     {
         s_requests.recording = !s_requests.recording.value_or(s_vtx_report.recording);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+void formatVtxStorage()
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_vtx_report.connected && s_vtx_report.has_storage)
+    {
+        s_requests.format_storage = true;
     }
 }
 
@@ -237,6 +277,7 @@ void startBinding()
     }
     s_binding_id = id;
     s_vtx_report = {};
+    s_requests.format_storage = false;
     s_binding_error.clear();
     s_pairing = false;
 }
@@ -358,15 +399,15 @@ void finishPairing(uint32_t goggles, uint32_t vtx, int channel_mhz, bool direct)
     s_settings.goggles = goggles;
     s_settings.vtx = vtx;
     s_pairing = false;
-    s_paired = true;
+    s_unsaved = true;
 }
 
 //===================================================================================
 //===================================================================================
-bool takePaired()
+bool takeUnsaved()
 {
     const std::lock_guard<std::mutex> lock(s_mutex);
-    return std::exchange(s_paired, false);
+    return std::exchange(s_unsaved, false);
 }
 
 } // namespace gs::avatar

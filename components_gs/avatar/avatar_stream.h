@@ -151,6 +151,8 @@ inline constexpr uint8_t kPictureSizeSetting = 8;
 // Begin and end a recording in the memory of the VTX. Their value is always 0.
 inline constexpr uint8_t kStartRecordingSetting = 9;
 inline constexpr uint8_t kStopRecordingSetting = 10;
+// Formats that memory, also with value 0. The VTX ends a recording for it and begins another one then.
+inline constexpr uint8_t kFormatStorageSetting = 12;
 // With this bit, it is one of the VTX itself, which are sent in another way: the other bits are the first byte of the value.
 // The VTX confirms them without telling the value.
 inline constexpr uint8_t kSystemSetting = 0x80;

@@ -81,6 +81,8 @@ struct Settings
     std::map<uint8_t, int> vtx_values;
     // The same of the other ones that were paired before, by their ID: they get theirs back when they are paired again.
     std::map<uint32_t, std::map<uint8_t, int>> other_vtx_values;
+    // The most that was ever free in the memory of a VTX, in tenths of a GB, by its ID, see learnVtxStorage().
+    std::map<uint32_t, uint32_t> most_free_tenths;
 
     // What the VTX is told each time it connects.
     int vtxValue(const VtxSetting& setting) const;
@@ -107,6 +109,8 @@ struct VtxRequests
     std::optional<PictureFormat> format;
     // Begin or end a recording in its own memory, see toggleVtxRecording().
     std::optional<bool> recording;
+    // Delete all recordings in its memory, see formatVtxStorage().
+    bool format_storage = false;
 };
 // Adds to those that are still waiting.
 void askVtx(const VtxRequests& requests);
@@ -137,16 +141,25 @@ struct VtxReport
     std::string storage;
     // Little or nothing can be recorded any more.
     bool storage_low = false;
+    // It has one, so it can be formatted.
+    bool has_storage = false;
 };
 // For VtxReport::storage. The VTX tells it in tenths of a GB, 0 when it is full.
 std::string storageName(uint32_t free_tenths, bool missing);
-// The same limit as for the other storages, 5%.
-bool isVtxStorageLow(uint32_t free_tenths, bool missing);
+// The VTX does not tell the size of its memory, but the most that was ever free is close to it, at the latest after it was
+// formatted. Until more was seen, it counts as the smallest one, 8 GB.
+inline constexpr uint32_t kLeastStorageTenths = 80;
+void learnVtxStorage(uint32_t vtx, uint32_t free_tenths);
+// The same limit as for the other storages: less than 5% of it is free.
+bool isVtxStorageLow(uint32_t vtx, uint32_t free_tenths, bool missing);
 VtxReport vtxReport();
 void setVtxReport(const VtxReport& report);
 // Begins or ends a recording in the memory of the VTX. Only while it is connected: otherwise it would do that at some later
 // time, when nobody expects it.
 void toggleVtxRecording();
+// The same for formatting that memory. When the VTX is gone before it confirmed that, it is not told again: there may be new
+// recordings when it comes back, or it is another VTX.
+void formatVtxStorage();
 
 // Both ways to a VTX begin only when the user asks for them: goggles nearby would undo unpair() otherwise.
 // The temporary receiver ID also identifies the request, so cancelled sessions cannot save late results.
@@ -161,7 +174,7 @@ bool pairingWanted();
 void unpair();
 // Save a passive discovery or a confirmed direct binding, including the channel, in one update.
 void finishPairing(uint32_t goggles, uint32_t vtx, int channel_mhz = 0, bool direct = false);
-// Whether that happened since the last call; the settings have to be saved then.
-bool takePaired();
+// Whether a VTX was paired or learnVtxStorage() found something new since the last call: the settings have to be saved then.
+bool takeUnsaved();
 
 } // namespace gs::avatar

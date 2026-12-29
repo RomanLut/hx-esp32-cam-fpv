@@ -2358,6 +2358,8 @@ TEST(ModeSwitch, AvatarSettingsAreSavedForEachVtx)
     CHECK(settings.vtx_values.empty());
     settings.vtx_values = {{3, 9}};
     gs::avatar::setSettings(settings);
+    // The size of its memory too, also when another one is paired.
+    gs::avatar::learnVtxStorage(0x1234, 284);
     const auto reload = []
     {
         gs::avatar::setSettings({});
@@ -2374,6 +2376,7 @@ TEST(ModeSwitch, AvatarSettingsAreSavedForEachVtx)
     s_settingsStorage.saveGroundStationConfig();
     reload();
     CHECK(gs::avatar::settings().vtx_values == first);
+    CHECK((gs::avatar::settings().most_free_tenths == std::map<uint32_t, uint32_t>{{0x1234, 284}}));
 
     s_settingsStorage["gs"]["avatar_vtx"] = "00005678";
     s_settingsStorage["gs"]["avatar_saturation"] = "8";
