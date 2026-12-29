@@ -235,7 +235,6 @@ private:
     void drawAvatarMainMenu();
     void drawAvatarConnectItems();
     void drawAvatarChannelMenu();
-    void drawAvatarBindMenu();
     void drawAvatarPictureMenu();
     void drawAvatarPictureFormatMenu();
     void drawAvatarVtxMenu();

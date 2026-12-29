@@ -525,7 +525,7 @@ std::string AndroidAvatarTransport::getTransportMessage() const
         {
             return error;
         }
-        return "Switch on goggles and VTX, or choose Bind New VTX";
+        return "Switch on goggles and VTX, or choose Bind VTX";
     case State::Binding:
         switch (m_status.binding)
         {
