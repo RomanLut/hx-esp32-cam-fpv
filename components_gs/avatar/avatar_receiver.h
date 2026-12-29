@@ -116,6 +116,7 @@ public:
         std::optional<PictureSize> picture_size;
         // In the memory of the VTX. Not known at the start of a call.
         std::optional<bool> recording;
+        std::optional<VtxStorage> storage;
         // Of setVtx(): what the VTX confirmed, and what it did not since the last call, however often it was told.
         std::set<uint8_t> settings_taken;
         std::set<uint8_t> settings_ignored;

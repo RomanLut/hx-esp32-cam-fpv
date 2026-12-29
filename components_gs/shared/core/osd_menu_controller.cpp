@@ -372,6 +372,29 @@ std::string OSDMenuController::formatGroundStorageStatusLine(const GroundStorage
 
 //===================================================================================
 //===================================================================================
+// A storage line of the menu, red when little space is left.
+void OSDMenuController::drawStorageStatus(const std::string& line, bool low)
+{
+    if (low)
+    {
+        this->drawStatusError(line.c_str());
+        return;
+    }
+    this->drawStatus(line.c_str());
+}
+
+//===================================================================================
+//===================================================================================
+// The GS SD line, the same in all modes. The ID only has to differ from the other lines of the page.
+void OSDMenuController::drawGroundStorageStatus(const char* id)
+{
+    const GroundStorageStatus status = s_recordingsStorage->groundStorageStatus();
+    const bool low = status.free_space_bytes < kGSMinFreeSpaceBytes || isStorageLow(status.free_space_bytes, status.total_space_bytes);
+    this->drawStorageStatus(this->formatGroundStorageStatusLine(status) + "##" + id, low);
+}
+
+//===================================================================================
+//===================================================================================
 // Constructor - initializes the OSD menu controller with hidden state.
 OSDMenuController::OSDMenuController()
 {
@@ -1211,15 +1234,10 @@ void OSDMenuController::drawMainMenu(Ground2Air_Config_Packet& config)
             s_SDFreeSpaceGB16,
             s_SDTotalSpaceGB16);
         line += "##status0";
-        this->drawStatus(line.c_str());
+        this->drawStorageStatus(line, s_SDDetected && isStorageLow(s_SDFreeSpaceGB16, s_SDTotalSpaceGB16));
     }
 
-    {
-        const auto gs_storage = s_recordingsStorage->groundStorageStatus();
-        std::string line = this->formatGroundStorageStatusLine(gs_storage);
-        line += "##status1";
-        this->drawStatus(line.c_str());
-    }
+    this->drawGroundStorageStatus("status1");
 
     if ( this->exitKeyPressed())
     {
@@ -4727,12 +4745,7 @@ void OSDMenuController::drawPlaybackMenu(Ground2Air_Config_Packet& /*config*/)
         this->drawStatus("AIR REC: Delete file");
 #endif
 
-        {
-            const auto gs_storage = s_recordingsStorage->groundStorageStatus();
-            std::string line = this->formatGroundStorageStatusLine(gs_storage);
-            line += "##playback_gs_status";
-            this->drawStatus(line.c_str());
-        }
+        this->drawGroundStorageStatus("playback_gs_status");
 
         if (ImGui::IsKeyPressed(ImGuiKey_R, false) && s_recordingsStorage != nullptr)
         {
@@ -5002,6 +5015,9 @@ void OSDMenuController::drawAnalogMainMenu()
         return;
     }
 
+    drawLargeGapIfTallScreen();
+    this->drawGroundStorageStatus("analog_status_gs");
+
     if (this->exitKeyPressed())
     {
         this->visible = false;
@@ -5161,10 +5177,12 @@ void OSDMenuController::drawAvatarMainMenu()
     }
 
     drawLargeGapIfTallScreen();
+    this->drawGroundStorageStatus("avatar_status_gs");
+    // Only a connected VTX tells it.
+    const gs::avatar::VtxReport report = gs::avatar::vtxReport();
+    if (!report.storage.empty())
     {
-        std::string line = this->formatGroundStorageStatusLine(s_recordingsStorage->groundStorageStatus());
-        line += "##avatar_status_gs";
-        this->drawStatus(line.c_str());
+        this->drawStorageStatus("VTX Storage: " + report.storage + "##avatar_status_vtx", report.storage_low);
     }
 
     if (this->exitKeyPressed())
@@ -5525,12 +5543,7 @@ void OSDMenuController::drawOpenIpcMainMenu(Ground2Air_Config_Packet& /*config*/
         }
     }
 
-    {
-        const auto gs_storage = s_recordingsStorage->groundStorageStatus();
-        std::string line = this->formatGroundStorageStatusLine(gs_storage);
-        line += "##openipc_status_gs";
-        this->drawStatus(line.c_str());
-    }
+    this->drawGroundStorageStatus("openipc_status_gs");
 
     if (this->exitKeyPressed())
     {

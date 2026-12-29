@@ -31,6 +31,14 @@ struct GroundStorageStatus
 
 //===================================================================================
 //===================================================================================
+// Less than 5% is free, in any unit. The menu shows such a storage in red. One of unknown size is not low.
+constexpr bool isStorageLow(uint64_t free_space, uint64_t total_space)
+{
+    return total_space > 0 && free_space * 20 < total_space;
+}
+
+//===================================================================================
+//===================================================================================
 // A recorder that writes its own container from a stream the AVI path does not carry
 // (OpenIPC: H.264/H.265 into MP4). While one is installed, the GS record toggle drives
 // it instead of the AVI recorder.

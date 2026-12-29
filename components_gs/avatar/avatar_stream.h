@@ -94,6 +94,20 @@ struct PictureSize
 
 //===================================================================================
 //===================================================================================
+// The memory of the VTX for its own recordings.
+struct VtxStorage
+{
+    bool recording = false;
+    // No memory, or it cannot be written.
+    bool missing = false;
+    // Tenths of a GB that it can still record. 0 when it is full: it keeps some space free.
+    uint32_t free_tenths = 0;
+
+    bool operator==(const VtxStorage& other) const { return recording == other.recording && missing == other.missing && free_tenths == other.free_tenths; }
+};
+
+//===================================================================================
+//===================================================================================
 // Reads the messages.
 class MessageReader
 {
@@ -113,8 +127,8 @@ public:
     std::function<void(const PictureSize& size, const std::vector<uint8_t>& answer)> on_picture_size;
     // The VTX took a setting from settingCommand(). The value is empty for one with kSystemSetting.
     std::function<void(uint8_t setting, const std::vector<uint8_t>& value)> on_setting;
-    // Whether the VTX records in its own memory. It tells that every 5 seconds, and at once when it changes.
-    std::function<void(bool recording)> on_recording;
+    // The VTX tells it every 5 seconds, and at once when it begins or ends a recording.
+    std::function<void(const VtxStorage& storage)> on_storage;
 
     void read(const std::vector<uint8_t>& messages, size_t at = 4);
 
@@ -127,8 +141,8 @@ private:
 // A VRX never asks what the VTX is set to. As soon as they are connected, it tells its own values for all of them in one
 // message, setting 16, until the VTX confirms it. 62 bytes: exposure, scene, saturation, sharpness, two bytes of white
 // balance, rotation, aspect, the sizes of the picture that is sent and of the one that is recorded, 3 unknown bytes, the time
-// in ms (8 bytes), then the others, each with its length, a number of its own and the value. The VTX tells the same once after
-// its start, message 0x2f, but did not do so with the ground station. The settings one by one do the same.
+// in ms (8 bytes), then the others, each with its length, a number of its own and the value. The VTX sends its own list back
+// then, message 0x2f, until setting 18 ends that. The settings one by one do the same, but the VTX sends no list.
 //
 // Turns the picture, in degrees.
 inline constexpr uint8_t kRotationSetting = 6;

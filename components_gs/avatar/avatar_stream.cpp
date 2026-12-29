@@ -25,11 +25,14 @@ constexpr uint8_t kCameraMessage = 0x1c;
 // byte that says what it is, and the answer has a 0 after that.
 constexpr uint8_t kSystemMessage = 0x0d;
 constexpr uint8_t kSystemMessageSetting = 4;
-// A report of the VTX is built the same. Setting 0 with six bytes is about its memory: always 1, whether it records, and four
-// bytes that go down by one in about 15 s of a recording, so they are probably the free part in percent. With 48 bytes it has
-// all settings.
+// A report of the VTX is built the same, always with setting 0. The first byte says what it is about. 1 is its memory: a state
+// and how much it can still record, in tenths of a GB, two bytes. Firmware 36.42.4 and later adds two bytes that are 0 with
+// most VTX: they are not the upper half of that number. 2 is the list of all settings, 3 is about frequency hopping.
 constexpr uint8_t kReportMessage = 0x2f;
-constexpr uint8_t kMemoryReportSize = 6;
+constexpr uint8_t kMemoryReport = 1;
+constexpr uint8_t kLeastMemoryReportSize = 4;
+constexpr uint8_t kStorageRecording = 1;
+constexpr uint8_t kStorageMissing = 2;
 constexpr size_t kSettingAt = 5;
 constexpr size_t kValueSizeAt = 8;
 constexpr size_t kValueAt = 15;
@@ -285,11 +288,17 @@ void MessageReader::readOne(const uint8_t* data, size_t size)
         }
         return;
     }
-    if (size >= kValueAt + kMemoryReportSize && data[0] == 0x20 && data[1] == kReportMessage && data[kSettingAt] == 0 && data[kValueSizeAt] == kMemoryReportSize)
+    if (size > kValueAt && data[0] == 0x20 && data[1] == kReportMessage && data[kSettingAt] == 0 && data[kValueSizeAt] >= kLeastMemoryReportSize &&
+        size >= kValueAt + data[kValueSizeAt] && data[kValueAt] == kMemoryReport)
     {
-        if (on_recording)
+        const uint8_t* values = data + kValueAt;
+        VtxStorage storage;
+        storage.recording = values[1] == kStorageRecording;
+        storage.missing = values[1] == kStorageMissing;
+        storage.free_tenths = static_cast<uint32_t>(values[2] | values[3] << 8);
+        if (on_storage)
         {
-            on_recording(data[kValueAt + 1] != 0);
+            on_storage(storage);
         }
         return;
     }

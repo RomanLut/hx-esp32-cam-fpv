@@ -152,6 +152,8 @@ private:
                                            const char* missing_label = "?",
                                            const char* trailing_suffix = "") const;
     std::string formatGroundStorageStatusLine(const GroundStorageStatus& status) const;
+    void drawStorageStatus(const std::string& line, bool low);
+    void drawGroundStorageStatus(const char* id);
 
     static bool isMenuItemActivatePressed();
     static bool isMenuAdjustIncreasePressed();

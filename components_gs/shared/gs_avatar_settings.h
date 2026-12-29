@@ -133,7 +133,15 @@ struct VtxReport
     bool connected = false;
     // In its own memory.
     bool recording = false;
+    // How much of that memory is free, as "0.7 GB free", "Full" or "None". Empty while it is not known.
+    std::string storage;
+    // Little or nothing can be recorded any more.
+    bool storage_low = false;
 };
+// For VtxReport::storage. The VTX tells it in tenths of a GB, 0 when it is full.
+std::string storageName(uint32_t free_tenths, bool missing);
+// The same limit as for the other storages, 5%.
+bool isVtxStorageLow(uint32_t free_tenths, bool missing);
 VtxReport vtxReport();
 void setVtxReport(const VtxReport& report);
 // Begins or ends a recording in the memory of the VTX. Only while it is connected: otherwise it would do that at some later

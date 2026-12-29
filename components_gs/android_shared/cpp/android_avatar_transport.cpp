@@ -584,6 +584,11 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAvatarTransport::overlayChips() 
     {
         chips.push_back({"VTX " + std::to_string(std::lround(m_status.vtx->celsius)) + " C", false});
     }
+    // For its own recordings. A VTX without a memory needs no permanent hint.
+    if (const std::optional<gs::avatar::VtxStorage>& storage = m_status.storage; storage && !storage->missing)
+    {
+        chips.push_back({"VTX " + gs::avatar::storageName(storage->free_tenths, false), gs::avatar::isVtxStorageLow(storage->free_tenths, false)});
+    }
     return chips;
 }
 
@@ -1333,6 +1338,16 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
         }
         report.connected = status.receiving;
         report.recording = status.receiving && status.recording.value_or(false);
+        if (status.receiving && status.storage)
+        {
+            report.storage = gs::avatar::storageName(status.storage->free_tenths, status.storage->missing) + (status.storage->free_tenths > 0 ? " free" : "");
+            report.storage_low = gs::avatar::isVtxStorageLow(status.storage->free_tenths, status.storage->missing);
+        }
+        if (status.storage && (!before.storage || status.storage->missing != before.storage->missing ||
+                               status.storage->free_tenths != before.storage->free_tenths))
+        {
+            LOGI("Avatar: free storage of the VTX: {}", gs::avatar::storageName(status.storage->free_tenths, status.storage->missing));
+        }
         if (status.recording.value_or(false) != before.recording.value_or(false))
         {
             LOGI("Avatar: the VTX {}", status.recording.value_or(false) ? "records" : "does not record any more");

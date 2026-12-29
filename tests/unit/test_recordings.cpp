@@ -787,3 +787,18 @@ TEST(Recordings, PicturesFromAnEncoderThatIsTooSlow)
     CHECK(twice >= 249 && twice <= 251);
     CHECK_EQ(pictures.back().second, 660 * 20);
 }
+
+//===================================================================================
+//===================================================================================
+// The limit of the red storage lines in the menu.
+TEST(Recordings, StorageIsLowBelowFivePercent)
+{
+    constexpr uint64_t kGb = 1024ull * 1024 * 1024;
+    CHECK(isStorageLow(0, 32 * kGb));
+    CHECK(isStorageLow(32 * kGb / 20 - 1, 32 * kGb));
+    CHECK(!isStorageLow(32 * kGb / 20 + 1, 32 * kGb));
+    CHECK(!isStorageLow(0, 0));
+    // Sixteenths of a GB, as the camera tells them.
+    CHECK(isStorageLow(25, 512));
+    CHECK(!isStorageLow(26, 512));
+}

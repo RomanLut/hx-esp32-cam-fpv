@@ -55,6 +55,9 @@ std::vector<VtxSetting::Choice> names(const std::vector<std::string>& texts)
 // The shutter, the ISO, its mode, 2DNR and those of the recording after the file length are for the Moonlight camera
 // (https://walksnail.wiki/en/menu). A VRX shows most of them grey with a VTX V2 1S, which confirms them without an effect.
 // How it recognises the camera is not known, so they can be changed here with every VTX.
+//
+// Compared with the firmware of the VTX: 34.40 to 37.42.2 know the numbers 1 to 27 only, 28, 29 and 31 came with 37.42.3. An
+// unknown number is confirmed as well.
 const std::vector<VtxSetting>& vtxSettings()
 {
     using Page = VtxSetting::Page;
@@ -71,8 +74,9 @@ const std::vector<VtxSetting>& vtxSettings()
         {3, Page::Picture, "avatar_saturation", "Saturation", numbers(kLevels, "", ""), 4},
         {4, Page::Picture, "avatar_sharpness", "Sharpness", numbers(kLevels, "", ""), 4},
         {5, Page::Picture, "avatar_white_balance", "White Balance", numbers(kKelvin, "", " K"), 0},
-        // Measured with a VTX V2 1S: 0 leaves more than twice the grain of the others, which have a little less with each step.
-        {27, Page::Picture, "avatar_noise_3d", "3DNR", names({"Off", "Low", "Medium", "High", "Auto"}), 0},
+        // Auto is 1, also in the menu of the VRX. Measured with a VTX V2 1S: 0 leaves more than twice the grain of the others,
+        // which have a little less with each step.
+        {27, Page::Picture, "avatar_noise_3d", "3DNR", names({"Off", "Auto", "Low", "Medium", "High"}), 0},
         {7, Page::Picture, "avatar_aspect", "Aspect", names({"4:3", "16:9", "4:3 Full"}), 1},
         {31, Page::Picture, "avatar_anti_flicker", "Anti-Flicker", names({"Off", "On"}), 0},
         {19, Page::Picture, "avatar_shutter", "Shutter", numbers(kShutter, "1/", " s"), 0},
@@ -86,6 +90,7 @@ const std::vector<VtxSetting>& vtxSettings()
         {11, Page::Vtx, "avatar_vtx_overwrite", "Overwrite Old Files", names({"Off", "On"}), 0},
         {22, Page::Vtx, "avatar_vtx_file_length", "File Length", {{5, "5 min"}, {10, "10 min"}, {30, "30 min"}, {255, "One File"}}, 0},
         {21, Page::Vtx, "avatar_vtx_stabilization", "Recorded Stabilization", names({"Off", "On"}), 0},
+        {24, Page::Vtx, "avatar_vtx_color", "Recorded Color", names({"Standard", "Log"}), 0},
         {25, Page::Vtx, "avatar_vtx_saturation", "Recorded Saturation", numbers(kLevels, "", ""), 4},
         {26, Page::Vtx, "avatar_vtx_sharpness", "Recorded Sharpness", numbers(kLevels, "", ""), 4},
     };
@@ -152,6 +157,26 @@ void finishRequests(const VtxRequests& requests)
     {
         s_requests.recording.reset();
     }
+}
+
+//===================================================================================
+//===================================================================================
+std::string storageName(uint32_t free_tenths, bool missing)
+{
+    if (missing)
+    {
+        return "None";
+    }
+    return free_tenths == 0 ? "Full" : std::to_string(free_tenths / 10) + "." + std::to_string(free_tenths % 10) + " GB";
+}
+
+//===================================================================================
+//===================================================================================
+// The VTX does not tell the size of its memory. The smallest ones have 8 GB, and 5% of that are 0.4 GB.
+bool isVtxStorageLow(uint32_t free_tenths, bool missing)
+{
+    constexpr uint32_t kLowTenths = 4;
+    return !missing && free_tenths < kLowTenths;
 }
 
 //===================================================================================

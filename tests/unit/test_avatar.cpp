@@ -1448,8 +1448,8 @@ TEST(Avatar, ReadsMessages)
     CHECK_EQ(calls, 4);
 
     // Two real reports about its memory, the second one while it records, and the one with all settings.
-    std::vector<bool> recording;
-    reader.on_recording = [&recording](bool now) { recording.push_back(now); };
+    std::vector<VtxStorage> storage;
+    reader.on_storage = [&storage](const VtxStorage& now) { storage.push_back(now); };
     std::vector<uint8_t> reports(4);
     for (const uint8_t flag : {uint8_t{0}, uint8_t{1}})
     {
@@ -1457,13 +1457,32 @@ TEST(Avatar, ReadsMessages)
                                                      static_cast<uint8_t>(0x0b + flag), 0x00, 0x01, flag, 0x0a, 0x00, 0x00, 0x00});
         reports.insert(reports.end(), report.begin(), report.end());
     }
-    std::vector<uint8_t> all_settings(63, 1);
+    std::vector<uint8_t> all_settings(63, 2);
     const std::array<uint8_t, 13> begin = {0x20, 0x2f, 0xff, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x89};
     std::copy(begin.begin(), begin.end(), all_settings.begin());
     const std::vector<uint8_t> all_settings_frame = frameOf(all_settings);
     reports.insert(reports.end(), all_settings_frame.begin(), all_settings_frame.end());
+    // Without a memory, and the shorter one of firmware 34.40 with 25.8 GB.
+    const std::vector<uint8_t> missing = frameOf({0x20, 0x2f, 0xff, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x5f, 0x03, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00});
+    const std::vector<uint8_t> old = frameOf({0x20, 0x2f, 0xff, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x5d, 0x05, 0x00, 0x01, 0x01, 0x02, 0x01});
+    reports.insert(reports.end(), missing.begin(), missing.end());
+    reports.insert(reports.end(), old.begin(), old.end());
+    // The last two bytes of the longer one are something else.
+    const std::vector<uint8_t> more = frameOf({0x20, 0x2f, 0xff, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x5f, 0x07, 0x00, 0x01, 0x00, 0x02, 0x01, 0x02, 0x01});
+    reports.insert(reports.end(), more.begin(), more.end());
+    // The list of all settings may be as short as a report about the memory: its first byte tells them apart.
+    const std::vector<uint8_t> list = frameOf({0x20, 0x2f, 0xff, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x5f, 0x03, 0x00, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00});
+    reports.insert(reports.end(), list.begin(), list.end());
     reader.read(reports);
-    CHECK((recording == std::vector<bool>{false, true}));
+    CHECK((storage == std::vector<VtxStorage>{{false, false, 10}, {true, false, 10}, {false, true, 0}, {true, false, 258}, {false, false, 258}}));
+    CHECK(gs::avatar::storageName(10, false) == "1.0 GB");
+    CHECK(gs::avatar::storageName(258, false) == "25.8 GB");
+    CHECK(gs::avatar::storageName(0, false) == "Full");
+    CHECK(gs::avatar::storageName(0, true) == "None");
+    CHECK(gs::avatar::isVtxStorageLow(0, false));
+    CHECK(gs::avatar::isVtxStorageLow(3, false));
+    CHECK(!gs::avatar::isVtxStorageLow(4, false));
+    CHECK(!gs::avatar::isVtxStorageLow(0, true));
 
     // The short status of a real VTX.
     std::vector<uint8_t> from_vtx(4);
@@ -1563,7 +1582,7 @@ TEST(Avatar, KeepsSettingsOfEachVtx)
         gs::avatar::setSettings(settings);
     };
     const std::map<uint8_t, int> usual = {{1, 0},  {2, 0},  {3, 5},  {4, 5},  {5, 0},  {6, 0},  {7, 1},  {11, 0}, {19, 0}, {20, 0},
-                                          {21, 0}, {22, 5}, {25, 5}, {26, 5}, {27, 0}, {28, 0}, {29, 0}, {31, 0}, {kPowerSetting, 10}, {kFullPowerAtOnceSetting, 1}};
+                                          {21, 0}, {22, 5}, {24, 0}, {25, 5}, {26, 5}, {27, 0}, {28, 0}, {29, 0}, {31, 0}, {kPowerSetting, 10}, {kFullPowerAtOnceSetting, 1}};
     gs::avatar::setSettings({});
     CHECK(told() == usual);
     // Chosen before the first one is paired.
