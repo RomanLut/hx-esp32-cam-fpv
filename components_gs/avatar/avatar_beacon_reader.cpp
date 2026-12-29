@@ -273,11 +273,18 @@ std::optional<BeaconReader::Found> BeaconReader::read(const uint64_t* samples, s
                 sizes[k] += std::sqrt(re * re + im * im);
             }
         }
+        // All carriers count alike. Each recording starts with a short click of the adapter, and there can be a steady tone in
+        // the band: a few strong carriers then looked like a beacon, and listen() stayed at a place where none ever came.
+        for (size_t k = 1; k < kBeaconFft; k++)
+        {
+            const float scale = 1.0f / std::max(sizes[k], 1e-9f);
+            steps_re[k] *= scale;
+            steps_im[k] *= scale;
+        }
         for (int tried = -kMostShift; tried <= kMostShift; tried++)
         {
             Four sum_re = {};
             Four sum_im = {};
-            Four sum_size = {};
             for (const size_t half : {size_t{0}, kHalf})
             {
                 const size_t from = binOf(half, tried);
@@ -286,21 +293,19 @@ std::optional<BeaconReader::Found> BeaconReader::read(const uint64_t* samples, s
                     const Four sign = load(&same[half + k]);
                     sum_re += sign * load(&steps_re[from + k]);
                     sum_im += sign * load(&steps_im[from + k]);
-                    sum_size += load(&sizes[from + k]);
                 }
             }
-            const float sum = std::abs(Value(sumOf(sum_re), sumOf(sum_im)));
-            const float power = sumOf(sum_size);
-            if (sum > likeness * power)
+            const float sum = std::abs(Value(sumOf(sum_re), sumOf(sum_im))) / kBeaconCarriers;
+            if (sum > likeness)
             {
-                likeness = sum / power;
+                likeness = sum;
                 place = n;
                 shift = tried;
             }
         }
     }
-    // Noise and the signal of a VTX reach 0.2.
-    constexpr float kLeastLikeness = 0.35f;
+    // Noise reaches 0.15 and the video of a VTX 0.25. A beacon has 0.98, and with such a video on it mostly 0.3 to 0.7.
+    constexpr float kLeastLikeness = 0.28f;
     if (likeness < kLeastLikeness)
     {
         return {};
@@ -353,8 +358,9 @@ std::optional<BeaconReader::Found> BeaconReader::read(const uint64_t* samples, s
         }
     }
 
-    // Each coded bit is on four or five carriers.
+    // Each coded bit is on four carriers, or on two when the beacon has two messages.
     std::array<float, 576> sums{};
+    std::array<float, 576> shared_sums{};
     for (size_t n = 1; n <= kDataSymbols; n++)
     {
         std::array<Value, kBeaconCarriers> values{};
@@ -372,15 +378,32 @@ std::optional<BeaconReader::Found> BeaconReader::read(const uint64_t* samples, s
         {
             const BeaconCarrier carrier = beaconCarrier(kFirstBeaconCarriers + n, k);
             const float value = (values[k] * std::conj(fixed)).real() / std::max(std::abs(fixed), 1e-9f);
-            if (!carrier.fixed)
+            if (carrier.fixed)
             {
-                sums[carrier.bit] += carrier.minus ? -value : value;
+                continue;
+            }
+            const float plain = carrier.minus ? -value : value;
+            sums[carrier.bit] += plain;
+            const SharedBeaconCarrier shared = sharedBeaconCarrier(kFirstBeaconCarriers + n, k);
+            if (shared.second_message)
+            {
+                continue;
+            }
+            // The check bits are inverted.
+            const float sent = shared.bit >= shared_sums.size() / 2 ? -plain : plain;
+            shared_sums[shared.bit] += sent;
+            if (shared.or_next)
+            {
+                // When the two bits differ, about nothing remains, and they count as not received.
+                shared_sums[shared.bit + 1] += sent;
             }
         }
     }
-    std::array<uint8_t, 576> bits{};
-    std::transform(sums.begin(), sums.end(), bits.begin(), [](float sum) { return sum < 0.0f ? 1 : 0; });
-    found.message = decodeBeacon(bits);
+    found.message = decodeBeacon(sums);
+    if (!found.message)
+    {
+        found.message = decodeBeacon(shared_sums);
+    }
     return found;
 }
 

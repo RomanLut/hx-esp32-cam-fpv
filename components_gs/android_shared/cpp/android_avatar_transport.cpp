@@ -744,7 +744,8 @@ void AndroidAvatarTransport::tune(IRadio& radio, const gs::avatar::Channel& chan
 
 //===================================================================================
 //===================================================================================
-// Reads the IDs from the beacons of the goggles, on whichever channel they are.
+// Reads the IDs from the beacons of the goggles, on whichever channel they are. Two beacons must have the same ones, as
+// with a strong disturbance a corrected beacon can rarely contain a wrong ID, which would then be saved.
 void AndroidAvatarTransport::pair(IRadio& radio, RealtekIqStream& stream)
 {
     const std::vector<gs::avatar::Channel>& channels = gs::avatar::channels();
@@ -759,19 +760,41 @@ void AndroidAvatarTransport::pair(IRadio& radio, RealtekIqStream& stream)
         const gs::avatar::Channel& channel = channels[at % channels.size()];
         tune(radio, channel);
         int steps = 0;
+        std::optional<gs::avatar::BeaconIds> before;
         listen(stream, channel, [&](const BeaconReader::Found* found)
                {
                    const std::optional<gs::avatar::BeaconIds> ids = found != nullptr && found->message ? gs::avatar::beaconIds(*found->message) : std::nullopt;
                    if (ids && ids->vtx)
                    {
-                       LOGI("Avatar: paired on {} MHz", channel.mhz);
-                       gs::avatar::finishPairing(ids->goggles, *ids->vtx, channel.mhz);
+                       if (before && before->goggles == ids->goggles && before->vtx == ids->vtx)
+                       {
+                           LOGI("Avatar: paired on {} MHz", channel.mhz);
+                           gs::avatar::finishPairing(ids->goggles, *ids->vtx, channel.mhz);
+                       }
+                       before = ids;
                    }
                    // Goggles without a VTX yet: it may come at any time.
                    steps = ids ? 0 : steps + 1;
                    return wanted() && steps < kStepsPerChannel;
                });
     }
+}
+
+//===================================================================================
+//===================================================================================
+// Mean size of the samples of the stronger antenna, for the log.
+static int strengthOf(const std::vector<uint64_t>& samples)
+{
+    constexpr size_t kEvery = 7;
+    const auto part = [](uint64_t sample, int shift) { return static_cast<double>(static_cast<int64_t>(sample << (52 - shift)) >> 52); };
+    std::array<double, 2> sums = {};
+    size_t count = 0;
+    for (size_t n = 0; n < samples.size(); n += kEvery, count++)
+    {
+        sums[0] += std::pow(part(samples[n], 0), 2) + std::pow(part(samples[n], 12), 2);
+        sums[1] += std::pow(part(samples[n], 44), 2) + std::pow(part(samples[n], 32), 2);
+    }
+    return static_cast<int>(std::lround(std::sqrt(std::max(sums[0], sums[1]) / static_cast<double>(std::max<size_t>(count, 1)))));
 }
 
 //===================================================================================
@@ -791,6 +814,8 @@ void AndroidAvatarTransport::listen(RealtekIqStream& stream, const gs::avatar::C
                        uint8_t tag = RealtekIqStream::kNoSteering >> 24;
                        int steps = 0;
                        int unreadable = 0;
+                       // For the log, for each gain: looks, those with a beacon, those that were read, and the strongest signal.
+                       std::array<std::array<int, 4>, kListeningGains.size()> heard_at{};
                        for (;;)
                        {
                            const std::optional<Recordings::Recording> recording = recordings.next();
@@ -814,9 +839,21 @@ void AndroidAvatarTransport::listen(RealtekIqStream& stream, const gs::avatar::C
                                std::optional<BeaconReader::Found> one = reader.read(look.data(), kSamples);
                                found = one && (!found || !found->message) ? std::move(one) : std::move(found);
                            }
+                           std::array<int, 4>& at_gain = heard_at[gain];
+                           at_gain[0]++;
+                           at_gain[1] += found ? 1 : 0;
+                           at_gain[2] += found && found->message ? 1 : 0;
+                           for (const std::vector<uint64_t>& look : looks)
+                           {
+                               at_gain[3] = std::max(at_gain[3], strengthOf(look));
+                           }
                            looks.clear();
                            if (!heard(found ? &*found : nullptr))
                            {
+                               for (size_t n = 0; n < heard_at.size(); n++)
+                               {
+                                   LOGI("Avatar: listened on {} MHz with gain {:#x}: {} looks, {} beacons, {} read, level {}", channel.mhz, kListeningGains[n], heard_at[n][0], heard_at[n][1], heard_at[n][2], heard_at[n][3]);
+                               }
                                return;
                            }
                            // Goggles right beside the adapter are too strong for the first gain: their beacons were found

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -81,6 +82,10 @@ private:
     // For each 16 words the missing bits, then the ones.
     std::vector<uint16_t> m_bits;
 };
+
+// Error correction of the beacons: the same code with 576 bits, without inverted checks. Positive is 0, negative is 1,
+// and the size tells how sure that is, in any unit. True when the corrected word fulfils all checks.
+bool correctShortWord(std::array<float, 576>& word, int most_rounds);
 
 // The 1152 check bits that belong to 1152 bits of information, for tests: one bit per byte, both together in `word`.
 void ldpcEncode(uint8_t* word);

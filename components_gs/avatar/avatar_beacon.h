@@ -49,12 +49,23 @@ BeaconMessage makeBeaconMessage(const BeaconContent& content);
 // The 576 coded bits of a message, as the signal carries them.
 std::array<uint8_t, 576> codeBeacon(const BeaconMessage& message);
 
-// The message that these bits belong to, if they fit together without a wrong one.
-std::optional<BeaconMessage> decodeBeacon(const std::array<uint8_t, 576>& bits);
+// The message of received bits, corrected: positive is 0, negative is 1, and the size tells how sure that is. With a strong
+// disturbance it can rarely be a wrong one, for example with another digit in an ID.
+std::optional<BeaconMessage> decodeBeacon(std::array<float, 576> values);
+
+// Goggles with firmware 39 or later send twice as much while they are connected: a second message, whose meaning is not
+// known, after the one that all others send alone. Each coded bit is then on two carriers instead of four. The VTX
+// understands both forms, with that firmware too.
+enum class BeaconForm
+{
+    kOneMessage,
+    kTwoMessages
+};
 
 // The signal itself, kBeaconSamples around 0 Hz with a mean power of 1: some samples to start with, then nine OFDM
-// symbols of 512 samples, each with a prefix. The first three are the same in all beacons.
-std::vector<std::complex<double>> makeBeaconWave(const BeaconMessage& message);
+// symbols of 512 samples, each with a prefix. The first three are the same in all beacons. With two messages it is only for
+// tests: where some of the bits belong is not known, and the second message is the first one again.
+std::vector<std::complex<double>> makeBeaconWave(const BeaconMessage& message, BeaconForm form = BeaconForm::kOneMessage);
 constexpr size_t kBeaconLead = 63;
 constexpr size_t kBeaconFft = 512;
 constexpr size_t kBeaconPrefix = 64;
@@ -75,6 +86,19 @@ struct BeaconCarrier
 };
 constexpr size_t kFirstBeaconCarriers = 2;
 BeaconCarrier beaconCarrier(size_t symbol, size_t carrier);
+
+//===================================================================================
+//===================================================================================
+// Which coded bit of its message a carrier has in a beacon with two messages. The sign is that of beaconCarrier().
+struct SharedBeaconCarrier
+{
+    bool second_message = false;
+    size_t bit = 0;
+    // It is not known whether it is this bit or the next one.
+    bool or_next = false;
+};
+// For the carriers of the symbols 3 to 8 that are not fixed.
+SharedBeaconCarrier sharedBeaconCarrier(size_t symbol, size_t carrier);
 
 //===================================================================================
 //===================================================================================

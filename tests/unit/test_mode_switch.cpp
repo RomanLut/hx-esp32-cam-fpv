@@ -944,11 +944,16 @@ public:
         if (m_packet == 0)
         {
             m_signal = m_sends_pieces ? signal.load() : Signal::Silent;
-            // From the first of them on, or the ones before would be missing.
-            m_sends_more = m_bank % kVideoBlocks == 0 ? has_more_video.load() : m_sends_more;
+            if (part == 0 && m_signal == Signal::Video)
+            {
+                // One after the other, whatever frames were left out above. By the time, a receiver that takes two frames for
+                // each would never see half of the blocks. The new ones come after all of the first, or some would be missing.
+                m_video_block = (m_video_block + 4) % kVideoBlocks;
+                m_sends_more = m_video_block == 0 ? has_more_video.load() : m_sends_more;
+            }
         }
         const auto& samples = m_signal == Signal::Silent ? s_silence :
-                              m_signal == Signal::Video ? (m_sends_more ? m_more_pieces : m_pieces)[m_antenna][m_bank % kVideoBlocks] :
+                              m_signal == Signal::Video ? (m_sends_more ? m_more_pieces : m_pieces)[m_antenna][m_video_block + part] :
                               m_replies[(m_signal == Signal::Discovery ? 0 : 4) + part];
         const auto* bank = reinterpret_cast<const uint8_t*>(samples.data());
         constexpr size_t kLarge = 16352;
@@ -1038,6 +1043,8 @@ private:
     Pieces m_pieces;
     Pieces m_more_pieces;
     bool m_sends_more = false;
+    // The first one of the frame.
+    size_t m_video_block = kVideoBlocks - 4;
     size_t m_antenna = 0;
     int m_starts = 0;
     bool m_sends_pieces = false;

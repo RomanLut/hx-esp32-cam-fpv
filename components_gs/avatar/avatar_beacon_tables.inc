@@ -114,6 +114,15 @@ constexpr uint16_t kBeaconMap[2592] = {
     1471, 503, 1577, 1456, 475, 32768, 489, 544, 478, 545, 548, 1472, 479, 444, 32768, 449, 439, 517, 547, 481, 462, 453, 1496, 32769,
 };
 
+// Beacons with two messages, see sharedBeaconCarrier(): for each bit of kBeaconMap below 288 which of its four carriers have the
+// first of its two bits (1: the first carrier, 2, 4, 8). f: not known, as both bits were the same in all beacons that were
+// recorded.
+constexpr char kFirstOfPair[] =
+    "5aa5ff6a66f5f93ff99f63953a5a5a6fa55affc9ffcaaa9f9cc639cc3aa336f93f33a5a5f39f55c33f5ff39965afaa9a"
+    "fcf39f3359cf595a6fcc9afff59ff3f33fa3affc9cf5aca6aaaa566a335a369593966935c5a555caa55a356c35655ac9"
+    "933969c6c5a9635c9ccc59a56c63553c9a569999c5a9aac5c66cc69959ca5c55c56335695a999993cc535a36366aa9a3";
+static_assert(sizeof(kFirstOfPair) == 288 + 1);
+
 // Rows of 24 bits that give the check bits, 12 for each group of them; the others are the same turned.
 constexpr uint32_t kBeaconChecks[144] = {
     0x008408, 0x800044, 0x800a02, 0x012040, 0x100820, 0x910460, 0x280001, 0x104104, 0x012200, 0x101c48, 0x060010, 0x0c1049,

@@ -10,6 +10,10 @@ Plug in an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** USB Wi-Fi adapter. USB 
 
 **RTL8812BU and RTL8822BU give the best picture**, with video up to **24 Mbit/s**. They receive with both antennas at once. **RTL8812EU** is limited to **16 Mbit/s** and uses one antenna at a time, switching to the stronger one.
 
+Tested with firmware version **39.44.27** on the VTX and the VRX.
+
+Only the **20 MHz** video signal is supported. The **40 MHz** mode isn’t, with any adapter.
+
 Open **Search & Connect → Mode → Walksnail Avatar**.
 
 Pairing can take up to a minute.
@@ -59,9 +63,9 @@ The ground station saves the video as an MP4 file without the on-screen display 
 
 With two USB adapters connected, choose which one communicates with your Avatar VTX under **Ground Station Settings → Wifi and UART Settings → TX Adapter**. Select a model or leave **auto** selected. 
 
-## Raspberry Pi 4
+## Radxa ZERO 3
 
-The Raspberry Pi 4 limits video to **16 Mbit/s** with any adapter.
+The Radxa ZERO 3 runs at **16 Mbit/s** with any adapter. Its processor can’t keep up with 24 Mbit/s, so the ground station tells the VTX to use a lower bitrate.
 
 ## Statistics
 

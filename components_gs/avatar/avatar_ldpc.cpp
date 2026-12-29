@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 #if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -716,6 +718,90 @@ void FillingDecoder::information(uint8_t* bytes) const
         }
     }
 #endif
+}
+
+//===================================================================================
+//===================================================================================
+// One check after the other, each with what the ones before have found. The standard makes the matrices of the shorter codes
+// from those of the longest: they are turned by less in proportion.
+bool correctShortWord(std::array<float, 576>& word, int most_rounds)
+{
+    constexpr size_t kShortTurn = 24;
+    constexpr size_t kChecks = kGroups * kShortTurn;
+    using Edges = std::array<size_t, kMostEdges>;
+    const auto edgesOf = [](size_t check) { return static_cast<size_t>(s_groups[check / kShortTurn].count); };
+    const auto bitsOf = [&edgesOf](size_t check)
+    {
+        const Group& group = s_groups[check / kShortTurn];
+        Edges bits{};
+        for (size_t e = 0; e < edgesOf(check); e++)
+        {
+            const size_t turned = static_cast<size_t>(group.turned[e]) * kShortTurn / kTurn;
+            bits[e] = static_cast<size_t>(group.first_bit[e]) / kTurn * kShortTurn + (check + turned) % kShortTurn;
+        }
+        return bits;
+    };
+    const auto fits = [&]
+    {
+        for (size_t check = 0; check < kChecks; check++)
+        {
+            const Edges bits = bitsOf(check);
+            bool odd = false;
+            for (size_t e = 0; e < edgesOf(check); e++)
+            {
+                odd ^= word[bits[e]] < 0.0f;
+            }
+            if (odd)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    // What each check said about each of its bits.
+    std::array<float, kChecks * kMostEdges> said{};
+    for (int round = 0; !fits(); round++)
+    {
+        if (round == most_rounds)
+        {
+            return false;
+        }
+        for (size_t check = 0; check < kChecks; check++)
+        {
+            const Edges bits = bitsOf(check);
+            float* before = &said[check * kMostEdges];
+            std::array<float, kMostEdges> others{};
+            // The least sure bit limits what the check can say about the others.
+            float least = std::numeric_limits<float>::max();
+            float second = least;
+            size_t least_at = 0;
+            bool minus = false;
+            for (size_t e = 0; e < edgesOf(check); e++)
+            {
+                others[e] = word[bits[e]] - before[e];
+                minus ^= others[e] < 0.0f;
+                const float size = std::abs(others[e]);
+                if (size < least)
+                {
+                    second = least;
+                    least = size;
+                    least_at = e;
+                }
+                else
+                {
+                    second = std::min(second, size);
+                }
+            }
+            constexpr float kTrust = 0.75f;
+            for (size_t e = 0; e < edgesOf(check); e++)
+            {
+                const float size = kTrust * (e == least_at ? second : least);
+                before[e] = minus != (others[e] < 0.0f) ? -size : size;
+                word[bits[e]] = others[e] + before[e];
+            }
+        }
+    }
+    return true;
 }
 
 //===================================================================================

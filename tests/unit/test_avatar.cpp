@@ -1852,9 +1852,10 @@ TEST(Avatar, PacketContainsBeacon)
 //===================================================================================
 //===================================================================================
 // A recording with a beacon at its place in the channel, which starts so long after the recording.
-std::vector<uint64_t> recordBeacon(const BeaconMessage& message, double offset_hz, double start_us, double noise, std::mt19937& random)
+std::vector<uint64_t> recordBeacon(const BeaconMessage& message, double offset_hz, double start_us, double noise, std::mt19937& random,
+                                   BeaconForm form = BeaconForm::kOneMessage)
 {
-    const std::vector<Complex> beacon = makeBeaconWave(message);
+    const std::vector<Complex> beacon = makeBeaconWave(message, form);
     std::normal_distribution<double> spread(0.0, noise * 200.0 / std::sqrt(2.0));
     std::vector<uint64_t> samples(16384);
     for (size_t n = 0; n < samples.size(); n++)
@@ -1916,6 +1917,26 @@ TEST(Avatar, ReadsBeacons)
             CHECK(*found->message == connected);
         }
     }
+    // Goggles on which the signal of a VTX lies, or whose signal is weak: many of the coded bits are wrong.
+    for (int n = 0; n < 20; n++)
+    {
+        const auto weak = reader.read(recordBeacon(connected, offset, -165.0, 2.5, random).data(), 16384);
+        REQUIRE(weak.has_value());
+        REQUIRE(weak->message.has_value());
+        CHECK(*weak->message == connected);
+    }
+    // Connected goggles with a new firmware send two messages, with half the energy for each bit.
+    for (int n = 0; n < 20; n++)
+    {
+        content.goggles = static_cast<uint32_t>(random());
+        content.vtx = static_cast<uint32_t>(random());
+        const BeaconMessage message = makeBeaconMessage(content);
+        const double strong_noise = n < 10 ? 0.35 : 1.5;
+        const auto two = reader.read(recordBeacon(message, offset, -165.0, strong_noise, random, BeaconForm::kTwoMessages).data(), 16384);
+        REQUIRE(two.has_value());
+        REQUIRE(two->message.has_value());
+        CHECK(*two->message == message);
+    }
     // Its first symbols tell where it is.
     const auto late = reader.read(recordBeacon(connected, offset, 300.0, 0.35, random).data(), 16384);
     REQUIRE(late.has_value());
@@ -1938,6 +1959,62 @@ TEST(Avatar, ReadsBeacons)
         block.video.assign(500, static_cast<uint8_t>(n));
         CHECK(!reader.read(avatar_test::makeRecording(block, n % 4, 2 + n % 3 * 2, {}, random).data(), 16384).has_value());
     }
+
+    // What an adapter records without any goggles: a click at the start that dies away, and a steady tone.
+    for (int n = 0; n < 20; n++)
+    {
+        std::vector<uint64_t> samples(16384);
+        const double tone_hz = offset + n * 20000.0;
+        for (size_t at = 0; at < samples.size(); at++)
+        {
+            const double us = static_cast<double>(at) / 20.0;
+            const Complex signal = 300.0 * std::exp(-us / (2.0 + n)) + 8.0 * std::polar(1.0, 2.0 * std::numbers::pi * tone_hz * us / 1e6);
+            const std::array<double, 4> parts = {signal.real(), signal.imag(), signal.imag(), signal.real()};
+            constexpr std::array<int, 4> kShifts = {0, 12, 32, 44};
+            for (size_t part = 0; part < parts.size(); part++)
+            {
+                samples[at] |= static_cast<uint64_t>(std::lround(parts[part] + noise(random) / 50.0) & 0xfff) << kShifts[part];
+            }
+        }
+        CHECK(!reader.read(samples.data(), samples.size()).has_value());
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Wrong bits of a beacon are corrected, and noise is not taken for a message.
+TEST(Avatar, CorrectsBeacons)
+{
+    std::mt19937 random(7);
+    std::normal_distribution<float> noise(0.0f, 0.75f);
+    BeaconContent content;
+    content.channel_mhz = 5735;
+    content.goggles = 0x11223344;
+    content.vtx = 0x55667788;
+    content.connected_for = 100;
+    int wrong_bits = 0;
+    constexpr int kBeacons = 200;
+    for (int n = 0; n < kBeacons; n++)
+    {
+        content.number = n;
+        const BeaconMessage message = makeBeaconMessage(content);
+        const std::array<uint8_t, 576> bits = codeBeacon(message);
+        std::array<float, 576> exact{};
+        std::array<float, 576> received{};
+        std::array<float, 576> nothing{};
+        for (size_t bit = 0; bit < bits.size(); bit++)
+        {
+            exact[bit] = bits[bit] != 0 ? -1.0f : 1.0f;
+            received[bit] = exact[bit] + noise(random);
+            nothing[bit] = noise(random);
+            wrong_bits += (received[bit] < 0.0f) != (bits[bit] != 0) ? 1 : 0;
+        }
+        CHECK(decodeBeacon(exact) == message);
+        CHECK(decodeBeacon(received) == message);
+        CHECK(!decodeBeacon(nothing).has_value());
+    }
+    // About one bit of eleven.
+    CHECK(wrong_bits > 40 * kBeacons);
 }
 
 //===================================================================================

@@ -7,6 +7,7 @@
 #include <numbers>
 
 #include "avatar_fft.h"
+#include "avatar_ldpc.h"
 #include "avatar_signal.h"
 #include "avatar_vector.h"
 
@@ -624,13 +625,18 @@ std::array<uint8_t, 576> codeBeacon(const BeaconMessage& message)
 //===================================================================================
 //===================================================================================
 // The first half are the bits of the message.
-std::optional<BeaconMessage> decodeBeacon(const std::array<uint8_t, 576>& bits)
+std::optional<BeaconMessage> decodeBeacon(std::array<float, 576> values)
 {
+    constexpr int kMostRounds = 30;
+    if (!correctShortWord(values, kMostRounds))
+    {
+        return {};
+    }
     // Whitening again takes it away.
     BeaconMessage whitened{};
     for (size_t n = 0; n < kMessageBits; n++)
     {
-        whitened[n / 8] |= static_cast<uint8_t>(bits[n] << (7 - n % 8));
+        whitened[n / 8] |= static_cast<uint8_t>((values[n] < 0.0f ? 1 : 0) << (7 - n % 8));
     }
     const std::array<uint8_t, 576> plain = codeBeacon(whitened);
     BeaconMessage message{};
@@ -638,7 +644,7 @@ std::optional<BeaconMessage> decodeBeacon(const std::array<uint8_t, 576>& bits)
     {
         message[n / 8] |= static_cast<uint8_t>(plain[n] << (7 - n % 8));
     }
-    return codeBeacon(message) == bits ? std::optional(message) : std::nullopt;
+    return message;
 }
 
 //===================================================================================
@@ -660,11 +666,51 @@ BeaconCarrier beaconCarrier(size_t symbol, size_t carrier)
 
 //===================================================================================
 //===================================================================================
+// The four carriers of a coded bit of the only message have two bits of the first message, or of the second one if they are in
+// the later symbols. kFirstOfPair tells which of the four, in the order of the symbols and carriers, have the first of the two.
+SharedBeaconCarrier sharedBeaconCarrier(size_t symbol, size_t carrier)
+{
+    constexpr size_t kDataCarriers = (kBeaconSymbols - kFixedSymbols) * kBeaconCarriers;
+    static const std::vector<SharedBeaconCarrier> s_carriers = []
+    {
+        constexpr unsigned kUnknown = 0xf;
+        std::vector<SharedBeaconCarrier> carriers(kDataCarriers);
+        std::array<unsigned, 576> seen{};
+        for (size_t n = 0; n < kDataCarriers; n++)
+        {
+            const BeaconCarrier only = beaconCarrier(kFixedSymbols + n / kBeaconCarriers, n % kBeaconCarriers);
+            if (only.fixed)
+            {
+                continue;
+            }
+            const char digit = kFirstOfPair[only.bit % kMessageBits];
+            const unsigned first = static_cast<unsigned>(digit <= '9' ? digit - '0' : digit - 'a' + 10);
+            SharedBeaconCarrier& shared = carriers[n];
+            shared.second_message = only.bit >= kMessageBits;
+            shared.or_next = first == kUnknown;
+            shared.bit = 2 * (only.bit % kMessageBits) + ((first >> seen[only.bit]++ & 1) != 0 ? 0 : 1);
+        }
+        return carriers;
+    }();
+    return s_carriers[(symbol - kFixedSymbols) * kBeaconCarriers + carrier];
+}
+
+//===================================================================================
+//===================================================================================
 // The first three symbols never change; each of the others carries the coded bits several times.
-std::vector<Complex> makeBeaconWave(const BeaconMessage& message)
+std::vector<Complex> makeBeaconWave(const BeaconMessage& message, BeaconForm form)
 {
     constexpr double kHeadScale = 1.0 / 8192.0;
     const std::array<uint8_t, 576> bits = codeBeacon(message);
+    const auto bitOf = [&](size_t symbol, size_t carrier, const BeaconCarrier& only)
+    {
+        if (form == BeaconForm::kOneMessage)
+        {
+            return bits[only.bit] != 0;
+        }
+        const size_t bit = sharedBeaconCarrier(symbol, carrier).bit;
+        return (bits[bit] != 0) != (bit >= kMessageBits);
+    };
     std::vector<Complex> wave(kBeaconSamples);
     constexpr size_t kHeadSamples = std::size(kBeaconHead) / 2;
     static_assert(kHeadSamples == kBeaconLead + (kFixedSymbols - 1) * kBeaconSymbol);
@@ -679,7 +725,7 @@ std::vector<Complex> makeBeaconWave(const BeaconMessage& message)
         for (size_t k = 0; k < kBeaconCarriers; k++)
         {
             const BeaconCarrier carrier = beaconCarrier(symbol, k);
-            minus[k] = carrier.minus != (!carrier.fixed && bits[carrier.bit] != 0);
+            minus[k] = carrier.minus != (!carrier.fixed && bitOf(symbol, k, carrier));
         }
         addBeaconSymbol(fft, minus, symbol - (kFixedSymbols - 1), &wave[kBeaconLead + symbol * kBeaconSymbol]);
     }

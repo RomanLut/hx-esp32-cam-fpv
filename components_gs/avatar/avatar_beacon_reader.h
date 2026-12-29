@@ -30,7 +30,7 @@ std::optional<BeaconIds> beaconIds(const BeaconMessage& message);
 //===================================================================================
 //===================================================================================
 // Finds a beacon in a recording of 16384 samples. That is a little shorter than a beacon, but its first symbols are
-// always the same. Meant for goggles in the same room: it corrects no errors.
+// always the same.
 class BeaconReader
 {
 public:
@@ -41,7 +41,7 @@ public:
     {
         // Start of the beacon in microseconds after that of the recording, mostly negative.
         double start_us = 0.0;
-        // Only when enough of it was in the recording and no bit was wrong.
+        // Only when enough of it was in the recording and its errors could be corrected. The first one if it has two.
         std::optional<BeaconMessage> message;
     };
     // Samples in the format of the RTL8822E, as for RecordingDecoder.
