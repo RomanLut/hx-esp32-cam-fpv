@@ -10,7 +10,7 @@ set(GS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../components_gs)
 if(NOT MSVC OR CMAKE_CXX_COMPILER_ID MATCHES Clang)
   set(UNIT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../unit)
   add_library(decoder STATIC ${UNIT_DIR}/avatar_test_signal.cpp
-    ${GS_DIR}/avatar/avatar_decoder.cpp ${GS_DIR}/avatar/avatar_fft.cpp ${GS_DIR}/avatar/avatar_ldpc.cpp ${GS_DIR}/avatar/avatar_signal.cpp
+    ${GS_DIR}/avatar/avatar_decoder.cpp ${GS_DIR}/avatar/avatar_fft.cpp ${GS_DIR}/avatar/avatar_half.cpp ${GS_DIR}/avatar/avatar_ldpc.cpp ${GS_DIR}/avatar/avatar_signal.cpp
     ${GS_DIR}/avatar/avatar_unfolder.cpp)
   target_include_directories(decoder PUBLIC ${GS_DIR}/avatar ${UNIT_DIR})
   if(MSVC)

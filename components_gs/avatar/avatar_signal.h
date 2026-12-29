@@ -66,6 +66,10 @@ enum class Layout
 
 const Row& rowOf(Layout layout, int symbol);
 
+// Whether the data of the carrier `number` is sent with the other sign, in the first symbol of a burst. In a later one the
+// carrier `number + symbol % 32` has that sign.
+bool isDataInverted(int number);
+
 // Where the bit `i` of a block, counted code word by code word in the order of the air, is found among the bits of the
 // block's carriers: row * kDataCarriers * bits + carrier * bits + bit.
 int placeOnAir(int i, int bits_per_carrier);

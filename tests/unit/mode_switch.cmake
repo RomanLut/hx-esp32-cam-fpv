@@ -53,6 +53,7 @@ add_executable(gs_mode_switch_tests
     ${GS_ROOT}/avatar/avatar_beacon_reader.cpp
     ${GS_ROOT}/avatar/avatar_decoder.cpp
     ${GS_ROOT}/avatar/avatar_fft.cpp
+    ${GS_ROOT}/avatar/avatar_half.cpp
     ${GS_ROOT}/avatar/avatar_finder.cpp
     ${GS_ROOT}/avatar/avatar_ldpc.cpp
     ${GS_ROOT}/avatar/avatar_link.cpp
@@ -138,6 +139,7 @@ set_source_files_properties(
     ${GS_ROOT}/avatar/avatar_beacon_reader.cpp
     ${GS_ROOT}/avatar/avatar_decoder.cpp
     ${GS_ROOT}/avatar/avatar_fft.cpp
+    ${GS_ROOT}/avatar/avatar_half.cpp
     ${GS_ROOT}/avatar/avatar_ldpc.cpp
     ${GS_ROOT}/avatar/avatar_unfolder.cpp
     PROPERTIES COMPILE_OPTIONS -O1)

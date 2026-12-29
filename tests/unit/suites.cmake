@@ -89,6 +89,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_ROOT}/avatar/avatar_decoder.cpp
     ${GS_ROOT}/avatar/avatar_fft.cpp
     ${GS_ROOT}/avatar/avatar_finder.cpp
+    ${GS_ROOT}/avatar/avatar_half.cpp
     ${GS_ROOT}/avatar/avatar_ldpc.cpp
     ${GS_ROOT}/avatar/avatar_link.cpp
     ${GS_ROOT}/avatar/avatar_receiver.cpp

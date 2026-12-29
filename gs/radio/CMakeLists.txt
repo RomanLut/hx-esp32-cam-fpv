@@ -54,10 +54,15 @@ set(avatar_signal
     ${GS}/avatar/avatar_decoder.cpp
     ${GS}/avatar/avatar_fft.cpp
     ${GS}/avatar/avatar_finder.cpp
+    ${GS}/avatar/avatar_half.cpp
     ${GS}/avatar/avatar_ldpc.cpp
     ${GS}/avatar/avatar_signal.cpp
     ${GS}/avatar/avatar_unfolder.cpp)
 set_source_files_properties(${avatar_signal} PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math")
+# Calculates with numbers of 16 bits, which the Cortex-A55 of the Radxa ZERO 3 can do. Only used on a processor that has them.
+if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+    set_source_files_properties(${GS}/avatar/avatar_half.cpp PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-march=armv8.2-a+fp16;-mtune=cortex-a55")
+endif()
 
 add_library(gs_radio STATIC
     ../src/gs_linux_transport_manager.cpp

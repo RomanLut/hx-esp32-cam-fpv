@@ -1084,6 +1084,41 @@ TEST(Avatar, DecodesPieces)
 
 //===================================================================================
 //===================================================================================
+// The format for a VTX with one antenna, first without knowing anything and then in the quick ways, where it has its own steps.
+TEST(Avatar, ReceivesTheLayoutForOneAntenna)
+{
+    std::mt19937 random(29);
+    for (const auto& [bits, noise_db] : {std::pair(2, 12.0), std::pair(4, 20.0), std::pair(4, 13.0), std::pair(6, 28.0)})
+    {
+        avatar_test::Conditions conditions;
+        conditions.noise_db = noise_db;
+        conditions.late_us = 6.5;
+        conditions.one_antenna_layout = true;
+        RecordingDecoder decoder(static_cast<int>(conditions.offset_mhz));
+        decoder.expectBits(bits);
+        std::optional<double> offset;
+        for (int place = 0; place < 4; place++)
+        {
+            const avatar_test::Content content = makeContent(static_cast<uint8_t>(40 + place), 400, random);
+            const std::vector<uint64_t> piece = avatar_test::makePiece(content, place, bits, conditions, random);
+            std::optional<double> start;
+            for (int n = 0; n < 3; n++)
+            {
+                const Reception reception = decoder.decodePiece(piece.data(), offset, start);
+                const bool complete = std::any_of(reception.blocks.begin(), reception.blocks.end(), [&](const Block& block)
+                {
+                    return block.complete && block.place == place && block.number == content.number && block.video == content.video;
+                });
+                CHECK(reception.synced && complete);
+                offset = reception.offset;
+                start = reception.burst_start;
+            }
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // One antenna alone when that is enough, whichever it is, and both when it is not. Nothing may get lost with that.
 TEST(Avatar, TakesOneAntennaWhereThatIsEnough)
 {

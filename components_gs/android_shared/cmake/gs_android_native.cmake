@@ -253,6 +253,7 @@ function(gs_add_android_native_library)
         ${CG}/avatar/avatar_decoder.cpp
         ${CG}/avatar/avatar_fft.cpp
         ${CG}/avatar/avatar_finder.cpp
+        ${CG}/avatar/avatar_half.cpp
         ${CG}/avatar/avatar_ldpc.cpp
         ${CG}/avatar/avatar_signal.cpp
         ${CG}/avatar/avatar_unfolder.cpp

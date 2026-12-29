@@ -116,7 +116,8 @@ std::array<std::vector<Complex>, 2> makeSignal(const Content& content, int place
         {
             continue;
         }
-        const Row& row = rowOf(Layout::TwoAntennas, symbol);
+        const bool pairs = !conditions.one_antenna_layout;
+        const Row& row = rowOf(pairs ? Layout::TwoAntennas : Layout::OneAntenna, symbol);
         const int pair = symbol / 2;
         // Each antenna of the VTX has its own half of the pilots, and sends the other one of the two symbols of data.
         for (size_t sender = 0; sender < (conditions.second_antenna > 0.0 ? 2 : 1); sender++)
@@ -125,7 +126,7 @@ std::array<std::vector<Complex>, 2> makeSignal(const Content& content, int place
             const bool odd_pilots = (symbol % 2 == 0 ? pair % 3 != 2 : pair % 3 == 2) != (sender == 1);
             for (size_t k = 0; k < kPilots; k++)
             {
-                if (((carrierNumber(row.pilots[k]) & 1) != 0) == odd_pilots)
+                if (!pairs || ((carrierNumber(row.pilots[k]) & 1) != 0) == odd_pilots)
                 {
                     carriers[row.pilots[k]] = row.pilot_signs[k];
                 }
@@ -133,7 +134,7 @@ std::array<std::vector<Complex>, 2> makeSignal(const Content& content, int place
             const int in_block = symbol - kHeaderSymbols - place * kBlockSymbols;
             const bool ours = in_block >= 0 && in_block < kBlockSymbols;
             const int block_pair = (symbol + kBurstSymbols * 6 - kHeaderSymbols) / 2;
-            const int data_row = in_block / 2 * 2 + ((block_pair % 3 != 1) != odd_pilots ? 1 : 0);
+            const int data_row = !pairs ? in_block : in_block / 2 * 2 + ((block_pair % 3 != 1) != odd_pilots ? 1 : 0);
             for (size_t d = 0; d < kDataCarriers; d++)
             {
                 Complex point;
@@ -156,7 +157,7 @@ std::array<std::vector<Complex>, 2> makeSignal(const Content& content, int place
                 {
                     point = Complex((random() & 1) != 0 ? 0.7071 : -0.7071, (random() & 1) != 0 ? 0.7071 : -0.7071);
                 }
-                if (symbol % 2 != 0)
+                if (pairs && symbol % 2 != 0)
                 {
                     const bool middle = block_pair % 3 == 1;
                     point = std::conj(point) * (middle != odd_pilots ? 1.0 : -1.0);

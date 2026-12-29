@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "avatar_fft.h"
+#include "avatar_half.h"
 #include "avatar_ldpc.h"
 #include "avatar_signal.h"
 #include "avatar_unfolder.h"
@@ -186,6 +187,12 @@ private:
         // Of the burst, for the first received one.
         int symbol = 0;
     };
+    // What was received at the places of the pilots at each antenna. A little more for whole vectors.
+    struct Pilots
+    {
+        std::array<std::array<float, kPilots + kSpare>, 2> re;
+        std::array<std::array<float, kPilots + kSpare>, 2> im;
+    };
     // The equalized data carriers of a symbol, and how sure each is.
     struct Points
     {
@@ -292,6 +299,8 @@ private:
     void transformSymbol(const SymbolPlace& place, Symbol& symbol);
     // Symbols that are needed to find the burst.
     static constexpr int kLeastSymbols = 4;
+    void takePilots(const Symbol& symbol, Layout layout, int burst_symbol, int shift, Pilots& pilots) const;
+    void measureTurns(const Pilots& pilots, Turns& turns) const;
     void measureTurns(const Symbol& symbol, Layout layout, int burst_symbol, int shift, Turns& turns) const;
     float sameOf(const Turns& turns, Layout layout, int burst_symbol, size_t half) const;
     float fitOf(const Turns& turns, Layout layout, int burst_symbol) const;
@@ -305,11 +314,16 @@ private:
     int symbolsIn(const Match& match, int place) const;
     std::optional<int> placeOf(const Match& match) const;
     bool equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, bool refine, Points& points, float& error, float& shape);
+    bool findSilentPilots(const Pilots& pilots, Layout layout);
+    // The same as equalize() without `refine` for a symbol that m_half has the spectrum of.
+    bool equalizeHalf(const Pilots& pilots, const SymbolPlace& place, const Match& match, int burst_symbol, int bits_per_carrier, HalfReader::Points& points, float& error, float& shape, float& size);
     void addToPair(const Symbol& symbol, const Match& match, int burst_symbol);
     void separatePair(const Row& row, int first_row, int bits_per_carrier, Points* points, float& errors, float& shape) const;
     bool m_read_replies = false;
     void readReply(size_t symbols, Block& block);
     static bool isAnswer(const Points& points);
+    bool isAnswer(const HalfReader::Points& points) const;
+    void takeHalfBits(size_t symbols, int bits_per_carrier, float size);
     template <int kBits, typename Run>
     static void forBits(const Points& points, size_t axis, size_t d, Run run);
     template <int kBits>
@@ -359,6 +373,11 @@ private:
     Turns m_turns;
     // Where the first of them starts, in resampled samples of the recording.
     int m_first_start = 0;
+
+    // For the usual way in one pass, when the processor can calculate with 16 bits. All others go without it.
+    std::unique_ptr<HalfReader> m_half;
+    std::vector<HalfReader::Points> m_half_points;
+    Pilots m_pilots;
 
     // Which half of the pilots is not sent, or -1.
     int m_silent_comb = -1;

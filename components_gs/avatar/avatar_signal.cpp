@@ -13,6 +13,15 @@ namespace
 constexpr int kPilotSequence = 2047;
 constexpr int kThird = kCodeBits / 3;
 
+//===================================================================================
+//===================================================================================
+// Of the signs of the data, one after the other.
+const std::vector<uint8_t>& dataSigns()
+{
+    static const std::vector<uint8_t> s_bits = shiftRegister({1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0}, {9, 11}, kPilotSequence);
+    return s_bits;
+}
+
 // The rows of both layouts.
 using Rows = std::array<std::array<Row, kBurstSymbols>, 2>;
 
@@ -23,7 +32,6 @@ using Rows = std::array<std::array<Row, kBurstSymbols>, 2>;
 std::unique_ptr<Rows> makeRows()
 {
     const std::vector<uint8_t> pilot_bits = shiftRegister({0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0}, {2, 3, 10, 11}, kPilotSequence);
-    const std::vector<uint8_t> data_bits = shiftRegister({1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0}, {9, 11}, kPilotSequence);
     auto rows = std::make_unique<Rows>();
     for (int layout = 0; layout < 2; layout++)
     {
@@ -50,8 +58,7 @@ std::unique_ptr<Rows> makeRows()
                     continue;
                 }
                 row.data[data] = static_cast<uint16_t>(n);
-                const int bit = 1758 + symbol % 32 - carrier;
-                row.data_signs[data++] = data_bits[static_cast<size_t>(bit % kPilotSequence)] != 0 ? -1.0f : 1.0f;
+                row.data_signs[data++] = isDataInverted(carrier - symbol % 32) ? -1.0f : 1.0f;
             }
         }
     }
@@ -86,6 +93,13 @@ const Row& rowOf(Layout layout, int symbol)
 {
     static const std::unique_ptr<const Rows> s_rows = makeRows();
     return (*s_rows)[static_cast<size_t>(layout)][static_cast<size_t>(symbol)];
+}
+
+//===================================================================================
+//===================================================================================
+bool isDataInverted(int number)
+{
+    return dataSigns()[static_cast<size_t>((1758 - number + kPilotSequence) % kPilotSequence)] != 0;
 }
 
 //===================================================================================
