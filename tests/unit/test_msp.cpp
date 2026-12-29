@@ -195,6 +195,29 @@ TEST(MspStreamParser, ParsesJumboFrameWithinLimit)
     CHECK(sink.items[0].payload == payload);
 }
 
+// A packed screen of the flight OSD with all 53 x 20 characters, as a Walksnail Avatar VTX sends it in one frame.
+TEST(MspStreamParser, ParsesAFullPackedScreen)
+{
+    constexpr uint8_t kRows = 20;
+    constexpr uint8_t kColumns = 53;
+    std::vector<uint8_t> payload = {MSP_DP_PACKED_SCREEN, 7, 0};
+    for (uint8_t row = 0; row < kRows; row++)
+    {
+        payload.insert(payload.end(), {static_cast<uint8_t>(4 + kColumns), row, 0, 0});
+        payload.insert(payload.end(), kColumns, static_cast<uint8_t>('A' + row));
+    }
+    CHECK(payload.size() > 1024);
+    MspStreamParser parser;
+    CollectingSink sink;
+    const std::vector<uint8_t> frame = encodeV2(182, payload);
+    parser.feed(frame.data(), frame.size(), sink);
+    REQUIRE(sink.items.size() == 1);
+    CHECK(sink.items[0].payload == payload);
+    DisplayPortRecorder recorder;
+    CHECK(decodePackedMspScreen(sink.items[0].payload.data(), sink.items[0].payload.size(), recorder));
+    CHECK_EQ(recorder.calls.size(), size_t{kRows + 2});
+}
+
 // Regression: an MSP v1 jumbo frame announcing more than 1024 bytes overflowed the old
 // air parser's message buffer. It must be skipped as a whole and parsing must continue.
 TEST(MspStreamParser, SkipsOversizedJumboFrameAndResyncs)
@@ -215,7 +238,7 @@ TEST(MspStreamParser, SkipsOversizedV2FrameAndResyncs)
 {
     MspStreamParser parser;
     CollectingSink sink;
-    std::vector<uint8_t> big(2000, 0x11);
+    std::vector<uint8_t> big(MspStreamParser::kMaxPayload + 1, 0x11);
     std::vector<uint8_t> stream = encodeV2(182, big);
     const std::vector<uint8_t> good = encodeV2(182, {4});
     stream.insert(stream.end(), good.begin(), good.end());

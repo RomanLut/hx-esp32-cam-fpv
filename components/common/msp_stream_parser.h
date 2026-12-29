@@ -49,7 +49,13 @@ struct MspStreamParserStats
 class MspStreamParser
 {
 public:
+#ifdef ESP_PLATFORM
     static constexpr uint16_t kMaxPayload = 1024;
+#else
+    // The Walksnail Avatar VTX packs a whole screen of the flight OSD into one frame since firmware 39.44.15. With all of
+    // the 53 x 20 characters in use that is more than 1024 bytes, and the VTX has room for up to 4096.
+    static constexpr uint16_t kMaxPayload = 4096;
+#endif
 
     void reset();
     // Drops a frame of which not even the header is complete. For a gap in the stream: what follows would be taken for
