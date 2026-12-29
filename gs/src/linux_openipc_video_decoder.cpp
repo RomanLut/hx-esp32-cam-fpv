@@ -12,6 +12,7 @@ extern "C"
 
 #ifdef GS_HAVE_ROCKCHIP_MPP
 #include <sys/stat.h>
+#include <rockchip/mpp_log.h>
 #include <rockchip/rk_mpi.h>
 #include <rga/im2d.h>
 #include <rga/rga.h>
@@ -685,6 +686,11 @@ bool OpenIpcVideoDecoder::openMpp(bool h265)
     {
         return false;
     }
+    // MPP cannot read the SEI of a Walksnail VTX and reports it for each picture, although the picture is fine. It reports with
+    // syslog(), and with the journal of the Radxa image switched off that writes to the text console: the kernel then
+    // scrolls the invisible console in MPP's parser thread, which took 70 % of a core and stalled the video. What stays
+    // are messages before an abort; failed calls are logged here.
+    mpp_set_log_level(MPP_LOG_FATAL);
     auto mpp = std::make_unique<MppBackend>();
     if (mpp_create(&mpp->ctx, &mpp->mpi) != MPP_OK)
     {

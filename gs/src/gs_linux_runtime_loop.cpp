@@ -514,7 +514,10 @@ void comms_thread_proc()
         {
             // Radxa loses decode/render headroom if this thread busy-polls the empty
             // FEC output queue; keep burst draining immediate, but sleep during idle gaps.
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            // Nothing is received here in Avatar mode, and with 1 ms this took 14 % of a core of the
+            // Radxa, which the decoder of the signal needs. The UART holds what comes in 10 ms.
+            const bool avatar = currentTransportKind() == gs::core::TransportKind::Avatar;
+            std::this_thread::sleep_for(std::chrono::milliseconds(avatar ? 10 : 1));
         }
     }
 }
