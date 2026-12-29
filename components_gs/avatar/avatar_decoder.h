@@ -197,6 +197,31 @@ private:
         // Which symbol of the block they are.
         int row;
     };
+    // A pair of symbols from both antennas of the VTX, as far as it was received: the sums for the best estimate of the two
+    // symbols of data in it, for each carrier. One is sent by each antenna first, then the other one, in part mirrored.
+    struct Pair
+    {
+        // How strongly each of the two symbols came in, how much one looks like the other, and what was received of each.
+        std::array<CarrierValues, 2> power;
+        CarrierValues alike_re;
+        CarrierValues alike_im;
+        std::array<CarrierValues, 2> sum_re;
+        std::array<CarrierValues, 2> sum_im;
+        int symbols = 0;
+    };
+    // How alike the turns between the pilots of each half are in some symbols, and their power.
+    struct Halves
+    {
+        std::array<float, 2> same = {};
+        std::array<float, 2> power = {};
+    };
+    // How many antennas the VTX uses for the layout with two.
+    enum class Senders
+    {
+        Unknown,
+        One,
+        Both,
+    };
     // Where m_quantized has a bit of the first code word. The bits of a carrier each have a part of their own there, which
     // consists of a stretch for each code word.
     struct BitPlace
@@ -268,7 +293,11 @@ private:
     // Symbols that are needed to find the burst.
     static constexpr int kLeastSymbols = 4;
     void measureTurns(const Symbol& symbol, Layout layout, int burst_symbol, int shift, Turns& turns) const;
+    float sameOf(const Turns& turns, Layout layout, int burst_symbol, size_t half) const;
     float fitOf(const Turns& turns, Layout layout, int burst_symbol) const;
+    void addHalves(const Turns& turns, Layout layout, int burst_symbol, Halves& halves) const;
+    static bool areBothSent(const Halves& halves);
+    bool isFromBothAntennas(const Match& match, int first, bool has_spectra);
     static float pilotQuality(float sum, int symbols);
     Match findPilots(Layout layout, int shift, std::optional<int> expected = std::nullopt) const;
     Match findKnownPilots(int shift, std::optional<int> expected) const;
@@ -276,6 +305,8 @@ private:
     int symbolsIn(const Match& match, int place) const;
     std::optional<int> placeOf(const Match& match) const;
     bool equalize(const Symbol& symbol, const Match& match, int burst_symbol, int bits_per_carrier, bool refine, Points& points, float& error, float& shape);
+    void addToPair(const Symbol& symbol, const Match& match, int burst_symbol);
+    void separatePair(const Row& row, int first_row, int bits_per_carrier, Points* points, float& errors, float& shape) const;
     bool m_read_replies = false;
     void readReply(size_t symbols, Block& block);
     static bool isAnswer(const Points& points);
@@ -329,6 +360,9 @@ private:
     // Which half of the pilots is not sent, or -1.
     int m_silent_comb = -1;
     std::array<Points, kBlockSymbols> m_points;
+    Pair m_pair;
+    // Of the last block that was read.
+    Senders m_senders = Senders::Unknown;
 
     // The received bits of a block, in the order of the air.
     std::vector<int8_t> m_quantized;

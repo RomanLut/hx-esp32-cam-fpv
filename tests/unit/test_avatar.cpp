@@ -271,11 +271,12 @@ TEST(Avatar, BindingReplies)
     content.messages = frameOf(identity);
     for (const PieceFormat format : {PieceFormat::BothAntennas, PieceFormat::OneAntenna})
     {
-        for (const bool repeated : {true, false})
+        for (const auto& [repeated, second_antenna] : {std::pair(true, 0.0), std::pair(false, 0.0), std::pair(true, 0.8), std::pair(false, 0.8)})
         {
             avatar_test::Conditions conditions;
             conditions.answer = true;
             conditions.repeated = repeated;
+            conditions.second_antenna = second_antenna;
             conditions.noise_db = 23;
             conditions.carrier_error = 31200;
             if (repeated)
@@ -894,6 +895,98 @@ TEST(Avatar, DecodesBlocks)
 
 //===================================================================================
 //===================================================================================
+// A VTX whose two antennas both send, one of them also much weaker, from the first piece on and later without a search. With
+// one receiving antenna there are only as many equations as unknown points, so whole pairs of symbols are needed.
+TEST(Avatar, DecodesBothAntennasOfTheVtx)
+{
+    std::mt19937 random(31);
+    for (const auto& [bits, noise_db] : {std::pair(2, 9.0), std::pair(4, 16.0), std::pair(6, 24.0)})
+    {
+        for (const double strength : {1.0, 0.5, 0.15})
+        {
+            for (const int place : {0, 3})
+            {
+                avatar_test::Conditions conditions;
+                conditions.second_antenna = strength;
+                conditions.carrier_error = 37000.0 * (place - 1.5);
+                conditions.noise_db = noise_db;
+                conditions.late_us = 6.5 + (place >= 2 ? 4 * kSymbolUs : 0.0);
+                const avatar_test::Content content = makeContent(static_cast<uint8_t>(100 + place), 900, random);
+                RecordingDecoder decoder(10);
+                const Reception recorded = decoder.decode(avatar_test::makeRecording(content, place, bits, conditions, random).data(), kUsedSamples, {});
+                REQUIRE(recorded.synced);
+                REQUIRE(recorded.blocks.size() == 1);
+                CHECK(recorded.blocks[0].complete);
+                CHECK(recorded.blocks[0].video == content.video);
+                CHECK(recorded.blocks[0].messages == content.messages);
+                for (const PieceFormat format : {PieceFormat::BothAntennas, PieceFormat::OneAntenna})
+                {
+                    if (format == PieceFormat::OneAntenna && bits == 6)
+                    {
+                        // Its converters are too rough for that.
+                        continue;
+                    }
+                    conditions.noise_db = noise_db + (format == PieceFormat::OneAntenna ? 5.0 : 1.0);
+                    const std::vector<uint64_t> piece = avatar_test::makePiece(content, place, bits, conditions, random, format);
+                    RecordingDecoder pieces(10);
+                    std::optional<double> offset;
+                    std::optional<double> start;
+                    for (int n = 0; n < 5; n++)
+                    {
+                        const Reception reception = pieces.decodePiece(piece.data(), offset, start, format);
+                        REQUIRE(reception.synced);
+                        REQUIRE(reception.blocks.size() == 1);
+                        CHECK(reception.blocks[0].complete);
+                        CHECK_EQ(reception.blocks[0].bits_per_carrier, bits);
+                        CHECK(reception.blocks[0].video == content.video);
+                        CHECK(reception.blocks[0].error_db < -5.0f);
+                        offset = reception.offset;
+                        start = reception.burst_start;
+                    }
+                }
+            }
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// One VTX after the other with the same decoder, as when another one is switched on: with one antenna, with two and with
+// one again. A few pieces may get lost until the decoder looks again.
+TEST(Avatar, NoticesHowManyAntennasSend)
+{
+    std::mt19937 random(32);
+    RecordingDecoder decoder(10);
+    decoder.expectBits(4);
+    std::optional<double> offset;
+    std::optional<double> start;
+    for (const double strength : {0.0, 1.0, 0.0})
+    {
+        avatar_test::Conditions conditions;
+        conditions.second_antenna = strength;
+        conditions.noise_db = 20.0;
+        conditions.late_us = 6.5;
+        const avatar_test::Content content = makeContent(7, 900, random);
+        const std::vector<uint64_t> piece = avatar_test::makePiece(content, 0, 4, conditions, random);
+        int lost = 0;
+        for (int n = 0; n < 20; n++)
+        {
+            const Reception reception = decoder.decodePiece(piece.data(), offset, start);
+            REQUIRE(reception.synced);
+            REQUIRE(reception.blocks.size() == 1);
+            const bool read = reception.blocks[0].complete;
+            CHECK(!read || reception.blocks[0].video == content.video);
+            CHECK(read || lost == n);
+            lost += read ? 0 : 1;
+            offset = reception.offset;
+            start = reception.burst_start;
+        }
+        CHECK(lost <= 2);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // Pieces of the converters' samples: everything that the unfolding has to put right, on all channels, with both samples
 // of a word and the errors of the converters. The start is found with a right, a wrong and no expectation.
 TEST(Avatar, DecodesPieces)
@@ -936,11 +1029,12 @@ TEST(Avatar, DecodesPieces)
         }
     }
     // An answer of the VTX is known as one, also with a weak signal, and there is no answer in video that cannot be read.
-    for (const double noise_db : {25.0, 10.0, 5.0})
+    for (const auto& [noise_db, second_antenna] : {std::pair(25.0, 0.0), std::pair(10.0, 0.0), std::pair(5.0, 0.0), std::pair(25.0, 1.0), std::pair(10.0, 0.7), std::pair(5.0, 0.7)})
     {
         for (const bool answer : {true, false})
         {
             avatar_test::Conditions conditions;
+            conditions.second_antenna = second_antenna;
             conditions.noise_db = noise_db;
             conditions.answer = answer;
             RecordingDecoder decoder(static_cast<int>(conditions.offset_mhz));

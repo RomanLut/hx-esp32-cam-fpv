@@ -117,69 +117,82 @@ std::array<std::vector<Complex>, 2> makeSignal(const Content& content, int place
             continue;
         }
         const Row& row = rowOf(Layout::TwoAntennas, symbol);
-        std::vector<Complex> carriers(kCarriers);
         const int pair = symbol / 2;
-        const bool odd_pilots = symbol % 2 == 0 ? pair % 3 != 2 : pair % 3 == 2;
-        for (size_t k = 0; k < kPilots; k++)
+        // Each antenna of the VTX has its own half of the pilots, and sends the other one of the two symbols of data.
+        for (size_t sender = 0; sender < (conditions.second_antenna > 0.0 ? 2 : 1); sender++)
         {
-            if (((carrierNumber(row.pilots[k]) & 1) != 0) == odd_pilots)
+            std::vector<Complex> carriers(kCarriers);
+            const bool odd_pilots = (symbol % 2 == 0 ? pair % 3 != 2 : pair % 3 == 2) != (sender == 1);
+            for (size_t k = 0; k < kPilots; k++)
             {
-                carriers[row.pilots[k]] = row.pilot_signs[k];
-            }
-        }
-        const int in_block = symbol - kHeaderSymbols - place * kBlockSymbols;
-        const bool ours = in_block >= 0 && in_block < kBlockSymbols;
-        const int block_pair = (symbol + kBurstSymbols * 6 - kHeaderSymbols) / 2;
-        const int data_row = in_block / 2 * 2 + ((block_pair % 3 != 1) != odd_pilots ? 1 : 0);
-        for (size_t d = 0; d < kDataCarriers; d++)
-        {
-            Complex point;
-            if (ours)
-            {
-                std::array<uint8_t, kMostBits> bits;
-                for (int b = 0; b < bits_per_carrier; b++)
+                if (((carrierNumber(row.pilots[k]) & 1) != 0) == odd_pilots)
                 {
-                    // All inverted but the first one.
-                    const size_t at = static_cast<size_t>((data_row * kDataCarriers + static_cast<int>(d)) * bits_per_carrier + b);
-                    bits[static_cast<size_t>(b)] = on_air[at] ^ (b > 0 ? 1 : 0);
-                }
-                point = Complex(levelOf(bits.data(), half), levelOf(&bits[static_cast<size_t>(half)], half)) / unit;
-                if (conditions.answer)
-                {
-                    point = Complex(on_air[data_row * kDataCarriers + d] ? 1.0 : -1.0, 0.0);
+                    carriers[row.pilots[k]] = row.pilot_signs[k];
                 }
             }
-            else
+            const int in_block = symbol - kHeaderSymbols - place * kBlockSymbols;
+            const bool ours = in_block >= 0 && in_block < kBlockSymbols;
+            const int block_pair = (symbol + kBurstSymbols * 6 - kHeaderSymbols) / 2;
+            const int data_row = in_block / 2 * 2 + ((block_pair % 3 != 1) != odd_pilots ? 1 : 0);
+            for (size_t d = 0; d < kDataCarriers; d++)
             {
-                point = Complex((random() & 1) != 0 ? 0.7071 : -0.7071, (random() & 1) != 0 ? 0.7071 : -0.7071);
-            }
-            if (symbol % 2 != 0)
-            {
-                const bool middle = block_pair % 3 == 1;
-                point = std::conj(point) * (middle != odd_pilots ? 1.0 : -1.0);
-            }
-            carriers[row.data[d]] = point * static_cast<double>(row.data_signs[d]);
-        }
-        for (int n = 0; n < kCarriers; n++)
-        {
-            const double frequency = carrierNumber(n) * kCarrierSpacing;
-            for (size_t antenna = 0; antenna < 2; antenna++)
-            {
-                Complex channel = antenna == 0 ? Complex(1.0) : std::polar(0.8, 1.1);
-                if (conditions.echoes)
+                Complex point;
+                if (ours)
                 {
-                    channel += std::polar(0.3, 2.0 + 2.0 * static_cast<double>(antenna) - 2.0 * std::numbers::pi * frequency * 60e-9);
-                    channel += std::polar(0.12, 3.0 + static_cast<double>(antenna) - 2.0 * std::numbers::pi * frequency * 180e-9);
+                    std::array<uint8_t, kMostBits> bits;
+                    for (int b = 0; b < bits_per_carrier; b++)
+                    {
+                        // All inverted but the first one.
+                        const size_t at = static_cast<size_t>((data_row * kDataCarriers + static_cast<int>(d)) * bits_per_carrier + b);
+                        bits[static_cast<size_t>(b)] = on_air[at] ^ (b > 0 ? 1 : 0);
+                    }
+                    point = Complex(levelOf(bits.data(), half), levelOf(&bits[static_cast<size_t>(half)], half)) / unit;
+                    if (conditions.answer)
+                    {
+                        point = Complex(on_air[data_row * kDataCarriers + d] ? 1.0 : -1.0, 0.0);
+                    }
                 }
-                // The symbol itself begins behind its prefix.
-                const double start_us = first / per_us - symbol_start - kPrefix / 22.4;
-                Complex value = carriers[static_cast<size_t>(n)] * channel * std::polar(1.0, 2.0 * std::numbers::pi * frequency * start_us * 1e-6);
-                const Complex step = std::polar(1.0, 2.0 * std::numbers::pi * frequency / (per_us * 1e6));
-                Complex* out = received[antenna].data();
-                for (int s = first; s < last; s++)
+                else
                 {
-                    out[s] += value;
-                    value *= step;
+                    point = Complex((random() & 1) != 0 ? 0.7071 : -0.7071, (random() & 1) != 0 ? 0.7071 : -0.7071);
+                }
+                if (symbol % 2 != 0)
+                {
+                    const bool middle = block_pair % 3 == 1;
+                    point = std::conj(point) * (middle != odd_pilots ? 1.0 : -1.0);
+                }
+                carriers[row.data[d]] = point * static_cast<double>(row.data_signs[d]);
+            }
+            for (int n = 0; n < kCarriers; n++)
+            {
+                const double frequency = carrierNumber(n) * kCarrierSpacing;
+                for (size_t antenna = 0; antenna < 2; antenna++)
+                {
+                    Complex channel = antenna == 0 ? Complex(1.0) : std::polar(0.8, 1.1);
+                    if (conditions.echoes)
+                    {
+                        channel += std::polar(0.3, 2.0 + 2.0 * static_cast<double>(antenna) - 2.0 * std::numbers::pi * frequency * 60e-9);
+                        channel += std::polar(0.12, 3.0 + static_cast<double>(antenna) - 2.0 * std::numbers::pi * frequency * 180e-9);
+                    }
+                    if (sender == 1)
+                    {
+                        // Another way to each receiving antenna.
+                        channel = conditions.second_antenna * (antenna == 0 ? std::polar(0.9, 2.0) : std::polar(1.0, -1.5));
+                        if (conditions.echoes)
+                        {
+                            channel += conditions.second_antenna * std::polar(0.35, 0.5 - static_cast<double>(antenna) - 2.0 * std::numbers::pi * frequency * 90e-9);
+                        }
+                    }
+                    // The symbol itself begins behind its prefix.
+                    const double start_us = first / per_us - symbol_start - kPrefix / 22.4;
+                    Complex value = carriers[static_cast<size_t>(n)] * channel * std::polar(1.0, 2.0 * std::numbers::pi * frequency * start_us * 1e-6);
+                    const Complex step = std::polar(1.0, 2.0 * std::numbers::pi * frequency / (per_us * 1e6));
+                    Complex* out = received[antenna].data();
+                    for (int s = first; s < last; s++)
+                    {
+                        out[s] += value;
+                        value *= step;
+                    }
                 }
             }
         }

@@ -43,6 +43,8 @@ struct Conditions
     // A BPSK reply, with the carrier repetition used during discovery.
     bool answer = false;
     bool repeated = true;
+    // The second antenna of the VTX sends too, so many times as strong as the first one. 0: it is silent.
+    double second_antenna = 0.0;
 };
 
 // The signal of an Avatar VTX for tests, made after the description of the format and not with the decoder's own steps.
