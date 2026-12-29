@@ -33,6 +33,9 @@ private:
 //===================================================================================
 // The transform of the 2048 samples of a symbol, forward, with the frequency corrected on the way and the negative carriers
 // first. Not for several threads at once.
+// The NPU of the Radxa ZERO 3 (RK3566) does not help: it computes the two steps of all transforms of a piece as matrix
+// products without an error in 0.45 ms, but the calls cost the processor 0.15 of the 0.57 ms that this takes, and moving
+// 700 KB there and back about the rest (estimated).
 class SymbolFft
 {
 public:
@@ -53,17 +56,18 @@ private:
     static constexpr size_t kParts = 8;
     static constexpr size_t kPartSize = kSize / kParts;
 
-    // The turns between the parts and the rest, without an offset and with it: for each four samples of a part the real
-    // numbers for all eight parts, then the imaginary ones.
-    std::vector<float> m_plain_turns;
+    // The turns between the parts and the rest, for each four samples of a part: those of the parts 0 and 1 with the offset,
+    // and what makes the ones of all other parts out of these. Real numbers, then imaginary ones.
+    static constexpr size_t kTurnsSize = 32;
     std::vector<float> m_turns;
+    // Those of part 1 without an offset.
+    std::vector<float> m_plain_turns;
     // Of the offset alone, from part to part: the real numbers, then the imaginary ones.
     std::array<float, 16> m_part_turns = {};
     // Of the transform of a part.
     std::vector<float> m_small_turns;
     // For four parts side by side.
     std::vector<float> m_work;
-    std::vector<float> m_more_work;
 };
 
 } // namespace gs::avatar

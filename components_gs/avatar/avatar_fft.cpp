@@ -219,24 +219,28 @@ void Fft::transform(float* __restrict re, float* __restrict im)
 //===================================================================================
 // The transform of a part is one step of 8 without turns, one of 8 with 8 groups, and one of 4 with 64 groups.
 SymbolFft::SymbolFft()
-    : m_work(2 * kSize), m_more_work(kSize)
+    : m_work(2 * kSize)
 {
     const auto turn = [](size_t numerator, size_t size) { return std::polar(1.0, -2.0 * std::numbers::pi * static_cast<double>(numerator % size) / static_cast<double>(size)); };
-    for (size_t n = 0; n < kPartSize; n += 4)
+    const auto addFour = [&turn](std::vector<float>& to, size_t n, size_t part)
     {
         for (int is_im = 0; is_im < 2; is_im++)
         {
-            for (size_t part = 0; part < kParts; part++)
+            for (size_t lane = 0; lane < 4; lane++)
             {
-                for (size_t lane = 0; lane < 4; lane++)
-                {
-                    const std::complex<double> value = turn((n + lane) * part, kSize);
-                    m_plain_turns.push_back(static_cast<float>(is_im != 0 ? value.imag() : value.real()));
-                }
+                const std::complex<double> value = turn((n + lane) * part, kSize);
+                to.push_back(static_cast<float>(is_im != 0 ? value.imag() : value.real()));
             }
         }
+    };
+    for (size_t n = 0; n < kPartSize; n += 4)
+    {
+        addFour(m_plain_turns, n, 1);
+        for (const size_t part : {0, 1, 2, 4})
+        {
+            addFour(m_turns, n, part);
+        }
     }
-    m_turns = m_plain_turns;
     const auto addTurns = [&](size_t radix, size_t groups)
     {
         for (size_t group = 0; group < groups; group++)
@@ -278,15 +282,14 @@ void SymbolFft::setOffset(double carriers)
     const std::complex<double> step = std::polar(1.0, angle * 4.0);
     const Four step_re = all(static_cast<float>(step.real()));
     const Four step_im = all(static_cast<float>(step.imag()));
-    for (size_t at = 0; at < m_turns.size(); at += 8 * kParts)
+    const float* plain = m_plain_turns.data();
+    for (size_t at = 0; at < m_turns.size(); at += kTurnsSize, plain += 8)
     {
-        for (size_t part = 0; part < kParts; part++)
-        {
-            const float* const from = &m_plain_turns[at + 4 * part];
-            const Complexes value = turned(loadBoth(from, from + 4 * kParts), turn.re, turn.im);
-            store(&m_turns[at + 4 * part], value.re);
-            store(&m_turns[at + 4 * part + 4 * kParts], value.im);
-        }
+        store(&m_turns[at], turn.re);
+        store(&m_turns[at + 4], turn.im);
+        const Complexes one = turned(loadBoth(plain, plain + 4), turn.re, turn.im);
+        store(&m_turns[at + 8], one.re);
+        store(&m_turns[at + 12], one.im);
         turn = turned(turn, step_re, step_im);
     }
 }
@@ -294,20 +297,28 @@ void SymbolFft::setOffset(double carriers)
 //===================================================================================
 //===================================================================================
 // The first step makes eight parts of 256 samples that are transformed on their own. Every eighth carrier comes from the
-// same part, so four parts side by side give four carriers side by side, and nothing has to be sorted. Such four and their
-// work memory take 16 KB: on the Oculus Go steps over all samples, with four times as much memory, took twice as long.
+// same part, so four parts side by side give four carriers side by side, and nothing has to be sorted. Such four take 8 KB
+// of work memory: on the Oculus Go steps over all samples, with much more memory, took twice as long.
 template <typename Value>
 void SymbolFft::run(const Value* in_re, const Value* in_im, float scale, float* out_re, float* out_im)
 {
     // For each of the 256 samples the real numbers of four parts, then the imaginary ones; the other four parts behind that.
     constexpr size_t kFourParts = 8 * kPartSize;
-    constexpr size_t kAhead = 32;
+    constexpr size_t kTurnsAhead = 6 * kTurnsSize;
     constexpr size_t kSamplesAhead = 128 / sizeof(Value);
     const Four scales = all(scale);
     float* const work = m_work.data();
-    float* const more_work = m_more_work.data();
     const float* turns = m_turns.data();
-    for (size_t n = 0; n < kPartSize; n += 4, turns += 8 * kParts)
+    // The first ones of each part, which nobody asks for below.
+    for (size_t part = 0; part < kParts; part++)
+    {
+        for (size_t n = 0; n < kSamplesAhead; n += kSamplesAhead / 2)
+        {
+            __builtin_prefetch(in_re + n + part * kPartSize);
+            __builtin_prefetch(in_im + n + part * kPartSize);
+        }
+    }
+    for (size_t n = 0; n < kPartSize; n += 4, turns += kTurnsSize)
     {
         std::array<Complexes, 8> x;
         for (size_t part = 0; part < kParts; part++)
@@ -322,15 +333,25 @@ void SymbolFft::run(const Value* in_re, const Value* in_im, float scale, float* 
             __builtin_prefetch(in_re + n + kSamplesAhead + part * kPartSize);
             __builtin_prefetch(in_im + n + kSamplesAhead + part * kPartSize);
         }
-        for (size_t line = 0; line < 4; line++)
-        {
-            __builtin_prefetch(turns + 8 * kAhead + 16 * line);
-        }
+        __builtin_prefetch(turns + kTurnsAhead);
+        __builtin_prefetch(turns + kTurnsAhead + 16);
         turnSeven(x, m_part_turns.data());
         transformEight(x);
+        // With all eight in the table it takes 16 KB, half of the first cache, and each transform had to fetch it again.
+        std::array<Complexes, 8> turn;
+        turn[0] = loadBoth(turns, turns + 4);
+        turn[1] = loadBoth(turns + 8, turns + 12);
+        const Complexes by_two = loadBoth(turns + 16, turns + 20);
+        const Complexes by_four = loadBoth(turns + 24, turns + 28);
+        turn[2] = turned(turn[0], by_two.re, by_two.im);
+        turn[3] = turned(turn[1], by_two.re, by_two.im);
+        for (size_t part = 0; part < 4; part++)
+        {
+            turn[part + 4] = turned(turn[part], by_four.re, by_four.im);
+        }
         for (size_t part = 0; part < kParts; part++)
         {
-            x[part] = turned(x[part], load(turns + 4 * part), load(turns + 4 * part + 4 * kParts));
+            x[part] = turned(x[part], turn[part].re, turn[part].im);
         }
         for (size_t half = 0; half < 2; half++)
         {
@@ -359,7 +380,7 @@ void SymbolFft::run(const Value* in_re, const Value* in_im, float scale, float* 
             transformEight(x);
             for (size_t k = 0; k < 8; k++)
             {
-                float* const to = more_work + 8 * (n + 32 * k);
+                float* const to = own + 8 * (n + 32 * k);
                 store(to, x[k].re);
                 store(to + 4, x[k].im);
             }
@@ -372,14 +393,14 @@ void SymbolFft::run(const Value* in_re, const Value* in_im, float scale, float* 
                 std::array<Complexes, 8> x;
                 for (size_t k = 0; k < 8; k++)
                 {
-                    const float* const from = more_work + 8 * (32 * group + 4 * k + n);
+                    const float* const from = own + 8 * (32 * group + 4 * k + n);
                     x[k] = loadBoth(from, from + 4);
                 }
                 turnSeven(x, small_turns);
                 transformEight(x);
                 for (size_t k = 0; k < 8; k++)
                 {
-                    float* const to = own + 8 * (4 * (group + 8 * k) + n);
+                    float* const to = own + 8 * (32 * group + 4 * k + n);
                     store(to, x[k].re);
                     store(to + 4, x[k].im);
                 }
@@ -387,7 +408,8 @@ void SymbolFft::run(const Value* in_re, const Value* in_im, float scale, float* 
         }
         for (size_t group = 0; group < 64; group++, small_turns += 8)
         {
-            const float* const from = own + 32 * group;
+            // Every step before this one works in place, which saves work memory and leaves the groups in another order.
+            const float* const from = own + 32 * (group / 8 + group % 8 * 8);
             Complexes a = loadBoth(from, from + 4);
             Complexes b = loadBoth(from + 8, from + 12);
             Complexes c = loadBoth(from + 16, from + 20);

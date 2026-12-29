@@ -59,6 +59,14 @@ constexpr size_t kRecordSize = 2 * kInfoBits / 8;
 constexpr size_t kRecordHeader = 8;
 constexpr uint8_t kRecordMark = 0x5a;
 
+// One carrier in eight is enough for the mean size of the bits.
+constexpr size_t kMeanStep = 32;
+// takeBits() asks for the points so many places ahead. All of them are 170 KB, too much for a cache that four threads share,
+// and a processor that works strictly in order (Cortex-A55) stands still until each one has come.
+constexpr size_t kPointsAhead = 96;
+constexpr size_t kPlacesAhead = 24;
+constexpr size_t kCacheLine = 64;
+
 //===================================================================================
 //===================================================================================
 // Distance between two neighbouring levels of a constellation is 2 divided by this, for a mean power of 1.
@@ -505,6 +513,14 @@ float RecordingDecoder::findSymbols(std::optional<size_t> expected, size_t& star
             {
                 for (size_t n = from; n < until; n += 4)
                 {
+                    if (n % 16 == 0)
+                    {
+                        // The same place of the next symbol, too far away for the processor to know.
+                        __builtin_prefetch(re + n + kSymbolSize);
+                        __builtin_prefetch(im + n + kSymbolSize);
+                        __builtin_prefetch(re + n + kSymbolSize + kFftSize);
+                        __builtin_prefetch(im + n + kSymbolSize + kFftSize);
+                    }
                     const Four r = loadScaled(re + n, scales);
                     const Four i = loadScaled(im + n, scales);
                     const Four late_r = loadScaled(re + n + kFftSize, scales);
@@ -906,8 +922,8 @@ namespace
 // Straight lines between the values at the pilots, and the last value beyond them. Real and imaginary parts at once.
 void drawLines(const Row& row, const std::array<std::array<float, kPilots>, 2>& values, size_t first_pilot, size_t pilot_step, std::array<CarrierValues, 2>& to)
 {
-    // With a place for carrier 0, which is not in use.
-    std::array<std::array<float, kCarriers + 1 + kSpare>, 2> lines;
+    // The places have one for carrier 0, which is not in use and does not get a value: `to` goes on with the next one.
+    constexpr size_t kHalf = kCarriers / 2;
     const size_t count = kPilots / pilot_step;
     const auto placeOf = [&](size_t k) { return static_cast<size_t>(carrierNumber(row.pilots[first_pilot + k * pilot_step]) + kCarriers / 2); };
     const size_t first = placeOf(0);
@@ -917,7 +933,7 @@ void drawLines(const Row& row, const std::array<std::array<float, kPilots>, 2>& 
     const float usual_part = 1.0f / static_cast<float>(usual_width);
     for (size_t part = 0; part < 2; part++)
     {
-        std::fill_n(lines[part].begin(), first, values[part][0]);
+        std::fill_n(to[part].begin(), first, values[part][0]);
     }
     size_t from = first;
     for (size_t k = 0; k + 1 < count; k++)
@@ -931,22 +947,27 @@ void drawLines(const Row& row, const std::array<std::array<float, kPilots>, 2>& 
             const float step = (values[part][k + 1] - value) * a_part;
             Four points = all(value) + all(step) * Four{0.0f, 1.0f, 2.0f, 3.0f};
             const Four steps = all(4.0f * step);
-            float* line = lines[part].data() + from;
+            // The one line across carrier 0 is drawn aside.
+            std::array<float, 64> across;
+            const bool is_across = from < kHalf && until > kHalf;
+            float* const line = is_across ? across.data() : to[part].data() + (from < kHalf ? from : from - 1);
             for (size_t n = 0; n < width; n += 4)
             {
                 store(line + n, points);
                 points += steps;
             }
+            if (is_across)
+            {
+                std::copy_n(across.begin(), kHalf - from, to[part].begin() + static_cast<ptrdiff_t>(from));
+                std::copy_n(across.begin() + static_cast<ptrdiff_t>(kHalf + 1 - from), until - kHalf - 1, to[part].begin() + kHalf);
+            }
         }
         from = until;
     }
-    constexpr size_t kHalf = kCarriers / 2;
     for (size_t part = 0; part < 2; part++)
     {
         // The lines may have written behind the last pilot.
-        std::fill_n(lines[part].begin() + static_cast<ptrdiff_t>(last), kCarriers + 1 - last, values[part][count - 1]);
-        std::copy_n(lines[part].begin(), kHalf, to[part].begin());
-        std::copy_n(lines[part].begin() + kHalf + 1, kHalf, to[part].begin() + kHalf);
+        std::fill_n(to[part].begin() + static_cast<ptrdiff_t>(last - 1), kCarriers + 1 - last, values[part][count - 1]);
     }
 }
 
@@ -1206,23 +1227,46 @@ struct Sum
 template <typename SumAt>
 void combine(size_t antennas, const Row& row, DataValues& point_re, DataValues& point_im, DataValues& inverse_power, SumAt sumAt)
 {
-    CarrierValues all_re;
-    CarrierValues all_im;
-    CarrierValues all_inverse;
+    // Only some carriers at a time, which stay in the first cache: from `begin` to `done`.
+    constexpr size_t kPiece = 128;
+    // With the run of data that was not complete yet and what copyRun() reads behind the end.
+    alignas(16) std::array<std::array<float, kPiece + 2 * kSpare>, 3> pieces;
+    size_t begin = 0;
+    size_t done = 0;
     withAntennas(antennas, [&](auto count)
     {
-        for (size_t n = 0; n < kCarriers; n += 4)
+        const auto goOn = [&](size_t at)
         {
-            const Sum sum = sumAt(n, count);
-            const Four inverse = inverseOf(larger(sum.power, all(1e-9f)));
-            store(&all_re[n], sum.re * inverse);
-            store(&all_im[n], sum.im * inverse);
-            store(&all_inverse[n], inverse);
-        }
+            const size_t kept = std::min(at / 4 * 4, done);
+            for (std::array<float, kPiece + 2 * kSpare>& piece : pieces)
+            {
+                for (size_t n = kept; n < done; n += 4)
+                {
+                    store(&piece[n - kept], load(&piece[n - begin]));
+                }
+            }
+            begin = kept;
+            const size_t end = std::min<size_t>(done + kPiece, kCarriers);
+            for (; done < end; done += 4)
+            {
+                const Sum sum = sumAt(done, count);
+                const Four inverse = inverseOf(larger(sum.power, all(1e-9f)));
+                store(&pieces[0][done - begin], sum.re * inverse);
+                store(&pieces[1][done - begin], sum.im * inverse);
+                store(&pieces[2][done - begin], inverse);
+            }
+        };
+        forRunsOfData(row, [&](size_t at, size_t d, auto values)
+        {
+            if (at + values > done && done < kCarriers)
+            {
+                goOn(at);
+            }
+            copyRun(&pieces[0][at - begin], &point_re[d], values);
+            copyRun(&pieces[1][at - begin], &point_im[d], values);
+            copyRun(&pieces[2][at - begin], &inverse_power[d], values);
+        });
     });
-    takeData(row, all_re, point_re);
-    takeData(row, all_im, point_im);
-    takeData(row, all_inverse, inverse_power);
 }
 
 //===================================================================================
@@ -1845,26 +1889,30 @@ inline void RecordingDecoder::forBits(const Points& points, size_t axis, size_t 
 
 //===================================================================================
 //===================================================================================
+// Adds a symbol to m_sizes, for the mean that takeBits() needs. To be called while its points are still in the cache.
+template <int kBits>
+void RecordingDecoder::addSizes(const Points& points)
+{
+    Four sum = load(m_sizes.data());
+    for (size_t d = 0; d < kDataCarriers; d += kMeanStep)
+    {
+        for (size_t axis = 0; axis < 2; axis++)
+        {
+            forBits<kBits>(points, axis, d, [&sum](size_t, Four value) { sum += sizeOf(value); });
+        }
+    }
+    store(m_sizes.data(), sum);
+}
+
+//===================================================================================
+//===================================================================================
 // Brings the bits of all symbols into the numbers of LdpcDecoder, of the same mean size for every block.
 template <int kBits>
 void RecordingDecoder::takeBits(size_t symbols)
 {
     constexpr size_t kGroups = static_cast<size_t>(kBlockSymbols) * kDataCarriers;
-    // One carrier in eight is enough for a mean.
-    constexpr size_t kMeanStep = 32;
-    Four sum = {};
-    for (size_t s = 0; s < symbols; s++)
-    {
-        for (size_t d = 0; d < kDataCarriers; d += kMeanStep)
-        {
-            for (size_t axis = 0; axis < 2; axis++)
-            {
-                forBits<kBits>(m_points[s], axis, d, [&sum](size_t, Four value) { sum += sizeOf(value); });
-            }
-        }
-    }
     constexpr float kMeanSize = 20.0f;
-    const Four scale = all(kMeanSize * static_cast<float>(symbols * kDataCarriers / kMeanStep * 4 * kBits) / std::max(sumOf(sum), 1e-9f));
+    const Four scale = all(kMeanSize * static_cast<float>(symbols * kDataCarriers / kMeanStep * 4 * kBits) / std::max(sumOf(load(m_sizes.data())), 1e-9f));
 
     // A bit that was not received is 0, and only that.
     constexpr auto kOne = static_cast<int8_t>(LdpcDecoder::kMostSure);
@@ -1876,6 +1924,9 @@ void RecordingDecoder::takeBits(size_t symbols)
         int8_t* to = &m_quantized[static_cast<size_t>(points.row) * kDataCarriers];
         for (size_t d = 0; d < kDataCarriers; d += 16)
         {
+            __builtin_prefetch(&points.re[d] + kPointsAhead);
+            __builtin_prefetch(&points.im[d] + kPointsAhead);
+            __builtin_prefetch(&points.trust[d] + kPointsAhead);
             std::array<std::array<FourInts, 4>, kBits> numbers;
             for (size_t axis = 0; axis < 2; axis++)
             {
@@ -1925,6 +1976,11 @@ void RecordingDecoder::takeSigns(size_t parts, size_t stretches)
             const int8_t* from = &m_quantized[part * part_size + line];
             for (size_t stretch = 0; stretch < stretches; stretch++, from += stretch_size)
             {
+                // Once for each cache line, and not for all stretches at the same time.
+                if (line % kCacheLine == stretch % 4 * 16)
+                {
+                    __builtin_prefetch(from + 2 * kCacheLine);
+                }
                 const Bytes bits = loaded<Bytes>(from);
                 Bytes& one = ones[stretch / 8];
                 Bytes& known = sure[stretch / 8];
@@ -2130,8 +2186,12 @@ void RecordingDecoder::correct(Block& block)
         m_filling.begin(static_cast<size_t>(words));
         // Each line begins with another word.
         const auto turned = [words, all_words](uint64_t bits, int by) { return (bits >> by | bits << (words - by)) & all_words; };
-        for (const BitPlace& place : places)
+        for (size_t n = 0; n < places.size(); n++)
         {
+            const BitPlace& place = places[n];
+            const BitPlace& later = places[std::min(n + kPlacesAhead, places.size() - 1)];
+            __builtin_prefetch(&m_line_sure[later.line]);
+            __builtin_prefetch(&m_line_ones[later.line]);
             const uint64_t sure = turned(m_line_sure[place.line], place.stretch);
             m_filling.set(place.filling, ~sure & all_words, turned(m_line_ones[place.line], place.stretch) & sure);
         }
@@ -2155,29 +2215,20 @@ void RecordingDecoder::correct(Block& block)
         m_filling_way.tried(std::popcount(filled) * 5 >= words);
     }
     int failures = 0;
+    const int8_t* left_word = nullptr;
     for (int word = 0; word < words; word++)
     {
         if ((m_known.right >> word & 1) != 0)
         {
             continue;
         }
-        int8_t* bits = m_ldpc.bits();
-        // Each word lies one stretch behind the one before it, and goes round at the end of the part.
-        const size_t part_size = m_quantized.size() / static_cast<size_t>(block.bits_per_carrier);
-        const size_t behind = static_cast<size_t>(word) * part_size / static_cast<size_t>(words);
-        const int8_t* from = m_quantized.data() + behind;
-        for (auto place = places.begin(); place != places.end(); from += part_size)
+        if (left_word == nullptr)
         {
-            const auto end = place + kCodeBits / block.bits_per_carrier;
-            for (; place != end && place->place + behind < part_size; ++place)
-            {
-                bits[place->bit] = from[place->place];
-            }
-            for (; place != end; ++place)
-            {
-                bits[place->bit] = from[place->place - static_cast<ptrdiff_t>(part_size)];
-            }
+            collectWords(places, static_cast<size_t>(block.bits_per_carrier), static_cast<size_t>(words), all_words & ~m_known.right);
+            left_word = m_left_words.data();
         }
+        std::copy_n(left_word, kCodeBits, m_ldpc.bits());
+        left_word += kCodeBits;
         if (m_ldpc.correct(kMostRounds))
         {
             m_known.right |= uint64_t{1} << word;
@@ -2204,6 +2255,46 @@ void RecordingDecoder::correct(Block& block)
             content[at] ^= scrambler[at];
         }
         block.complete = readContent(content, block);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Fills m_left_words with the words of the mask `which`, all in one pass. Each word has bits in nearly every cache line of
+// m_quantized, 110 KB with 6 bits per carrier: when every word fetched its own, that took a third of the time.
+void RecordingDecoder::collectWords(const std::vector<BitPlace>& places, size_t parts, size_t words, uint64_t which)
+{
+    const size_t stretch_size = kCodeBits / parts;
+    const size_t part_size = stretch_size * words;
+    std::array<std::array<uint16_t, 2>, kCodeBits> place_of_line;
+    for (const BitPlace& place : places)
+    {
+        place_of_line[place.line] = {place.place, place.bit};
+    }
+    m_left_words.resize(static_cast<size_t>(std::popcount(which)) * kCodeBits);
+    for (size_t part = 0; part < parts; part++)
+    {
+        const int8_t* const from = &m_quantized[part * part_size];
+        for (size_t begin = 0; begin < stretch_size; begin += kCacheLine)
+        {
+            const size_t end = std::min(begin + kCacheLine, stretch_size);
+            for (size_t stretch = 0; stretch < words; stretch++)
+            {
+                __builtin_prefetch(from + stretch * stretch_size + end);
+            }
+            const std::array<uint16_t, 2>* const line_places = &place_of_line[part * stretch_size];
+            int8_t* to = m_left_words.data();
+            for (uint64_t left = which; left != 0; left &= left - 1, to += kCodeBits)
+            {
+                // Each word lies one stretch behind the one before it, and goes round at the end of the part.
+                const size_t behind = static_cast<size_t>(std::countr_zero(left)) * stretch_size;
+                for (size_t line = begin; line < end; line++)
+                {
+                    const size_t place = line_places[line][0] + behind;
+                    to[line_places[line][1]] = from[place < part_size ? place : place - part_size];
+                }
+            }
+        }
     }
 }
 
@@ -2497,6 +2588,7 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
             block.place = place;
             block.symbols = symbols;
             block.bits_per_carrier = bits;
+            m_sizes = {};
             size_t usable = 0;
             float errors = 0.0f;
             int counted = 0;
@@ -2536,6 +2628,11 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
                     if (std::exchange(m_pair.symbols, 0) == 2 || m_antennas == 2)
                     {
                         separatePair(rowOf(match.layout, burst_symbol), row / 2 * 2, bits, &m_points[usable], errors, shape);
+                        withBits(bits, [&](auto constant)
+                        {
+                            addSizes<decltype(constant)::value>(m_points[usable]);
+                            addSizes<decltype(constant)::value>(m_points[usable + 1]);
+                        });
                         usable += 2;
                         counted += 2;
                         shapes += has_shape ? 0.0f : 2.0f * shape;
@@ -2571,6 +2668,7 @@ Reception RecordingDecoder::decodeSamples(Reception result, std::optional<double
                     row = row / 2 * 2 + static_cast<int>(order.which[sent]);
                 }
                 points.row = row;
+                withBits(bits, [&](auto constant) { addSizes<decltype(constant)::value>(points); });
                 usable++;
             }
             if (one_pass)

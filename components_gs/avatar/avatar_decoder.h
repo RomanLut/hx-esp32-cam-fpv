@@ -313,10 +313,13 @@ private:
     template <int kBits, typename Run>
     static void forBits(const Points& points, size_t axis, size_t d, Run run);
     template <int kBits>
+    void addSizes(const Points& points);
+    template <int kBits>
     void takeBits(size_t symbols);
     void takeSigns(size_t parts, size_t stretches);
     void takeCarriers(const Symbol& symbol, size_t antenna, int shift, float slope, Carriers& to) const;
     void correct(Block& block);
+    void collectWords(const std::vector<BitPlace>& places, size_t parts, size_t words, uint64_t which);
     static bool readContent(const std::vector<uint8_t>& bits, Block& block);
     // One part of m_quantized after the other.
     const std::vector<BitPlace>& placesOf(int bits_per_carrier);
@@ -361,6 +364,8 @@ private:
     int m_silent_comb = -1;
     std::array<Points, kBlockSymbols> m_points;
     Pair m_pair;
+    // How sure all bits of m_points are, added up.
+    alignas(16) std::array<float, 4> m_sizes = {};
     // Of the last block that was read.
     Senders m_senders = Senders::Unknown;
 
@@ -369,6 +374,8 @@ private:
     // Whether they are 1 and whether that is sure: a number for each line, with a bit for each stretch.
     std::array<uint64_t, kCodeBits> m_line_ones;
     std::array<uint64_t, kCodeBits> m_line_sure;
+    // The bits of the code words that are left for m_ldpc, one word after the other, each as m_ldpc takes it.
+    std::vector<int8_t> m_left_words;
     std::array<std::vector<BitPlace>, 3> m_places;
     int m_last_bits = kMostBits;
     std::optional<int> m_asked_bits;
