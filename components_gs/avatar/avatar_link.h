@@ -174,8 +174,8 @@ private:
 
     const uint32_t m_goggles;
     size_t m_shift;
-    // When it changed last, and whether nothing had answered at the one before. Since then: when a VTX without video was
-    // last heard, and since when, or since when one of m_candidates.
+    // When the beacons there began or begin, and whether nothing had answered at the one before. Since then: when a VTX
+    // without video was last heard, and since when, or since when one of m_candidates.
     int64_t m_shifted = 0;
     bool m_left_unanswered = false;
     std::optional<int64_t> m_last_answer;
@@ -189,6 +189,8 @@ private:
     int64_t m_last_signal = 0;
     int64_t m_video_start = 0;
     int m_replies = 0;
+    // Those of m_target that name no receiver yet.
+    int m_unassigned = 0;
 };
 
 //===================================================================================

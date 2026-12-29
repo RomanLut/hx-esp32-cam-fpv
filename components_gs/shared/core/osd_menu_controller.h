@@ -234,6 +234,7 @@ private:
     void drawAnalogChannelItem(int item_index);
     void drawAvatarMainMenu();
     void drawAvatarConnectItems();
+    void drawAvatarUnpairMenu();
     void drawAvatarChannelMenu();
     void drawAvatarPictureMenu();
     void drawAvatarPictureFormatMenu();

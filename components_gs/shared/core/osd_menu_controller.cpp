@@ -1047,6 +1047,7 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::AvatarPictureFormat: this->drawAvatarPictureFormatMenu(); break;
         case OSDMenuId::AvatarVtx: this->drawAvatarVtxMenu(); break;
         case OSDMenuId::AvatarVtxPower: this->drawAvatarVtxPowerMenu(); break;
+        case OSDMenuId::AvatarUnpair: this->drawAvatarUnpairMenu(); break;
         case OSDMenuId::AvatarChannel: this->drawAvatarChannelMenu(); break;
     }
 
@@ -5392,11 +5393,9 @@ void OSDMenuController::drawAvatarConnectItems()
         return;
     }
 
-    if (settings.isPaired() && this->drawMenuItem("Unpair##avatar_unpair", 4))
+    if (settings.isPaired() && this->drawMenuItem("Unpair this GS...##avatar_unpair", 4))
     {
-        gs::avatar::unpair();
-        s_settingsStorage.saveGroundStationConfig();
-        this->close();
+        this->goForward(OSDMenuId::AvatarUnpair, 1);
         return;
     }
 
@@ -5413,6 +5412,25 @@ void OSDMenuController::drawAvatarConnectItems()
     else
     {
         this->drawStatus("Not paired##avatar_ids");
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Begins at Cancel: a VTX that was bound to this ground station needs its bind button afterwards.
+void OSDMenuController::drawAvatarUnpairMenu()
+{
+    this->drawMenuTitle("Unpair this GS?");
+    if (this->drawMenuItem("Unpair", 0))
+    {
+        gs::avatar::unpair();
+        s_settingsStorage.saveGroundStationConfig();
+        this->close();
+        return;
+    }
+    if (this->drawMenuItem("Cancel", 1) || this->exitKeyPressed())
+    {
+        this->goBack();
     }
 }
 
