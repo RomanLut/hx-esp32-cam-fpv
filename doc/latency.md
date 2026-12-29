@@ -13,11 +13,13 @@ OS compositor buffering | 0 to 2 refresh periods (Android, desktop compositors)
 Display scanout | 0 to 1 refresh period, top to bottom of the screen
 Pixel response | <1 ms OLED, a few ms LCD
 
-Camera frames and display refreshes are not synchronized, so the latency varies by about one camera frame plus one refresh period. The exception is the Analog mode with *Refresh rate* on *Auto*: with an NTSC camera on a Radxa, with NTSC and PAL cameras on a Raspberry Pi 4.
+Camera frames and display refreshes are not synchronized, so the latency varies by about one camera frame plus one refresh period. The exceptions, with *Refresh rate* on *Auto*, are the Analog mode, with an NTSC camera on a Radxa and with NTSC and PAL cameras on a Raspberry Pi 4, and the Walksnail Avatar mode on both.
 
 With *Auto* the Radxa and the Raspberry Pi 4 show a camera with 50 fps at 50 Hz, if the display offers it. The results below for 50 fps with a 60 Hz display were measured at a fixed 60 Hz.
 
 ## Measurements
+
+**All measurements were made in min latency mode**: the ground station shows the newest picture as soon as possible, as with *Refresh rate* on *Auto / Min latency* or a fixed rate. *Auto / Even motion* adds up to one refresh period, about 16 ms at 60 Hz.
 
 All results and graphs below are glass-to-glass latency measured with the [Latency Measurement Tool](/doc/latency_meter.md), a small device based on an ESP8266 board (WeMos D1 mini, [source code](/tools/latency_meter_d1mini)). A white LED is placed in front of the air unit camera and a light sensor (SFH 5711) is placed on the ground station screen. The device turns the LED on and measures the time until the sensor sees the screen become bright.
 

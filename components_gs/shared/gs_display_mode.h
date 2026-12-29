@@ -8,7 +8,8 @@
 
 //===================================================================================
 //===================================================================================
-// An output mode of the display: size in pixels and refresh rate in Hz. As a wish, a refresh rate of 0 is Auto.
+// An output mode of the display: size in pixels and refresh rate in Hz. As a wish, the refresh rate can also be one of the
+// Autos (kRefreshAuto...).
 struct DisplayVideoMode
 {
     int width = 0;
@@ -98,11 +99,33 @@ inline int pickModeForVideo(const std::vector<DisplayVideoMode>& modes, int widt
     return best;
 }
 
-// Settings of the refresh rate of a headset display that are not a rate in Hz.
-// The live video is seen soonest at the fastest rate.
+//===================================================================================
+//===================================================================================
+// How much faster (in millionths) a display has to run to show every picture of the camera equally long, or every second,
+// third... of a faster one. 59.94 Hz have to be 1001 millionths faster for a camera with 60 pictures per second.
+inline double ppmToShowEvenly(double refresh_hz, double fps)
+{
+    if (refresh_hz <= 0.0 || fps <= 0.0)
+    {
+        return 0.0;
+    }
+    const double wanted_hz = refresh_hz >= fps ? fps * std::round(refresh_hz / fps) : fps / std::round(fps / refresh_hz);
+    return (wanted_hz / refresh_hz - 1.0) * 1e6;
+}
+
+// Settings of the refresh rate that are not a rate in Hz.
+// The live video is seen as soon as possible: headsets run at their fastest rate, and Linux displays only show the newest
+// picture.
 constexpr int kRefreshAutoMinLatency = 0;
-// Every picture stays equally long. They have to wait for their turn, see PictureSpacer.
+// Every picture stays equally long. They have to wait for their turn, see PictureSpacer (headsets) and SpareDelay (Linux).
 constexpr int kRefreshAutoEvenMotion = -1;
+
+//===================================================================================
+//===================================================================================
+inline bool isAutoRefresh(int setting_hz)
+{
+    return setting_hz <= 0;
+}
 
 //===================================================================================
 //===================================================================================

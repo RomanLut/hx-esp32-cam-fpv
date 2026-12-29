@@ -32,6 +32,19 @@ TEST(DisplayMode, UnknownSize)
     CHECK_EQ(gs::display::pickDisplayMode({}, 1280, 720, 0), -1);
 }
 
+TEST(DisplayMode, ClockForTheRateOfTheCamera)
+{
+    constexpr double kNtsc = 60.0 / 1.001;
+    CHECK(std::fabs(gs::display::ppmToShowEvenly(60.0, 60.0)) < 0.01);
+    CHECK(std::fabs(gs::display::ppmToShowEvenly(kNtsc, 60.0) - 1000.0) < 0.01);
+    CHECK(std::fabs(gs::display::ppmToShowEvenly(60.0, kNtsc) + 999.0) < 0.01);
+    CHECK(std::fabs(gs::display::ppmToShowEvenly(kNtsc, 30.0) - 1000.0) < 0.01);
+    CHECK(std::fabs(gs::display::ppmToShowEvenly(50.0, 100.0)) < 0.01);
+    // Not possible with any clock, and not known.
+    CHECK(gs::display::ppmToShowEvenly(60.0, 50.0) < -100000.0);
+    CHECK_EQ(gs::display::ppmToShowEvenly(60.0, 0.0), 0.0);
+}
+
 TEST(DisplayMode, AutoShowsPicturesEvenly)
 {
     const std::vector<DisplayVideoMode> modes = {

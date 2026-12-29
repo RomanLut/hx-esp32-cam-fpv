@@ -66,6 +66,24 @@ TEST(DisplaySync, ComesIntoStepFromEveryStart)
     }
 }
 
+TEST(DisplaySync, SpareDelayIsGivenUpOnlyWhenNoPictureNeedsIt)
+{
+    constexpr double kPeriod = 1000.0 / 60.0;
+    // Every 50th picture is 12 ms late: the others have to go on waiting for a whole refresh more.
+    gs::display::SpareDelay needed;
+    // Now they all come early enough.
+    gs::display::SpareDelay spare;
+    int given_up_needed = 0;
+    int given_up_spare = 0;
+    for (int n = 0; n < 360; n++)
+    {
+        given_up_needed += needed.taken(kPeriod + 6.0 - (n % 50 == 49 ? 12.0 : 0.0), kPeriod) ? 1 : 0;
+        given_up_spare += spare.taken(kPeriod + 6.0, kPeriod) ? 1 : 0;
+    }
+    CHECK_EQ(given_up_needed, 0);
+    CHECK_EQ(given_up_spare, 2);
+}
+
 TEST(DisplaySync, FollowsACameraThatStartsAgain)
 {
     Simulation simulation;

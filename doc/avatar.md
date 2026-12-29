@@ -75,7 +75,7 @@ Open **Ground Station Settings → Debugging → Toggle Statistics**.
 | Lost blocks | Check **Air/USB/GS** to see where data was lost in the last minute. |
 | Air/USB/GS | Air points to the radio link. For USB losses, check the cable and avoid sharing the hub with high-bandwidth devices. For GS losses, check processor load and cooling. |
 | VTX | Shows how well the VTX hears the ground station. Below about 5 dB, the connection may drop even if the video signal is strong. |
-| Rx/Dec/Shown | Compares received, decoded and displayed frames per second. A slow decoder or a lower display refresh rate can limit what you see. |
+| Rx/Dec/Shown | Compares received, decoded and displayed frames per second. A slow decoder or a lower display refresh rate can limit what you see. On Radxa ZERO 3 and Raspberry Pi 4, set **Refresh rate** to one of the **Auto** settings to keep the display in step with the VTX. |
 
 ---
 

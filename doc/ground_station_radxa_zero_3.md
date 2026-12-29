@@ -48,11 +48,13 @@ Radxa Zero 3W pinout for reference: [https://docs.radxa.com/en/zero/zero3/hardwa
 **Ground Station Settings... → Display Settings... → Screen...** has two settings for the HDMI output:
 
 - **Video Mode**: 1280x720 or 1920x1080.
-- **Refresh rate**: **Auto** (default), or one of the rates that the goggles or monitor offer in this size, for example 50 or 60 Hz. The item is hidden if there is only one.
+- **Refresh rate**: one of the rates that the goggles or monitor offer in this size, for example 50 or 60 Hz, or one of the two **Auto** settings below. The item is hidden if there is only one.
+  - **Auto / Min latency** (default): shows the newest picture as soon as possible. A picture that is a little late is replaced by the next one.
+  - **Auto / Even motion**: every picture gets its own refresh, so that hardly any is lost. This adds up to one refresh of latency, about 16 ms at 60 Hz.
 
-A new mode is used at once, without a restart. Goggles can stay dark for a few seconds, so do not change it in flight. Then choose **Keep**; without an answer, the old mode returns after 15 seconds. *Auto* does not ask.
+A new mode is used at once, without a restart. Goggles can stay dark for a few seconds, so do not change it in flight. Then choose **Keep**; without an answer, the old mode returns after 15 seconds. The *Auto* settings do not ask.
 
-With **Auto** the display follows the camera in every mode (ESP32, OpenIPC, Analog). It uses the highest rate that shows every picture for the same time, so that movement is smooth:
+With both **Auto** settings the display follows the camera in every mode (ESP32, OpenIPC, Analog, Walksnail Avatar). It uses the highest rate that shows every picture for the same time, so that movement is smooth:
 
 Camera | Display with 50 and 60 Hz
 ------ | -------------------------

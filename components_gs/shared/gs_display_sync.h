@@ -99,4 +99,35 @@ private:
     double m_ppm = 0.0;
 };
 
+//===================================================================================
+//===================================================================================
+// For a display on which every picture gets a refresh of its own (Auto / Even motion): of two pictures that were finished
+// within one refresh the second one waits for the next, and so do all later ones. This says when none of them needs that
+// any more, so that one picture can be given up to be faster again.
+class SpareDelay
+{
+public:
+    // For every picture, how long it had waited when the display took it. True when it is to be given up in favour of the
+    // one behind it.
+    bool taken(double waited_ms, double period_ms)
+    {
+        m_least = m_pictures == 0 ? waited_ms : std::min(m_least, waited_ms);
+        if (++m_pictures < kPictures)
+        {
+            return false;
+        }
+        m_pictures = 0;
+        return m_least > period_ms + kSpare;
+    }
+
+private:
+    // Three seconds of 60 pictures. Simulated with the times of real pictures on a Radxa: with one second a picture that
+    // is late came soon after one was given up, again and again; longer does not get better.
+    static constexpr size_t kPictures = 180;
+    static constexpr double kSpare = 2.5;
+
+    size_t m_pictures = 0;
+    double m_least = 0.0;
+};
+
 }

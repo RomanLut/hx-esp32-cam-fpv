@@ -982,6 +982,7 @@ void OpenIpcVideoDecoder::runMppOutput(MppBackend& mpp)
             picture->width = width;
             picture->height = height;
             picture->squeezed = m_squeezed;
+            picture->steady = m_spaced;
             picture->plane_offsets[0] = 0;
             picture->plane_pitches[0] = static_cast<uint32_t>(hor_stride);
             picture->plane_offsets[1] = static_cast<uint32_t>(hor_stride) * static_cast<uint32_t>(ver_stride);

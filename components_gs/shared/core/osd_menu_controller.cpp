@@ -2831,6 +2831,14 @@ static std::vector<int> refreshRatesOf(const std::vector<DisplayVideoMode>& mode
 
 //===================================================================================
 //===================================================================================
+// Name of a refresh rate setting that is one of the Autos.
+static const char* autoRefreshLabel(int setting_hz)
+{
+    return setting_hz == gs::display::kRefreshAutoEvenMotion ? "Auto / Even motion" : "Auto / Min latency";
+}
+
+//===================================================================================
+//===================================================================================
 // Draws the output screen settings: video mode (Linux GS only), how the picture fits the
 // screen, display refresh rate (headsets, and Linux GS displays with several rates), its orientation
 // and presentation, and the display mode in use.
@@ -2861,7 +2869,7 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         if ( this->drawMenuItem( buf, next_screen_item_index++) && other >= 0 )
         {
             DisplayVideoMode wanted = video_modes[static_cast<size_t>(other)];
-            wanted.refresh_hz = gs_config.videoModeRefreshHz == 0 ? 0 : wanted.refresh_hz;
+            wanted.refresh_hz = gs::display::isAutoRefresh(gs_config.videoModeRefreshHz) ? gs_config.videoModeRefreshHz : wanted.refresh_hz;
             this->startVideoModeTest(wanted, gs_config.videoModeRefreshHz);
             return;
         }
@@ -2926,10 +2934,10 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         }) > 1)
     {
         char buf[256];
-        const bool automatic = gs_config.videoModeRefreshHz == 0;
+        const bool automatic = gs::display::isAutoRefresh(gs_config.videoModeRefreshHz);
         if (automatic)
         {
-            snprintf(buf, sizeof(buf), "Refresh rate: Auto##video_refresh");
+            snprintf(buf, sizeof(buf), "Refresh rate: %s##video_refresh", autoRefreshLabel(gs_config.videoModeRefreshHz));
         }
         else
         {
@@ -2938,9 +2946,12 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
         if ( this->drawMenuChoiceItem( buf, next_screen_item_index++) )
         {
             const std::vector<int> rates = refreshRatesOf(video_modes, active_mode);
-            // Auto comes after the rates.
-            const auto current = automatic ? rates.end() : std::find(rates.begin(), rates.end(), active_mode.refresh_hz);
-            this->goToChoices( OSDMenuId::GSRefreshRate, static_cast<int>(current - rates.begin()) );
+            // The Autos come after the rates.
+            const auto rate = std::find(rates.begin(), rates.end(), active_mode.refresh_hz);
+            const int min_latency = static_cast<int>(rates.size());
+            const int current = !automatic ? static_cast<int>(rate - rates.begin())
+                              : gs_config.videoModeRefreshHz == gs::display::kRefreshAutoEvenMotion ? min_latency + 1 : min_latency;
+            this->goToChoices( OSDMenuId::GSRefreshRate, current );
             return;
         }
     }
@@ -2999,7 +3010,7 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
             };
             if (selected >= rate_count)
             {
-                snprintf(buf, sizeof(buf), "<>Refresh rate: Auto / %s##vr_refresh", selected == min_latency ? "Min latency" : "Even motion");
+                snprintf(buf, sizeof(buf), "<>Refresh rate: %s##vr_refresh", autoRefreshLabel(rateOf(selected)));
             }
             else
             {
@@ -3092,8 +3103,8 @@ void OSDMenuController::drawGSDisplayScreenMenu(Ground2Air_Config_Packet& config
 
 //===================================================================================
 //===================================================================================
-// Draws the refresh rates of the display in the current size (Linux GS), and Auto. A choice is switched to at once
-// and has to be confirmed, except Auto and the rate in use.
+// Draws the refresh rates of the display in the current size (Linux GS), and the two Autos. A choice is switched to at once
+// and has to be confirmed, except the Autos and the rate in use.
 void OSDMenuController::drawGSRefreshRateMenu()
 {
     this->drawMenuTitle( "Screen -> Refresh rate" );
@@ -3122,16 +3133,21 @@ void OSDMenuController::drawGSRefreshRateMenu()
             return;
         }
     }
-    if ( this->drawMenuItem( "Auto##refresh_auto", item) )
+    for (const int setting : {gs::display::kRefreshAutoMinLatency, gs::display::kRefreshAutoEvenMotion})
     {
-        this->goBack();
-        if (s_groundstation_config.videoModeRefreshHz != 0)
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%s##refresh_auto_%d", autoRefreshLabel(setting), setting);
+        if ( this->drawMenuItem( buf, item++) )
         {
-            s_RuntimePlatformServices->requestVideoMode({active_mode.width, active_mode.height, 0});
-            s_groundstation_config.videoModeRefreshHz = 0;
-            s_settingsStorage.saveGroundStationConfig();
+            this->goBack();
+            if (s_groundstation_config.videoModeRefreshHz != setting)
+            {
+                s_RuntimePlatformServices->requestVideoMode({active_mode.width, active_mode.height, setting});
+                s_groundstation_config.videoModeRefreshHz = setting;
+                s_settingsStorage.saveGroundStationConfig();
+            }
+            return;
         }
-        return;
     }
 
     if (this->exitKeyPressed())
@@ -3149,9 +3165,9 @@ void OSDMenuController::startVideoModeTest(const DisplayVideoMode& mode, int ref
     m_video_mode_test = true;
     m_video_mode_wanted = mode;
     m_video_mode_previous = s_RuntimePlatformServices->getActiveVideoMode();
-    if (s_groundstation_config.videoModeRefreshHz == 0)
+    if (gs::display::isAutoRefresh(s_groundstation_config.videoModeRefreshHz))
     {
-        m_video_mode_previous.refresh_hz = 0;
+        m_video_mode_previous.refresh_hz = s_groundstation_config.videoModeRefreshHz;
     }
     m_video_mode_refresh_setting_hz = refresh_setting_hz;
     m_video_mode_deadline = {};
@@ -3176,7 +3192,7 @@ void OSDMenuController::updateVideoModeTest()
         m_video_mode_deadline = Clock::now() + kVideoModeTestTime;
         // Refused: nothing to return from. The page says so.
         DisplayVideoMode active = s_RuntimePlatformServices->getActiveVideoMode();
-        active.refresh_hz = m_video_mode_wanted.refresh_hz == 0 ? 0 : active.refresh_hz;
+        active.refresh_hz = gs::display::isAutoRefresh(m_video_mode_wanted.refresh_hz) ? m_video_mode_wanted.refresh_hz : active.refresh_hz;
         m_video_mode_test = active == m_video_mode_wanted;
     }
     else if (Clock::now() >= m_video_mode_deadline)
@@ -3204,7 +3220,7 @@ void OSDMenuController::revertVideoMode()
 static std::string describeVideoMode(const DisplayVideoMode& mode)
 {
     const std::string size = std::to_string(mode.width) + "x" + std::to_string(mode.height);
-    return mode.refresh_hz == 0 ? size : size + " " + std::to_string(mode.refresh_hz) + " Hz";
+    return gs::display::isAutoRefresh(mode.refresh_hz) ? size : size + " " + std::to_string(mode.refresh_hz) + " Hz";
 }
 
 //===================================================================================

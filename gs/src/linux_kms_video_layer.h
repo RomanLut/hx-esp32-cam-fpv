@@ -94,6 +94,9 @@ public:
     void followVideo(const gs::display::LiveVideoRate::Rate& video);
     // The same while the user has chosen a refresh rate: goes back to exactly this rate.
     void keepRate();
+    // Any thread: every picture gets a refresh of its own (Auto / Even motion), which delays the video by up to one refresh.
+    // Otherwise only the newest one is shown.
+    void setEvenMotion(bool even);
     // The mode was changed: SDL_GL_SwapWindow must not be called for the rest of the run.
     bool presentsAll() const;
 

@@ -189,7 +189,7 @@ void SettingsStorage::loadGroundStationConfig()
             s_groundstation_config.videoModeHeight = full_hd ? 1080 : 720;
         }
         s_groundstation_config.videoModeRefreshHz =
-            std::clamp(std::atoi((*this)["gs"]["video_refresh_hz"].c_str()), 0, 1000);
+            std::clamp(std::atoi((*this)["gs"]["video_refresh_hz"].c_str()), gs::display::kRefreshAutoEvenMotion, 1000);
     }
 
     {

@@ -64,7 +64,7 @@ namespace
 {
 
 // On screen, committed, being decoded, complete and waiting, and one spare.
-constexpr size_t kVideoBuffers = 5;
+constexpr size_t kVideoBuffers = 6;
 constexpr size_t kOsdBuffers = 4;
 constexpr int kEventTimeoutMs = 100;
 constexpr auto kStatsPeriod = std::chrono::seconds(2);
@@ -245,12 +245,18 @@ struct VideoLayer::Impl
     // while the display runs at the rate of a camera.
     DisplayClock display_clock;
     std::unique_ptr<gs::display::DisplaySync> display_sync;
+    // What the clock has to be changed by for the rate of the camera, in millionths. The sync corrects the rest.
+    double camera_ppm = 0.0;
     // When the pictures were complete that another one replaced since the last one shown. The sync has to know them: they
     // are the ones that came too late, and without them it took the pictures for more even than they are.
     std::vector<TimePoint> replaced_tps;
     // The rate of the camera the clock was opened for, or tried to, and that of the camera now received. 0: none.
     double clock_fps = 0.0;
     double steady_fps = 0.0;
+    // Auto / Even motion, see setEvenMotion(), and the rate of the live video (0: not known).
+    std::atomic<bool> even_motion = {false};
+    double video_fps = 0.0;
+    gs::display::SpareDelay spare_delay;
     // The display runs in the one of slower_timings.
     bool runs_slower = false;
     // Modes the display refused to Auto, the second value is runs_slower.
@@ -297,7 +303,8 @@ struct VideoLayer::Impl
     int corrected_buffer = -1;  // being filled by showCorrected()
     int yuv_buffer = -1;      // being filled by showYuv()
     int again_buffer = -1;    // being filled by copyRgbAgain() or copyYuvAgain()
-    int ready_buffer = -1;    // newest complete frame, not shown yet
+    int ready_buffer = -1;    // complete frame for the next refresh, the newest one unless next_buffer is set
+    int next_buffer = -1;     // the one behind it, only with even_motion
     int pending_buffer = -1;  // committed, flip not done
     int screen_buffer = -1;
     int hiding_buffer = -1;   // still on screen until the commit that hides it is done
@@ -380,6 +387,7 @@ struct VideoLayer::Impl
     void openDisplayClockLocked(double fps);
     void keepInStepLocked(const VideoBuffer& buffer, TimePoint vblank);
     void replaceReadyBufferLocked(int index);
+    void dropReadyBufferLocked();
     void logStatsLocked(TimePoint now);
 
     // Lens correction of decoder buffers, on a thread of its own that always takes the newest one. On the decoder's
@@ -883,7 +891,7 @@ int VideoLayer::Impl::freeSlotLocked() const
 {
     for (int i = 0; i < static_cast<int>(kVideoBuffers); i++)
     {
-        if (i != ready_buffer && i != pending_buffer && i != screen_buffer && i != hiding_buffer &&
+        if (i != ready_buffer && i != next_buffer && i != pending_buffer && i != screen_buffer && i != hiding_buffer &&
             i != decode_buffer && i != analog_buffer && i != corrected_buffer && i != yuv_buffer && i != again_buffer)
         {
             return i;
@@ -1011,19 +1019,39 @@ void VideoLayer::Impl::queueVideoBufferLocked(int index)
 
 //===================================================================================
 //===================================================================================
-// The buffer waits for the next vblank. One that still waited is not shown any more.
+// The buffer waits for the next vblank. One that still waited is not shown any more, or first with even motion. Not when the
+// video is faster than the display: then two would always wait, and just as many pictures would not be shown.
 void VideoLayer::Impl::replaceReadyBufferLocked(int index)
 {
+    const bool in_turn = even_motion.load() && video_fps > 0.0 && video_fps * Ms(refresh_period).count() < 1050.0;
+    if (ready_buffer >= 0 && next_buffer < 0 && in_turn)
+    {
+        next_buffer = index;
+        return;
+    }
     if (ready_buffer >= 0)
     {
-        stats.dropped++;
-        const VideoBuffer& replaced = video[static_cast<size_t>(ready_buffer)];
-        if (replaced.steady && display_clock.isOpen())
-        {
-            replaced_tps.push_back(replaced.complete_tp);
-        }
+        dropReadyBufferLocked();
     }
-    ready_buffer = index;
+    if (ready_buffer >= 0 && !in_turn)
+    {
+        dropReadyBufferLocked();
+    }
+    (ready_buffer >= 0 ? next_buffer : ready_buffer) = index;
+}
+
+//===================================================================================
+//===================================================================================
+// The waiting frame is not shown; the one behind it takes its place.
+void VideoLayer::Impl::dropReadyBufferLocked()
+{
+    stats.dropped++;
+    const VideoBuffer& dropped = video[static_cast<size_t>(ready_buffer)];
+    if (dropped.steady && display_clock.isOpen())
+    {
+        replaced_tps.push_back(dropped.complete_tp);
+    }
+    ready_buffer = std::exchange(next_buffer, -1);
 }
 
 //===================================================================================
@@ -1095,7 +1123,7 @@ void VideoLayer::Impl::releaseDmabufSlotsLocked(std::vector<std::shared_ptr<cons
     for (int i = 0; i < static_cast<int>(kVideoBuffers); i++)
     {
         VideoBuffer& buffer = video[static_cast<size_t>(i)];
-        if (buffer.dmabuf && i != ready_buffer && i != pending_buffer && i != screen_buffer && i != hiding_buffer)
+        if (buffer.dmabuf && i != ready_buffer && i != next_buffer && i != pending_buffer && i != screen_buffer && i != hiding_buffer)
         {
             released.push_back(std::move(buffer.dmabuf));
             buffer.dmabuf.reset();
@@ -1224,7 +1252,7 @@ size_t VideoLayer::Impl::currentModeIndex() const
 
 //===================================================================================
 //===================================================================================
-// Before the display is kept in step with a camera: possible only if the mode has the camera's rate, or a
+// Before the display is kept in step with a camera: possible only if the mode has nearly the camera's rate, or a
 // multiple, and the clock can be changed.
 void VideoLayer::Impl::openDisplayClockLocked(double fps)
 {
@@ -1237,14 +1265,16 @@ void VideoLayer::Impl::openDisplayClockLocked(double fps)
         return;
     }
     const drmModeModeInfo& timing = runs_slower ? slower_timings[index] : mode_timings[index];
-    const double period = Ms(refreshPeriod(timing)).count();
-    // 59.94 and 60 Hz are 0.1 % apart.
-    if (gs::display::showsEvenly(1000.0 / period, fps, 0.0003) && DisplayClock::canChange(timing.clock) &&
-        display_clock.open(timing.clock, connector_type_id))
+    const double refresh_hz = 1000.0 / Ms(refreshPeriod(timing)).count();
+    camera_ppm = gs::display::ppmToShowEvenly(refresh_hz, fps);
+    // 59.94 and 60 Hz are 1000 millionths apart, and the sync needs some more to both sides.
+    if (std::fabs(camera_ppm) < 1100.0 && DisplayClock::canChange(timing.clock) && display_clock.open(timing.clock, connector_type_id))
     {
+        const double period = 1000.0 / (refresh_hz * (1.0 + camera_ppm * 1e-6));
         // A little earlier than the commit, as the presenter may wake up late.
-        display_sync = std::make_unique<gs::display::DisplaySync>(display_clock.slowest(), display_clock.fastest(),
+        display_sync = std::make_unique<gs::display::DisplaySync>(display_clock.slowest() - camera_ppm, display_clock.fastest() - camera_ppm,
                                                                   period, Ms(commit_lead).count() + 0.2);
+        display_clock.set(camera_ppm);
     }
 }
 
@@ -1264,7 +1294,7 @@ void VideoLayer::Impl::keepInStepLocked(const VideoBuffer& buffer, TimePoint vbl
         changed |= display_sync->finished(Ms(vblank - buffer.complete_tp).count());
         if (changed)
         {
-            display_clock.set(display_sync->ppm());
+            display_clock.set(camera_ppm + display_sync->ppm());
         }
     }
     replaced_tps.clear();
@@ -1499,9 +1529,9 @@ void VideoLayer::Impl::logStatsLocked(TimePoint now)
         if (stats.frames == 0)
         {
             display_sync->stopped();
-            display_clock.set(display_sync->ppm());
+            display_clock.set(camera_ppm + display_sync->ppm());
         }
-        sync = fmt::format(" | sync off by {:.1f} from {:.1f} ms, {:.0f} ppm", display_sync->error(), display_sync->target(), display_sync->ppm());
+        sync = fmt::format(" | sync off by {:.1f} from {:.1f} ms, {:.0f} ppm", display_sync->error(), display_sync->target(), camera_ppm + display_sync->ppm());
     }
     if (stats.osd_copies > 0)
     {
@@ -1595,8 +1625,13 @@ void VideoLayer::Impl::presenterLoop()
             next_video = screen_buffer;
             if (planes.video && ready_buffer >= 0)
             {
+                const Ms waited = now - video[static_cast<size_t>(ready_buffer)].complete_tp;
+                if (spare_delay.taken(waited.count(), Ms(refresh_period).count()) && next_buffer >= 0)
+                {
+                    dropReadyBufferLocked();
+                }
                 next_video = ready_buffer;
-                ready_buffer = -1;
+                ready_buffer = std::exchange(next_buffer, -1);
             }
             if (next_video >= 0)
             {
@@ -1639,9 +1674,9 @@ void VideoLayer::Impl::presenterLoop()
             commit_all = true;
             if (pending_buffer >= 0)
             {
-                if (ready_buffer < 0)
+                if (ready_buffer < 0 || (next_buffer < 0 && even_motion.load()))
                 {
-                    ready_buffer = pending_buffer;
+                    next_buffer = std::exchange(ready_buffer, pending_buffer);
                 }
                 pending_buffer = -1;
             }
@@ -1666,6 +1701,7 @@ void VideoLayer::Impl::presenterLoop()
                 {
                     // Keep presenting: the GPU path has no other way to the screen.
                     ready_buffer = -1;
+                    next_buffer = -1;
                     hide = true;
                 }
                 else
@@ -1826,6 +1862,7 @@ bool VideoLayer::setEnabled(bool enabled)
             if (!enabled)
             {
                 impl.ready_buffer = -1;
+                impl.next_buffer = -1;
                 impl.hide = true;
             }
         }
@@ -1884,6 +1921,7 @@ void VideoLayer::Impl::forgetPicturesLocked(std::vector<std::shared_ptr<const Li
     osd_pending = -1;
     osd_screen = -1;
     ready_buffer = -1;
+    next_buffer = -1;
     pending_buffer = -1;
     screen_buffer = -1;
     hiding_buffer = -1;
@@ -1943,14 +1981,15 @@ DisplayVideoMode VideoLayer::mode() const
 
 //===================================================================================
 //===================================================================================
-// The display is dark for a moment when it switches, so it only does so for a camera that would not be shown evenly:
-// 59.94 Hz stay for all other video of 30 or 60 pictures per second.
+// The display is dark for a moment when it switches, so it only does so for a camera that would not be shown evenly, or
+// that it could not be kept in step with: 59.94 Hz stay for all other video of 30 or 60 pictures per second.
 void VideoLayer::followVideo(const gs::display::LiveVideoRate::Rate& video)
 {
     Impl& impl = *m_impl;
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
         impl.steady_fps = video.steady ? video.fps : 0.0;
+        impl.video_fps = video.fps;
     }
     const int suitable = gs::display::pickModeForVideo(impl.modes, impl.current_mode.width, impl.current_mode.height, video.fps);
     if (suitable < 0)
@@ -1961,8 +2000,13 @@ void VideoLayer::followVideo(const gs::display::LiveVideoRate::Rate& video)
     const DisplayVideoMode& mode = impl.modes[index];
     const drmModeModeInfo& slower_timing = impl.slower_timings[index];
     bool slower = mode == impl.current_mode && impl.runs_slower;
-    // The slower timing is only worth it when the display can be kept in step.
-    if (video.analog && !gs::display::showsEvenly(mode.refresh_hz, video.fps, 0.0003) && slower_timing.clock != 0 &&
+    // The slower timing is only worth it when the display can be kept in step. It is also the way to do that for a camera
+    // with exactly 60 pictures per second on a Rockchip, which cannot change the clock of the 60 Hz timing: on a Radxa ZERO 3
+    // with 60 Hz, 50 to 60 of 60 pictures of a Walksnail Avatar VTX were shown, depending on the moment between two
+    // refreshes at which they happened to be finished.
+    const bool needs_slower = !gs::display::showsEvenly(mode.refresh_hz, video.fps, 0.0003) ||
+                              !DisplayClock::canChange(impl.mode_timings[index].clock);
+    if (video.steady && needs_slower && slower_timing.clock != 0 &&
         DisplayClock::canChange(slower_timing.clock) && !impl.isRefused(mode, true))
     {
         slower = true;
@@ -2003,10 +2047,18 @@ void VideoLayer::keepRate()
     }
     std::lock_guard<std::mutex> lock(impl.mutex);
     impl.steady_fps = 0.0;
+    impl.video_fps = 0.0;
     if (impl.clock_fps != 0.0)
     {
         impl.openDisplayClockLocked(0.0);
     }
+}
+
+//===================================================================================
+//===================================================================================
+void VideoLayer::setEvenMotion(bool even)
+{
+    m_impl->even_motion.store(even);
 }
 
 //===================================================================================
@@ -2350,6 +2402,7 @@ void VideoLayer::hideVideo()
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     m_impl->discardUncorrectedLocked(released);
     m_impl->ready_buffer = -1;
+    m_impl->next_buffer = -1;
     m_impl->hide = true;
 }
 

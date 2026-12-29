@@ -994,7 +994,8 @@ void PI_HAL::apply_requested_video_mode()
     DisplayVideoMode mode = *m_impl->requested_mode;
     m_impl->requested_mode.reset();
     gs::kms::VideoLayer& layer = gs::kms::videoLayer();
-    const bool automatic = mode.refresh_hz == 0;
+    const int setting = mode.refresh_hz;
+    const bool automatic = gs::display::isAutoRefresh(setting);
     if (automatic)
     {
         int index = gs::display::pickModeForVideo(layer.modes(), mode.width, mode.height, gs::display::liveVideoRate().rate().fps);
@@ -1013,6 +1014,7 @@ void PI_HAL::apply_requested_video_mode()
         m_impl->width = static_cast<uint32_t>(mode.width);
         m_impl->height = static_cast<uint32_t>(mode.height);
         m_impl->automatic_refresh = automatic;
+        layer.setEvenMotion(setting == gs::display::kRefreshAutoEvenMotion);
     }
 }
 
@@ -1610,11 +1612,12 @@ void PI_HAL::set_height( int h )
 
 //===================================================================================
 //===================================================================================
-// Sets the refresh rate to open the display with; 0 is Auto and starts with the highest.
+// Sets the refresh rate to open the display with; the Autos (kRefreshAuto...) start with the highest.
 void PI_HAL::set_refresh_rate( int hz )
 {
     m_impl->wanted_refresh_rate = hz;
-    m_impl->automatic_refresh = hz == 0;
+    m_impl->automatic_refresh = gs::display::isAutoRefresh(hz);
+    gs::kms::videoLayer().setEvenMotion(hz == gs::display::kRefreshAutoEvenMotion);
 }
 
 //===================================================================================
