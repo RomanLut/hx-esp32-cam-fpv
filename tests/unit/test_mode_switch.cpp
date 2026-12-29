@@ -787,6 +787,11 @@ TEST(ModeSwitch, SpectrumMeasuresOnlyWithASuitableAdapter)
 // stopping its processor had given the radio to Bluetooth.
 TEST(ModeSwitch, AvatarCanSendWhileItRecords)
 {
+    // Without a VTX it would not record.
+    gs::avatar::Settings settings;
+    settings.goggles = 0x11223344;
+    settings.vtx = 0x55667788;
+    gs::avatar::setSettings(settings);
     for (const fakeusb::Chip chip : {fakeusb::Chip::Rtl8822B, fakeusb::Chip::Rtl8822E})
     {
         {
@@ -801,6 +806,7 @@ TEST(ModeSwitch, AvatarCanSendWhileItRecords)
         CHECK_EQ(fakeusb::liveRadios(), 0);
         CHECK_EQ(fakeusb::liveContexts(), 0);
     }
+    gs::avatar::setSettings({});
 }
 
 namespace
@@ -1020,6 +1026,16 @@ TEST(ModeSwitch, AvatarDirectBinding)
     CHECK_EQ(fakeusb::programStarts(), starts);
     const int sent = fakeusb::counters().packets_sent;
     CHECK(waitUntil([&]() { return fakeusb::counters().packets_sent > sent + 100; }));
+    // Without a VTX it sends nothing and waits for the user.
+    gs::avatar::unpair();
+    REQUIRE(prompted("No VTX paired"));
+    const int quiet = fakeusb::counters().packets_sent;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_EQ(fakeusb::counters().packets_sent, quiet);
+    gs::avatar::startPairing();
+    REQUIRE(prompted("Switch on goggles and VTX"));
+    gs::avatar::cancelPairing();
+    REQUIRE(prompted("No VTX paired"));
     CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
     fakeusb::setBulkSource(nullptr);
     gs::avatar::setSettings({});

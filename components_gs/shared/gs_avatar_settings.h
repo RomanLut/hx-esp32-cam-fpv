@@ -140,7 +140,7 @@ void setVtxReport(const VtxReport& report);
 // time, when nobody expects it.
 void toggleVtxRecording();
 
-// Listen to existing goggles by default when no IDs are saved. Direct binding is opt-in.
+// Both ways to a VTX begin only when the user asks for them: goggles nearby would undo unpair() otherwise.
 // The temporary receiver ID also identifies the request, so cancelled sessions cannot save late results.
 void startBinding();
 uint32_t bindingId();
@@ -149,6 +149,8 @@ std::string bindingError();
 void startPairing();
 void cancelPairing();
 bool pairingWanted();
+// Forgets the VTX, but not what was set for it. The VTX itself keeps the receiver ID until it is bound again.
+void unpair();
 // Save a passive discovery or a confirmed direct binding, including the channel, in one update.
 void finishPairing(uint32_t goggles, uint32_t vtx, int channel_mhz = 0, bool direct = false);
 // Whether that happened since the last call; the settings have to be saved then.

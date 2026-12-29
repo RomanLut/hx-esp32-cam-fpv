@@ -275,7 +275,26 @@ void cancelPairing()
 bool pairingWanted()
 {
     const std::lock_guard<std::mutex> lock(s_mutex);
-    return !s_binding_id && (s_pairing || !s_settings.isPaired());
+    return s_pairing;
+}
+
+//===================================================================================
+//===================================================================================
+// The values of the VTX wait with those of the others until it is paired again.
+void unpair()
+{
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    s_binding_id = 0;
+    s_binding_error.clear();
+    s_pairing = false;
+    s_requests = {};
+    s_vtx_report = {};
+    if (s_settings.vtx != 0)
+    {
+        s_settings.other_vtx_values[s_settings.vtx] = std::exchange(s_settings.vtx_values, {});
+    }
+    s_settings.goggles = 0;
+    s_settings.vtx = 0;
 }
 
 //===================================================================================
@@ -285,7 +304,7 @@ void finishPairing(uint32_t goggles, uint32_t vtx, int channel_mhz, bool direct)
 {
     const std::lock_guard<std::mutex> lock(s_mutex);
     const bool current_binding = s_binding_id != 0 && goggles == s_binding_id;
-    const bool passive = !s_binding_id && (s_pairing || !s_settings.isPaired() || !channel_mhz);
+    const bool passive = !s_binding_id && (s_pairing || !channel_mhz);
     if (direct ? !current_binding : !passive)
     {
         return;

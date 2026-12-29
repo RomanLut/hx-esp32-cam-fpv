@@ -520,12 +520,15 @@ std::string AndroidAvatarTransport::getTransportMessage() const
     const std::lock_guard<std::mutex> lock(m_status_mutex);
     switch (m_state)
     {
-    case State::Pairing:
+    case State::NotPaired:
         if (const std::string error = gs::avatar::bindingError(); !error.empty())
         {
             return error;
         }
-        return "Switch on goggles and VTX, or choose Bind VTX";
+        return "No VTX paired: open Search & Connect";
+    case State::Pairing:
+        // Nearly all of the minute is the start of the goggles and the VTX: all channels are looked at in some seconds.
+        return "Switch on goggles and VTX. Pairing can take up to 1 minute";
     case State::Binding:
         switch (m_status.binding)
         {
@@ -536,7 +539,7 @@ std::string AndroidAvatarTransport::getTransportMessage() const
         case gs::avatar::Binding::Stage::Verifying:
             return "Binding: checking video";
         default:
-            return "Press the bind button on the VTX";
+            return "Press the bind button on the VTX. The LED should turn red. Pairing can take up to 1 minute";
         }
     case State::GogglesOn:
         return "Switch off your Avatar goggles";
@@ -737,9 +740,16 @@ void AndroidAvatarTransport::controlLoop()
                 continue;
             }
             const gs::avatar::Settings settings = gs::avatar::settings();
+            const uint32_t binding_id = gs::avatar::bindingId();
+            if (!settings.isPaired() && binding_id == 0)
+            {
+                setState(State::NotPaired);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                continue;
+            }
             const gs::avatar::Channel& channel = channelOf(settings.channel_mhz);
             tune(*radio, channel);
-            receiveVtx(*radio, stream, channel, settings, gs::avatar::bindingId());
+            receiveVtx(*radio, stream, channel, settings, binding_id);
         }
     }
     catch (const std::exception& ex)

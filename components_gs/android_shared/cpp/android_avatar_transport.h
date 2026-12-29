@@ -95,7 +95,9 @@ private:
     enum class State
     {
         Starting,
-        // Also as long as the IDs of the goggles and the VTX are not known.
+        // No VTX is known, and the user has not begun to pair or bind one.
+        NotPaired,
+        // Listens for the goggles.
         Pairing,
         Binding,
         // Makes the beacons and listens whether the goggles are off.

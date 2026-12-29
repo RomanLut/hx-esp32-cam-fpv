@@ -648,8 +648,14 @@ TEST(Avatar, BeaconQueueStaysAhead)
 TEST(Avatar, BindingCancellation)
 {
     setSettings({});
-    startPairing();
+    // Goggles nearby do not pair unasked.
+    CHECK(!pairingWanted());
     finishPairing(1, 2, 5735);
+    CHECK(!settings().isPaired());
+    startPairing();
+    CHECK(pairingWanted());
+    finishPairing(1, 2, 5735);
+    CHECK(!pairingWanted());
     CHECK(takePaired());
     startBinding();
     const uint32_t id = bindingId();
@@ -672,6 +678,40 @@ TEST(Avatar, BindingCancellation)
     CHECK_EQ(settings().vtx, 4u);
     CHECK_EQ(settings().channel_mhz, 5770);
     CHECK(bindingError().empty());
+    setSettings({});
+}
+
+//===================================================================================
+//===================================================================================
+// Unpairing also ends a binding. A VTX that is paired again gets its own values back, another one does not get them.
+TEST(Avatar, Unpair)
+{
+    setSettings({});
+    startPairing();
+    finishPairing(1, 2, 5770);
+    CHECK(takePaired());
+    Settings changed = settings();
+    changed.vtx_values[4] = 9;
+    setSettings(changed);
+    startBinding();
+    const uint32_t id = bindingId();
+    unpair();
+    CHECK(!settings().isPaired());
+    CHECK(settings().vtx_values.empty());
+    CHECK_EQ(settings().channel_mhz, 5770);
+    CHECK_EQ(bindingId(), 0u);
+    CHECK(!pairingWanted());
+    finishPairing(id, 2, 5770, true);
+    finishPairing(1, 2, 5770);
+    CHECK(!settings().isPaired());
+    CHECK(!takePaired());
+    startPairing();
+    finishPairing(1, 3, 5770);
+    CHECK(settings().vtx_values.empty());
+    startPairing();
+    finishPairing(1, 2, 5770);
+    CHECK(settings().vtx_values == changed.vtx_values);
+    CHECK(takePaired());
     setSettings({});
 }
 
