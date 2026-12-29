@@ -1,7 +1,12 @@
 #include "linux_openipc_video_decoder.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <thread>
 
 extern "C"
@@ -11,6 +16,8 @@ extern "C"
 }
 
 #ifdef GS_HAVE_ROCKCHIP_MPP
+#include <pthread.h>
+#include <sched.h>
 #include <sys/stat.h>
 #include <rockchip/mpp_log.h>
 #include <rockchip/rk_mpi.h>
@@ -168,6 +175,57 @@ namespace
 constexpr RK_S64 kMppInputTimeoutMs = 200;
 // The output thread waits this long for a picture before it checks for shutdown.
 constexpr RK_S64 kMppOutputTimeoutMs = 100;
+// Real-time priorities of the way through the video chip, between the threads that decode the radio signal, which have none,
+// and those of the display (20). They run for 1 ms per picture at most.
+constexpr int kMppPriority = 10;
+constexpr int kMppKernelPriority = 12;
+
+//===================================================================================
+//===================================================================================
+// Gives the calling thread a real-time priority, and with it the threads that it starts.
+void raiseToMppPriority()
+{
+    sched_param parameters = {};
+    parameters.sched_priority = kMppPriority;
+    if (const int error = pthread_setschedparam(pthread_self(), SCHED_FIFO, &parameters); error != 0)
+    {
+        LOGW("Rockchip MPP: no real-time priority ({})", std::strerror(error));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The kernel's MPP driver starts each picture on the video chip from a thread of its own, queue_work0 and so on, which has
+// the normal priority. With all cores busy it waited for up to 113 ms on a Radxa ZERO 3 (kernel 5.10): about every 13th
+// picture got stuck, those behind it came out in one burst, and the display dropped them. To raise only the threads of
+// this process did not help. The priority stays until the next boot.
+void raiseMppKernelThreads()
+{
+    std::error_code error;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator("/proc", error))
+    {
+        const int pid = std::atoi(entry.path().filename().c_str());
+        if (pid <= 0)
+        {
+            continue;
+        }
+        std::string name;
+        std::string command_line;
+        std::getline(std::ifstream(entry.path() / "comm"), name);
+        if (name.rfind("queue_work", 0) != 0)
+        {
+            continue;
+        }
+        // Only the threads of the kernel have none.
+        std::getline(std::ifstream(entry.path() / "cmdline"), command_line);
+        sched_param parameters = {};
+        parameters.sched_priority = kMppKernelPriority;
+        if (command_line.empty() && sched_setscheduler(pid, SCHED_FIFO, &parameters) != 0)
+        {
+            LOGW("Rockchip MPP: no real-time priority for {} ({})", name, std::strerror(errno));
+        }
+    }
+}
 }
 
 //===================================================================================
@@ -691,19 +749,32 @@ bool OpenIpcVideoDecoder::openMpp(bool h265)
     // scrolls the invisible console in MPP's parser thread, which took 70 % of a core and stalled the video. What stays
     // are messages before an abort; failed calls are logged here.
     mpp_set_log_level(MPP_LOG_FATAL);
+    raiseMppKernelThreads();
     auto mpp = std::make_unique<MppBackend>();
-    if (mpp_create(&mpp->ctx, &mpp->mpi) != MPP_OK)
+    // The session hands over complete access units, so MPP need not split the stream
+    // itself (must be set before mpp_init).
+    RK_U32 split = 0;
+    MPP_RET created = MPP_NOK;
+    MPP_RET initialized = MPP_NOK;
+    // MPP's own threads get the priority of the one that calls mpp_init().
+    std::thread([&]
+    {
+        raiseToMppPriority();
+        created = mpp_create(&mpp->ctx, &mpp->mpi);
+        if (created == MPP_OK)
+        {
+            mpp->mpi->control(mpp->ctx, MPP_DEC_SET_PARSER_SPLIT_MODE, &split);
+            initialized = mpp_init(mpp->ctx, MPP_CTX_DEC, h265 ? MPP_VIDEO_CodingHEVC : MPP_VIDEO_CodingAVC);
+        }
+    }).join();
+    if (created != MPP_OK)
     {
         mpp->ctx = nullptr;
         m_mpp_unavailable = true;
         LOGW("Rockchip MPP is unavailable; OpenIPC video falls back to FFmpeg");
         return false;
     }
-    // The session hands over complete access units, so MPP need not split the stream
-    // itself (must be set before mpp_init).
-    RK_U32 split = 0;
-    mpp->mpi->control(mpp->ctx, MPP_DEC_SET_PARSER_SPLIT_MODE, &split);
-    if (mpp_init(mpp->ctx, MPP_CTX_DEC, h265 ? MPP_VIDEO_CodingHEVC : MPP_VIDEO_CodingAVC) != MPP_OK)
+    if (initialized != MPP_OK)
     {
         m_mpp_unavailable = true;
         LOGW("Rockchip MPP {} decoder init failed; OpenIPC video falls back to FFmpeg",
@@ -766,6 +837,7 @@ void OpenIpcVideoDecoder::decodeMpp(const AccessUnit& unit, bool first)
 // the buffers.
 void OpenIpcVideoDecoder::runMppOutput(MppBackend& mpp)
 {
+    raiseToMppPriority();
     while (!mpp.stop.load())
     {
         MppFrame frame = nullptr;
@@ -936,7 +1008,7 @@ void OpenIpcVideoDecoder::runMppOutput(MppBackend& mpp)
             mpp_frame_deinit(&frame);
             if (converted)
             {
-                s_decoder.publishRgb(mpp.rgb, width, height, static_cast<uint32_t>(frame_id), transform);
+                s_decoder.publishRgb(mpp.rgb, width, height, m_squeezed, static_cast<uint32_t>(frame_id), transform);
             }
         }
 
