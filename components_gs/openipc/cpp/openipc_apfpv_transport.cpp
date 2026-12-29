@@ -955,7 +955,7 @@ std::string OpenIpcApfpvTransport::missingAdapterMessage() const
 
 //===================================================================================
 //===================================================================================
-// Banner under the status chips: adapter, join progress or missing video.
+// Show adapter requirements and station progress until connected.
 std::string OpenIpcApfpvTransport::getTransportMessage() const
 {
     if (!m_active)
@@ -972,12 +972,6 @@ std::string OpenIpcApfpvTransport::getTransportMessage() const
         const size_t end = m_station_status.find(" | ");
         return m_station_status.empty() ? std::string("Starting the OpenIPC APFPV station")
                                         : m_station_status.substr(0, end);
-    }
-    if (videoMissing())
-    {
-        char text[96];
-        std::snprintf(text, sizeof(text), "No OpenIPC video on channel %d", m_connected_channel);
-        return text;
     }
     return {};
 }

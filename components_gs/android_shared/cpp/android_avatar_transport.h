@@ -22,8 +22,7 @@
 #include "gs_top_overlay_shared.h"
 #include "openipc_access_unit.h"
 #include "openipc_h265_repair.h"
-#include "openipc_mp4_recorder.h"
-#include "openipc_recording_files.h"
+#include "openipc_stream_recorder.h"
 #include "openipc_telemetry.h"
 #include "realtek_iq_chip.h"
 #if defined(__ANDROID__)
@@ -51,33 +50,29 @@ class RealtekIqStream;
 // It is read from their own beacons once: that is the pairing.
 //
 // Threads: the control thread of the adapter tunes it and collects the recordings, one more sends the beacons, three
-// or four decode, and one hands the video to the codec and the recorder.
-class AndroidAvatarTransport final : public AndroidWifiScanTransport, public IExternalRecorder, private gs::openipc::IRecordedStream
+// or four decode, and one hands the video to the codec and the recorder,
+// which has a thread of its own for the files.
+class AndroidAvatarTransport final : public AndroidWifiScanTransport, public IExternalRecorder
 {
 public:
     ~AndroidAvatarTransport() override;
 
     void activate() override;
     void deactivate() override;
-    // OSD, recording files and the hand-over of the screen to a playback, on the thread of the user interface.
+    // OSD and the hand-over of the screen to a playback, on the thread of the user interface.
     void process() override;
     bool receive(void* data, size_t& size, bool& restored_by_fec) override;
     std::string getTransportMessage() const override;
     void setTxPower(const gs::core::TxPowers& powers) override;
-    bool init(const gs::core::RXDescriptor& rx_descriptor, const gs::core::TXDescriptor& tx_descriptor) override;
-    // The TX Adapter of the menu. It also receives.
-    void setTxInterface(const std::string& interface) override;
-    int chosenAdapter() const override { return m_chosen_adapter; }
-    bool supportsNetworkInterfaceStatus() const override { return false; }
-    std::vector<std::string> copyInterfaceStatusLines() const override;
 
-    // Status chips and the 0..1 signal quality gauge for the top overlay.
+    // Status chips and the 0..1 video quality gauge based on SNR and lost blocks.
     std::vector<gs::imgui::ExternalLinkChip> overlayChips() const;
     float videoQuality() const;
 
     const char* recordingExtension() const override { return "mp4"; }
     bool startExternalRecording(const std::string& path) override;
     void stopExternalRecording() override;
+    void waitForExternalRecording() override;
     bool isExternalRecording() const override;
 
 protected:
@@ -86,6 +81,7 @@ protected:
 
     devourer::DeviceConfig deviceConfig() const override;
     bool receivesPackets() const override { return false; }
+    bool followsAdapterChoice() const override { return true; }
     void prepareEventThread() override;
     void afterEvents() override;
     void controlLoop() override;
@@ -120,6 +116,7 @@ private:
     // Gets what was heard at one place in the frame, or nullptr; false ends the listening.
     using Heard = std::function<bool(const gs::avatar::BeaconReader::Found* found)>;
 
+    bool hasRecentVideoLocked() const;
     gs::avatar::VideoMode videoMode() const;
     gs::avatar::PieceFormat pieceFormat() const;
     void tune(IRadio& radio, const gs::avatar::Channel& channel);
@@ -141,12 +138,6 @@ private:
     void assemble(const uint8_t* nal, size_t size);
     void onAccessUnit(gs::openipc::AccessUnit&& unit);
 
-    bool startRecording(int fd, const std::string& path) override;
-    bool recordingNeedsNextFile() const override;
-    bool continueRecording(int fd, const std::string& path) override;
-    bool stopRecording() override;
-    bool isRecording() const override;
-
     // By the thread that hands on the video.
     gs::openipc::AccessUnitAssembler m_assembler;
     std::vector<uint8_t> m_nal;
@@ -156,13 +147,11 @@ private:
     std::atomic<int64_t> m_last_picture_ms = {0};
 
     gs::openipc::OpenIpcVideoDecoder m_decoder;
-    gs::openipc::OpenIpcMp4Recorder m_recorder;
+    gs::openipc::StreamRecorder m_recorder;
     gs::openipc::OpenIpcTelemetry m_telemetry;
-    gs::openipc::RecordingFiles m_recording_files{*this};
     std::atomic<bool> m_screen_lent = {false};
 
-    // Those of the menu.
-    std::atomic<int> m_chosen_adapter = {0};
+    // That of the menu.
     std::atomic<gs::core::TxPowers> m_tx_powers = {gs::core::TxPowers{}};
 
     // By the control thread.

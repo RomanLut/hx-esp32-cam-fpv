@@ -12,11 +12,11 @@
 #include "gs_shared_runtime.h"
 #include "settings_storage.h"
 
-// Implemented in native_bridge.cpp — creates a MediaStore file and returns its FD.
+// Implemented in android_gs_native_bridge.cpp: creates a MediaStore file and returns its FD.
 int createRecordingFdFromNative(const std::string& path);
-// Implemented in native_bridge.cpp — clears IS_PENDING on the most recent
-// MediaStore recording so the file becomes visible to the media scanner.
-void finalizeRecordingFdFromNative();
+// Implemented in android_gs_native_bridge.cpp: makes the most recent MediaStore recording visible to other apps, or
+// deletes it when "keep" is false. The file must be closed.
+bool finalizeRecordingFdFromNative(bool keep);
 
 namespace
 {
@@ -125,6 +125,14 @@ std::string AndroidRecordingsStorage::sampleRecordingDirectory() const
 
 //===================================================================================
 //===================================================================================
+// The writing thread calls the methods below, so it has to end first.
+AndroidRecordingsStorage::~AndroidRecordingsStorage()
+{
+    stopRecording("exit");
+}
+
+//===================================================================================
+//===================================================================================
 // Opens an Android recording file via MediaStore and keeps the raw FD.
 bool AndroidRecordingsStorage::openRecordingFile(const std::string& path)
 {
@@ -179,9 +187,23 @@ bool AndroidRecordingsStorage::seekRecordingFile(long offset, int origin)
 
 //===================================================================================
 //===================================================================================
+// Cuts the file off and goes on there.
+bool AndroidRecordingsStorage::truncateRecordingFile(uint64_t size)
+{
+    if (m_record_fd < 0 || ::ftruncate64(m_record_fd, static_cast<off64_t>(size)) != 0 ||
+        ::lseek64(m_record_fd, static_cast<off64_t>(size), SEEK_SET) != static_cast<off64_t>(size))
+    {
+        LOGW("recording truncate failed errno={} ({})", errno, std::strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
 // Forces buffered kernel/FUSE writeback for the recording. Errors here surface
 // silent FUSE writeback failures that ::write() returned success for.
-bool AndroidRecordingsStorage::flushRecordingFile()
+bool AndroidRecordingsStorage::flushRecordingFile(bool /* now */)
 {
     if (m_record_fd < 0)
     {
@@ -202,19 +224,19 @@ bool AndroidRecordingsStorage::flushRecordingFile()
 
 //===================================================================================
 //===================================================================================
-// Closes the active Android recording file.
-bool AndroidRecordingsStorage::closeRecordingFile()
+// Closes the active Android recording file and publishes it, or deletes it.
+bool AndroidRecordingsStorage::closeRecordingFile(bool keep)
 {
     if (m_record_fd < 0)
     {
         return true;
     }
-    const bool closed = ::close(m_record_fd) == 0;
-    if (!closed)
+    bool complete = !keep || flushRecordingFile(true);
+    if (::close(m_record_fd) != 0)
     {
         LOGW("recording close failed errno={} ({})", errno, std::strerror(errno));
+        complete = false;
     }
     m_record_fd = -1;
-    finalizeRecordingFdFromNative();
-    return closed;
+    return finalizeRecordingFdFromNative(keep) && complete;
 }

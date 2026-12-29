@@ -14,7 +14,7 @@ namespace
 
 std::atomic<int> s_selected_channel = {0};
 std::atomic<bool> s_wide_picture = {false};
-std::atomic<bool> s_high_detail = {false};
+std::atomic<Detail> s_detail = {Detail::Normal};
 std::atomic<HighDetailState> s_high_detail_state = {HighDetailState::Unknown};
 std::atomic<bool> s_picture_stalled = {false};
 std::atomic<float> s_picture_noise = {0.0f};
@@ -114,18 +114,26 @@ void setWidePicture(bool wide)
 
 //===================================================================================
 //===================================================================================
-// Whether the user wants the sharper picture.
-bool highDetail()
+// The requested interpolation or capture mode.
+Detail detail()
 {
-    return s_high_detail;
+    return s_detail;
 }
 
 //===================================================================================
 //===================================================================================
-// Chooses it. The receiver starts again with the other rate, and the adapter may have to change to USB 3 first.
-void setHighDetail(bool high)
+// Changing between Smooth and Normal affects the next picture without interrupting reception.
+void setDetail(Detail value)
 {
-    s_high_detail = high;
+    s_detail = value;
+}
+
+//===================================================================================
+//===================================================================================
+// Only transitions into or out of High require a change of receiver rate.
+bool highDetail()
+{
+    return detail() == Detail::High;
 }
 
 //===================================================================================

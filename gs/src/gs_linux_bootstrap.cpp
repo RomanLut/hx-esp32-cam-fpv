@@ -232,7 +232,10 @@ int initializeLinuxConfig(gs::core::RXDescriptor& rx_descriptor,
     applySelectedTelemetryUart();
 
 #ifndef WRITE_RAW_MJPEG_STREAM
-    prepAviBuffers();
+    if (!prepAviBuffers())
+    {
+        LOGE("No memory for the index of recordings, ESP32 and Analog recording is off");
+    }
 #endif
 
     s_recordingsStorage->refreshGroundStorageStatus();

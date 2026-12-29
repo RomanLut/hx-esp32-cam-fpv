@@ -11,7 +11,9 @@
 namespace
 {
 
-constexpr size_t kAviHeaderFpsOffset = 0x84;
+// dwScale and dwRate of the stream header: the frames per second are rate / scale.
+constexpr size_t kAviHeaderScaleOffset = 0x80;
+constexpr size_t kAviHeaderRateOffset = 0x84;
 
 }
 
@@ -26,6 +28,20 @@ void PlaybackManager::FileCloser::operator()(FILE* file) const
     {
         std::fclose(file);
     }
+}
+
+//===================================================================================
+//===================================================================================
+// AVI indexes pictures. MP4 reports presentation timestamps and duration, without a frame count.
+float PlaybackStatus::progress() const
+{
+    if (at_end)
+    {
+        return 1.0f;
+    }
+    const uint32_t position = total_frames ? current_frame : current_ms;
+    const uint32_t total = total_frames ? total_frames : total_ms;
+    return total ? static_cast<float>(std::min(position, total)) / static_cast<float>(total) : 0.0f;
 }
 
 //===================================================================================
@@ -69,6 +85,21 @@ void PlaybackManager::stepForward()
 
 //===================================================================================
 //===================================================================================
+// Coalesce repeated seek keys before the playback thread takes the request.
+bool PlaybackManager::seekRelative(int milliseconds)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_status.active || m_status.broken)
+    {
+        return false;
+    }
+    m_step_frames.store(0);
+    m_seek_ms.fetch_add(milliseconds);
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
 // Returns a snapshot of the current playback progress.
 PlaybackStatus PlaybackManager::status() const
 {
@@ -79,7 +110,7 @@ PlaybackStatus PlaybackManager::status() const
 //===================================================================================
 //===================================================================================
 // Parses the fixed GS AVI header and positions the file at the first MJPEG chunk.
-bool PlaybackManager::readAviHeader(FILE* file, uint32_t& fps)
+bool PlaybackManager::readAviHeader(FILE* file, gs::FrameRate& fps)
 {
     std::array<uint8_t, AVI_HEADER_LEN> header = {};
     if (std::fread(header.data(), 1, header.size(), file) != header.size())
@@ -94,10 +125,18 @@ bool PlaybackManager::readAviHeader(FILE* file, uint32_t& fps)
         return false;
     }
 
-    fps = readAviLe32(header.data() + kAviHeaderFpsOffset);
-    if (fps == 0)
+    fps = {readAviLe32(header.data() + kAviHeaderRateOffset), readAviLe32(header.data() + kAviHeaderScaleOffset)};
+    if (!fps.known())
     {
-        fps = header[kAviHeaderFpsOffset];
+        fps = kDefaultPlaybackFps;
+    }
+    else if (fps.rate < uint64_t{kMinPlaybackFps} * fps.scale)
+    {
+        fps = kMinPlaybackFps;
+    }
+    else if (fps.rate > uint64_t{kMaxPlaybackFps} * fps.scale)
+    {
+        fps = kMaxPlaybackFps;
     }
     return true;
 }
@@ -191,7 +230,7 @@ bool PlaybackManager::readAviFrameAt(FILE* file, const AviFrameIndex& frame_inde
 
 //===================================================================================
 //===================================================================================
-// Reads AVI MJPEG frames and submits them to the platform decoder at the file FPS.
+// Play and seek indexed MJPEG frames. Compute time from frame counts to avoid drift at 60 fps.
 void PlaybackManager::runPlaybackFile(std::string path)
 {
     std::unique_ptr<FILE, FileCloser> file(std::fopen(path.c_str(), "rb"));
@@ -201,16 +240,18 @@ void PlaybackManager::runPlaybackFile(std::string path)
         return;
     }
 
-    uint32_t fps = 0;
+    gs::FrameRate fps;
     if (!readAviHeader(file.get(), fps))
     {
         markBroken("bad_header");
         return;
     }
 
-    fps = std::clamp(fps == 0 ? kDefaultPlaybackFps : fps, kMinPlaybackFps, kMaxPlaybackFps);
-    const uint32_t frame_ms = std::max<uint32_t>(1U, 1000U / fps);
-    const auto frame_interval = std::chrono::microseconds(1000000U / fps);
+    const auto frameTime = [fps](uint32_t frames)
+    {
+        return static_cast<uint32_t>(uint64_t{frames} * 1000 * fps.scale / fps.rate);
+    };
+    const auto frame_interval = std::chrono::nanoseconds(uint64_t{1000000000} * fps.scale / fps.rate);
     std::vector<AviFrameIndex> frame_index;
     if (!buildAviFrameIndex(file.get(), frame_index))
     {
@@ -218,13 +259,20 @@ void PlaybackManager::runPlaybackFile(std::string path)
         return;
     }
     const uint32_t total_frames = static_cast<uint32_t>(frame_index.size());
-    const uint32_t total_ms = total_frames * frame_ms;
+    const uint32_t total_ms = frameTime(total_frames);
     auto next_frame_tp = std::chrono::steady_clock::now();
 
     std::vector<uint8_t> jpeg_frame;
     int64_t frame_position = 0;
+    int64_t shown = 0;
     while (!m_stop_requested.load() && frame_position >= 0 && frame_position < static_cast<int64_t>(frame_index.size()))
     {
+        const int delta_ms = m_seek_ms.exchange(0);
+        if (delta_ms != 0)
+        {
+            frame_position = std::clamp<int64_t>(shown + int64_t{delta_ms} * fps.rate / (int64_t{1000} * fps.scale), 0, total_frames - 1);
+            next_frame_tp = std::chrono::steady_clock::now();
+        }
         const int speed = speedMultiplier();
         const uint32_t current_frame = static_cast<uint32_t>(frame_position);
         if (!readAviFrameAt(file.get(), frame_index[current_frame], jpeg_frame))
@@ -234,12 +282,13 @@ void PlaybackManager::runPlaybackFile(std::string path)
         }
 
         submitPlaybackFrame(jpeg_frame, current_frame);
+        shown = current_frame;
 
         PlaybackStatus status = {};
         status.active = true;
         status.current_frame = current_frame + 1U;
         status.total_frames = total_frames;
-        status.current_ms = std::min(total_ms, (current_frame + 1U) * frame_ms);
+        status.current_ms = frameTime(current_frame + 1U);
         status.total_ms = total_ms;
         status.speed_multiplier = speed;
         int64_t next_frame_position = frame_position + speed;
@@ -266,6 +315,7 @@ void PlaybackManager::runPlaybackFile(std::string path)
         }
 
         status.speed_multiplier = visible_speed;
+        status.at_end = visible_speed == 0 && status.current_frame == total_frames;
         status.message = std::to_string(visible_speed) + "x " +
                          formatPlaybackTime(status.current_ms) + " / " + formatPlaybackTime(status.total_ms);
         setStatus(status);
@@ -323,12 +373,13 @@ void PlaybackManager::markBroken(const std::string& message)
 
 //===================================================================================
 //===================================================================================
-// Pauses at the last picture once the worker has played the whole file: speed index and
-// status change together, so a concurrent speed key cannot publish a speed afterwards.
+// Pause at the last picture. Its timestamp marks the beginning of that picture, so
+// the progress bar needs the end signal to reach 100%. A seek publishes a fresh status.
 void PlaybackManager::holdLastPicture()
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_status.at_end = true;
         m_speed_index.store(kPlaybackStoppedSpeedIndex);
         updateSpeedStatusLocked();
     }
@@ -366,7 +417,7 @@ void PlaybackManager::updateSpeedStatusLocked()
 //===================================================================================
 //===================================================================================
 // Formats milliseconds as HH:MM:SS for the playback progress label.
-std::string PlaybackManager::formatPlaybackTime(uint32_t milliseconds) const
+std::string PlaybackManager::formatPlaybackTime(uint32_t milliseconds)
 {
     const uint32_t total_seconds = milliseconds / 1000U;
     const uint32_t hours = total_seconds / 3600U;

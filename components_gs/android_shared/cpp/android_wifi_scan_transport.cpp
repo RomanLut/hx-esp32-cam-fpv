@@ -4,6 +4,7 @@
 #include <chrono>
 #include <exception>
 #include <thread>
+#include <utility>
 
 #include <libusb.h>
 
@@ -11,6 +12,7 @@
 #include "gs_runtime_config.h"
 #include "gs_shared_state.h"
 #include "android_raw_broadcast_transport.h"
+#include "realtek_iq_chip.h"
 #include "devourer/src/SelectedChannel.h"
 #include "devourer/src/UsbOpen.h"
 
@@ -49,13 +51,67 @@ bool AndroidWifiScanTransport::init(const gs::core::RXDescriptor& rx_descriptor,
     m_devourer_logger->set_level(Logger::Level::Info);
     m_wifi_driver     = std::make_unique<WiFiDriver>(m_devourer_logger);
 
-    return GSWifiScanTransport::init(rx_descriptor, tx_descriptor);
+    const bool ok = GSWifiScanTransport::init(rx_descriptor, tx_descriptor);
+    if (followsAdapterChoice())
+    {
+        // The adapters are offered in the menu by their numbers.
+        m_rx_descriptor.interfaces = {adapterName(1), adapterName(2)};
+    }
+    return ok;
+}
+
+//===================================================================================
+//===================================================================================
+// Whoever opens the adapters asks for the choice again and again, and changes the adapter then. The setting itself counts:
+// "auto" comes here as the first adapter, which may not be able to receive a VTX.
+void AndroidWifiScanTransport::setTxInterface(const std::string& /* interface */)
+{
+    m_chosen_adapter = adapterNumber(s_groundstation_config.txInterface);
+}
+
+//===================================================================================
+//===================================================================================
+// The same lines as in the ESP32 RAW mode. The adapter in use may be another one than the chosen one.
+std::vector<std::string> AndroidWifiScanTransport::copyInterfaceStatusLines() const
+{
+    std::vector<std::string> lines;
+    if (!followsAdapterChoice())
+    {
+        return lines;
+    }
+    const bool open = openRadio() != nullptr;
+    const std::vector<std::string> models = copyInterfaceModels();
+    for (int number = 1; number <= static_cast<int>(models.size()); number++)
+    {
+        const bool in_use = open && adapterSlot() == number;
+        if (in_use || !models[number - 1].empty())
+        {
+            lines.push_back(adapterStatusLine(adapterDisplayName(adapterName(number)), in_use));
+        }
+    }
+    if (open && adapterSlot() == 0)
+    {
+        lines.push_back(adapterStatusLine("Third Wifi adapter", true));
+    }
+    return lines;
+}
+
+//===================================================================================
+//===================================================================================
+// One that is not connected is no wrong choice: the menu says so beside its name.
+bool AndroidWifiScanTransport::canUseInterface(const std::string& interface) const
+{
+    const size_t number = static_cast<size_t>(adapterNumber(interface));
+    const std::vector<std::string> models = copyInterfaceModels();
+    return !followsAdapterChoice() || number == 0 || number > models.size() || models[number - 1].empty() ||
+           modelGivesSamples(models[number - 1]);
 }
 
 //===================================================================================
 //===================================================================================
 void AndroidWifiScanTransport::activate()
 {
+    setTxInterface(s_groundstation_config.txInterface);
     m_activate_time = Clock::now();
     m_active = true;
 }
@@ -518,6 +574,22 @@ bool AndroidWifiScanTransport::isUsbAdapterRunning() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_device != nullptr && !m_device_should_stop.load();
+}
+
+//===================================================================================
+//===================================================================================
+void AndroidWifiScanTransport::setConnectedAdapters(std::vector<std::string> models)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_adapter_models = std::move(models);
+}
+
+//===================================================================================
+//===================================================================================
+std::vector<std::string> AndroidWifiScanTransport::copyInterfaceModels() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_adapter_models;
 }
 
 //===================================================================================

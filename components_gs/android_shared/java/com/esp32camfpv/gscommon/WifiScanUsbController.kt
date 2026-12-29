@@ -54,6 +54,7 @@ class WifiScanUsbController(
     private var syncJob: Job? = null
     private var receiverRegistered = false
     private var activeDeviceName: String? = null
+    private var activeSlot = 0
     private var activeConnection: UsbDeviceConnection? = null
     private var lastState: ControllerState? = null
     private var measuringTransportKind = NativeCore.TRANSPORT_WIFI_SCAN
@@ -225,7 +226,17 @@ class WifiScanUsbController(
             val chosenNumber = withContext(Dispatchers.Default) {
                 NativeCore.getChosenAdapter(handle)
             }
-            val targetDevice = findSupportedAdapter(chosenNumber)
+            // The numbers that the adapters have in the modes that use two of them. Also those without a permission count:
+            // this mode asks only for that of the one it uses, and the menu lists both.
+            val supported = UsbAdapterNumbers.inOrder(usbManager.deviceList.values)
+            val numbers = UsbAdapterNumbers.of(supported, keepWhenAlone = true)
+            val models = (1..UsbAdapterNumbers.COUNT).map { number ->
+                supported.firstOrNull { numbers[it.deviceName] == number }?.let { RtlUsbDeviceAllowlist.modelOf(it) } ?: ""
+            }
+            withContext(Dispatchers.Default) {
+                NativeCore.setConnectedAdapters(handle, models[0], models[1])
+            }
+            val targetDevice = findSupportedAdapter(supported, numbers, chosenNumber)
             if (targetDevice == null) {
                 UsbPermissionRequestCoordinator.release(PERMISSION_OWNER)
                 updateState(ControllerState.NO_ADAPTER, "No supported RTL adapter detected")
@@ -263,7 +274,10 @@ class WifiScanUsbController(
             permissionRequestPendingDeviceName = null
             permissionDeniedDeviceName = null
 
-            if (activeDeviceName == targetDevice.deviceName) {
+            // 0 = it is a third one.
+            val slot = numbers[targetDevice.deviceName] ?: 0
+            // Another number, as a second adapter came or left: it starts again, the TX power belongs to the number.
+            if (activeDeviceName == targetDevice.deviceName && activeSlot == slot) {
                 val nativeRunning = withContext(Dispatchers.Default) {
                     NativeCore.isWifiScanUsbRunning(handle)
                 }
@@ -302,9 +316,6 @@ class WifiScanUsbController(
                 return
             }
 
-            // The number that the adapter has in the modes that use two of them. 0 = it is a third one.
-            val permittedDevices = usbManager.deviceList.values.filter { usbManager.hasPermission(it) }
-            val slot = UsbAdapterNumbers.of(permittedDevices, keepWhenAlone = true)[targetDevice.deviceName] ?: 0
             val started = withContext(Dispatchers.Default) {
                 NativeCore.startWifiScanUsb(handle, connection.fileDescriptor, slot)
             }
@@ -316,6 +327,7 @@ class WifiScanUsbController(
 
             activeConnection = connection
             activeDeviceName = targetDevice.deviceName
+            activeSlot = slot
             reconciledUsbDetachGeneration = usbDetachGeneration
             updateState(ControllerState.RUNNING, "Started wifi-scan adapter ${targetDevice.deviceName}")
         }
@@ -325,19 +337,18 @@ class WifiScanUsbController(
     // such a one, also when it is plugged in later. Without one they still get another adapter: the
     // screen then says which chip is needed. The one chosen in the menu comes first when it suits, then the
     // order of the numbers decides.
-    private fun findSupportedAdapter(chosenNumber: Int): UsbDevice? {
-        val supported = UsbAdapterNumbers.inOrder(usbManager.deviceList.values)
+    private fun findSupportedAdapter(supported: List<UsbDevice>, numbers: Map<String, Int>, chosenNumber: Int): UsbDevice? {
         if (chosenNumber != 0) {
-            val numbers = UsbAdapterNumbers.of(supported, keepWhenAlone = true)
             supported.firstOrNull { numbers[it.deviceName] == chosenNumber && RtlUsbDeviceAllowlist.givesSamples(it) }
                 ?.let { return it }
         }
-        val suits: (UsbDevice) -> Boolean = when (measuringTransportKind) {
-            NativeCore.TRANSPORT_SPECTRUM, NativeCore.TRANSPORT_ANALOG -> RtlUsbDeviceAllowlist::givesSamples
-            NativeCore.TRANSPORT_AVATAR -> RtlUsbDeviceAllowlist::keepsSchedule
+        val preferred = when (measuringTransportKind) {
+            NativeCore.TRANSPORT_SPECTRUM, NativeCore.TRANSPORT_ANALOG -> null
+            NativeCore.TRANSPORT_AVATAR -> supported.firstOrNull(RtlUsbDeviceAllowlist::keepsSchedule)
             else -> return supported.firstOrNull()
         }
-        return supported.firstOrNull(suits) ?: supported.firstOrNull()
+        // Without the preferred chip the Avatar mode takes an RTL8822B before one that cannot receive a VTX at all.
+        return preferred ?: supported.firstOrNull(RtlUsbDeviceAllowlist::givesSamples) ?: supported.firstOrNull()
     }
 
     private fun requestPermission(device: UsbDevice) {

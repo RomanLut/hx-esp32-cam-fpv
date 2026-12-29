@@ -57,6 +57,9 @@ constexpr auto kStatusPeriod = std::chrono::milliseconds(1000);
 constexpr auto kSettingsPeriod = std::chrono::milliseconds(50);
 constexpr auto kLogPeriod = std::chrono::seconds(10);
 constexpr int64_t kNoVideoMs = 1000;
+// The slowest modulation needs about 6 dB and the fastest about 20 dB.
+constexpr float kLeastSnrDb = 6.0f;
+constexpr float kBestSnrDb = 20.0f;
 // From the strengths of PieceGain and GainControl to dBm at the antenna, for the RTL8822B. Measured with the noise that is
 // there without a VTX, which is known: -98 dBm in 40 MHz or -101 dBm in 20 MHz, and about 6 dB that the adapter adds.
 constexpr float kPieceDbm = -107.0f;
@@ -385,42 +388,7 @@ AndroidAvatarTransport::~AndroidAvatarTransport()
         s_recordingsStorage->setExternalRecorder(nullptr);
     }
     stopUsbAdapter();
-    m_recording_files.stop();
     m_decoder.detach();
-}
-
-//===================================================================================
-//===================================================================================
-// The adapters are offered in the menu by their numbers.
-bool AndroidAvatarTransport::init(const gs::core::RXDescriptor& rx_descriptor, const gs::core::TXDescriptor& tx_descriptor)
-{
-    const bool ok = AndroidWifiScanTransport::init(rx_descriptor, tx_descriptor);
-    m_rx_descriptor.interfaces = {adapterName(1), adapterName(2)};
-    return ok;
-}
-
-//===================================================================================
-//===================================================================================
-// Whoever opens the adapters asks for the choice again and again, and changes the adapter then. The setting itself counts:
-// "auto" comes here as the first adapter, which may not be able to receive a VTX.
-void AndroidAvatarTransport::setTxInterface(const std::string& /* interface */)
-{
-    m_chosen_adapter = adapterNumber(s_groundstation_config.txInterface);
-}
-
-//===================================================================================
-//===================================================================================
-// Shows in the menu which adapter is in use: that may be another one than the chosen one.
-std::vector<std::string> AndroidAvatarTransport::copyInterfaceStatusLines() const
-{
-    const std::shared_ptr<IRadio> radio = openRadio();
-    if (!radio)
-    {
-        return {"No adapter in use"};
-    }
-    const int slot = adapterSlot();
-    const std::string name = slot != 0 ? adapterDisplayName(adapterName(slot)) : "Third Wifi adapter";
-    return {name + ": " + radio->GetAdapterCaps().chip_name + " (TX)"};
 }
 
 //===================================================================================
@@ -442,7 +410,6 @@ void AndroidAvatarTransport::activate()
     m_screen_lent = false;
     // Changing the mode does not call setTxPower().
     setTxPower(s_groundstation_config.txPower);
-    setTxInterface(s_groundstation_config.txInterface);
     m_decoder.setSpaced(true);
     m_decoder.attach();
     if (s_recordingsStorage != nullptr)
@@ -462,8 +429,6 @@ void AndroidAvatarTransport::deactivate()
     {
         s_recordingsStorage->setExternalRecorder(nullptr);
     }
-    // Also a file that the recorder already closed by itself.
-    m_recording_files.stop();
     AndroidWifiScanTransport::deactivate();
     m_decoder.detach();
     s_flightOSD.clear();
@@ -473,8 +438,6 @@ void AndroidAvatarTransport::deactivate()
 //===================================================================================
 void AndroidAvatarTransport::process()
 {
-    m_recording_files.follow();
-
     // A playing recording owns the video surface.
     const bool playing = s_playbackManager != nullptr && s_playbackManager->status().active;
     if (m_screen_lent.exchange(playing) != playing)
@@ -554,7 +517,17 @@ std::string AndroidAvatarTransport::getTransportMessage() const
 
 //===================================================================================
 //===================================================================================
-// Channel, picture, rate, and how the VTX is doing.
+// The radio can keep receiving control traffic after pictures stop. Both overlays
+// use the last video timestamp while holding m_status_mutex.
+bool AndroidAvatarTransport::hasRecentVideoLocked() const
+{
+    const int64_t last_picture_ms = m_last_picture_ms;
+    return m_state == State::Receiving && m_status.receiving && last_picture_ms != 0 && steadyMs() - last_picture_ms <= kNoVideoMs;
+}
+
+//===================================================================================
+//===================================================================================
+// Channel, estimated video SNR, picture, rate and VTX status.
 std::vector<gs::imgui::ExternalLinkChip> AndroidAvatarTransport::overlayChips() const
 {
     const std::lock_guard<std::mutex> lock(m_status_mutex);
@@ -563,17 +536,14 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAvatarTransport::overlayChips() 
     {
         return chips;
     }
-    if (!m_status.receiving || steadyMs() - m_last_picture_ms > kNoVideoMs)
+    // The demodulator estimates SNR from symbol errors even on adapters without dBm calibration.
+    const bool video = hasRecentVideoLocked();
+    const float snr_db = video ? m_status.quality_db : 0.0f;
+    chips.push_back({snr_db == 0.0f ? "SNR: -" : "SNR: " + std::to_string(std::lround(snr_db)) + " dB",
+                     snr_db != 0.0f && snr_db < kLeastSnrDb});
+    if (!video)
     {
-        chips.push_back({"No video", true});
         return chips;
-    }
-    if (m_rates.dbm)
-    {
-        // As in the OpenIPC modes. The better antenna decides.
-        constexpr float kWeakDbm = -80.0f;
-        const auto [a, b] = *m_rates.dbm;
-        chips.push_back({std::to_string(std::lround(a)) + "/" + std::to_string(std::lround(b)) + "dBm", std::max(a, b) < kWeakDbm});
     }
     const int height = m_decoder.stats().height;
     chips.push_back({(height > 0 ? std::to_string(height) + "p " : std::string()) + std::to_string(std::lround(m_rates.pictures.received())) + " FPS", false});
@@ -582,25 +552,22 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAvatarTransport::overlayChips() 
     chips.push_back({std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " Mbit/s", false});
     if (m_status.vtx)
     {
-        chips.push_back({"VTX " + std::to_string(std::lround(m_status.vtx->celsius)) + " C", false});
+        chips.push_back({"VTX " + std::to_string(std::lround(m_status.vtx->celsius)) + " °C", false});
     }
     return chips;
 }
 
 //===================================================================================
 //===================================================================================
-// From the distance of the signal to its noise: with 6 dB the slowest video just gets through, with 20 dB the fastest.
-// Lost blocks show in the picture whatever the reason, and one with a quarter of them missing is of no use.
+// Gauge from the same SNR as the status chip, capped by block loss and empty without recent video.
 float AndroidAvatarTransport::videoQuality() const
 {
     const std::lock_guard<std::mutex> lock(m_status_mutex);
-    if (m_state != State::Receiving || !m_status.receiving)
+    if (!hasRecentVideoLocked())
     {
         return 0.0f;
     }
-    constexpr float kLeastDb = 6.0f;
-    constexpr float kBestDb = 20.0f;
-    const float quality = std::clamp((m_status.quality_db - kLeastDb) / (kBestDb - kLeastDb), 0.0f, 1.0f);
+    const float quality = std::clamp((m_status.quality_db - kLeastSnrDb) / (kBestSnrDb - kLeastSnrDb), 0.0f, 1.0f);
     return std::min(quality, 1.0f - std::min(1.0f, m_rates.lost * 4.0f));
 }
 
@@ -608,54 +575,27 @@ float AndroidAvatarTransport::videoQuality() const
 //===================================================================================
 bool AndroidAvatarTransport::startExternalRecording(const std::string& path)
 {
-    return m_recording_files.start(path);
+    m_recorder.start(path);
+    return true;
 }
 
 //===================================================================================
 //===================================================================================
 void AndroidAvatarTransport::stopExternalRecording()
 {
-    m_recording_files.stop();
+    m_recorder.stop();
+}
+
+//===================================================================================
+//===================================================================================
+void AndroidAvatarTransport::waitForExternalRecording()
+{
+    m_recorder.wait();
 }
 
 //===================================================================================
 //===================================================================================
 bool AndroidAvatarTransport::isExternalRecording() const
-{
-    return m_recorder.isRecording();
-}
-
-//===================================================================================
-//===================================================================================
-bool AndroidAvatarTransport::startRecording(int fd, const std::string& path)
-{
-    return m_recorder.start(fd, path);
-}
-
-//===================================================================================
-//===================================================================================
-bool AndroidAvatarTransport::recordingNeedsNextFile() const
-{
-    return m_recorder.needsNextFile();
-}
-
-//===================================================================================
-//===================================================================================
-bool AndroidAvatarTransport::continueRecording(int fd, const std::string& path)
-{
-    return m_recorder.continueInto(fd, path);
-}
-
-//===================================================================================
-//===================================================================================
-bool AndroidAvatarTransport::stopRecording()
-{
-    return m_recorder.stop();
-}
-
-//===================================================================================
-//===================================================================================
-bool AndroidAvatarTransport::isRecording() const
 {
     return m_recorder.isRecording();
 }
@@ -1627,5 +1567,5 @@ void AndroidAvatarTransport::onAccessUnit(gs::openipc::AccessUnit&& unit)
     {
         m_decoder.submitAccessUnit(unit, m_assembler);
     }
-    m_recorder.writeAccessUnit(unit, m_assembler, stats.width, stats.height);
+    m_recorder.add(std::move(unit), m_assembler, stats.width, stats.height);
 }

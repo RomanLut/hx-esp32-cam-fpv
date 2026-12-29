@@ -4,7 +4,7 @@
 
 The status line is at the top of the screen. Warnings and active recordings have a red background. An element without data yet shows ```?```.
 
-Without reception the last received picture stays on the screen, in all modes. A red frame around it shows that it is an old one. It goes away only when the mode is changed or the ground station is restarted. The status line shows whether video is being received.
+Without reception the last received picture stays on the screen, in all modes. A red frame around it shows that it is an old one. It goes away only when the mode is changed or the ground station is restarted, and the flight OSD with it. The status line shows whether video is being received.
 
 The status line, the link quality gauges and the margin from the screen edge are set in ```Menu -> Ground Station Settings -> GS OSD```.
 
@@ -32,6 +32,9 @@ The following elements appear only when needed:
 * ```SD SLOW!``` SD card on the air unit is too slow to record video, frames are skipped (Linux GS only)
 * ```AIR REC``` Air unit is recording video to SD card
 * ```GS REC``` GS is recording video
+* ```GS NOT RECORDING!``` The GS recording ended by itself or could not start
+* ```GS STORAGE FULL, NOT RECORDING!``` A GS recording needs 50 MB of free space to start, and ends when less than 20 MB are left
+* ```GS STORAGE TOO SLOW, PICTURES MISSING!``` The GS recording goes on, but the storage could not take all pictures
 * ```HQ DVR``` HQ DVR mode enabled
 * ```GS:90C``` GS CPU temperature is 80°C or higher. Throttling and degraded performance may occur (Linux GS only, in all GS modes)
 * ```GS HOT```, ```GS OVERHEAT!``` The GS device is hot and runs slower, or is close to switching off (Android 10 or newer and headsets, in all GS modes). On Oculus Go: the front panel reaches 48°C or 51°C; at 53°C the headset switches off
@@ -69,7 +72,7 @@ In [Analog mode](/doc/analog.md), the status line shows the channel and video st
 
 ### Messages
 
-A red message below the status line, as in the picture above, shows what the GS is waiting for, for example ```Initializing USB Wifi adapter...```, ```Connect a WiFi adapter```, ```Searching OpenIPC camera: channel 161``` or ```No OpenIPC video on channel 161```.
+A red message below the status line shows adapter requirements or search progress, such as `Connect a WiFi adapter` or `Searching OpenIPC camera: channel 161`.
 
 ### Link quality gauges
 

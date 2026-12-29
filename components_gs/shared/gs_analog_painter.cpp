@@ -1,6 +1,9 @@
 #include "gs_analog_painter.h"
 
 #include <algorithm>
+#include <cstring>
+
+#include "gs_analog_neon.h"
 
 #ifndef _WIN32
 #include <pthread.h>
@@ -199,9 +202,14 @@ void PicturePainter::run()
         if (begins)
         {
             m_look = m_target.look();
+            m_filtered.reset();
             m_look.enlarge = m_look.enlarge && job.height <= kMostRowsToEnlarge;
+            if (m_look.sharpness != 0.0f)
+            {
+                beginFilter(job);
+            }
             m_takes_planes = job.planes && !m_look.enlarge &&
-                             m_target.beginPlanes(planesPicture(job.pixels, job.width, job.height), m_look.colours);
+                             m_target.beginPlanes(planesPicture(m_filtered ? m_filtered : job.pixels, job.width, job.height), m_look.colours);
             if (!m_takes_planes)
             {
                 const int scale = m_look.enlarge ? 2 : 1;
@@ -209,7 +217,7 @@ void PicturePainter::run()
             }
             if (m_look.enlarge)
             {
-                m_enlarger.begin(job.width, job.height, m_look.detail, m_out);
+                m_enlarger.begin(job.width, job.height, m_look.detail, m_out, m_look.sharpness == 0.0f ? nullptr : &m_filter);
             }
         }
         paint(job);
@@ -245,36 +253,140 @@ void PicturePainter::finishPicture(const Job& job)
 
 //===================================================================================
 //===================================================================================
+// High already has the desired resolution. Keep three padded luma rows to share brightness calculations.
+template <int Channels>
+void PicturePainter::filterRows(const uint8_t* source, uint8_t* output, int width, int height, int from, int to)
+{
+    if (from >= to)
+    {
+        return;
+    }
+    const int stride = width * Channels;
+    m_luma.resize(static_cast<size_t>(3 * (width + 2)));
+    const auto read = [&](int y)
+    {
+        const uint8_t* row = source + y * stride;
+        uint8_t* luma = m_luma.data() + (y % 3) * (width + 2) + 1;
+        if constexpr (Channels == 1)
+        {
+            std::memcpy(luma, row, static_cast<size_t>(width));
+        }
+        else
+        {
+            int x = 0;
+#if defined(__aarch64__)
+            x = neon::lumaRow<Channels>(row, luma, width);
+#endif
+            for (; x < width; x++)
+            {
+                const uint8_t* p = row + x * Channels;
+                luma[x] = static_cast<uint8_t>((77 * p[0] + 150 * p[1] + 29 * p[2] + 128) >> 8);
+            }
+        }
+        luma[-1] = luma[0];
+        luma[width] = luma[width - 1];
+        return luma;
+    };
+    const uint8_t* middle = read(from);
+    const uint8_t* above = from > 0 ? read(from - 1) : middle;
+    for (int y = from; y < to; y++)
+    {
+        const uint8_t* below = y + 1 < height ? read(y + 1) : middle;
+        const uint8_t* row = source + y * stride;
+        uint8_t* out = output + y * stride;
+        m_filter.apply<Channels>(above, middle, below, row, out, width);
+        above = middle;
+        middle = below;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The scaler applies colour contrast before sharpening, while native High pixels get colours afterwards.
+void PicturePainter::beginFilter(const Job& job)
+{
+    m_filter.prepare(m_look.sharpness, m_look.detail.noise, m_look.enlarge ? m_look.detail.contrast : 1.0f);
+    if (m_look.enlarge)
+    {
+        return;
+    }
+    // A native plane can still be on screen when the next frame arrives.
+    for (const Pixels& buffer : m_filter_buffers)
+    {
+        if (buffer.use_count() == 1)
+        {
+            std::atomic_thread_fence(std::memory_order_acquire);
+            m_filtered = buffer;
+            break;
+        }
+    }
+    if (!m_filtered)
+    {
+        m_filtered = std::make_shared<std::vector<uint8_t>>();
+        m_filter_buffers.push_back(m_filtered);
+    }
+    m_filtered->resize(job.pixels->size());
+}
+
+//===================================================================================
+//===================================================================================
 // Paints the rows of a picture that came since the last call.
 void PicturePainter::paint(const Job& job)
 {
-    const int rows = job.rows - m_painted_rows;
+    // The native filter needs one row below. Publish complete chroma pairs for NV12 and flush the last row
+    // at the bottom edge. The worker tracks received rows separately from these ready rows.
+    const auto ready = [&](int received)
+    {
+        if (!m_filtered || received == job.height)
+        {
+            return received;
+        }
+        const int rows = std::max(0, received - 1);
+        return job.planes ? rows & ~1 : rows;
+    };
+    const int from_row = ready(m_painted_rows);
+    const int to_row = ready(job.rows);
+    const int rows = to_row - from_row;
     if (rows <= 0)
     {
         return;
     }
+    const size_t first = static_cast<size_t>(from_row) * static_cast<size_t>(job.width);
+    const size_t pixels = static_cast<size_t>(rows) * static_cast<size_t>(job.width);
+    if (m_filtered)
+    {
+        if (job.planes)
+        {
+            filterRows<1>(job.pixels->data(), m_filtered->data(), job.width, job.height, from_row, to_row);
+            const size_t chroma = static_cast<size_t>(job.width) * static_cast<size_t>(job.height) + first / 2;
+            std::memcpy(m_filtered->data() + chroma, job.pixels->data() + chroma, pixels / 2);
+        }
+        else
+        {
+            filterRows<4>(job.pixels->data(), m_filtered->data(), job.width, job.height, from_row, to_row);
+        }
+    }
     if (m_takes_planes)
     {
-        m_target.planeRowsReady(job.rows);
+        m_target.planeRowsReady(to_row);
         return;
     }
-    const size_t first = static_cast<size_t>(m_painted_rows) * static_cast<size_t>(job.width);
-    const size_t pixels = static_cast<size_t>(rows) * static_cast<size_t>(job.width);
+    const Pixels& source = m_filtered ? m_filtered : job.pixels;
     const uint8_t* from = nullptr;
     if (job.planes)
     {
         m_rgba.resize(std::max(m_rgba.size(), 4 * pixels));
-        convertYuvRows(planesPicture(job.pixels, job.width, job.height), m_painted_rows, job.rows, {}, true, m_rgba.data());
+        convertYuvRows(planesPicture(source, job.width, job.height), from_row, to_row, {}, true, m_rgba.data());
         from = m_rgba.data();
     }
     else
     {
-        from = job.pixels->data() + 4 * first;
+        from = source->data() + 4 * first;
     }
     if (!m_look.enlarge)
     {
         copyPicture(from, m_out + 3 * first, pixels, m_look.colours);
-        m_target.rowsPainted(job.rows);
+        m_target.rowsPainted(to_row);
         return;
     }
     m_small.resize(std::max(m_small.size(), 3 * pixels));

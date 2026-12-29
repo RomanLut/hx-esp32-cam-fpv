@@ -36,7 +36,7 @@ constexpr uint64_t kSearchMinFrames = 5;
 constexpr auto kCameraRequestTimeout = std::chrono::seconds(8);
 
 std::mutex s_key_path_mutex;
-std::string s_key_path;
+WfbKeyFiles s_key_paths;
 
 }
 
@@ -84,20 +84,88 @@ OpenIpcWfbTransport::~OpenIpcWfbTransport()
 
 //===================================================================================
 //===================================================================================
-// Sets the gs.key path (called from Kotlin once the asset has been copied out).
-void OpenIpcWfbTransport::setKeyPath(const std::string& path)
+// Set the platform's writable override and packaged key before activation.
+void OpenIpcWfbTransport::setKeyPaths(WfbKeyFiles paths)
 {
     std::lock_guard<std::mutex> lock(s_key_path_mutex);
-    s_key_path = path;
+    s_key_paths = std::move(paths);
 }
 
 //===================================================================================
 //===================================================================================
-// Returns the gs.key path.
-std::string OpenIpcWfbTransport::keyPath()
+// Report the active key without reading storage on every menu frame.
+bool OpenIpcWfbTransport::usesCustomWfbKey() const
 {
-    std::lock_guard<std::mutex> lock(s_key_path_mutex);
-    return s_key_path;
+    return m_custom_key;
+}
+
+//===================================================================================
+//===================================================================================
+// Show the progress or result of the last key operation.
+std::string OpenIpcWfbTransport::wfbKeyMessage() const
+{
+    return m_key_message;
+}
+
+//===================================================================================
+//===================================================================================
+// Start one USB scan or Android document request at a time.
+void OpenIpcWfbTransport::importWfbKey()
+{
+    if (m_active && !m_key_input.valid())
+    {
+        m_key_message = "Looking for gs.key...";
+        m_key_input = pickWfbKey();
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Revert to the packaged key without interrupting an active recording.
+void OpenIpcWfbTransport::restoreWfbKey()
+{
+    if (m_active && !m_key_input.valid())
+    {
+        applyKeyChange(isExternalRecording() ? "Stop recording first" : m_keys.restore());
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Only the transport thread changes the key, even when the file picker runs elsewhere.
+void OpenIpcWfbTransport::process()
+{
+    if (m_active && m_key_input.valid() &&
+        m_key_input.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+        auto input = m_key_input.get();
+        if (input.error.empty())
+        {
+            input.error = isExternalRecording() ? "Stop recording first" : m_keys.install(input.bytes);
+        }
+        applyKeyChange(std::move(input.error));
+    }
+    OpenIpcTransportBase::process();
+}
+
+//===================================================================================
+//===================================================================================
+// Both WFB directions read their keys at construction. Rebuild the session on the
+// current channel without closing the adapters or disturbing their USB permissions.
+void OpenIpcWfbTransport::applyKeyChange(std::string error)
+{
+    if (!error.empty())
+    {
+        m_key_message = std::move(error);
+        return;
+    }
+    if (m_searching)
+    {
+        cancelMenuSearchOrConnect();
+    }
+    m_camera_control->reset();
+    startWfbSession();
+    m_key_message = m_custom_key ? "Custom key saved" : "Default key active";
 }
 
 //===================================================================================
@@ -105,6 +173,11 @@ std::string OpenIpcWfbTransport::keyPath()
 // Switches the adapters to wfb-ng frames on the OpenIPC channel and starts the session.
 void OpenIpcWfbTransport::activate()
 {
+    {
+        std::lock_guard<std::mutex> lock(s_key_path_mutex);
+        m_keys = s_key_paths;
+    }
+    m_key_message.clear();
     sanitizeOpenIpcConfig(s_openipcConfig);
     m_raw.setInitialChannelOverride(s_openipcConfig.wifi_channel);
     m_raw.setChannelWidthMhz(s_openipcConfig.bandwidth_mhz);
@@ -123,11 +196,7 @@ void OpenIpcWfbTransport::activate()
     m_raw.activate();
     // Adapters still open from a previous OpenIPC activation keep running; retune them.
     m_raw.setChannel(s_openipcConfig.wifi_channel);
-    // Frames are sent through the raw transport's TX adapter.
-    activateSession(sessionConfig(), [this](const uint8_t* frame, size_t size)
-    {
-        return m_raw.sendRawFrame(frame, size);
-    });
+    startWfbSession();
     LOGI("OpenIPC WFB-ng mode active: channel {} width {} MHz link id {}",
          s_openipcConfig.wifi_channel,
          s_openipcConfig.bandwidth_mhz,
@@ -136,9 +205,23 @@ void OpenIpcWfbTransport::activate()
 
 //===================================================================================
 //===================================================================================
+// Open the selected key for both receive and transmit.
+void OpenIpcWfbTransport::startWfbSession()
+{
+    m_custom_key = m_keys.usesCustomKey();
+    // Frames are sent through the raw transport's TX adapter.
+    activateSession(sessionConfig(), [this](const uint8_t* frame, size_t size)
+    {
+        return m_raw.sendRawFrame(frame, size);
+    });
+}
+
+//===================================================================================
+//===================================================================================
 // Stops the session and hands the adapters back to the esp32 raw mode.
 void OpenIpcWfbTransport::deactivate()
 {
+    m_key_input = {};
     beginDeactivate();
     // Stops the adapters (sticky, see the class comment) before the frame mode changes,
     // so no wfb-ng frame reaches the esp32 decoder and no esp32 packet the session.
@@ -332,7 +415,7 @@ int OpenIpcWfbTransport::get_input_dBm() const
 
 //===================================================================================
 //===================================================================================
-// Banner under the status chips: key problems, search progress or missing video.
+// Show key problems, search progress and missing adapters under the status chips.
 std::string OpenIpcWfbTransport::getTransportMessage() const
 {
     if (!m_active)
@@ -352,11 +435,6 @@ std::string OpenIpcWfbTransport::getTransportMessage() const
     if (m_raw.activeUsbAdapterCount() == 0)
     {
         return "Connect a WiFi adapter";
-    }
-    if (videoMissing())
-    {
-        std::snprintf(text, sizeof(text), "No OpenIPC video on channel %d", s_openipcConfig.wifi_channel);
-        return text;
     }
     return {};
 }
@@ -396,7 +474,7 @@ void OpenIpcWfbTransport::applyConfig()
 OpenIpcSession::Config OpenIpcWfbTransport::sessionConfig() const
 {
     OpenIpcSession::Config config;
-    config.key_path = keyPath();
+    config.key_path = m_keys.activePath();
     config.link_id = s_openipcConfig.link_id;
     config.fec_adaptation = s_openipcConfig.fec_adaptation;
     config.tx.mcs_index = static_cast<uint8_t>(s_openipcConfig.tx_mcs);

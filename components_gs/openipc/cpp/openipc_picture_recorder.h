@@ -12,19 +12,18 @@
 #include "gs_recordings_storage.h"
 #include "gs_video_encoder.h"
 #include "openipc_access_unit.h"
-#include "openipc_mp4_recorder.h"
-#include "openipc_recording_files.h"
+#include "openipc_stream_recorder.h"
 
 namespace gs::openipc
 {
 
 //===================================================================================
 //===================================================================================
-// Records pictures as H.264 with a hardware encoder, into the same MP4 files as the video of the OpenIPC cameras. For
-// devices whose CPU is too slow to compress every picture to JPEG beside the reception: the Raspberry Pi 4.
+// Records hardware-encoded H.264 or H.265 pictures in the same fragmented MP4 format as OpenIPC.
 //
-// The thread of the recorder encodes and writes; the end of a recording is its work too, so the menu does not wait.
-class PictureMp4Recorder final : public IPictureRecorder, public IExternalRecorder, public IRecordedStream
+// The thread of the recorder encodes, and that of StreamRecorder writes. The end of a recording is their work too, so the
+// menu does not wait.
+class PictureMp4Recorder final : public IPictureRecorder, public IExternalRecorder
 {
 public:
     explicit PictureMp4Recorder(std::unique_ptr<IVideoEncoder> encoder);
@@ -32,18 +31,13 @@ public:
 
     void start() override;
     void stop() override;
-    void add(const RecordedPicture& picture, uint8_t fps, uint32_t number) override;
+    void add(const RecordedPicture& picture, FrameRate fps, uint32_t number) override;
 
     const char* recordingExtension() const override { return "mp4"; }
     bool startExternalRecording(const std::string& path) override;
     void stopExternalRecording() override;
+    void waitForExternalRecording() override;
     bool isExternalRecording() const override;
-
-    bool startRecording(int fd, const std::string& path) override { return m_mp4.start(fd, path); }
-    bool recordingNeedsNextFile() const override { return m_mp4.needsNextFile(); }
-    bool continueRecording(int fd, const std::string& path) override { return m_mp4.continueInto(fd, path); }
-    bool stopRecording() override { return m_mp4.stop(); }
-    bool isRecording() const override { return m_mp4.isRecording(); }
 
 private:
     struct Picture
@@ -58,7 +52,8 @@ private:
     void run();
     void write(const Picture& picture);
     void fail(const char* reason);
-    void finish();
+    bool finish();
+    static uint32_t ticks(uint32_t pictures, FrameRate fps);
     void addEncoded(const uint8_t* data, size_t size, uint32_t time_90k);
 
     std::thread m_thread;
@@ -67,6 +62,7 @@ private:
     std::condition_variable m_finished;
     // Guarded by m_mutex.
     std::deque<Picture> m_waiting;
+    size_t m_waiting_bytes = 0;
     bool m_running = false;
     // The user wants a recording and it did not fail.
     bool m_recording = false;
@@ -84,9 +80,11 @@ private:
     IVideoEncoder::Format m_format;
     uint32_t m_last_number = 0;
     uint32_t m_time_90k = 0;
+    // The time is counted from the first picture with the same rate, so that nothing adds up.
+    uint32_t m_base_number = 0;
+    uint32_t m_base_time_90k = 0;
 
-    OpenIpcMp4Recorder m_mp4;
-    RecordingFiles m_files;
+    StreamRecorder m_files;
 };
 
 }

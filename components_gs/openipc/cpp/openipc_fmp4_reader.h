@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -10,7 +11,7 @@ namespace gs::openipc
 
 //===================================================================================
 //===================================================================================
-// Sequential reader of fragmented MP4 video files (the recorder's format: ftyp, moov,
+// Reader of fragmented MP4 video files (the recorder's format: ftyp, moov,
 // then moof+mdat fragments). Returns every sample of the first video track as Annex-B
 // (start codes instead of NAL length prefixes) with its presentation time.
 //
@@ -49,6 +50,13 @@ public:
     // fragment (a recording cut off by a crash ends at its last complete fragment).
     bool next(Sample& sample);
 
+    // Position the next read at the preceding keyframe. Clamp the requested time to the
+    // available samples, even if a recording was cut short before its duration was saved.
+    bool seek(int64_t& target_us);
+    uint32_t framesRead() const { return m_frames; }
+    // For a file whose movie header has no duration. Does not move the playback cursor.
+    int64_t scanDurationUs(const std::atomic<bool>& stop) const;
+
 private:
     //===================================================================================
     //===================================================================================
@@ -59,6 +67,18 @@ private:
         uint32_t size = 0;
         uint32_t duration = 0;
         bool keyframe = false;
+    };
+
+    //===================================================================================
+    //===================================================================================
+    // Everything needed to resume parsing at a random access picture, including files without tfdt.
+    struct Keyframe
+    {
+        int64_t pts_us;
+        uint64_t moof;
+        size_t index;
+        uint64_t decode_time;
+        uint32_t frame;
     };
 
     bool readAt(uint64_t offset, uint8_t* out, size_t size);
@@ -92,6 +112,10 @@ private:
     uint64_t m_decode_time = 0;        // in m_timescale units
     std::vector<FragmentSample> m_samples;
     size_t m_sample_index = 0;
+    uint64_t m_moof = 0;
+    uint32_t m_frames = 0;
+    int64_t m_last_indexed_us = -1;
+    std::vector<Keyframe> m_keyframes;
 };
 
 }

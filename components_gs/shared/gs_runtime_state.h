@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "gs_camera_hardware.h"
 #include "../../components/common/Clock.h"
 #include "core/gs_session_core.h"
 #include "gs_stats.h"
@@ -75,6 +76,7 @@ struct ApfpvCameraStateSnapshot
 void syncAirStatusGlobals();
 // Pictures per second of an ESP32 camera in this video mode, by the sensor and the hardware that the air unit has told.
 uint8_t cameraModeFps(const Ground2Air_Config_Packet& config, const TVMode& mode);
+uint8_t cameraModeFps(const Ground2Air_Config_Packet& config, const TVMode& mode, const CameraHardware& hardware);
 bool isHQDVRMode();
 void setLinkState(LinkState state);
 LinkState getLinkState();

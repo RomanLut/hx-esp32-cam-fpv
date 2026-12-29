@@ -2,10 +2,12 @@
 
 #include "core/osd_menu_imgui_shared.h"
 #include "gs_playback_manager.h"
+#include "gs_runtime_config.h"
 #include "gs_video_layout_shared.h"
 #include "imgui.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <unordered_map>
 
@@ -62,39 +64,92 @@ void handleTouchKeyRepeat(ImGuiKey key)
 
 //===================================================================================
 //===================================================================================
-// Draws the active recording playback progress bar and timing/error label.
-void drawPlaybackProgressOverlay(float overlay_width, float surface_height)
+// Select the playback overlay for every transport and platform. The file browser
+// also pauses reception, but has no active timeline until a recording is selected.
+bool drawPlaybackOverlay(float overlay_width, float surface_height)
 {
     if (s_playbackManager == nullptr)
     {
-        return;
+        return false;
     }
 
     const PlaybackStatus status = s_playbackManager->status();
     if (!status.active || overlay_width <= 0.0f || surface_height <= 0.0f)
     {
-        return;
+        return status.active || isReceptionPaused();
     }
 
-    const float scale = gs::menu::imgui::calcOsdScale(surface_height);
-    const float bar_width = std::min(overlay_width * 0.76f, 920.0f * scale);
-    const float bar_height = std::max(4.0f, 5.0f * scale);
-    const float x = std::floor((overlay_width - bar_width) * 0.5f);
-    const float y = std::floor(surface_height - 70.0f * scale);
-    const float progress = status.total_frames > 0
-        ? std::clamp(static_cast<float>(status.current_frame) / static_cast<float>(status.total_frames), 0.0f, 1.0f)
-        : 0.0f;
+    namespace ui = gs::menu::imgui;
+    // The overlay can be a single eye in VR. Reserve space for both clocks even
+    // when the surface height would otherwise choose a larger font.
+    float available_width = overlay_width;
+    float center = overlay_width * 0.5f;
+#if defined(__ANDROID__) && !defined(GS_HEADSET)
+    // On touchscreens the bottom corners contain the recording and navigation buttons.
+    const auto nav = gs::render::buildTouchNavPadLayout(static_cast<int>(overlay_width), static_cast<int>(surface_height));
+    const float from = nav.margin + nav.size + nav.gap;
+    const float to = nav.center_x - nav.gap;
+    if (to > from)
+    {
+        available_width = to - from;
+        center = (from + to) * 0.5f;
+    }
+#endif
+    const float osd_scale = ui::calcOsdScale(surface_height);
+    const float scale = std::min({osd_scale, available_width / 480.0f, surface_height / 540.0f});
+    const float width = std::min({available_width, 920.0f * scale, std::max(440.0f * scale, overlay_width * 0.78f)});
+    const float height = std::round(38.0f * scale);
+    const float left = std::round(center - width * 0.5f);
+    const float right = std::round(center + width * 0.5f);
+    const float bottom = std::round(surface_height - 28.0f * scale);
+    const float top = bottom - height;
+    const float middle = top + height * 0.5f;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    ImFont* font = ui::menuFont();
+    const float size = font->FontSize * scale / osd_scale;
+    const auto textWidth = [&](const std::string& text)
+    {
+        return font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
+    };
+    const auto label = [&](float x, const std::string& text, ImU32 color)
+    {
+        const ImVec2 pos(std::round(x), std::round(middle - size * 0.5f));
+        draw->AddText(font, size, pos, color, text.c_str());
+    };
+    draw->AddRectFilled(ImVec2(left, top), ImVec2(right, bottom), status.broken ? ui::kColorError : ui::kColorRow);
+    if (status.broken)
+    {
+        const std::string error = "Broken Video Sequence";
+        label(center - textWidth(error) * 0.5f, error, ui::kColorName);
+        return true;
+    }
 
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    const ImU32 dark_blue = IM_COL32(37, 51, 88, 255);
-    const ImU32 blue = IM_COL32(77, 137, 205, 255);
-    const ImU32 text_color = IM_COL32(255, 255, 255, 255);
+    const float badge = std::round(90.0f * scale);
+    const std::string state = status.at_end ? "End" : status.speed_multiplier == 0 ? "Paused" :
+                              std::to_string(status.speed_multiplier) + "x";
+    draw->AddRectFilled(ImVec2(left, top), ImVec2(left + badge, bottom), ui::kColorSelected);
+    label(left + (badge - textWidth(state)) * 0.5f, state, ui::kColorSelectedText);
 
-    draw_list->AddRectFilled(ImVec2(x, y), ImVec2(x + bar_width, y + bar_height), dark_blue);
-    draw_list->AddRectFilled(ImVec2(x, y), ImVec2(x + bar_width * progress, y + bar_height), blue);
+    const float gap = std::round(14.0f * scale);
+    const uint32_t elapsed = status.at_end && status.total_ms ? status.total_ms : status.current_ms;
+    const std::string current = PlaybackManager::formatPlaybackTime(elapsed);
+    const std::string total = status.total_ms ? PlaybackManager::formatPlaybackTime(status.total_ms) : "--:--:--";
+    const float current_x = left + badge + gap;
+    const float total_x = right - gap - textWidth(total);
+    label(current_x, current, ui::kColorName);
+    label(total_x, total, ui::kColorName);
 
-    const char* label = status.broken ? "Broken Video Sequence" : status.message.c_str();
-    draw_list->AddText(ImVec2(x, y + bar_height + 8.0f * scale), text_color, label);
+    const float start = std::round(current_x + textWidth(current) + gap);
+    const float end = std::round(total_x - gap);
+    const float radius = 3.0f * scale;
+    const float position = start + (end - start) * status.progress();
+    draw->AddRectFilled(ImVec2(start, middle - radius), ImVec2(end, middle + radius), IM_COL32(110, 117, 125, 255), radius);
+    if (status.total_frames || status.total_ms || status.at_end)
+    {
+        draw->AddRectFilled(ImVec2(start, middle - radius), ImVec2(position, middle + radius), ui::kColorSelected, radius);
+        draw->AddCircleFilled(ImVec2(position, middle), 6.0f * scale, ui::kColorSelected);
+    }
+    return true;
 }
 
 //===================================================================================

@@ -15,6 +15,8 @@
 
 #include "Log.h"
 #include "android_external_video.h"
+#include "gs_analog_sample_recorder.h"
+#include "gs_recordings_storage.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_config.h"
 #include "gs_shared_state.h"
@@ -191,9 +193,15 @@ void AndroidRuntimePlatformServices::setVsync(bool enabled)
 
 //===================================================================================
 //===================================================================================
-// Requests Android runtime shutdown through the shared runtime core.
+// Requests Android runtime shutdown through the shared runtime core. The headset apps then kill the process, so the files
+// of all recordings have to be complete before.
 void AndroidRuntimePlatformServices::exitApp()
 {
+    gs::analog::sampleRecorder().leaveMode();
+    if (s_recordingsStorage != nullptr)
+    {
+        s_recordingsStorage->stopRecording("exit_app");
+    }
     s_runtimeCore.exit_requested = true;
 }
 

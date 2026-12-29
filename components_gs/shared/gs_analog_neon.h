@@ -1052,6 +1052,110 @@ void widenRow(const uint8_t* rgba, const Four* fours, size_t count, uint8_t* wid
 
 //===================================================================================
 //===================================================================================
+// Compute rounded luma from the final clipped RGB values while they are still in SIMD registers.
+inline uint8x16_t outputLuma(uint8x16_t r, uint8x16_t g, uint8x16_t b)
+{
+    const auto half = [](uint8x8_t r, uint8x8_t g, uint8x8_t b)
+    {
+        const uint16x8_t rg = vmlal_u8(vmull_u8(r, vdup_n_u8(77)), g, vdup_n_u8(150));
+        return vrshrn_n_u16(vmlal_u8(rg, b, vdup_n_u8(29)), 8);
+    };
+    return vcombine_u8(half(vget_low_u8(r), vget_low_u8(g), vget_low_u8(b)),
+                       half(vget_high_u8(r), vget_high_u8(g), vget_high_u8(b)));
+}
+
+#if defined(__aarch64__)
+//===================================================================================
+//===================================================================================
+// Read a block of luma, RGB or RGBA. The alpha channel passes through unchanged.
+template <int Channels>
+inline uint8x16x4_t readBlock(const uint8_t* p)
+{
+    if constexpr (Channels == 1)
+    {
+        return {{vld1q_u8(p)}};
+    }
+    else if constexpr (Channels == 3)
+    {
+        const uint8x16x3_t rgb = vld3q_u8(p);
+        return {{rgb.val[0], rgb.val[1], rgb.val[2]}};
+    }
+    else
+    {
+        return vld4q_u8(p);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Extract the brightness once for all four neighbours that use it.
+template <int Channels>
+int lumaRow(const uint8_t* row, uint8_t* out, int width)
+{
+    int x = 0;
+    for (; x + 16 <= width; x += 16)
+    {
+        const auto pixels = readBlock<Channels>(row + Channels * x);
+        vst1q_u8(out + x, outputLuma(pixels.val[0], pixels.val[1], pixels.val[2]));
+    }
+    return x;
+}
+
+//===================================================================================
+//===================================================================================
+// Scalar sharpness at PAL size costs nearly a frame per core on Cortex-A55. Look up 16 magnitudes
+// at once in four NEON tables and apply the sign separately. Return the number of pixels processed.
+template <int Channels>
+int filterRow(const uint8_t* above, const uint8_t* middle, const uint8_t* below, const uint8_t* row, uint8_t* out,
+              int width, const std::array<uint8_t, 256>& change, bool soften)
+{
+    const uint8x16_t flip = vdupq_n_u8(soften ? 255 : 0);
+    int x = 0;
+    for (; x + 16 <= width; x += 16)
+    {
+        const int offset = x * Channels;
+        auto pixels = readBlock<Channels>(row + offset);
+        const uint8x16_t centre = vld1q_u8(middle + x);
+        const uint8x16_t left = vld1q_u8(middle + x - 1);
+        const uint8x16_t right = vld1q_u8(middle + x + 1);
+        const uint8x16_t up = vld1q_u8(above + x);
+        const uint8x16_t down = vld1q_u8(below + x);
+        const uint16x8_t lo = vaddq_u16(vaddl_u8(vget_low_u8(left), vget_low_u8(right)), vaddl_u8(vget_low_u8(up), vget_low_u8(down)));
+        const uint16x8_t hi = vaddq_u16(vaddl_high_u8(left, right), vaddl_high_u8(up, down));
+        const uint8x16_t mean = vrshrn_high_n_u16(vrshrn_n_u16(lo, 2), hi, 2);
+        const uint8x16_t diff = vabdq_u8(centre, mean);
+        uint8x16_t amount = vqtbl4q_u8(vld1q_u8_x4(change.data()), diff);
+        // Most 2x blocks fit in the first table. Loading all four on every block spills registers on Cortex-A55.
+        const int largest = vmaxvq_u8(diff);
+        for (int i = 64; i <= largest; i += 64)
+        {
+            amount = vqtbx4q_u8(amount, vld1q_u8_x4(change.data() + i), vsubq_u8(diff, vdupq_n_u8(static_cast<uint8_t>(i))));
+        }
+        const uint8x16_t subtract = veorq_u8(vcltq_u8(centre, mean), flip);
+        for (int c = 0; c < std::min(Channels, 3); c++)
+        {
+            pixels.val[c] = vbslq_u8(subtract, vqsubq_u8(pixels.val[c], amount), vqaddq_u8(pixels.val[c], amount));
+        }
+        if constexpr (Channels == 1)
+        {
+            vst1q_u8(out + offset, pixels.val[0]);
+        }
+        else if constexpr (Channels == 3)
+        {
+            // The brackets are for clang: vst3q_u8 is a macro there and takes the commas for its own.
+            vst3q_u8(out + offset, (uint8x16x3_t{{pixels.val[0], pixels.val[1], pixels.val[2]}}));
+        }
+        else
+        {
+            vst4q_u8(out + offset, pixels);
+        }
+    }
+    return x;
+}
+#endif
+
+//===================================================================================
+//===================================================================================
 // Copies an RGBA picture to RGB and changes its colours, see copyPicture() in gs_analog_radio.cpp. Returns how many
 // pixels are done; up to 15 remain. The shares have the members of PictureShares there.
 template <typename Shares>
@@ -1086,7 +1190,7 @@ size_t copyPicture(const uint8_t* rgba, uint8_t* rgb, size_t pixels, const Share
 
 //===================================================================================
 //===================================================================================
-// Splits a row of RGB pixels into its colours and computes its brightness, see PictureEnlarger::keepRow(). Returns
+// Splits a row of RGB pixels into colours, and brightness only for edge interpolation. Returns
 // how many pixels are done; up to 15 remain.
 inline size_t splitRow(const uint8_t* rgb, const std::array<uint8_t*, 3>& colours, int16_t* brightness, size_t count)
 {
@@ -1097,6 +1201,10 @@ inline size_t splitRow(const uint8_t* rgb, const std::array<uint8_t*, 3>& colour
         for (size_t c = 0; c < 3; c++)
         {
             vst1q_u8(colours[c] + x, in.val[c]);
+        }
+        if (!brightness)
+        {
+            continue;
         }
         const auto grey = [](uint8x8_t r, uint8x8_t g, uint8x8_t b)
         {
@@ -1264,55 +1372,6 @@ template <bool kHalf>
 
 //===================================================================================
 //===================================================================================
-// Leaves out what is not larger than the noise: detail^3 / (detail^2 + doubtful). The 8 good bits of the estimate are
-// enough for this.
-[[gnu::always_inline]] inline int32x4_t trusted(int32x4_t detail, float32x4_t doubtful)
-{
-    const float32x4_t value = vcvtq_f32_s32(detail);
-    const float32x4_t square = vmulq_f32(value, value);
-    const float32x4_t part = vrecpeq_f32(vaddq_f32(square, doubtful));
-    return vcvtq_s32_f32(vmulq_f32(vmulq_f32(value, square), part));
-}
-
-//===================================================================================
-//===================================================================================
-// Adds the wanted share of the fine detail to the changes of two new pixels across from each other. The detail is what
-// "between" and the change differ from the even mean around the pixel.
-template <typename Enlarger>
-[[gnu::always_inline]] inline std::array<int16x8_t, 2> sharpenPair(const Square::Values& value, const Around& at, const typename Enlarger::Numbers& numbers,
-                                                                   const std::array<int16x8_t, 2>& between, const std::array<int16x8_t, 2>& change)
-{
-    constexpr auto kShare = [](float share) constexpr { return static_cast<int16_t>(32768.0f * share + 0.5f); };
-    constexpr float kNear = Enlarger::evenShare(0.125f);
-    constexpr float kOpposite = Enlarger::evenShare(1.125f);
-    alignas(16) static constexpr std::array<int16_t, 8> kShares = {kShare(kNear + kOpposite), kShare(kNear - kOpposite),
-                                                                   kShare(2.0f * Enlarger::evenShare(0.625f)), kShare(2.0f * Enlarger::evenShare(1.625f))};
-    const int16x8_t shares = vld1q_s16(kShares.data());
-    const auto mean = [&value](const std::array<uint8_t, 2>& two) { return vhaddq_s16(value[two[0]], value[two[1]]); };
-    const int16x8_t both = vqrdmulhq_laneq_s16(mean(at.near), shares, 0);
-    const int16x8_t apart = vqrdmulhq_laneq_s16(vhsubq_s16(value[at.near[0]], value[at.near[1]]), shares, 1);
-    const int16x8_t beside = vqrdmulhq_laneq_s16(mean(at.beside), shares, 2);
-    const int16x8_t first = vqrdmulhq_laneq_s16(mean(at.around[0]), shares, 3);
-    const int16x8_t last = vqrdmulhq_laneq_s16(mean(at.around[3]), shares, 3);
-    const int16x8_t shared = vaddq_s16(both, beside);
-    const std::array<int16x8_t, 2> even = {vaddq_s16(vaddq_s16(shared, apart), first), vaddq_s16(vsubq_s16(shared, apart), last)};
-    const int16x8_t sharpness = vdupq_n_s16(static_cast<int16_t>(numbers.sharpness * 16384.0f));
-    const float32x4_t doubtful = vdupq_n_f32(numbers.doubtful);
-    std::array<int16x8_t, 2> result;
-    for (size_t n = 0; n < 2; n++)
-    {
-        int16x8_t detail = vsubq_s16(vaddq_s16(between[n], change[n]), even[n]);
-        if (numbers.sharpness > 0.0f)
-        {
-            detail = vmovn_high_s32(vmovn_s32(trusted(vmovl_s16(vget_low_s16(detail)), doubtful)), trusted(vmovl_high_s16(detail), doubtful));
-        }
-        result[n] = vqaddq_s16(change[n], vqrdmulhq_s16(vqshlq_n_s16(detail, 1), sharpness));
-    }
-    return result;
-}
-
-//===================================================================================
-//===================================================================================
 // By how much two new pixels across from each other differ from the even mixture of the source pixels, "between".
 //
 // The pixels around are as far from one of the two as those on the other side are from the other. So their sums and
@@ -1358,8 +1417,9 @@ template <typename Enlarger>
 // Computes the new pixels between the source pixels, see enlargeRow() in gs_analog_enlarger.cpp. "count" is rounded up
 // to a multiple of eight, with room for that in the rows. All in 16 bit numbers, brightness with 6 bits behind the
 // point: float would take twice as long.
-template <typename Enlarger>
-void enlargeRow(const typename Enlarger::Rows& rows, const typename Enlarger::Numbers& numbers, const std::array<uint8_t*, 2>& out, size_t count)
+template <typename Enlarger, bool Filter, bool Edges>
+void enlargeRow(const typename Enlarger::Rows& rows, const typename Enlarger::Numbers& numbers, const std::array<uint8_t*, 2>& out, size_t count,
+                const std::array<uint8_t*, 2>& luma)
 {
     constexpr size_t kNear = Enlarger::kNear;
     // The edge fades in over a contrast of "limit": as a number of 14 bits, from a contrast shifted by as much as
@@ -1381,7 +1441,7 @@ void enlargeRow(const typename Enlarger::Rows& rows, const typename Enlarger::Nu
         const int16x8_t lowest = vminq_s16(vminq_s16(p00, p10), vminq_s16(p01, p11));
         const int16x8_t highest = vmaxq_s16(vmaxq_s16(p00, p10), vmaxq_s16(p01, p11));
         int16x8_t edge = vdupq_n_s16(0);
-        if (numbers.follow_edges)
+        if constexpr (Edges)
         {
             const int16x8_t above = vminq_s16(vmaxq_s16(vsubq_s16(vsubq_s16(highest, lowest), edge_start), vdupq_n_s16(0)), edge_end);
             edge = vqrdmulhq_n_s16(vshlq_s16(above, edge_room), edge_factor);
@@ -1389,8 +1449,7 @@ void enlargeRow(const typename Enlarger::Rows& rows, const typename Enlarger::Nu
 
         // Changes of the brightness of the four new pixels, in 1/16 of a step of the picture like the colours below.
         std::array<int16x8_t, 4> change = {vdupq_n_s16(0), vdupq_n_s16(0), vdupq_n_s16(0), vdupq_n_s16(0)};
-        const bool has_edge = numbers.follow_edges && vmaxvq_s16(edge) > 0;
-        if (numbers.sharpen || has_edge)
+        if (Edges && vmaxvq_s16(edge) > 0)
         {
             const uint16x8_t sum = vaddq_u16(vaddq_u16(vreinterpretq_u16_s16(p00), vreinterpretq_u16_s16(p10)),
                                              vaddq_u16(vreinterpretq_u16_s16(p01), vreinterpretq_u16_s16(p11)));
@@ -1413,64 +1472,54 @@ void enlargeRow(const typename Enlarger::Rows& rows, const typename Enlarger::Nu
             const int16x8_t rising = vsubq_s16(right, down);
             const std::array<int16x8_t, 2> outer_between = {vsubq_s16(across, falling), vaddq_s16(across, falling)};
             const std::array<int16x8_t, 2> inner_between = {vsubq_s16(rising, across), vnegq_s16(vaddq_s16(rising, across))};
-            std::array<int16x8_t, 2> outer = {vdupq_n_s16(0), vdupq_n_s16(0)};
-            std::array<int16x8_t, 2> inner = outer;
-            if (has_edge)
+            // 2.181818 times the difference of each to the mean, as a part of the spread, up to 1. The spread is a
+            // quarter of the sum, and shifted up as far as it goes. Where a shift saturates, the part is above 1.
+            Square::Values size;
+            uint16x8_t spread = vdupq_n_u16(0);
+            for (size_t n = 0; n < kNear; n++)
             {
-                // 2.181818 times the difference of each to the mean, as a part of the spread, up to 1. The spread is a
-                // quarter of the sum, and shifted up as far as it goes. Where a shift saturates, the part is above 1.
-                Square::Values size;
-                uint16x8_t spread = vdupq_n_u16(0);
-                for (size_t n = 0; n < kNear; n++)
-                {
-                    size[n] = vabsq_s16(value[n]);
-                    spread = vrsraq_n_u16(spread, vreinterpretq_u16_s16(size[n]), 2);
-                }
-                spread = vmaxq_u16(spread, least_spread);
-                const int16x8_t spread_room = vreinterpretq_s16_u16(vclzq_u16(spread));
-                const int16x8_t part_room = vsubq_s16(spread_room, vdupq_n_s16(2));
-                const int16x8_t inv_spread = inverse(vshlq_u16(spread, spread_room));
-                const int16x8_t factor = vaddq_s16(inv_spread, vqrdmulhq_n_s16(inv_spread, 2979));
-                for (size_t n = 0; n < kNear; n += 4)
-                {
-                    std::array<int16x8_t, 4> narrow;
-                    for (size_t k = 0; k < 4; k++)
-                    {
-                        narrow[k] = vqrshlq_s16(size[n + k], part_room);
-                    }
-                    for (int16x8_t& one : narrow)
-                    {
-                        one = vqrdmulhq_s16(one, factor);
-                    }
-                    for (size_t k = 0; k < 4; k++)
-                    {
-                        narrow[k] = vminq_s16(narrow[k], vdupq_n_s16(8192));
-                        square.narrow[n + k] = narrow[k];
-                    }
-                    for (int16x8_t& one : narrow)
-                    {
-                        one = vshlq_n_s16(one, 1);
-                    }
-                    std::array<int16x8_t, 4> twice;
-                    for (size_t k = 0; k < 4; k++)
-                    {
-                        twice[k] = vqrdmulhq_s16(narrow[k], narrow[k]);
-                        square.narrow_square[n + k] = twice[k];
-                        square.value_narrow[n + k] = vqrdmulhq_s16(value[n + k], narrow[k]);
-                    }
-                    for (size_t k = 0; k < 4; k++)
-                    {
-                        square.value_square[n + k] = vqrdmulhq_s16(value[n + k], twice[k]);
-                    }
-                }
-                outer = changePair<Enlarger>(square, kFalling, numbers, outer_between);
-                inner = changePair<Enlarger>(square, kRising, numbers, inner_between);
+                size[n] = vabsq_s16(value[n]);
+                spread = vrsraq_n_u16(spread, vreinterpretq_u16_s16(size[n]), 2);
             }
-            if (numbers.sharpen)
+            spread = vmaxq_u16(spread, least_spread);
+            const int16x8_t spread_room = vreinterpretq_s16_u16(vclzq_u16(spread));
+            const int16x8_t part_room = vsubq_s16(spread_room, vdupq_n_s16(2));
+            const int16x8_t inv_spread = inverse(vshlq_u16(spread, spread_room));
+            const int16x8_t factor = vaddq_s16(inv_spread, vqrdmulhq_n_s16(inv_spread, 2979));
+            for (size_t n = 0; n < kNear; n += 4)
             {
-                outer = sharpenPair<Enlarger>(value, kFalling, numbers, outer_between, outer);
-                inner = sharpenPair<Enlarger>(value, kRising, numbers, inner_between, inner);
+                std::array<int16x8_t, 4> narrow;
+                for (size_t k = 0; k < 4; k++)
+                {
+                    narrow[k] = vqrshlq_s16(size[n + k], part_room);
+                }
+                for (int16x8_t& one : narrow)
+                {
+                    one = vqrdmulhq_s16(one, factor);
+                }
+                for (size_t k = 0; k < 4; k++)
+                {
+                    narrow[k] = vminq_s16(narrow[k], vdupq_n_s16(8192));
+                    square.narrow[n + k] = narrow[k];
+                }
+                for (int16x8_t& one : narrow)
+                {
+                    one = vshlq_n_s16(one, 1);
+                }
+                std::array<int16x8_t, 4> twice;
+                for (size_t k = 0; k < 4; k++)
+                {
+                    twice[k] = vqrdmulhq_s16(narrow[k], narrow[k]);
+                    square.narrow_square[n + k] = twice[k];
+                    square.value_narrow[n + k] = vqrdmulhq_s16(value[n + k], narrow[k]);
+                }
+                for (size_t k = 0; k < 4; k++)
+                {
+                    square.value_square[n + k] = vqrdmulhq_s16(value[n + k], twice[k]);
+                }
             }
+            const auto outer = changePair<Enlarger>(square, kFalling, numbers, outer_between);
+            const auto inner = changePair<Enlarger>(square, kRising, numbers, inner_between);
             change = {vrshrq_n_s16(outer[0], 2), vrshrq_n_s16(inner[0], 2), vrshrq_n_s16(inner[1], 2), vrshrq_n_s16(outer[1], 2)};
         }
 
@@ -1493,6 +1542,13 @@ void enlargeRow(const typename Enlarger::Rows& rows, const typename Enlarger::Nu
                 const int16x8_t low = vaddq_s16(vmlaq_n_s16(mixed[1 - n].val[0], mixed[n].val[0], 3), changes[n].val[0]);
                 const int16x8_t high = vaddq_s16(vmlaq_n_s16(mixed[1 - n].val[1], mixed[n].val[1], 3), changes[n].val[1]);
                 pixels[n].val[c] = vqrshrun_high_n_s16(vqrshrun_n_s16(low, 4), high, 4);
+            }
+        }
+        if constexpr (Filter)
+        {
+            for (size_t n = 0; n < 2; n++)
+            {
+                vst1q_u8(luma[n] + 2 * x, outputLuma(pixels[n].val[0], pixels[n].val[1], pixels[n].val[2]));
             }
         }
         vst3q_u8(out[0] + 6 * x, pixels[0]);

@@ -36,6 +36,15 @@ constexpr uint32_t kDefaultDuration = kTimescale / 30;
 // Most picture data held while the next file is being opened: over 2 s at 25 Mbit/s. The
 // file normally comes within one transport tick (0.25 s on Android).
 constexpr size_t kMaxHeldBytes = 8 * 1024 * 1024;
+// A power cut takes at most what came after the last sync.
+constexpr auto kSyncPeriod = std::chrono::seconds(2);
+// minimp4 collects the header in a buffer of a fixed size plus that of the SPS and PPS, and writes the VPS into it without
+// counting it. 127 bytes were measured to be left; a longer one runs over the end of the buffer. The VPS of cameras and
+// encoders has 20 to 40 bytes. The length of a parameter set is a 16-bit number in the file.
+constexpr size_t kMaxVpsBytes = 100;
+constexpr size_t kMaxParameterSetBytes = 4096;
+// With a 32-bit off_t, the default on 32-bit Linux, the recording fails at 2 GB.
+static_assert(sizeof(off_t) >= 8, "build with _FILE_OFFSET_BITS=64");
 // Box sizes up to the end of the duration field (box header, version/flags, times,
 // timescale or track id/reserved, duration) for version 0 and version 1.
 constexpr size_t kMvhdSizeV0 = 8 + 4 + 4 + 4 + 4 + 4;
@@ -55,6 +64,10 @@ int writeCallback(int64_t offset, const void* buffer, size_t size, void* token)
     while (size > 0)
     {
         const ssize_t written = pwrite(fd, p, size, static_cast<off_t>(offset));
+        if (written < 0 && errno == EINTR)
+        {
+            continue;
+        }
         if (written <= 0)
         {
             return 1;
@@ -327,6 +340,7 @@ void OpenIpcMp4Recorder::armLocked(int fd, const std::string& path)
     m_pending.clear();
     m_pending_keyframe = false;
     m_pending_has_rtp_timestamp = false;
+    m_synced = std::chrono::steady_clock::now();
 }
 
 //===================================================================================
@@ -421,9 +435,10 @@ std::vector<uint8_t> OpenIpcMp4Recorder::annexBToLengthPrefixed(const uint8_t* d
 // stream parameters are not those of the file. width and height are the decoder's, used
 // when the SPS does not tell the size.
 void OpenIpcMp4Recorder::writeAccessUnit(const AccessUnit& unit,
-                                         const AccessUnitAssembler& assembler,
+                                         const ParameterSets& parameters,
                                          int width,
-                                         int height)
+                                         int height,
+                                         std::chrono::steady_clock::time_point arrival)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!unit.has_vcl)
@@ -445,23 +460,23 @@ void OpenIpcMp4Recorder::writeAccessUnit(const AccessUnit& unit,
     }
     if (m_needs_next_file)
     {
-        holdUnitLocked(unit, assembler);
+        holdUnitLocked(unit, parameters, arrival);
         return;
     }
     if (m_mux == nullptr)
     {
-        if (!unit.keyframe || !assembler.hasParameterSets())
+        if (!unit.keyframe || !parameters.complete(unit.h265))
         {
             return;
         }
-        m_parameters = copyParameterSets(assembler);
+        m_parameters = parameters;
         if (!openMuxLocked(unit.h265, width, height))
         {
             closeLocked();
             return;
         }
     }
-    else if (!m_parameters.matches(assembler))
+    else if (!(m_parameters == parameters))
     {
         // The file's header holds the only copy of the parameter sets (samples carry
         // none), so a picture coded with others cannot be decoded from it.
@@ -472,36 +487,36 @@ void OpenIpcMp4Recorder::writeAccessUnit(const AccessUnit& unit,
             return;
         }
         m_needs_next_file = true;
-        holdUnitLocked(unit, assembler);
+        holdUnitLocked(unit, parameters, arrival);
         return;
     }
-    writeUnitLocked(unit, std::chrono::steady_clock::now());
+    writeUnitLocked(unit, arrival);
 }
 
 //===================================================================================
 //===================================================================================
 // Keeps a picture for the next file. The first one kept is a keyframe; parameters that
 // change once more, or too much data, start over at the next keyframe.
-void OpenIpcMp4Recorder::holdUnitLocked(const AccessUnit& unit, const AccessUnitAssembler& assembler)
+void OpenIpcMp4Recorder::holdUnitLocked(const AccessUnit& unit, const ParameterSets& parameters, std::chrono::steady_clock::time_point arrival)
 {
-    if (!m_held.empty() && !m_parameters.matches(assembler))
+    if (!m_held.empty() && !(m_parameters == parameters))
     {
         loseHeldLocked("stream parameters changed again before the next file was open");
     }
     if (m_held.empty())
     {
-        if (!unit.keyframe || !assembler.hasParameterSets())
+        if (!unit.keyframe || !parameters.complete(unit.h265))
         {
             return;
         }
-        m_parameters = copyParameterSets(assembler);
+        m_parameters = parameters;
     }
     if (m_held_bytes + unit.data.size() > kMaxHeldBytes)
     {
         loseHeldLocked("the next file takes too long");
         return;
     }
-    m_held.push_back({unit, std::chrono::steady_clock::now()});
+    m_held.push_back({unit, arrival});
     m_held_bytes += unit.data.size();
 }
 
@@ -524,14 +539,6 @@ void OpenIpcMp4Recorder::dropHeldLocked()
 {
     m_held.clear();
     m_held_bytes = 0;
-}
-
-//===================================================================================
-//===================================================================================
-// Copies the parameter sets the assembler has now.
-OpenIpcMp4Recorder::ParameterSets OpenIpcMp4Recorder::copyParameterSets(const AccessUnitAssembler& assembler)
-{
-    return {assembler.vps(), assembler.sps(), assembler.pps()};
 }
 
 //===================================================================================
@@ -584,6 +591,14 @@ void OpenIpcMp4Recorder::writeUnitLocked(const AccessUnit& unit, std::chrono::st
 // Creates the muxer and its video track from m_parameters.
 bool OpenIpcMp4Recorder::openMuxLocked(bool h265, int width, int height)
 {
+    const std::vector<uint8_t> vps = withoutStartCode(m_parameters.vps);
+    const std::vector<uint8_t> sps = withoutStartCode(m_parameters.sps);
+    const std::vector<uint8_t> pps = withoutStartCode(m_parameters.pps);
+    if ((h265 && vps.size() > kMaxVpsBytes) || sps.size() > kMaxParameterSetBytes || pps.size() > kMaxParameterSetBytes)
+    {
+        LOGE("OpenIPC recording: unusual stream parameters ({}, {} and {} bytes)", vps.size(), sps.size(), pps.size());
+        return false;
+    }
     // The size comes from the SPS: right after a resolution change the decoder still
     // reports the previous one.
     SpsPictureSize size;
@@ -615,15 +630,14 @@ bool OpenIpcMp4Recorder::openMuxLocked(bool h265, int width, int height)
     {
         return false;
     }
-    if (m_h265)
+    // They fail when there is no memory for a copy. A file without them cannot be decoded.
+    if ((m_h265 && MP4E_set_vps(m_mux, m_track, vps.data(), static_cast<int>(vps.size())) != MP4E_STATUS_OK) ||
+        MP4E_set_sps(m_mux, m_track, sps.data(), static_cast<int>(sps.size())) != MP4E_STATUS_OK ||
+        MP4E_set_pps(m_mux, m_track, pps.data(), static_cast<int>(pps.size())) != MP4E_STATUS_OK)
     {
-        const std::vector<uint8_t> vps = withoutStartCode(m_parameters.vps);
-        MP4E_set_vps(m_mux, m_track, vps.data(), static_cast<int>(vps.size()));
+        LOGE("OpenIPC recording: the stream parameters cannot be stored");
+        return false;
     }
-    const std::vector<uint8_t> sps = withoutStartCode(m_parameters.sps);
-    const std::vector<uint8_t> pps = withoutStartCode(m_parameters.pps);
-    MP4E_set_sps(m_mux, m_track, sps.data(), static_cast<int>(sps.size()));
-    MP4E_set_pps(m_mux, m_track, pps.data(), static_cast<int>(pps.size()));
     LOGI("OpenIPC recording started: {} {}x{}", m_h265 ? "H.265" : "H.264", track.u.v.width, track.u.v.height);
     return true;
 }
@@ -653,6 +667,26 @@ bool OpenIpcMp4Recorder::writePendingLocked(uint32_t duration_90k)
     }
     m_samples++;
     m_duration_90k += duration_90k;
+    return std::chrono::steady_clock::now() - m_synced < kSyncPeriod || syncLocked();
+}
+
+//===================================================================================
+//===================================================================================
+// Brings the file to the storage. False when data written before did not get there.
+bool OpenIpcMp4Recorder::syncLocked()
+{
+    int result = 0;
+    do
+    {
+        result = ::fdatasync(m_fd);
+    } while (result != 0 && errno == EINTR);
+    m_synced = std::chrono::steady_clock::now();
+    // EINVAL: the file system has no sync, which says nothing about the data.
+    if (result != 0 && errno != EINVAL)
+    {
+        LOGE("OpenIPC recording: syncing failed ({}): {}", std::strerror(errno), m_path);
+        return false;
+    }
     return true;
 }
 
@@ -668,12 +702,13 @@ bool OpenIpcMp4Recorder::closeLocked()
         complete = writePendingLocked(m_last_duration);
         closeMux(m_mux);
         m_mux = nullptr;
-        patchFileDurationLocked();
+        complete = patchFileDurationLocked() && complete;
     }
     m_pending.clear();
     m_track = -1;
     if (m_fd >= 0)
     {
+        complete = syncLocked() && complete;
         if (::close(m_fd) != 0)
         {
             LOGE("OpenIPC recording: closing failed ({}): {}", std::strerror(errno), m_path);
@@ -687,28 +722,30 @@ bool OpenIpcMp4Recorder::closeLocked()
 
 //===================================================================================
 //===================================================================================
-// Reads the file header, writes the recorded duration into it and writes it back.
-void OpenIpcMp4Recorder::patchFileDurationLocked()
+// Reads the file header, writes the recorded duration into it and writes it back. Without it players do not know the
+// length of the file.
+bool OpenIpcMp4Recorder::patchFileDurationLocked()
 {
     if (m_fd < 0 || m_duration_90k == 0)
     {
-        return;
+        return true;
     }
-    // minimp4 writes ftyp + moov (well under 4 KB for one video track) before the
-    // first fragment.
-    std::vector<uint8_t> header(4096);
+    // minimp4 writes ftyp + moov before the first fragment: the parameter sets, and well under 4 KB for one video track.
+    std::vector<uint8_t> header(4096 + kMaxVpsBytes + 2 * kMaxParameterSetBytes);
     const ssize_t got = pread(m_fd, header.data(), header.size(), 0);
     if (got <= 0)
     {
         LOGW("OpenIPC recording: could not read the header of {} to write the duration", m_path);
-        return;
+        return false;
     }
     header.resize(static_cast<size_t>(got));
     if (!patchHeaderDuration(header.data(), header.size(), m_duration_90k) ||
         pwrite(m_fd, header.data(), header.size(), 0) != got)
     {
         LOGW("OpenIPC recording: could not write the duration into {}", m_path);
+        return false;
     }
+    return true;
 }
 
 //===================================================================================

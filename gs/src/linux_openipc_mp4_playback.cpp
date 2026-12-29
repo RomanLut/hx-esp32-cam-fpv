@@ -48,12 +48,13 @@ struct OpenFile
 class LinuxMp4Playback final : public IMp4PlaybackBackend
 {
 public:
+    bool canSeek() const override { return true; }
     std::string playMp4(const std::string& path, const Mp4PlaybackControl& control) override;
 };
 
 //===================================================================================
 //===================================================================================
-// Plays one file; returns at its end or when it is stopped.
+// Play and seek in a GS recording, keeping the final picture available for a backward jump.
 std::string LinuxMp4Playback::playMp4(const std::string& path, const Mp4PlaybackControl& control)
 {
     OpenFile file;
@@ -79,20 +80,21 @@ std::string LinuxMp4Playback::playMp4(const std::string& path, const Mp4Playback
     }
     std::vector<uint8_t> header(4096);
     const long got = read(0, header.data(), header.size());
-    const int64_t duration_us = got > 0 ? OpenIpcMp4Recorder::headerDurationUs(header.data(), static_cast<size_t>(got)) : 0;
+    const int64_t header_us = got > 0 ? OpenIpcMp4Recorder::headerDurationUs(header.data(), static_cast<size_t>(got)) : 0;
+    const int64_t duration_us = header_us > 0 ? header_us : reader.scanDurationUs(*control.stop);
     const uint32_t total_ms = duration_us > 0 ? static_cast<uint32_t>(duration_us / 1000) : 0;
 
     PlaybackGate gate(control, total_ms);
     OpenIpcVideoDecoder decoder;
     decoder.attach();
     AccessUnitAssembler assembler;
-    uint64_t submitted = 0;
-    assembler.on_access_unit = [&decoder, &assembler, &submitted](AccessUnit&& unit)
+    bool preroll = false;
+    assembler.on_access_unit = [&decoder, &assembler, &preroll](AccessUnit&& unit)
     {
         if (unit.has_vcl)
         {
+            decoder.setPreroll(preroll);
             decoder.submitAccessUnit(unit, assembler);
-            submitted++;
         }
     };
     assembler.pushAnnexB(reader.parameterSets().data(), reader.parameterSets().size(), reader.isH265());
@@ -100,29 +102,78 @@ std::string LinuxMp4Playback::playMp4(const std::string& path, const Mp4Playback
     decoder.setSqueezed(readSpsPictureSize(assembler.sps().data(), assembler.sps().size(), reader.isH265(), picture) && picture.isSqueezed());
     LOGI("MP4 playback started: {} ({} ms, {})", path, total_ms, reader.isH265() ? "H.265" : "H.264");
 
-    // A picture is decoded when its time has come, so the one on the screen in a pause is the last one given
-    // to the decoder. The camera's streams have no pictures that wait for later ones.
     FragmentedMp4Reader::Sample sample;
-    while (!control.stop->load() && reader.next(sample) && gate.wait(sample.pts_us))
+    if (!reader.next(sample))
     {
+        return "no_samples";
+    }
+    const int64_t first_us = sample.pts_us;
+    int64_t current_us = first_us;
+    const auto submit = [&](bool reference)
+    {
+        preroll = reference;
         assembler.pushAnnexB(sample.data.data(), sample.data.size(), reader.isH265());
         assembler.endAccessUnit();
-    }
-
-    // The Rockchip decoder works on: the last picture is still on its way.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
-    while (!control.stop->load() && decoder.stats().decoded_frames < submitted && std::chrono::steady_clock::now() < deadline)
+    };
+    while (!control.stop->load())
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const int delta_ms = control.seek_ms->exchange(0);
+        if (delta_ms != 0)
+        {
+            int64_t target_us = std::max(first_us, current_us + int64_t{delta_ms} * 1000);
+            if (!reader.seek(target_us))
+            {
+                return "missing_keyframe";
+            }
+            // Drop old queued pictures and start a fresh reference chain at the indexed IDR.
+            decoder.detach();
+            decoder.attach();
+            assembler.reset();
+            assembler.pushAnnexB(reader.parameterSets().data(), reader.parameterSets().size(), reader.isH265());
+            do
+            {
+                if (control.stop->load())
+                {
+                    return {};
+                }
+                if (!reader.next(sample))
+                {
+                    return "damaged_seek_target";
+                }
+                if (sample.pts_us < target_us)
+                {
+                    submit(true);
+                }
+            }
+            while (sample.pts_us < target_us);
+            gate.jump(first_us, sample.pts_us, reader.framesRead());
+        }
+        else if (!gate.wait(sample.pts_us))
+        {
+            continue;
+        }
+        current_us = sample.pts_us;
+        submit(false);
+        if (reader.next(sample))
+        {
+            continue;
+        }
+        // The hardware can still have the final picture queued. Leave the decoder
+        // attached while paused so that frame can reach the display.
+        if (!decoder.stats().configured)
+        {
+            return "no_picture_decoded";
+        }
+        control.at_end(true);
+        while (!control.stop->load() && control.seek_ms->load() == 0)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        control.at_end(false);
     }
     const uint64_t decoded = decoder.stats().decoded_frames;
-    const bool stopped = control.stop->load();
     decoder.detach();
-    LOGI("MP4 playback {}: {} ({} pictures, {} decoded)", stopped ? "stopped" : "finished", path, submitted, decoded);
-    if (!stopped && decoded == 0)
-    {
-        return submitted == 0 ? "no_samples" : "no_picture_decoded";
-    }
+    LOGI("MP4 playback stopped: {} ({} pictures decoded)", path, decoded);
     return {};
 }
 

@@ -120,7 +120,7 @@ set(GS_OPENIPC_GLUE_SOURCES
     $<$<BOOL:${ANDROID}>:${GS_OPENIPC_DIR}/cpp/openipc_video_decoder.cpp>
     ${GS_OPENIPC_DIR}/cpp/openipc_telemetry.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_mp4_recorder.cpp
-    ${GS_OPENIPC_DIR}/cpp/openipc_recording_files.cpp
+    ${GS_OPENIPC_DIR}/cpp/openipc_stream_recorder.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_picture_recorder.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_fmp4_reader.cpp
     $<$<BOOL:${ANDROID}>:${GS_OPENIPC_DIR}/cpp/openipc_mp4_playback.cpp>
@@ -129,6 +129,7 @@ set(GS_OPENIPC_GLUE_SOURCES
     ${GS_OPENIPC_DIR}/cpp/openipc_camera_control.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_transport_base.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_wfb_transport.cpp
+    ${GS_OPENIPC_DIR}/cpp/openipc_wfb_key.cpp
     ${GS_OPENIPC_DIR}/cpp/openipc_apfpv_transport.cpp
     ${GS_COMPONENTS_COMMON_DIR}/msp_stream_parser.cpp
     ${GS_COMPONENTS_COMMON_DIR}/msp_displayport.cpp

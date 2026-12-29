@@ -3,7 +3,6 @@
 #include <string>
 #include <vector>
 
-#include "gs_analog_radio.h"
 #include "gs_display_mode.h"
 #include "packets.h"
 
@@ -56,9 +55,6 @@ public:
     // True when "Postprocessing on" should default to the GPU artifact pass even though
     // CPU postprocessing is supported (used when gs.ini has no postprocessing_location).
     virtual bool prefersGpuPostprocessingByDefault() const { return false; }
-    // True when "Upscaling" of the Analog mode should default to Sharp
-    // (used when gs.ini has no analog_sharp_scaling).
-    virtual bool prefersSharpAnalogByDefault() const { return gs::analog::PictureSettings().sharp_scaling; }
     virtual void setVsync(bool enabled) = 0;
     virtual void exitApp() = 0;
     virtual bool supportsGPIOKeys() const { return true; }

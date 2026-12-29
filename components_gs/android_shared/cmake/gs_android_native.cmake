@@ -264,7 +264,7 @@ function(gs_add_android_native_library)
 
     if(GS_ENABLE_OPENIPC)
         find_library(mediandk-lib mediandk)
-        target_sources(android_gs_core PRIVATE ${GS_OPENIPC_GLUE_SOURCES})
+        target_sources(android_gs_core PRIVATE ${GS_OPENIPC_GLUE_SOURCES} ${AS}/android_h265_encoder.cpp)
         target_include_directories(android_gs_core PRIVATE ${GS_OPENIPC_INCLUDE_DIRS})
         target_compile_definitions(android_gs_core PRIVATE GS_ENABLE_OPENIPC=1)
         target_link_libraries(android_gs_core openipc_pixelpilot ${mediandk-lib})

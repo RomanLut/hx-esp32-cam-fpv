@@ -14,6 +14,10 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -83,29 +87,25 @@ abstract class GsActivityBase : ComponentActivity()
         NativeCore.setSettingsPath(filesDir.resolve("gs.ini").absolutePath)
         NativeCore.setUsbLockDirectory(filesDir.absolutePath)
         installMt7612uFirmware()?.let { NativeCore.setMt7612uFirmwareDirectory(it.absolutePath) }
-        installOpenIpcKey()?.let { NativeCore.setOpenIpcKeyPath(it.absolutePath) }
+        val defaultKey = installOpenIpcKey()
+        NativeCore.setOpenIpcKeyPaths(filesDir.resolve("gs.key").absolutePath, defaultKey?.absolutePath.orEmpty())
         NativeCore.setRecordingsPath(Environment.getExternalStorageDirectory().absolutePath)
     }
 
     //===================================================================================
     //===================================================================================
-    // Provides the wfb-ng ground key (gs.key) for the OpenIPC modes: copies the default key
-    // (pairs with OpenIPC's default drone.key) from the APK assets on first start. An
-    // existing filesDir/gs.key is kept, so a key for a camera with its own drone.key can be
-    // placed there (adb push); an invalid one is reported by the link ("Key: ..." on the
-    // Link page), not replaced by the default. The default is written through a temporary
-    // file, so an interrupted copy never leaves a partial gs.key. Returns null when there
-    // is no key (build without OpenIPC).
+    // Keep an independent default for Restore Default Key. Leave filesDir/gs.key
+    // untouched because it may already hold a custom key from an earlier version.
     private fun installOpenIpcKey(): java.io.File?
     {
-        val target = filesDir.resolve("gs.key")
+        val target = filesDir.resolve("gs.default.key")
         if (target.exists())
         {
             return target
         }
         return try
         {
-            val temp = filesDir.resolve("gs.key.tmp")
+            val temp = filesDir.resolve("gs.default.key.tmp")
             assets.open("gs.key").use { input ->
                 temp.outputStream().use { output -> input.copyTo(output) }
             }
@@ -121,8 +121,117 @@ abstract class GsActivityBase : ComponentActivity()
         }
         catch (e: Exception)
         {
-            android.util.Log.e("GsActivityBase", "OpenIPC gs.key install failed", e)
             null
+        }
+    }
+
+    private val keyPicker = registerForActivityResult(ActivityResultContracts.OpenDocument())
+    { uri ->
+        if (uri == null)
+        {
+            NativeCore.finishWfbKeyRequest(null, "Import cancelled")
+        }
+        else
+        {
+            readWfbKey { contentResolver.openInputStream(uri) }
+        }
+    }
+
+    private val keyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission())
+    { granted ->
+        if (granted)
+        {
+            readDownloadsKey()
+        }
+        else
+        {
+            NativeCore.finishWfbKeyRequest(null, "Cannot access Downloads")
+        }
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // The Oculus Go has no document picker. Its Android 7 storage permission gives
+    // access to Download/gs.key, while newer Android versions use scoped storage.
+    internal fun pickWfbKey()
+    {
+        try
+        {
+            keyPicker.launch(arrayOf("*/*"))
+        }
+        catch (e: android.content.ActivityNotFoundException)
+        {
+            if (Build.VERSION.SDK_INT <= 28)
+            {
+                keyPermission.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            else
+            {
+                val dir = getExternalFilesDir(null)
+                if (dir == null || !dir.resolve("gs.key").isFile)
+                {
+                    NativeCore.finishWfbKeyRequest(null, "Put gs.key in Android/data/$packageName/files")
+                    return
+                }
+                readWfbKey { dir.resolve("gs.key").inputStream() }
+            }
+        }
+        catch (e: SecurityException)
+        {
+            NativeCore.finishWfbKeyRequest(null, "File picker unavailable")
+        }
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Import from the public Downloads folder only on legacy headsets.
+    @Suppress("DEPRECATION")
+    private fun readDownloadsKey()
+    {
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        if (!dir.resolve("gs.key").isFile)
+        {
+            NativeCore.finishWfbKeyRequest(null, "Put gs.key in Downloads and select Import Key")
+            return
+        }
+        readWfbKey { dir.resolve("gs.key").inputStream() }
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Providers can be remote or report an unknown length. Read at most one byte
+    // past a WFB key so native validation can reject an oversized file.
+    private fun readWfbKey(open: () -> java.io.InputStream?)
+    {
+        lifecycleScope.launch(Dispatchers.IO)
+        {
+            try
+            {
+                val bytes = ByteArray(65)
+                var size = 0
+                val stream = open() ?: throw java.io.IOException()
+                stream.use { input ->
+                    while (size < bytes.size)
+                    {
+                        val count = input.read(bytes, size, bytes.size - size)
+                        if (count <= 0)
+                        {
+                            break
+                        }
+                        size += count
+                    }
+                }
+                NativeCore.finishWfbKeyRequest(bytes.copyOf(size), "")
+            }
+            catch (e: Exception)
+            {
+                NativeCore.finishWfbKeyRequest(null, "Cannot read gs.key")
+            }
+        }.invokeOnCompletion { cause ->
+            if (cause is kotlinx.coroutines.CancellationException)
+            {
+                NativeCore.finishWfbKeyRequest(null, "Import cancelled")
+            }
         }
     }
 

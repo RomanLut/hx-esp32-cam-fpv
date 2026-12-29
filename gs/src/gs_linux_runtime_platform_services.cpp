@@ -216,15 +216,6 @@ bool LinuxRuntimePlatformServices::prefersGpuPostprocessingByDefault() const
 
 //===================================================================================
 //===================================================================================
-// The Radxa ZERO 3 enlarges all pictures on its processor without more latency, for a quarter of a core. Other boards
-// were not tried.
-bool LinuxRuntimePlatformServices::prefersSharpAnalogByDefault() const
-{
-    return isRadxaZero3();
-}
-
-//===================================================================================
-//===================================================================================
 // Applies Linux VSync immediately through the HAL backend.
 void LinuxRuntimePlatformServices::setVsync(bool enabled)
 {
@@ -242,10 +233,8 @@ void LinuxRuntimePlatformServices::setVsync(bool enabled)
 // _Exit runs no destructors, so the transport manager is shut down explicitly first.
 void LinuxRuntimePlatformServices::exitApp()
 {
-    if (s_recordingsStorage->isRecording())
-    {
-        s_recordingsStorage->toggleRecording(0, 0, "exit_app");
-    }
+    // Also waits for the file of a recording that was ended just now.
+    s_recordingsStorage->stopRecording("exit_app");
     if (s_playbackManager != nullptr)
     {
         s_playbackManager->stopPlayback();

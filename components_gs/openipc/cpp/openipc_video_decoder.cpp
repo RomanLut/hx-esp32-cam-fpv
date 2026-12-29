@@ -10,6 +10,7 @@
 #include <deque>
 
 #include "Log.h"
+#include "flight_osd.h"
 #include "gs_camera_rate.h"
 #include "gs_latency_trace.h"
 #include "gs_picture_spacer.h"
@@ -124,6 +125,11 @@ void OpenIpcVideoDecoder::onExternalVideoWindow(ANativeWindow* window)
         gs::video::setExternalVideoFrameSize(0, 0);
         ANativeWindow_release(m_window);
         m_window = nullptr;
+        if (isLiveVideo())
+        {
+            // Without the picture its flight OSD goes too, until the camera sends a new one.
+            s_flightOSD.clear();
+        }
     }
     if (window != nullptr)
     {
@@ -256,6 +262,10 @@ bool OpenIpcVideoDecoder::configureFromFormat(AMediaFormat* format)
     }
     m_h265 = std::strcmp(mime, "video/hevc") == 0;
     m_configured_parameter_sets.clear();
+    // Without this the chip runs only as fast as the file at 1x: the Oculus Go then decoded 78 pictures per second of
+    // 1080p, too few for 2x.
+    AMediaFormat_setInt32(format, "priority", 0);
+    AMediaFormat_setInt32(format, "operating-rate", 240);
     return startCodecLocked(codec, format);
 }
 

@@ -636,14 +636,15 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
         // itself begins at x=0, so the fullscreen host must have no content padding.
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
         ImGui::Begin("fullscreen", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+        const ImVec2 display_size = ImGui::GetIO().DisplaySize;
+        // Linux VR authors one eye. PI_HAL replays the same overlay in both halves.
+        const float overlay_width = frame_ui.vr_mode ? display_size.x * 0.5f : display_size.x;
+        const Clock::time_point drawing = Clock::now();
+        s_picture_age.update(s_new_pictures, drawing);
+        // A recording owns the whole overlay, including during pause and seek.
+        if (!drawPlaybackOverlay(overlay_width, display_size.y))
         {
-            const ImVec2 display_size = ImGui::GetIO().DisplaySize;
-            const float overlay_width = frame_ui.vr_mode ? display_size.x * 0.5f : display_size.x;
-            // Linux VR is authored once into the left-eye area; PI_HAL replays the
-            // final ImGui draw data into both halves so menu/overlay/video match.
             uint32_t shown_frame = 0;
-            const Clock::time_point drawing = Clock::now();
-            s_picture_age.update(s_new_pictures, drawing);
             if (s_decoder.get_uploaded_frame_id(shown_frame) && gs::imgui::isPictureStalled(s_picture_age, drawing))
             {
                 const gs::render::RectI picture = gs::render::buildLetterboxedRect(0, 0, static_cast<int>(overlay_width), static_cast<int>(display_size.y),
@@ -654,15 +655,11 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
                                                     static_cast<float>(picture.x2 - picture.x1), static_cast<float>(picture.y2 - picture.y1)},
                                                    s_groundstation_config.screenZoom, overlay_width, display_size.y);
             }
-            // Its values are those of the last connection, not of the file.
-            if (s_playbackManager == nullptr || !s_playbackManager->status().active)
-            {
-                s_flightOSD.draw(static_cast<int>(overlay_width),
-                                 static_cast<int>(display_size.y),
-                                 frame_ui.flight_osd_is_16x9 ? 16 : 4,
-                                 frame_ui.flight_osd_is_16x9 ? 9 : 3,
-                                 static_cast<int>(frame_ui.screen_mode));
-            }
+            s_flightOSD.draw(static_cast<int>(overlay_width),
+                             static_cast<int>(display_size.y),
+                             frame_ui.flight_osd_is_16x9 ? 16 : 4,
+                             frame_ui.flight_osd_is_16x9 ? 9 : 3,
+                             static_cast<int>(frame_ui.screen_mode));
 
             //------------------------------------------------
             gs::imgui::TopOverlayData input = {};
@@ -746,28 +743,15 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
             }
             //------------------------------------------------
 
-            if (currentTransportKind() == gs::core::TransportKind::Avatar && gs::avatar::takeUnsaved())
+            if (!ignore_keys && currentTransportKind() == gs::core::TransportKind::Analog)
             {
-                s_settingsStorage.saveGroundStationConfig();
-            }
-            if (currentTransportKind() == gs::core::TransportKind::Analog)
-            {
-                if (gs::analog::takeChannelFound())
-                {
-                    s_settingsStorage.saveGroundStationConfig();
-                }
-                if (!ignore_keys && (s_playbackManager == nullptr || !s_playbackManager->status().active))
-                {
-                    gs::imgui::drawAnalogSearch(*ImGui::GetWindowDrawList(), overlay_width, display_size.y);
-                }
+                gs::imgui::drawAnalogSearch(*ImGui::GetWindowDrawList(), overlay_width, display_size.y);
             }
 
             if (frame_ui.overlay_stats_visible)
             {
                 gs::stats::drawFullscreenStatsPanel(overlay_stats_snapshot);
             }
-
-            drawPlaybackProgressOverlay(overlay_width, display_size.y);
 
             if (s_imageStabilizationState.debug)
             {
@@ -799,6 +783,13 @@ void registerLinuxRenderCallback(Ground2Air_Config_Packet& config, char* argv[])
         }
         ImGui::End();
         ImGui::PopStyleVar(3);
+
+        // A channel search or pairing can finish while the playback menu opens.
+        if ((currentTransportKind() == gs::core::TransportKind::Avatar && gs::avatar::takeUnsaved()) ||
+            (currentTransportKind() == gs::core::TransportKind::Analog && gs::analog::takeChannelFound()))
+        {
+            s_settingsStorage.saveGroundStationConfig();
+        }
 
         const bool menu_visible = gs::menu::g_osdMenuController.isVisible();
         const bool playback_active = s_playbackManager != nullptr && s_playbackManager->status().active;

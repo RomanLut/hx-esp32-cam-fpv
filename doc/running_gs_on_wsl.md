@@ -126,4 +126,4 @@ sudo ./gs -fullscreen 0
 
 Automatic selection uses up to two detected adapters. To select a particular radio, pass its current USB path, for example `-rx /dev/bus/usb/001/002`. USB device numbers may change after reattachment.
 
-In **Search & Connect ? Mode**, choose **ESP32 RAW Broadcast**, **OpenIPC APFPV** or **OpenIPC WFB-ng** to match the camera. Use **Search** if the saved channel differs. For a custom WFB-ng key, place `gs.key` in the GS working directory. Otherwise GS uses the PixelPilot default copied at build time.
+In **Search & Connect → Mode**, choose **ESP32 RAW Broadcast**, **OpenIPC APFPV** or **OpenIPC WFB-ng** to match the camera. Use **Search** if the saved channel differs. For a custom WFB-ng key, place `gs.key` in the GS working directory before launch or [import it](openipc_integration.md#install-a-custom-wfb-ng-key) from a USB drive attached to WSL. Otherwise GS uses the PixelPilot default copied at build time.

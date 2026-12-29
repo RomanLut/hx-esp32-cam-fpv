@@ -271,7 +271,7 @@ All ground stations (Radxa, Raspberry Pi, Linux, Android, Oculus Quest and Oculu
 
 ESP32 APFPV mode does not use Devourer: it uses the built-in Wi-Fi on Android and Oculus, and a managed network interface on Linux. This allows using the system on devices with any Wi-Fi card, including ones not listed here.
 
-**Recommended card:** for 5.8 GHz, one **RTL8812EU** card is enough: it has high output power and works with the spectrum analyzer, analog video and Walksnail Avatar. It does not receive 2.4 GHz.
+**Recommended card:** for 5.8 GHz, one **RTL8812EU** card such as the [LB-LINK BL-M8812EU2](/doc/wifi_cards.md#lb-link-bl-m8812eu2-rtl8812eu) is enough. It has high output power and works with the spectrum analyzer, analog video and Walksnail Avatar. It does not receive 2.4 GHz.
 
 **Recommended combination for both bands:** one **RTL8812BU / RTL8822BU** card for the spectrum analyzer, plus one card with high output power, such as [Comfast CF-912AC](/doc/wifi_cards.md#comfast-cf-912ac-rtl8812au) (RTL8812AU). In ESP32 RAW Broadcast and OpenIPC WFB-ng modes both cards receive video, and the one selected in *TX Adapter* transmits: select the high-power card there.
 
@@ -279,12 +279,14 @@ ESP32 APFPV mode does not use Devourer: it uses the built-in Wi-Fi on Android an
 
 Tested cards:
 
-| Network card | 2.4GHz | 5.8GHz | [Spectrum analyzer](/doc/spectrum.md) | [Analog video](/doc/analog.md) | [Walksnail Avatar](/doc/avatar.md) | RubyFPV |
-|--------------|:------:|:------:|:------:|:------:|:------:|:------:|
-| RTL8812AU | + | + | - | - | - | + |
-| RTL8811AU / RTL8821AU | + | + | - | - | - | + |
-| RTL8812BU / RTL8822BU | ? | + | + | + | + | - |
-| RTL8812EU | - | + | + | + | + | + |
+| Network card | 2.4GHz | 5.8GHz | [Spectrum analyzer](/doc/spectrum.md) | [OpenIPC](/doc/openipc_integration.md) | [Analog video](/doc/analog.md) | [Walksnail Avatar](/doc/avatar.md) | RubyFPV |
+|--------------|:------:|:------:|:------:|:------:|:------:|:------:|:------:|
+| RTL8812AU | + | + | - | + | - | - | + |
+| RTL8811AU / RTL8821AU | + | + | - | + | - | - | + |
+| RTL8812BU / RTL8822BU | ? | + | + | + | + | + | - |
+| RTL8812EU | - | + | + | + | + | + | + |
+
+The [single-antenna RTL8822BU USB adapter](/doc/wifi_cards.md#generic-wi-fi-and-bluetooth-50-usb-adapter-rtl8822bu) works, but we recommend a model with two antennas.
 
 The [spectrum analyzer](/doc/spectrum.md) works only with an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** card. RTL8812EU cards show 5.8 and 5.2 GHz, not 2.4 GHz. The [Analog](/doc/analog.md) mode, which shows the picture of an analog camera, works with the same cards. The [Walksnail Avatar](/doc/avatar.md) mode, which shows the picture of a Walksnail Avatar VTX, works with the same cards.
 
@@ -314,7 +316,7 @@ Only adapters marked **Tested** were checked. Other models are listed because th
 
 | Adapter | Chipset | USB ID | Tested |
 |---------|---------|:------:|:------:|
-| TP-Link Archer T3U Plus | RTL8812BU | 2357:0138 | + |
+| [TP-Link Archer T3U Plus](/doc/wifi_cards.md#tp-link-archer-t3u-plus-rtl8812bu) | RTL8812BU | 2357:0138 | + |
 | TP-Link Archer T3U | RTL8812BU | 2357:012D | - |
 | TP-Link Archer T4U V3 | RTL8812BU | 2357:0115 | - |
 | ASUS USB-AC55 B1 | RTL8812BU / RTL8822BU | 0B05:1841 | - |
@@ -337,6 +339,7 @@ Only adapters marked **Tested** were checked. Other models are listed because th
 | Mercusys MA30N | RTL8812BU / RTL8822BU | 2C4E:010A | - |
 | BUFFALO WI-U2-866DM | RTL8812BU / RTL8822BU | 0411:03D1 | - |
 | BUFFALO WI-U3-866DHP | RTL8812BU / RTL8822BU | 0411:03D0 | - |
+| [LB-LINK BL-M8812EU2](/doc/wifi_cards.md#lb-link-bl-m8812eu2-rtl8812eu) | RTL8812EU | 0BDA:A81A | - |
 | COMFAST CF-811AC | RTL8811CU / RTL8821CU | 0BDA:C811 | - |
 | LB-LINK WDN1300H | RTL8812CU | 0BDA:C812 | - |
 | ZyXEL NWD7605 | RTL8852BU / RTL8832BU | 0586:3428 | - |

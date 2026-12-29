@@ -64,12 +64,12 @@ std::string both(const std::array<std::optional<Value>, 2>& values)
 
 //===================================================================================
 //===================================================================================
-// What became of the video signal.
+// Describe sync lock, snow and relocks for the statistics page.
 std::string describeSync(const StatisticsSecond& now, uint32_t relocks)
 {
     if (!now.locked)
     {
-        return "no video";
+        return "unlocked";
     }
     if (now.snow)
     {

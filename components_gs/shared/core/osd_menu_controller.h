@@ -210,6 +210,8 @@ private:
     void drawConnectMenu(Ground2Air_Config_Packet& config);
     void drawGSTxPowerMenu(Ground2Air_Config_Packet& config, int adapter);
     bool drawTxPowerItem(int item_index, int adapter);
+    void drawTxAdapterNote();
+    int drawTxAdapterChoice(const std::vector<std::string>& names);
     void drawGSTxInterfaceMenu(Ground2Air_Config_Packet& config);
     void drawGSApfpvInterfaceMenu(Ground2Air_Config_Packet& config);
     void drawGSTelemetryMenu(Ground2Air_Config_Packet& config);
@@ -248,6 +250,7 @@ private:
     void drawOpenIpcMainMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcChannelMenu(Ground2Air_Config_Packet& config);
     void drawOpenIpcLinkMenu(Ground2Air_Config_Packet& config);
+    void drawOpenIpcKeyMenu(bool confirm_restore);
     void drawOpenIpcApfpvLinkRows();
     void drawOpenIpcApfpvAdapterMenu();
     void drawOpenIpcCameraSettingsMenu(Ground2Air_Config_Packet& config);

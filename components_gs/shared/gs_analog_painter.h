@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -19,8 +20,8 @@ namespace gs::analog
 
 //===================================================================================
 //===================================================================================
-// Paints the pictures of an analog camera for the screen without the GPU: their colours, and with "Sharp" upscaling
-// or changed sharpness twice as large, see PictureEnlarger. Pictures of the high detail stay as large as they are.
+// Paints analog pictures without the GPU. Smooth and Normal double the picture, with edge filtering only
+// for Normal. High already has that size. All three apply sharpness on the same grid before display scaling.
 //
 // It has a thread of its own, as enlarging a picture full of detail takes most of the time until the next one. The
 // thread starts with the first rows of a picture, while the others are still being received, so the last ones are
@@ -41,6 +42,7 @@ public:
         // Twice as large, as "detail" says.
         bool enlarge = false;
         PictureEnlarger::Detail detail;
+        float sharpness = 0.0f;
     };
 
     // Takes the painted pictures, on the thread of the painter.
@@ -101,6 +103,9 @@ private:
     bool hasWork() const;
     bool hasLeftover() const;
     void run();
+    void beginFilter(const Job& job);
+    template <int Channels>
+    void filterRows(const uint8_t* source, uint8_t* output, int width, int height, int from, int to);
     void paint(const Job& job);
     void finishPicture(const Job& job);
 
@@ -126,6 +131,11 @@ private:
     int m_painted_rows = 0;
     // Only by that thread.
     Look m_look;
+    // The recorder and the last-frame preview share the original pixels. Filter only the display copy.
+    Pixels m_filtered;
+    std::vector<Pixels> m_filter_buffers;
+    std::vector<uint8_t> m_luma;
+    PictureSharpness m_filter;
     // The target takes the planes of the picture.
     bool m_takes_planes = false;
     uint8_t* m_out = nullptr;

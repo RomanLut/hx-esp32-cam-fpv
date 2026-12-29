@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "gs_picture_recorder.h"
+#include "gs_recordings_storage.h"
 
 namespace gs::analog
 {
@@ -19,33 +20,39 @@ namespace gs::analog
 // starts and stops it there as in the other modes. Where a hardware encoder is faster than the CPU,
 // PictureMp4Recorder takes its place.
 //
-// RecordingsStorage flushes the file every half second with its lock held, which is why the decoder
-// does not call it. Many players do not know pixels in AVI files that are not square, so squeezed pictures are stretched
+// The compression takes too long for the thread that decodes. Many players do not know pixels in AVI files that are not square, so squeezed pictures are stretched
 // here. For missing numbers the picture before is repeated in the file.
-class AnalogRecorder final : public IPictureRecorder
+class AnalogRecorder final : public IPictureRecorder, private IFrameSource
 {
 public:
     ~AnalogRecorder() override;
 
     void start() override;
     void stop() override;
-    void add(const RecordedPicture& picture, uint8_t fps, uint32_t number) override;
+    void add(const RecordedPicture& picture, FrameRate fps, uint32_t number) override;
 
 private:
     struct Picture
     {
         RecordedPicture picture;
-        uint8_t fps = 0;
+        FrameRate fps;
         uint32_t number = 0;
+        // Of the recording it belongs to.
+        uint32_t recording = 0;
     };
 
+    void finishFrames() override;
     void run();
 
     std::thread m_thread;
     std::mutex m_mutex;
     std::condition_variable m_more;
+    std::condition_variable m_done;
     std::deque<Picture> m_waiting;
+    size_t m_waiting_bytes = 0;
     bool m_running = false;
+    // The thread has a picture.
+    bool m_compressing = false;
     uint32_t m_dropped = 0;
     // Of the thread: the last picture that came in planes, as RGBA, and the last stretched one.
     std::vector<uint8_t> m_rgba_picture;

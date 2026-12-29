@@ -45,8 +45,18 @@ void selectChannel(int index);
 bool widePicture();
 void setWidePicture(bool wide);
 
-// Whether to receive twice as many samples for a sharper picture, set in the menu. That needs an RTL8812BU or RTL8822BU
-// with USB 3, and about twice the processor time. The receiver looks at it on its own, and says what became of it.
+// Smooth and Normal share the same receiver rate. Only High requests USB 3 and twice as many samples.
+enum class Detail
+{
+    Smooth,
+    Normal,
+    High,
+};
+Detail detail();
+void setDetail(Detail value);
+bool highDetail();
+
+// The actual receiver state can differ from the requested detail when USB 3 is unavailable.
 enum class HighDetailState
 {
     // Not wanted, or no adapter so far.
@@ -55,8 +65,6 @@ enum class HighDetailState
     // Wanted, but it is received with the normal one: the adapter or its port has no USB 3, or it did not work.
     NoUsb3,
 };
-bool highDetail();
-void setHighDetail(bool high);
 HighDetailState highDetailState();
 void setHighDetailState(HighDetailState state);
 
@@ -73,17 +81,16 @@ struct PictureSettings
     // The steps of each value go from -kSteps to kSteps, 0 leaves the picture as it is.
     static constexpr int kSteps = 2;
 
-    // Enlarges the picture along its edges instead of evenly. The default on Linux is for a processor that is not known
-    // to be fast enough, see IRuntimePlatformServices::prefersSharpAnalogByDefault().
-#if defined(__ANDROID__)
-    bool sharp_scaling = true;
-#else
-    bool sharp_scaling = false;
-#endif
+    // Negative softens, zero leaves the upscaled picture alone, positive sharpens.
     int sharpness = 0;
     int brightness = 0;
     int contrast = 0;
     int saturation = 0;
+
+    float sharpnessGain() const
+    {
+        return static_cast<float>(sharpness) * (sharpness > 0 ? 0.6f : 0.4f);
+    }
 };
 
 PictureSettings pictureSettings();

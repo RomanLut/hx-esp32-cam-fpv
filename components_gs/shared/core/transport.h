@@ -75,6 +75,9 @@ public:
     // empty text where none is connected. An empty list: the transport does not know them.
     virtual std::vector<std::string> copyInterfaceModels() const { return {}; }
 
+    // False: this adapter is connected but does not work in this mode, which takes another one instead.
+    virtual bool canUseInterface(const std::string& /* interface */) const { return true; }
+
     virtual void setChannel(int ch) = 0;
     virtual void setTxPower(const TxPowers& powers) = 0;
     virtual void setMonitorMode(const std::vector<std::string> interfaces) = 0;

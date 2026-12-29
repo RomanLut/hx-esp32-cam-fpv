@@ -61,6 +61,8 @@ enum class OSDMenuId
     PlaybackDelete,
     OpenIpcChannel,
     OpenIpcLink,
+    OpenIpcKey,
+    OpenIpcRestoreKey,
     OpenIpcCameraSettings,
     OpenIpcOsd,
     OpenIpcOsdElements,

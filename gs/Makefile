@@ -180,6 +180,8 @@ else
 CXXFLAGS += -O3 -DNDEBUG
 endif
 CXXFLAGS += -DIMGUI_IMPL_OPENGL_ES2
+# Without it recordings end at 2 GB on 32-bit systems. gs/radio/CMakeLists.txt has the same for its part.
+CXXFLAGS += -D_FILE_OFFSET_BITS=64
 ifeq ($(DCT_CALIBRATION),1)
 CXXFLAGS += -DGS_ENABLE_DCT_CALIBRATION
 endif
@@ -261,22 +263,23 @@ debug: all
 
 # Rockchip MPP (hardware H.265/H.264 decoder) and RGA (NV12 -> RGB) are used for OpenIPC
 # video when both development packages are installed (Radxa: librockchip-mpp-dev,
-# librga-dev). A Radxa ZERO 3 decodes 1080p H.265 in software at only ~11 fps.
-ROCKCHIP_MPP_LIBS := $(shell pkg-config --exists rockchip_mpp librga 2>/dev/null && pkg-config --libs rockchip_mpp librga)
+# librga-dev). A Radxa ZERO 3 decodes 1080p H.265 in software at only ~11 fps. The encoder for Analog recordings needs MPP only.
+ROCKCHIP_MPP_LIBS := $(shell pkg-config --exists rockchip_mpp 2>/dev/null && pkg-config --libs rockchip_mpp)
+ROCKCHIP_RGA_LIBS := $(if $(ROCKCHIP_MPP_LIBS),$(shell pkg-config --exists librga 2>/dev/null && pkg-config --libs librga))
 
 # Keep the C++20 Devourer and PixelPilot dependencies local to the radio backend.
 RADIO_DIR := build/usb
 RADIO_LIBS := $(RADIO_DIR)/libgs_radio.a $(RADIO_DIR)/libopenipc_pixelpilot.a $(RADIO_DIR)/devourer/libdevourer.a
 .PHONY: radio
 radio:
-	cmake -G Ninja -S radio -B $(RADIO_DIR) -DCMAKE_BUILD_TYPE=Release -DGS_ROCKCHIP_MPP=$(if $(ROCKCHIP_MPP_LIBS),ON,OFF)
+	cmake -G Ninja -S radio -B $(RADIO_DIR) -DCMAKE_BUILD_TYPE=Release -DGS_ROCKCHIP_ENCODER=$(if $(ROCKCHIP_MPP_LIBS),ON,OFF) -DGS_ROCKCHIP_MPP=$(if $(ROCKCHIP_RGA_LIBS),ON,OFF)
 	cmake --build $(RADIO_DIR) --target gs_radio --parallel 8
 
 # Refresh make's cached archive timestamps after Ninja updates them in place.
 $(RADIO_LIBS): radio
 	@test -f $@
 $(BIN): $(OBJS) $(LJT_LIB) $(RADIO_LIBS)
-	$(LINK.o) $^ $(LDLIBS) -lusb-1.0 -lsodium -lavcodec -lavutil -lswscale $(ROCKCHIP_MPP_LIBS)
+	$(LINK.o) $^ $(LDLIBS) -lusb-1.0 -lsodium -lavcodec -lavutil -lswscale $(ROCKCHIP_MPP_LIBS) $(ROCKCHIP_RGA_LIBS)
 
 # Cortex-A55 instruction scheduling for the CPU deblocker on 64-bit ARM: the Radxa ZERO 3's
 # in-order cores run its NEON loops ~20% faster with it (25 -> 20 ms per 1280x720 frame).

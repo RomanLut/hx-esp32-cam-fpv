@@ -372,16 +372,25 @@ bool isHQDVRMode()
 
 //===================================================================================
 //===================================================================================
-// Returns the configured FPS from the explicitly negotiated hardware and sensor mode.
+// Returns the configured FPS from the explicitly negotiated hardware and sensor mode. For the thread that updates the
+// globals.
 uint8_t cameraModeFps(const Ground2Air_Config_Packet& config, const TVMode& mode)
 {
-    if (s_isOV5640)
+    return cameraModeFps(config, mode, {true, s_isEsp32, s_isOV5640, s_isOV3660});
+}
+
+//===================================================================================
+//===================================================================================
+// The same for given hardware.
+uint8_t cameraModeFps(const Ground2Air_Config_Packet& config, const TVMode& mode, const CameraHardware& hardware)
+{
+    if (hardware.is_ov5640)
     {
         return config.camera.ov5640HighFPS ? mode.highFPS5640 : mode.FPS5640;
     }
-    if (s_isOV3660)
+    if (hardware.is_ov3660)
     {
-        if (s_isEsp32)
+        if (hardware.is_esp32)
         {
             return mode.FPS3660;
         }

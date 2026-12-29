@@ -20,6 +20,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 
 #include "android_analog_transport.h"
 #include "android_avatar_transport.h"
@@ -62,6 +63,8 @@ struct UsbRadio
     unsigned address = 0;
     // RTL8822B or RTL8822E: the Spectrum, Analog and Walksnail Avatar modes can read the samples of its receiver.
     bool gives_samples = false;
+    // "RTL8812AU 0bda:8812", for the menu.
+    std::string model;
 };
 
 const fs::path kUsbDevices = "/sys/bus/usb/devices";
@@ -99,6 +102,10 @@ std::optional<UsbRadio> radioAtPort(const std::string& port)
     {
 #include "sampling_usb_ids.inc"
     };
+    static constexpr std::pair<uint32_t, const char*> chip_names[] =
+    {
+#include "usb_chip_names.inc"
+    };
     const fs::path device = kUsbDevices / port;
     unsigned vendor, product, bus, address;
     if (!(std::ifstream(device / "idVendor") >> std::hex >> vendor) ||
@@ -111,6 +118,11 @@ std::optional<UsbRadio> radioAtPort(const std::string& port)
     UsbRadio radio{port, fmt::format("/dev/bus/usb/{:03}/{:03}", bus, address), {}, address};
     radio.gives_samples = std::find(std::begin(sampling_ids), std::end(sampling_ids), (vendor << 16) | product) !=
                           std::end(sampling_ids);
+    const auto chip = std::find_if(std::begin(chip_names), std::end(chip_names), [&](const auto& entry)
+    {
+        return entry.first == ((vendor << 16) | product);
+    });
+    radio.model = fmt::format("{} {:04x}:{:04x}", chip != std::end(chip_names) ? chip->second : "unknown model", vendor, product);
     std::error_code ec;
     for (const auto& interface : usbInterfaces(port))
     {
@@ -671,6 +683,7 @@ struct LinuxTransportManager::Impl
     bool isRunning(TransportKind kind, const OpenRadio& radio);
     void closeRadio(TransportKind kind, const OpenRadio& radio);
     void forgetEmptySlots();
+    void reportAdapters(TransportKind kind);
     void handOver(TransportKind kind, gs::core::RXDescriptor& rx, gs::core::TXDescriptor& tx);
 };
 
@@ -850,6 +863,25 @@ void LinuxTransportManager::Impl::forgetEmptySlots()
 
 //===================================================================================
 //===================================================================================
+// Tells a mode that opens only one radio which ones are connected: its menu lists all with a number.
+void LinuxTransportManager::Impl::reportAdapters(TransportKind kind)
+{
+    AndroidWifiScanTransport* const measuring = measuringTransport(kind);
+    if (measuring == nullptr)
+    {
+        return;
+    }
+    std::vector<std::string> models(LinuxRadioSlots::kCount);
+    for (size_t i = 0; i < slots.ports().size(); i++)
+    {
+        const auto radio = radioAtPort(slots.ports()[i]);
+        models[i] = radio ? radio->model : std::string{};
+    }
+    measuring->setConnectedAdapters(std::move(models));
+}
+
+//===================================================================================
+//===================================================================================
 // Stops Devourer for one radio and closes its descriptor. The other radio keeps receiving.
 void LinuxTransportManager::Impl::closeRadio(TransportKind kind, const OpenRadio& radio)
 {
@@ -923,7 +955,7 @@ LinuxTransportManager::LinuxTransportManager() : m_impl(std::make_unique<Impl>()
 {
     AndroidRawBroadcastTransport::setUsbLockDirectory("/tmp");
     AndroidRawBroadcastTransport::setMt7612uFirmwareDirectory("build/usb/mt7612u_firmware");
-    gs::openipc::OpenIpcWfbTransport::setKeyPath(fs::exists("gs.key") ? "gs.key" : "build/usb/gs.key");
+    gs::openipc::OpenIpcWfbTransport::setKeyPaths({"gs.key", "build/usb/gs.key"});
     // The playback of a recording has the screen for itself.
     const auto screen_is_taken = []() { return s_playbackManager != nullptr && s_playbackManager->status().active; };
     const auto show_rows = [screen_is_taken](bool planes)
@@ -960,8 +992,16 @@ LinuxTransportManager::LinuxTransportManager() : m_impl(std::make_unique<Impl>()
     m_impl->analog.setPlaneSinks({[]() { return s_decoder.prefersYuv(gs::YuvMatrix::Bt601, true); }, show_rows(true), show_picture(true)});
     // The stabilization and the calibration of a lens calculate with square pixels.
     m_impl->analog.setStretchedByDisplay([]() { return !gs::stabilization::isEnabled() && !gs::calibration::isActive(); });
-    // At the high detail the CPU of the Raspberry Pi 4 has no time left to compress every picture to JPEG.
-    if (std::unique_ptr<gs::IVideoEncoder> encoder = gs::createLinuxH264Encoder())
+    // Rockchip exposes its video encoder through MPP. The Pi uses V4L2.
+    std::unique_ptr<gs::IVideoEncoder> encoder;
+#ifdef GS_HAVE_ROCKCHIP_ENCODER
+    encoder = gs::createRockchipH265Encoder();
+#endif
+    if (!encoder)
+    {
+        encoder = gs::createLinuxH264Encoder();
+    }
+    if (encoder)
     {
         m_impl->analog.setRecorder(std::make_unique<gs::openipc::PictureMp4Recorder>(std::move(encoder)));
     }
@@ -1157,6 +1197,7 @@ void LinuxTransportManager::followRadios()
         }
         s_isDual = ports.size() > 1;
     }
+    m_impl->reportAdapters(activeKind());
     if (isReceptionPaused())
     {
         pauseRadios();

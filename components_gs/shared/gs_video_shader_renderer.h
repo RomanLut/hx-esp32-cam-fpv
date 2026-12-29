@@ -121,13 +121,13 @@ private:
 
     unsigned int m_artifact_programs[kArtifactShaderProgramCount] = {};
     unsigned int m_display_programs[kDisplayShaderProgramCount] = {};
-    // Display programs with PictureAdjustment, compiled when it is first needed.
-    unsigned int m_picture_programs[kDisplayShaderProgramCount] = {};
+    // Both variants scale and adjust colour in the display pass. Only the second computes sharpness.
+    unsigned int m_picture_programs[2][kDisplayShaderProgramCount] = {};
     // Display programs sampling samplerExternalOES, compiled on the first external draw.
     unsigned int m_external_display_programs[kDisplayShaderProgramCount] = {};
     bool m_programs_ready = false;
-    bool m_picture_programs_checked = false;
-    bool m_picture_programs_ready = false;
+    bool m_picture_programs_checked[2] = {};
+    bool m_picture_programs_ready[2] = {};
     bool m_external_programs_checked = false;
     bool m_external_programs_ready = false;
     unsigned int m_artifact_framebuffer = 0;

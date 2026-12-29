@@ -27,6 +27,7 @@ target_sources(gs_unit_tests PRIVATE
     test_lens_correction_cpu.cpp
     test_nv12_picture.cpp
     test_plane_turns.cpp
+    test_air_recording.cpp
     test_scanout_halves.cpp
     test_wifi_scan_model.cpp
     test_fec.cpp
@@ -43,6 +44,9 @@ target_sources(gs_unit_tests PRIVATE
     analog_signal.cpp
     avatar_test_signal.cpp
     ${CC}/avi.cpp
+    ${CC}/avi_segment_writer.cpp
+    ${CC}/circular_buffer.cpp
+    ${CC}/sd_frame_queue.cpp
     ${CC}/fec.cpp
     ${CC}/hx_mavlink_parser.cpp
     ${GS_SHARED}/core/transport_kind.cpp

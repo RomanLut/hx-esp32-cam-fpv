@@ -39,6 +39,23 @@ foreach(chip RTL8822B RTL8812E)
     string(APPEND sampling_devices "${chip_devices}")
 endforeach()
 gs_write_usb_ids("${sampling_devices}" sampling_usb_ids.inc)
+# The name of the chip for each ID, for the menu. The first one counts when two chips have the same ID.
+set(chip_names "")
+string(REGEX MATCHALL "\"[A-Z0-9]+\" to [A-Z0-9]+_DEVICE_IDS" chips "${devices}")
+foreach(chip ${chips})
+    string(REGEX MATCH "(\"[A-Z0-9]+\") to ([A-Z0-9]+_DEVICE_IDS)" chip "${chip}")
+    set(name ${CMAKE_MATCH_1})
+    string(FIND "${devices}" "val ${CMAKE_MATCH_2}" begin)
+    string(SUBSTRING "${devices}" ${begin} -1 chip_devices)
+    string(FIND "${chip_devices}" "    )" end)
+    string(SUBSTRING "${chip_devices}" 0 ${end} chip_devices)
+    string(REGEX MATCHALL "0x[0-9A-Fa-f]+ to 0x[0-9A-Fa-f]+" ids "${chip_devices}")
+    foreach(id ${ids})
+        string(REPLACE " to 0x" "" id "${id}")
+        string(APPEND chip_names "{${id}, ${name}},\n")
+    endforeach()
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/usb_chip_names.inc CONTENT "${chip_names}")
 configure_file(${GS_PIXELPILOT_DIR}/app/src/main/assets/gs.key ${CMAKE_CURRENT_BINARY_DIR}/gs.key COPYONLY)
 # Devourer loads the MT7612U firmware from files when it opens the adapter. The copies in
 # /lib/firmware/mediatek are compressed on most distributions, and Devourer cannot read those.
@@ -82,15 +99,21 @@ add_library(gs_radio STATIC
     ${GS}/avatar/avatar_link.cpp
     ${GS}/avatar/avatar_receiver.cpp
     ${GS}/avatar/avatar_stream.cpp
+    ../src/gs_linux_wfb_usb.cpp
     ${GS_OPENIPC_GLUE_SOURCES})
 target_include_directories(gs_radio PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR} ../src ${GS} ${GS}/avatar ${GS}/shared ${GS}/utils ${GS}/imgui ${GS_COMPONENTS_COMMON_DIR}
     ${USB} ${USB}/cpp ${GS_OPENIPC_INCLUDE_DIRS})
-target_compile_definitions(gs_radio PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM=1 GS_ENABLE_ANALOG=1 GS_ENABLE_AVATAR=1 IMGUI_IMPL_OPENGL_ES2)
-# Rockchip boards decode OpenIPC H.265/H.264 in the MPP hardware decoder; FFmpeg's
-# software decoder cannot keep up there. The Makefile decides (it also links the
-# libraries) so both halves of the build agree.
-option(GS_ROCKCHIP_MPP "Decode OpenIPC video with Rockchip MPP and RGA" OFF)
+target_compile_definitions(gs_radio PRIVATE GS_ENABLE_OPENIPC GS_ENABLE_SPECTRUM=1 GS_ENABLE_ANALOG=1 GS_ENABLE_AVATAR=1 IMGUI_IMPL_OPENGL_ES2
+    # Without it recordings end at 2 GB on 32-bit systems.
+    _FILE_OFFSET_BITS=64)
+# The Makefile detects and links the libraries for Rockchip decoding and Analog recording.
+option(GS_ROCKCHIP_ENCODER "Use Rockchip MPP for Analog recordings" OFF)
+if(GS_ROCKCHIP_ENCODER)
+    target_sources(gs_radio PRIVATE ../src/linux_h265_encoder.cpp)
+    target_compile_definitions(gs_radio PRIVATE GS_HAVE_ROCKCHIP_ENCODER)
+endif()
+option(GS_ROCKCHIP_MPP "Use Rockchip MPP and RGA for playback and live video" OFF)
 if(GS_ROCKCHIP_MPP)
     target_compile_definitions(gs_radio PRIVATE GS_HAVE_ROCKCHIP_MPP)
 endif()

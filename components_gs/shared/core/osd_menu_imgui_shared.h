@@ -12,11 +12,17 @@ namespace gs::menu::imgui
 
 constexpr float kOsdRefHeight = 720.0f;
 
+// Shared by the menu rows and the top status strip.
+constexpr ImU32 kColorRow = IM_COL32(16, 18, 20, 200);
+constexpr ImU32 kColorName = IM_COL32(255, 255, 255, 255);
+constexpr ImU32 kColorSelected = IM_COL32(255, 200, 58, 255);
+constexpr ImU32 kColorSelectedText = IM_COL32(23, 18, 10, 255);
+constexpr ImU32 kColorError = IM_COL32(176, 44, 44, 255);
+
 //===================================================================================
 //===================================================================================
 // Returns the OSD UI scale coefficient for the given surface height.
-// Values above 1.0 upscale the UI on high-resolution screens;
-// values below 1.0 shrink it on small screens.
+// Keep the reference size on screens shorter than 720 pixels.
 inline float calcOsdScale(float surface_height)
 {
     return std::max(1.0f, surface_height / kOsdRefHeight);
@@ -60,6 +66,7 @@ enum class MenuItemMark
 // already loaded for it. Call before ImGui_ImplOpenGL3_NewFrame() with the GL context
 // current.
 void prepareFonts(float surface_height);
+ImFont* menuFont();
 
 // Text in the menu font for other parts of the screen. size is the em size in surface
 // pixels; middle_y is the vertical middle of the text line.

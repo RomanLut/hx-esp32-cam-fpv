@@ -15,6 +15,15 @@ enum class RealtekIqChip
 
 //===================================================================================
 //===================================================================================
+// Whether the samples of an adapter can be recorded, by its model in the menu: "RTL8822BU 2357:0138".
+inline bool modelGivesSamples(std::string_view model)
+{
+    const std::string_view chip = model.substr(0, model.find(' '));
+    return chip == "RTL8822BU" || chip == "RTL8812EU";
+}
+
+//===================================================================================
+//===================================================================================
 // The chip with a name as Devourer reports it, if its samples can be recorded.
 inline std::optional<RealtekIqChip> realtekIqChipNamed(std::string_view name)
 {

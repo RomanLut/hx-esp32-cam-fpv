@@ -175,7 +175,7 @@ inline bool handleResolutionCycleKeysFromImGui(Ground2Air_Config_Packet& config)
 
 //===================================================================================
 //===================================================================================
-// Handles shared playback controls from the current ImGui frame.
+// Handles shared playback controls. Down/Up jump five seconds back/forward in AVI and MP4.
 template <typename OpenPlaybackMenu, typename OpenPlaybackDeleteMenu>
 bool handlePlaybackKeysFromImGui(PlaybackManager* playback_manager,
                                  OpenPlaybackMenu open_playback_menu,
@@ -218,10 +218,14 @@ bool handlePlaybackKeysFromImGui(PlaybackManager* playback_manager,
         return true;
     }
 
+    const bool up = ImGui::IsKeyPressed(ImGuiKey_UpArrow, false);
+    const bool down = ImGui::IsKeyPressed(ImGuiKey_DownArrow, false);
+    if ((up || down) && playback_manager->seekRelative(up ? 5000 : -5000))
+    {
+        return true;
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_DownArrow, false))
+        ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) || up || down)
     {
         playback_manager->stopPlayback();
         open_playback_menu();

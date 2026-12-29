@@ -374,29 +374,19 @@ std::array<float, 3> shaderPixel(const std::vector<uint8_t>& small, int column, 
     {
         spread += std::fabs(luma(x + right, y + down) - mean);
     }
-    std::array<float, 4> sums = {};
+    std::array<float, 2> sums = {};
     for (const auto& [right, down] : PictureEnlarger::kPlaces)
     {
         const float value = luma(x + right, y + down) - mean;
         const float square = (fx - static_cast<float>(right)) * (fx - static_cast<float>(right)) + (fy - static_cast<float>(down)) * (fy - static_cast<float>(down));
         const float curve = 0.55f * square + std::clamp(std::fabs(value) * 2.181818f / std::max(spread, 0.024f * detail.contrast), 0.0f, 1.0f);
         const float weight = (curve - 1.0f) * std::pow(curve - 4.0f, 3.0f);
-        const float window = std::pow(std::max(1.0f - 0.5f * square, 0.0f), 2.0f);
         sums[0] += weight;
         sums[1] += weight * value;
-        sums[2] += window;
-        sums[3] += window * value;
     }
     const float sharp = std::clamp(mean + 2.0f * sums[1] / std::max(sums[0], PictureEnlarger::kLeastWeight), lowest, highest);
     const float most = 0.09f * detail.contrast;
-    float wanted = brightness + edge * std::clamp(sharp - brightness, -most, most);
-    float fine = wanted - (mean + sums[3] / sums[2]);
-    if (detail.sharpness > 0.0f)
-    {
-        const float noise = 1.5f * detail.noise;
-        fine *= fine * fine / (fine * fine + detail.contrast * detail.contrast * (noise * noise + 0.0001f));
-    }
-    wanted += detail.sharpness * fine;
+    const float wanted = brightness + edge * std::clamp(sharp - brightness, -most, most);
     std::array<float, 3> result;
     for (size_t c = 0; c < 3; c++)
     {
@@ -425,11 +415,13 @@ public:
     {
         PicturePainter::Look look;
         look.enlarge = enlarge;
-        look.detail.follow_edges = true;
+        look.detail.follow_edges = follow_edges;
+        look.sharpness = settings.sharpnessGain();
         return look;
     }
     uint8_t* beginPicture(int width, int height) override
     {
+        planes = {};
         m_pixels.assign(static_cast<size_t>(3 * width * height), 0);
         size = {width, height};
         begun++;
@@ -446,8 +438,8 @@ public:
             return false;
         }
         size = {picture.width, picture.height};
-        // finishPicture() notes the brightness.
-        m_pixels.assign(1, picture.luma[0]);
+        // The painter fills a filtered plane only after the target accepts it.
+        planes = picture;
         begun++;
         plane_pictures++;
         painted_rows = 0;
@@ -456,6 +448,10 @@ public:
     void planeRowsReady(int rows) override { painted_rows = rows; }
     void finishPicture(uint32_t number) override
     {
+        if (planes.luma)
+        {
+            m_pixels.assign(1, planes.luma[0]);
+        }
         const bool same = std::all_of(m_pixels.begin(), m_pixels.end(), [this](uint8_t value) { return value == m_pixels[0]; });
         shown.emplace_back(number, same ? m_pixels[0] : -1);
         ended++;
@@ -466,6 +462,10 @@ public:
         ended++;
     }
 
+    gs::analog::PictureSettings settings;
+    bool follow_edges = true;
+    gs::YuvPicture planes;
+    const std::vector<uint8_t>& rgb() const { return m_pixels; }
     std::atomic<bool> enlarge = {false};
     std::atomic<bool> takes_planes = {false};
     std::atomic<int> plane_pictures = {0};
@@ -1672,8 +1672,7 @@ TEST(Analog, EnlargesLikeTheShader)
 {
     const std::vector<uint8_t> small = detailedPicture();
     for (const PictureEnlarger::Detail& detail : std::initializer_list<PictureEnlarger::Detail>{
-             {true, 0.0f, 0.005f, 1.0f}, {true, 1.2f, 0.005f, 1.0f}, {true, 0.6f, 0.05f, 1.3f}, {true, -0.8f, 0.02f, 0.7f}, {false, 1.2f, 0.0f, 1.0f},
-             {false, -0.4f, 0.0f, 1.0f}, {false, 0.0f, 0.0f, 1.0f}})
+             {true, 0.005f, 1.0f}, {true, 0.05f, 1.3f}, {true, 0.02f, 0.7f}, {false, 0.0f, 1.0f}})
     {
         const std::vector<uint8_t> large = enlarge(small, detail);
         int worst = 0;
@@ -1704,7 +1703,7 @@ TEST(Analog, EnlargesLikeTheShader)
 TEST(Analog, EnlargesRowByRow)
 {
     const std::vector<uint8_t> small = detailedPicture();
-    const PictureEnlarger::Detail detail = {true, 0.6f, 0.005f, 1.0f};
+    const PictureEnlarger::Detail detail = {true, 0.005f, 1.0f};
     const std::vector<uint8_t> whole = enlarge(small, detail);
     for (const int step : {1, 2, 3, 8, 50})
     {
@@ -1725,6 +1724,62 @@ TEST(Analog, EnlargesRowByRow)
         CHECK(right);
         CHECK_EQ(finished, 2 * kDetailedHeight);
         CHECK(large == whole);
+    }
+}
+
+// The scaler can reuse its row buffers immediately. Check its output against a separate whole-frame filter,
+// including the SIMD tail, both picture boundaries and a switch back to zero on the same scaler.
+TEST(Analog, SharpnessAsRowsAreEnlarged)
+{
+    const auto small = detailedPicture();
+    constexpr int width = 2 * kDetailedWidth;
+    constexpr int height = 2 * kDetailedHeight;
+    PictureEnlarger scaler;
+    gs::analog::PictureSharpness filter;
+    for (bool edges : {false, true})
+    {
+        const PictureEnlarger::Detail detail = {edges, 0.02f, 1.0f};
+        const auto plain = enlarge(small, detail);
+        const auto luma = [&](int x, int y)
+        {
+            const auto* p = plain.data() + 3 * (std::clamp(y, 0, height - 1) * width + std::clamp(x, 0, width - 1));
+            return (77 * p[0] + 150 * p[1] + 29 * p[2] + 128) >> 8;
+        };
+        for (const float gain : {1.2f, -0.8f, 0.0f})
+        {
+            std::vector<uint8_t> expected = plain;
+            if (gain != 0.0f)
+            {
+                filter.prepare(gain, detail.noise, detail.contrast);
+                for (int y = 0; y < height; y++)
+                {
+                    for (int x = 0; x < width; x++)
+                    {
+                        const int mean = (luma(x - 1, y) + luma(x + 1, y) + luma(x, y - 1) + luma(x, y + 1) + 2) / 4;
+                        float fine = 0.5f * static_cast<float>(luma(x, y) - mean);
+                        if (gain > 0)
+                        {
+                            fine *= fine * fine / (fine * fine + 255.0f * 255.0f * (2.25f * detail.noise * detail.noise + 0.0001f));
+                        }
+                        const int delta = static_cast<int>(std::lround(gain * fine));
+                        for (int c = 0; c < 3; c++)
+                        {
+                            auto& channel = expected[static_cast<size_t>(3 * (y * width + x) + c)];
+                            channel = static_cast<uint8_t>(std::clamp(channel + delta, 0, 255));
+                        }
+                    }
+                }
+            }
+            std::vector<uint8_t> result(plain.size(), 0);
+            scaler.begin(kDetailedWidth, kDetailedHeight, detail, result.data(), gain == 0 ? nullptr : &filter);
+            for (int row = 0; row < kDetailedHeight; row++)
+            {
+                const int done = scaler.add(small.data() + 3 * row * kDetailedWidth, 1);
+                const int ready = std::max(0, 2 * (row + 1) - (gain == 0 ? 3 : 4));
+                CHECK_EQ(done, row + 1 == kDetailedHeight ? height : ready);
+                CHECK(std::equal(result.begin(), result.begin() + 3 * width * done, expected.begin()));
+            }
+        }
     }
 }
 
@@ -1851,6 +1906,134 @@ TEST(Analog, PainterPassesPlanesOn)
     painter.finish();
     CHECK_EQ(screen.plane_pictures.load(), 2);
     CHECK((screen.shown == std::vector<std::pair<uint32_t, int>>{{40, 40}, {50, 50}, {40, 40}, {60, 60}}));
+}
+
+// All five levels keep the same scale. The edge must get stronger with each step, including the step through zero.
+TEST(Analog, SharpnessAcrossDetailLevels)
+{
+    constexpr int width = 32;
+    PaintedPictures screen;
+    screen.enlarge = true;
+    PicturePainter painter(screen);
+    for (const auto& [height, edges] : {std::pair{240, false}, {240, true}, {288, false}, {288, true}, {480, false}, {576, false}})
+    {
+        screen.follow_edges = edges;
+        const int scale = height <= 288 ? 2 : 1;
+        for (const bool planes : {false, true})
+        {
+            const int channels = planes ? 1 : 4;
+            const size_t count = static_cast<size_t>(width * height);
+            auto input = std::make_shared<std::vector<uint8_t>>(planes ? gs::planesSize(width, height) : 4 * count, 128);
+            for (int i = 0; i < width * height; i++)
+            {
+                std::fill_n(input->begin() + i * channels, channels, i % width < width / 2 ? 72 : 184);
+            }
+            const auto original = *input;
+            for (const bool direct : {false, true})
+            {
+                if (direct && (!planes || scale == 2))
+                {
+                    continue;
+                }
+                screen.takes_planes = direct;
+                int previous = 0;
+                gs::YuvPicture retained;
+                for (int level = -2; level <= 2; level++)
+                {
+                    screen.settings.sharpness = level;
+                    painter.addRows(input, width, height, 8, planes);
+                    painter.finish();
+                    if (scale == 1)
+                    {
+                        CHECK_EQ(screen.painted_rows.load(), level == 0 ? 8 : planes ? 6 : 7);
+                    }
+                    else
+                    {
+                        CHECK_EQ(screen.painted_rows.load(), level == 0 ? 13 : 12);
+                    }
+                    painter.addPicture(input, width, height, static_cast<uint32_t>(level + 3), planes);
+                    painter.finish();
+                    CHECK_EQ(screen.size.first, scale * width);
+                    CHECK_EQ(screen.size.second, scale * height);
+                    CHECK_EQ(screen.painted_rows.load(), scale * height);
+                    const int stride = direct ? 1 : 3;
+                    const uint8_t* pixels = direct ? screen.planes.luma : screen.rgb().data();
+                    const int edge = stride * scale * width / 2;
+                    const int contrast = pixels[edge] - pixels[edge - stride];
+                    if (level == 0 && scale == 2)
+                    {
+                        // Bilinear interpolation places the two middle pixels at 1/4 and 3/4 of the step.
+                        CHECK(edges ? contrast > 56 : contrast == 56);
+                    }
+                    CHECK(contrast > previous);
+                    previous = contrast;
+                    for (int y : {5, 6, 7, 8, scale * height - 1})
+                    {
+                        const int pos = edge + stride * scale * width * y;
+                        CHECK_EQ(pixels[pos] - pixels[pos - stride], contrast);
+                    }
+                    if (direct)
+                    {
+                        CHECK(std::equal(original.begin() + static_cast<ptrdiff_t>(count), original.end(), screen.planes.chroma));
+                        if (level == 0)
+                        {
+                            CHECK(screen.planes.luma == input->data());
+                            CHECK_EQ(contrast, 112);
+                        }
+                        if (level == -2)
+                        {
+                            retained = screen.planes;
+                        }
+                        CHECK(retained.luma[width / 2] < 184);
+                    }
+                    CHECK(*input == original);
+                }
+            }
+        }
+    }
+}
+
+// Sending the unsharpened interpolation back as a High frame must give identical pixels at every gain.
+TEST(Analog, SharpnessUsesTheSameGridAfterInterpolation)
+{
+    PaintedPictures screen;
+    screen.enlarge = true;
+    PicturePainter painter(screen);
+    for (const auto& [width, height] : {std::pair{320, 240}, {384, 288}})
+    {
+        const size_t count = static_cast<size_t>(width * height);
+        auto source = std::make_shared<std::vector<uint8_t>>(4 * count, 255);
+        for (size_t i = 0; i < count; i++)
+        {
+            std::fill_n(source->begin() + static_cast<ptrdiff_t>(4 * i), 3, (i / 9 + i / width) % 2 ? 80 : 160);
+        }
+        for (bool edges : {false, true})
+        {
+            screen.follow_edges = edges;
+            screen.settings.sharpness = 0;
+            painter.addPicture(source, width, height, 1);
+            painter.finish();
+            CHECK_EQ(screen.size.first, width * 2);
+            CHECK_EQ(screen.size.second, height * 2);
+            auto high = std::make_shared<std::vector<uint8_t>>(16 * count, 255);
+            for (size_t i = 0; i < 4 * count; i++)
+            {
+                std::copy_n(screen.rgb().data() + 3 * i, 3, high->data() + 4 * i);
+            }
+            for (int level : {-2, -1, 0, 1, 2})
+            {
+                screen.settings.sharpness = level;
+                painter.addRows(source, width, height, 17);
+                painter.finish();
+                painter.addPicture(source, width, height, 2);
+                painter.finish();
+                const auto scaled = screen.rgb();
+                painter.addPicture(high, 2 * width, 2 * height, 3);
+                painter.finish();
+                CHECK(scaled == screen.rgb());
+            }
+        }
+    }
 }
 
 // A painter that is too slow leaves out pictures, but shows the newest one, and nobody waits for it.

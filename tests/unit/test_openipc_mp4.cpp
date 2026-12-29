@@ -246,6 +246,26 @@ TEST(OpenIpcMp4, RecorderStartsAtKeyframeAndReaderReturnsEverySample)
         index++;
     }
     CHECK_EQ(index, kFrames);
+
+    // Seek on a freshly opened file, then reuse the index in both directions and after EOF.
+    FragmentedMp4Reader seeker = readerFor(file);
+    REQUIRE(seeker.open());
+    for (int target : {8, 2, 5, 100, 0, 11})
+    {
+        const int frame = std::min(target, kFrames - 1);
+        int64_t time = usOf90k(target * kDefaultFrameDuration90k);
+        REQUIRE(seeker.seek(time));
+        CHECK_EQ(time, usOf90k(frame * kDefaultFrameDuration90k));
+        CHECK_EQ(seeker.framesRead(), static_cast<uint32_t>(frame / 5 * 5));
+        REQUIRE(seeker.next(sample));
+        CHECK(sample.keyframe);
+        while (sample.pts_us < time)
+        {
+            REQUIRE(seeker.next(sample));
+        }
+        CHECK(sample.data == expected[frame]);
+        CHECK_EQ(seeker.framesRead(), static_cast<uint32_t>(frame + 1));
+    }
 }
 
 TEST(OpenIpcMp4, SamplesAreTimedByRtpTimestamps)
@@ -274,6 +294,11 @@ TEST(OpenIpcMp4, SamplesAreTimedByRtpTimestamps)
         pts.push_back(sample.pts_us);
     }
     REQUIRE(pts.size() == times.size());
+    std::atomic<bool> stop = false;
+    CHECK_EQ(reader.scanDurationUs(stop), usOf90k(10500));
+    CHECK(!reader.next(sample));
+    stop = true;
+    CHECK_EQ(reader.scanDurationUs(stop), 0);
     for (size_t i = 0; i < times.size(); i++)
     {
         CHECK_EQ(pts[i], usOf90k(static_cast<uint32_t>(times[i] - base)));
@@ -1133,6 +1158,27 @@ TEST(OpenIpcMp4, AFailedLastPictureEndsTheRecordingInsteadOfANewFile)
     CHECK(!recorder.needsNextFile());
     CHECK(!recorder.isRecording());
     CHECK_EQ(samplesOf(file).size(), 1u);
+}
+
+// The muxer has a fixed room for the VPS and wrote a longer one past its end, which the address sanitizer sees.
+TEST(OpenIpcMp4, AVpsThatIsTooLongEndsTheRecording)
+{
+    for (const size_t size : {size_t{100}, size_t{101}, size_t{1024}, size_t{70000}})
+    {
+        TempFile file;
+        REQUIRE(file.fd >= 0);
+        AccessUnitAssembler assembler;
+        const AccessUnit unit = picture(assembler, true, 0x10);
+        OpenIpcMp4Recorder::ParameterSets parameters = OpenIpcMp4Recorder::ParameterSets::of(assembler);
+        parameters.vps.resize(4 + size, 0x55);
+        OpenIpcMp4Recorder recorder;
+        REQUIRE(recorder.start(file.dupForRecorder(), file.path));
+        recorder.writeAccessUnit(unit, parameters, 1920, 1080);
+        CHECK_EQ(recorder.isRecording(), size == 100);
+        recorder.writeAccessUnit(unit, parameters, 1920, 1080);
+        CHECK(recorder.stop());
+        CHECK_EQ(samplesOf(file).size(), size_t{size == 100 ? 2u : 0u});
+    }
 }
 
 TEST(OpenIpcMp4, StoppingTellsWhetherTheFileIsComplete)

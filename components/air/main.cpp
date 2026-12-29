@@ -1,5 +1,6 @@
 //#include <Arduino.h>
 #include <algorithm>
+#include <atomic>
 
 #include "esp_camera.h"
 //#include "EEPROM.h"
@@ -30,6 +31,8 @@
 #include "driver/uart.h"
 #include <unistd.h>
 #include <fcntl.h>
+#include <dirent.h>
+#include <errno.h>
 #include "esp_random.h"
 
 #include "fec_codec.h"
@@ -56,6 +59,9 @@
 #include "osd.h"
 #include "msp.h"
 #include "avi.h"
+#include "avi_segment_writer.h"
+#include "sd_frame_queue.h"
+#include "sd_sessions.h"
 
 #include "vcd_profiler.h"
 
@@ -80,7 +86,6 @@ static int s_stats_last_tp = -10000;
 static int s_last_osd_packet_tp = -10000;
 static int s_last_config_packet_tp = -10000;
 
-#define MJPEG_PATTERN_SIZE 512 
 
 /////////////////////////////////////////////////////////////////////////
 
@@ -188,8 +193,12 @@ IRAM_ATTR void recordAirRcCommandSent()
     s_last_sent_rc_command_tp = now;
 }
 
-#if defined(DVR_SUPPORT) && defined(BOARD_ESP32C5)
+#ifdef DVR_SUPPORT
+#if defined(BOARD_ESP32C5)
+//the card is too slow for all pictures: only every 4th one is recorded
+static constexpr uint32_t SD_RECORD_FRAME_STEP = 4;
 static uint8_t s_sd_record_frame_selector = 0;
+#endif
 static bool s_sd_record_current_frame = false;
 #endif
 
@@ -229,13 +238,51 @@ int s_uart_verbose = 1;
 
 sdmmc_card_t* card = nullptr;
 
-volatile bool s_air_record = false;
+//Odd while a recording runs: every start and every stop counts one up. So each recording has a number of its own, and a
+//quick stop and start is not taken for the same recording.
+static std::atomic<uint32_t> s_air_recording{0};
 
 static bool s_camera_stopped = false;
 static bool s_camera_stopped_requested = false;
 static volatile bool s_force_camera_settings_requested = false;
 
-volatile uint64_t s_shouldRestartRecording = 0;
+//For s_ground2air_config_packet as a whole: the wifi task replaces it while the camera task applies it.
+static portMUX_TYPE s_config_mux = portMUX_INITIALIZER_UNLOCKED;
+
+#ifdef DVR_SUPPORT
+//card, buffers and tasks of the recorder are there; set once at startup, after which "done" is set too
+static std::atomic<bool> s_sd_ready{false};
+static std::atomic<bool> s_sd_init_done{false};
+//Counts the changes of the camera settings that need a new file. Changed by the camera task between two pictures.
+static std::atomic<uint32_t> s_sd_format_id{0};
+//The camera task records no pictures before this time: the first ones after a change can still have the old format.
+static int64_t s_sd_record_from = 0;
+//The camera task has begun a picture for the card and not ended it.
+static std::atomic<bool> s_sd_picture_open{false};
+#endif
+
+//=============================================================================================
+//=============================================================================================
+static bool is_air_recording()
+{
+    return (s_air_recording & 1U) != 0;
+}
+
+//=============================================================================================
+//=============================================================================================
+//Starts or stops the recording on the card.
+static void toggle_air_recording()
+{
+#ifdef DVR_SUPPORT
+    if (!is_air_recording() && s_sd_init_done && !s_sd_ready)
+    {
+        LOG("Can not record: no sd card or no memory\n");
+        SDError = true;
+        return;
+    }
+#endif
+    s_air_recording++;
+}
 
 HXMavlinkParser mavlinkParserIn(true);
 
@@ -440,7 +487,7 @@ void update_status_led()
     return;
   }
 */
-  if (s_air_record)
+  if (is_air_recording())
   {
     bool b = (millis() & 0x7ff) > 0x400;
     set_status_led(b);
@@ -512,7 +559,7 @@ void checkButton()
                 s_profiler.start(1000);
             }
 #else
-            s_air_record = !s_air_record;
+            toggle_air_recording();
 #endif            
         }
         LOG("Button pressed!\n");
@@ -562,9 +609,17 @@ SemaphoreHandle_t s_sd_slow_buffer_mux = xSemaphoreCreateBinary();
 static TaskHandle_t s_sd_write_task = nullptr;
 static TaskHandle_t s_sd_enqueue_task = nullptr;
 bool s_sd_initialized = false;
+#ifdef WRITE_RAW_MJPEG_STREAM
 static size_t s_sd_file_size = 0;
+#endif
+//written after the scan of the card by the write task only
+static SdSessions s_sd_sessions;
 static uint32_t s_sd_next_session_id = 0;
 static uint32_t s_sd_next_segment_id = 0;
+//the card has a free session number
+static bool s_sd_has_session = false;
+//the buffers of the recorder could be allocated
+static bool s_sd_buffers_ok = true;
 
 
 //the fast buffer is RAM and used to transfer data quickly from the camera callback to the slow, SPIRAM buffer. 
@@ -605,6 +660,11 @@ static constexpr size_t SD_WRITE_BLOCK_SIZE = 8192;
 
 //for fast SD writes, buffer has to be in DMA enabled memory
 static uint8_t* sd_write_block = (uint8_t*)heap_caps_malloc(SD_WRITE_BLOCK_SIZE, MALLOC_CAP_DMA);
+
+#ifndef WRITE_RAW_MJPEG_STREAM
+//used by the camera task with s_sd_fast_buffer_mux taken
+static SdFrameSender s_sd_frame_sender(s_sd_fast_buffer);
+#endif
 
 
 //=============================================================================================
@@ -828,24 +888,33 @@ static bool init_sd()
 
     updateSDInfo();
 
-    //find the latest file number
-    char buffer[64];
-    for (uint32_t i = 0; i < 100000; i++)
+    //Find the session number for this start. Every file of the card counts: when the user deleted segment 000 of a
+    //session but kept 001, the session is still in use.
+    DIR* dir = opendir("/sdcard");
+    if (dir)
     {
-#ifdef WRITE_RAW_MJPEG_STREAM 
-        sprintf(buffer, "/sdcard/v%03lu_000.mpg", (long unsigned int)i);
-#else        
-        sprintf(buffer, "/sdcard/v%03lu_000.avi", (long unsigned int)i);
-#endif        
-        FILE* f = fopen(buffer, "rb");
-        if (f)
+        errno = 0;
+        while (dirent* entry = readdir(dir))
         {
-            fclose(f);
-            continue;
+            s_sd_sessions.add(entry->d_name);
         }
-        s_sd_next_session_id = i;
+        //the end of the directory and an error look the same but for this
+        const int error = errno;
+        closedir(dir);
         s_sd_next_segment_id = 0;
-        break;
+        if (error == 0)
+        {
+            s_sd_has_session = s_sd_sessions.take(s_sd_next_session_id);
+        }
+        else
+        {
+            LOG("Error %d while reading the directory of the sd card\n", error);
+        }
+    }
+    if (!s_sd_has_session)
+    {
+        LOG("No session number for recordings on the sd card\n");
+        SDError = true;
     }
 
 /*
@@ -859,32 +928,74 @@ static bool init_sd()
     return true;
 }
 
-static int open_sd_file()
+//=============================================================================================
+//=============================================================================================
+//Creates the next segment, or returns -1. An existing file is never opened, so it cannot be overwritten.
+static int open_sd_file(char (&buffer)[64])
 {
-    char buffer[64];
+    while (true)
+    {
+        //the card is formatted without long names: 3 digits each
+        if (s_sd_next_segment_id > 999)
+        {
+            if (!s_sd_sessions.take(s_sd_next_session_id))
+            {
+                LOG("No free session number on the sd card\n");
+                return -1;
+            }
+            s_sd_next_segment_id = 0;
+        }
+
 #ifdef WRITE_RAW_MJPEG_STREAM
-    sprintf(buffer, "/sdcard/v%03lu_%03lu.mpg", (long unsigned int)s_sd_next_session_id, (long unsigned int)s_sd_next_segment_id);
+        sprintf(buffer, "/sdcard/v%03lu_%03lu.mpg", (long unsigned int)s_sd_next_session_id, (long unsigned int)s_sd_next_segment_id);
 #else
-    sprintf(buffer, "/sdcard/v%03lu_%03lu.avi", (long unsigned int)s_sd_next_session_id, (long unsigned int)s_sd_next_segment_id);
+        sprintf(buffer, "/sdcard/v%03lu_%03lu.avi", (long unsigned int)s_sd_next_session_id, (long unsigned int)s_sd_next_segment_id);
 #endif
 
-    int fd = open(buffer, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+        int fd = open(buffer, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+        if (fd == -1)
+        {
+            if (errno == EEXIST)
+            {
+                s_sd_next_segment_id++;
+                continue;
+            }
+            LOG("error to open sdcard session %s!\n",buffer);
+            return -1;
+        }
 
-    if (fd == -1)
-    {
-        LOG("error to open sdcard session %s!\n",buffer);
-        return-1;
+        LOG("Opening session file '%s'\n", buffer);
+        s_sd_next_segment_id++;
+
+        return fd;
     }
-
-    LOG("Opening session file '%s'\n", buffer);
-    s_sd_file_size = 0;
-    s_sd_next_segment_id++;
-
-    return fd;
 }
 
+//=============================================================================================
+//=============================================================================================
+//Stops this recording after an error. One that the user has started in the meantime goes on.
+static void fail_sd_recording(uint32_t recording)
+{
+    s_air_recording.compare_exchange_strong(recording, recording + 1);
+    SDError = true;
+}
 
 #ifdef WRITE_RAW_MJPEG_STREAM
+//=============================================================================================
+//=============================================================================================
+//Writes all of it: a full card may take a part of the data without an error.
+static bool write_all(int fd, const uint8_t* data, size_t size)
+{
+    while (size > 0)
+    {
+        ssize_t written = write(fd, data, size);
+        if (written <= 0) return false;
+        data += written;
+        size -= written;
+    }
+    return true;
+}
+
 //=============================================================================================
 //=============================================================================================
 //this will write data from the slow queue to raw MJPEG file
@@ -892,23 +1003,24 @@ static void sd_write_proc(void*) //s_sd_write_task MJPEG
 {
     while (true)
     {
-        if (!s_air_record || (s_shouldRestartRecording > esp_timer_get_time()))
+        const uint32_t recording = s_air_recording;
+        const uint32_t format_id = s_sd_format_id;
+        if (((recording & 1U) == 0) || !s_sd_ready)
         {
             vTaskDelay(1000 / portTICK_PERIOD_MS);
             continue;
         }
-        
-        s_shouldRestartRecording = 0;
 
-        int fd = open_sd_file();
+        char path[64];
+        int fd = open_sd_file(path);
         if ( fd == -1)
         {
-            s_air_record = false;
-            SDError = true;
+            fail_sd_recording(recording);
             vTaskDelay(1000 / portTICK_PERIOD_MS); 
             continue;
         }
 
+        s_sd_file_size = 0;
         xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
         s_sd_slow_buffer->clear();
 
@@ -929,14 +1041,14 @@ static void sd_write_proc(void*) //s_sd_write_task MJPEG
 
             while (true) //consume all the buffer
             {
-                if (!s_air_record)
+                if (s_air_recording != recording)
                 {
                     LOG("Done recording, closing file\n", s_sd_file_size);
                     done = true;
                     break;
                 }
 
-                if ( s_shouldRestartRecording != 0) 
+                if (s_sd_format_id != format_id)
                 {
                     done = true;
                     break;
@@ -983,7 +1095,7 @@ static void sd_write_proc(void*) //s_sd_write_task MJPEG
 
                 offset = 0;
                 
-                if (write(fd, sd_write_block, SD_WRITE_BLOCK_SIZE) < 0 )
+                if (!write_all(fd, sd_write_block, SD_WRITE_BLOCK_SIZE))
                 {
                     LOG("Error while writing! Stopping session\n");
                     done = true;
@@ -1002,17 +1114,16 @@ static void sd_write_proc(void*) //s_sd_write_task MJPEG
             }  //while true -consume all buffer
         }  //while !done
 
-        if (!error)
+        //also after an error: the card has only two descriptors
+        if (fsync(fd) != 0) error = true;
+        if (close(fd) != 0) error = true;
+        if (error)
         {
-            fsync(fd);
-            close(fd);
-
-            updateSDInfo();
+            fail_sd_recording(recording);
         }
         else
         {
-            s_air_record = false;
-            //shutdown_sd();
+            updateSDInfo();
         }
     }
 }
@@ -1021,347 +1132,180 @@ static void sd_write_proc(void*) //s_sd_write_task MJPEG
 
 //=============================================================================================
 //=============================================================================================
-bool findFrameStart(Circular_Buffer* buffer, uint32_t &offset, size_t data_avail) 
+//Bytes in the slow queue. The write task alone takes some out, so they stay there until it does.
+static size_t sd_slow_buffer_size()
 {
-    if ( data_avail <= MJPEG_PATTERN_SIZE*2 ) return false;
-
-    uint32_t maxOffset = data_avail - MJPEG_PATTERN_SIZE*2;
-
-    bool foundZero = false;
-    while ( offset < maxOffset )
-    {
-        if ( buffer->peek(offset) == 0 )
-        {
-            foundZero = true;
-            break;
-        }
-        else
-        {
-            offset += MJPEG_PATTERN_SIZE / 2;
-        }
-    }
-
-    if ( !foundZero )
-    {
-        return false;
-    }
-
-    uint32_t offset1 = offset-1;
-
-    //walk front until buffer contains zeros
-    uint32_t count = 0;
-    while ( (buffer->peek(offset) == 0) )
-    {
-        offset++;
-        count++;
-
-        if ( offset > (data_avail - 4) )
-        {
-            //something wrong
-            //whole buffer is filled with zeros ?
-            return false;
-        }
-    }
-
-    //count zeros back
-    while ( ( count < MJPEG_PATTERN_SIZE / 2 ) && (offset1 > 0) && (buffer->peek(offset1) == 0) )
-    {
-        offset1--;
-        count++;
-    }
-
-    return ( 
-        (count >= MJPEG_PATTERN_SIZE / 2) && 
-        (buffer->peek(offset) == 0xFF ) &&
-        (buffer->peek(offset+1) == 0xD8 ) &&
-        (buffer->peek(offset+2) == 0xFF ) 
-    );
+    xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
+    size_t size = s_sd_slow_buffer->size();
+    xSemaphoreGive(s_sd_slow_buffer_mux);
+    return size;
 }
 
 //=============================================================================================
 //=============================================================================================
-void storeBuffer( int fd, size_t count, Circular_Buffer* buffer, SemaphoreHandle_t mux, uint8_t* sd_write_block, size_t& blockSize, size_t& fileSize, bool& done, bool& error)
+//Drops bytes of the slow queue.
+static void skip_sd_slow_buffer(size_t size)
 {
-    while (count > 0 )
-    {
-        size_t len = std::min<size_t>(count, SD_WRITE_BLOCK_SIZE - blockSize);
-        
-        if (mux != NULL ) xSemaphoreTake(mux, portMAX_DELAY);
-        buffer->read( sd_write_block + blockSize, len);
-        if (mux != NULL ) xSemaphoreGive(mux);
-        count -= len;
-        blockSize += len;
+    xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
+    s_sd_slow_buffer->skip(size);
+    xSemaphoreGive(s_sd_slow_buffer_mux);
+}
 
-        if (blockSize == SD_WRITE_BLOCK_SIZE)
+//=============================================================================================
+//=============================================================================================
+//Whether the enqueue task has moved everything that the camera left.
+static bool is_sd_fast_buffer_empty()
+{
+    xSemaphoreTake(s_sd_fast_buffer_mux, portMAX_DELAY);
+    bool empty = s_sd_fast_buffer.empty();
+    xSemaphoreGive(s_sd_fast_buffer_mux);
+    return empty;
+}
+
+//=============================================================================================
+//=============================================================================================
+//Moves a picture from the slow queue into the file. It leaves the queue as a whole also after an error, or nobody
+//would know where the next one begins.
+static bool store_sd_frame(AviSegmentWriter& writer, SdFrameReceiver& receiver, size_t frame_size)
+{
+    bool ok = writer.beginFrame(frame_size);
+    size_t header = 0;
+    size_t size = 0;
+    while (receiver.nextPiece(header, size))
+    {
+        skip_sd_slow_buffer(header);
+        while (size > 0)
         {
-            if (write(fd, sd_write_block, SD_WRITE_BLOCK_SIZE) < 0 )
-            {
-                LOG("Error while writing! Stopping session\n");
-                done = true;
-                error = true;
-                SDError = true;
-                break;
-            }
-            
-            fileSize += SD_WRITE_BLOCK_SIZE;
-            blockSize = 0;
-            s_stats.sd_data += SD_WRITE_BLOCK_SIZE;
+            size_t part = size;
+            uint8_t* to = writer.room(part);
+            xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
+            s_sd_slow_buffer->read(to, part);
+            xSemaphoreGive(s_sd_slow_buffer_mux);
+            size -= part;
+            //after an error it only empties the block
+            ok = writer.add(part) && ok;
         }
     }
+    skip_sd_slow_buffer(header);
+    return writer.endFrame() && ok;
+}
+
+//=============================================================================================
+//=============================================================================================
+//Takes a picture out of the slow queue that no file gets any more.
+static void drop_sd_frame(SdFrameReceiver& receiver)
+{
+    size_t header = 0;
+    size_t size = 0;
+    while (receiver.nextPiece(header, size))
+    {
+        skip_sd_slow_buffer(header + size);
+    }
+    skip_sd_slow_buffer(header);
 }
 
 //=============================================================================================
 //=============================================================================================
 //this will write data from the slow queue to AVI file
+//Every picture says which file it belongs to. So a stop, a new start and a change of the camera settings take effect
+//between the right pictures, also when many of them still wait here.
 static void sd_write_proc(void*) //s_sd_write_task AVI
 {
-    //frames are separated by MJPEG_PATTERN_SIZE zeros
-    //frame start search: at least MJPEG_PATTERN_SIZE/2 zero bytes, then FF D8 FF
-    //MJPEG_PATTERN_SIZE is 512 bytes, so we can check for zero every 256th byte instead of every byte to find pattern
+    static SdFrameReceiver s_receiver(*s_sd_slow_buffer);
+    static AviSegmentWriter s_writer;
 
-    while (true)
+    SdPictureInfo current;  //of the open file
+    uint32_t failed = 0;    //the recording that ended with an error; 0 is none
+    int waits = 0;
+
+    const auto fail = [&](const SdPictureInfo& info)
     {
-        if (!s_air_record || (s_shouldRestartRecording > esp_timer_get_time()))
+        failed = info.recording;
+        fail_sd_recording(info.recording);
+    };
+    const auto close_file = [&]()
+    {
+        LOG("Closing file: %d frames, %d bytes\n", (int)s_writer.frames(), (int)s_writer.size());
+        if (s_writer.finish())
         {
-            vTaskDelay(1000 / portTICK_PERIOD_MS);
-
-            //flush frames with possibly different resolution
-            xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
-            size_t dataAvail = s_sd_slow_buffer->size();
-            s_sd_slow_buffer->skip(dataAvail);
-            xSemaphoreGive(s_sd_slow_buffer_mux);
-
-            continue;
-        }
-
-        s_shouldRestartRecording = 0;
-
-        int fd = open_sd_file();
-        if ( fd == -1)
-        {
-            s_air_record = false;
-            SDError = true;
-            vTaskDelay(1000 / portTICK_PERIOD_MS); 
-            continue;
-        }
-        
-#if defined(CONFIG_IDF_TARGET_ESP32)
-        const TVMode* modeTable = getVModeTable(true);
-#else
-        const TVMode* modeTable = getVModeTable(false);
-#endif
-        const TVMode* v = &modeTable[clamp((int)s_ground2air_config_packet2.camera.resolution, 0, (int)(Resolution::COUNT)-1)];
-        uint8_t fps = s_ground2air_config_packet2.camera.ov2640HighFPS ? v->highFPS2640 : v->FPS2640;
-        if (camera_is_ov3660())
-        {
-#if defined(CONFIG_IDF_TARGET_ESP32)
-            // Classic ESP32 always uses the validated OV3660 frame rate.
-            fps = v->FPS3660;
-#else
-            fps = s_ground2air_config_packet2.camera.ov3660HighFPS ? v->highFPS3660 : v->FPS3660;
-#endif
-        }
-        else if (camera_is_ov5640())
-        {
-            fps = s_ground2air_config_packet2.camera.ov5640HighFPS ? v->highFPS5640 : v->FPS5640;
-        }
-        uint16_t frameWidth = v->width;
-        uint16_t frameHeight = v->height;
-
-        LOG("%dx%d %dfps\n", frameWidth, frameHeight, fps);
-
-        prepAviIndex();
-
-        bool error = false; 
-        bool done = false;
-        size_t blockSize = AVI_HEADER_LEN; //start with a header
-        size_t aviFileSize = AVI_HEADER_LEN;
-        bool lookForFrameStart = true;
-        uint32_t offset = 0;
-        uint32_t frameStartOffset = 0;
-        uint32_t frameCnt = 0;
-        while (!done)
-        {
-            ulTaskNotifyTake(pdTRUE, 1000 / portTICK_PERIOD_MS); //wait for notification
-
-            if ( s_shouldRestartRecording != 0) 
-            {
-                done = true;
-                break;
-            }
-
-            if (!s_air_record)
-            {
-                LOG("Done recording, closing file\n", s_sd_file_size);
-                done = true;
-                continue;
-            }
-
-            xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
-            size_t dataAvail = s_sd_slow_buffer->size();
-            xSemaphoreGive(s_sd_slow_buffer_mux);
-
-            //consume all data
-            while ( true )
-            {
-                if ( lookForFrameStart )
-                {
-                    if ( findFrameStart( s_sd_slow_buffer, offset, dataAvail ))
-                    {
-                        lookForFrameStart = false;
-                        //offset points to FF D8 FF
-                        frameStartOffset = offset;
-                    }
-                    else
-                    {
-                        if ( offset > 150*1024)
-                        {
-                            //something wrong
-                            xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
-                            s_sd_slow_buffer->skip(offset);
-                            xSemaphoreGive(s_sd_slow_buffer_mux);
-                            offset = 0;
-                            s_stats.sd_drops++;
-                            LOG("Unable to find frame start\n");
-                        }
-                        break;
-                    }
-                }
-
-                //next frame start
-                if ( findFrameStart( s_sd_slow_buffer, offset, dataAvail ))
-                {
-#ifdef TEST_AVI_FRAMES                    
-                    uint16_t fc = s_sd_slow_buffer->peek(offset + 15);
-                    fc <<= 8;
-                    fc |=  s_sd_slow_buffer->peek(offset + 14);
-
-                    static uint16_t prevFrameCounter;
-                    if (prevFrameCounter+1 !=fc )
-                    {
-                        LOG("Frame: %d+1 != %d\n", prevFrameCounter, fc);
-                    } 
-                    prevFrameCounter = fc;
-#endif
-                    lookForFrameStart = true;
-                    //offset points to FF D8 FF
-                    //exclude zero patern
-                    offset-= MJPEG_PATTERN_SIZE;
-                    frameCnt++;
-
-                    //save data from frameStartOffset to offset
-                    if ( frameStartOffset > 0 )
-                    {
-                        xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
-                        s_sd_slow_buffer->skip(frameStartOffset);
-                        xSemaphoreGive(s_sd_slow_buffer_mux);
-                    }
-
-                    size_t jpegSize = offset - frameStartOffset; 
-
-                    uint16_t filler = (4 - (jpegSize & 0x3)) & 0x3; 
-                    size_t jpegSize1 = jpegSize + filler;
-
-                    // add avi frame header
-                    uint8_t buf[8];
-                    memcpy(buf, dcBuf, 4); 
-                    memcpy(&buf[4], &jpegSize1, 4);
-                    Circular_Buffer temp(buf, 8, 8);
-                    storeBuffer( fd, 8, &temp, NULL, sd_write_block, blockSize, aviFileSize, done, error);
-                    if (done) break;
-
-                    //store jpeg
-                    storeBuffer( fd, jpegSize, s_sd_slow_buffer, s_sd_slow_buffer_mux, sd_write_block, blockSize, aviFileSize, done, error);
-                    dataAvail -= offset;
-                    offset = 0;
-                    if (done) break;
-
-                    //store filler
-                    memset(buf, 0, 4); 
-                    Circular_Buffer temp1(buf, 4, 4);
-                    storeBuffer( fd, filler, &temp1, NULL, sd_write_block, blockSize, aviFileSize, done, error);
-
-                    buildAviIdx(jpegSize1); // save avi index for frame
-
-                    if (frameCnt == (DVR_MAX_FRAMES-1))
-                    {
-                        break;
-                    }
-                }
-                else
-                {
-                    if ( (offset - frameStartOffset) > 150*1024)
-                    {
-                        //something wrong
-                        xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
-                        s_sd_slow_buffer->skip(offset);
-                        xSemaphoreGive(s_sd_slow_buffer_mux);
-                        offset = 0;
-                        lookForFrameStart = true;
-                        s_stats.sd_drops++;
-                        LOG("Unable to find frame end\n");
-                    }
-                    break;
-                }
-            }
-
-            if (frameCnt == (DVR_MAX_FRAMES-1))
-            {
-                LOG("Max frames count reached: %d. Restarting session\n", frameCnt);
-                break;
-            }
-
-            if (aviFileSize > 50 * 1024 * 1024)
-            {
-                LOG("Max file size reached: %d. Restarting session\n", aviFileSize);
-                break;
-            }
-
-            if (done) break;
-        }
-        
-        if (!error)
-        {
-            // save avi index
-            finalizeAviIndex(frameCnt);
-
-            while(true)
-            {
-                size_t sz = writeAviIndex(sd_write_block + blockSize, SD_WRITE_BLOCK_SIZE - blockSize);
-                blockSize += sz;
-                if ( (blockSize == SD_WRITE_BLOCK_SIZE) || (sz == 0)) //flush block or write leftover
-                {
-                    if (write(fd, sd_write_block, blockSize) < 0 )
-                    {
-                        LOG("Error while writing! Stopping session\n");
-                        done = true;
-                        error = true;
-                        SDError = true;
-                        break;
-                    }
-                    blockSize = 0;
-                }
-                
-                if ( sz == 0)
-                {
-                    break;
-                }
-            }
-
-            // save avi header at start of file
-            buildAviHdr( fps, frameWidth, frameHeight, frameCnt );
-
-            lseek(fd, 0, SEEK_SET); // start of file
-            write(fd, aviHeader, AVI_HEADER_LEN); 
-            fsync(fd);
-            close(fd);
-
             updateSDInfo();
         }
         else
         {
-            s_air_record = false;
-            //shutdown_sd();
+            LOG("The file is not complete! Stopping session\n");
+            fail(current);
+        }
+    };
+
+    while (true)
+    {
+        //In this order, and before the queue is looked at: when all is sent, the queue has all pictures of the file.
+        const bool ended = s_writer.isOpen() && ((s_air_recording != current.recording) || (s_sd_format_id != current.format_id));
+        const bool all_sent = ended && !s_sd_picture_open && is_sd_fast_buffer_empty();
+
+        size_t size = 0;
+        const SdFrameReceiver::Found found = s_receiver.find(sd_slow_buffer_size(), size);
+        if (found == SdFrameReceiver::Found::Garbage)
+        {
+            skip_sd_slow_buffer(size);
+            continue;
+        }
+        if (found == SdFrameReceiver::Found::Nothing)
+        {
+            if (!ended)
+            {
+                waits = 0;
+                ulTaskNotifyTake(pdTRUE, 1000 / portTICK_PERIOD_MS); //wait for notification
+            }
+            //The last picture may still be on its way. But a camera that stopped in the middle of it must not keep the
+            //file open: without its end the file is lost when the power goes off.
+            else if (all_sent || (++waits > 50))
+            {
+                waits = 0;
+                close_file();
+            }
+            else
+            {
+                vTaskDelay(10 / portTICK_PERIOD_MS);
+            }
+            continue;
+        }
+
+        const SdPictureInfo info = s_receiver.info();
+        if (s_writer.isOpen() && !info.sameFile(current))
+        {
+            close_file();
+        }
+        if (info.recording == failed)
+        {
+            drop_sd_frame(s_receiver);
+            continue;
+        }
+        if (!s_writer.isOpen())
+        {
+            char path[64];
+            const int fd = open_sd_file(path);
+            if (fd == -1)
+            {
+                fail(info);
+                continue;
+            }
+            LOG("%dx%d %d/%d fps\n", (int)info.width, (int)info.height, (int)info.rate, (int)info.scale);
+            current = info;
+            s_writer.begin(path, fd, {info.rate, info.scale, info.width, info.height}, sd_write_block, SD_WRITE_BLOCK_SIZE);
+        }
+
+        const bool stored = store_sd_frame(s_writer, s_receiver, size);
+        s_stats.sd_data += s_writer.takeWritten();
+        if (!stored)
+        {
+            LOG("Error while writing!\n");
+            close_file();
+        }
+        else if ((s_writer.frames() >= (DVR_MAX_FRAMES-1)) || (s_writer.size() > 50 * 1024 * 1024))
+        {
+            //the next picture of the recording opens the next segment
+            close_file();
         }
     }
 }
@@ -1373,99 +1317,90 @@ static void sd_write_proc(void*) //s_sd_write_task AVI
 //=============================================================================================
 //=============================================================================================
 //this will move data from the fast queue to the slow queue
+//When the slow queue is full, the data stays in the fast one until there is room again. So data gets lost in one place
+//only, in send_to_sd(), which knows where a picture begins and ends.
 static void sd_enqueue_proc(void*)
 {
     while (true)
     {
-        if (!s_air_record)
-        {
-            //vTaskDelay(1000 / portTICK_PERIOD_MS);
-            ulTaskNotifyTake(pdTRUE, 1000 / portTICK_PERIOD_MS); //wait for notification
-            continue;
-        }
-
-        xSemaphoreTake(s_sd_fast_buffer_mux, portMAX_DELAY);
-        s_sd_fast_buffer.clear();
-
-#ifdef PROFILE_CAMERA_DATA    
-        s_profiler.set(PF_CAMERA_SD_FAST_BUF, 0);
-#endif
-        xSemaphoreGive(s_sd_fast_buffer_mux);
+        ulTaskNotifyTake(pdTRUE, 1000 / portTICK_PERIOD_MS); //wait for notification
 
         while (true)
         {
-            ulTaskNotifyTake(pdTRUE, 1000 / portTICK_PERIOD_MS); //wait for notification
-
             xSemaphoreTake(s_sd_fast_buffer_mux, portMAX_DELAY);
             size_t size = s_sd_fast_buffer.size();
-            if (size == 0)
-            {
-                xSemaphoreGive(s_sd_fast_buffer_mux);
-                continue; //no data? wait some more
-            }
-
             const void* buffer = s_sd_fast_buffer.start_reading(size);
             xSemaphoreGive(s_sd_fast_buffer_mux);
-
-            xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
-            if ( !s_sd_slow_buffer->write(buffer, size) )
+            if (size == 0)
             {
-                s_stats.sd_drops += size;
-#ifdef PROFILE_CAMERA_DATA    
-                s_profiler.toggle(PF_CAMERA_SD_OVF );
-#endif
+                break; //no data? wait some more
             }
 
+            xSemaphoreTake(s_sd_slow_buffer_mux, portMAX_DELAY);
+            bool moved = s_sd_slow_buffer->write(buffer, size);
 #ifdef PROFILE_CAMERA_DATA    
+            if (!moved) s_profiler.toggle(PF_CAMERA_SD_OVF );
             s_profiler.set(PF_CAMERA_SD_SLOW_BUF, s_sd_slow_buffer->size() / (SD_SLOW_BUFFER_SIZE_PSRAM / 100));
 #endif
             xSemaphoreGive(s_sd_slow_buffer_mux);
+            if (!moved)
+            {
+                vTaskDelay(10 / portTICK_PERIOD_MS);
+                continue;
+            }
 
             xSemaphoreTake(s_sd_fast_buffer_mux, portMAX_DELAY);
             s_sd_fast_buffer.end_reading(size);
-
 #ifdef PROFILE_CAMERA_DATA    
             s_profiler.set(PF_CAMERA_SD_FAST_BUF, s_sd_fast_buffer.size() / (SD_FAST_BUFFER_SIZE / 100));
 #endif
-
             xSemaphoreGive(s_sd_fast_buffer_mux);
 
             if (s_sd_write_task)
                 xTaskNotifyGive(s_sd_write_task); //notify task
-
-            if (!s_air_record)
-                break;
         }
     }
 }
 
-__attribute__((optimize("Os")))
-IRAM_ATTR static void add_to_sd_fast_buffer(const void* data, size_t size, bool addFrameStartPattern)
+enum class SdPiece
 {
-    if (xSemaphoreTake(s_sd_fast_buffer_mux, 10 / portTICK_PERIOD_MS) != pdPASS)
-    {
-        s_stats.sd_drops += size;
-#ifdef PROFILE_CAMERA_DATA
-        s_profiler.toggle(PF_CAMERA_SD_OVF);
+    Begin,
+    Data,
+    End
+};
+
+//=============================================================================================
+//=============================================================================================
+//Called by the camera task: beginning, data and end of a picture for the sd card.
+__attribute__((optimize("Os")))
+IRAM_ATTR static void send_to_sd(SdPiece piece, const void* data, size_t size)
+{
+#ifdef WRITE_RAW_MJPEG_STREAM
+    if (piece != SdPiece::Data) return;
 #endif
-        return;
-    }
-
-    bool ok = s_sd_fast_buffer.write(data, size);
-
-#ifdef WRITE_RAW_MJPEG_STREAM 
+    bool ok = false;
+    if (xSemaphoreTake(s_sd_fast_buffer_mux, 10 / portTICK_PERIOD_MS) == pdPASS)
+    {
+#ifdef WRITE_RAW_MJPEG_STREAM
+        ok = s_sd_fast_buffer.write(data, size);
 #else
-    if ( ok && addFrameStartPattern ) 
+        ok = piece == SdPiece::Begin ? s_sd_frame_sender.begin(*static_cast<const SdPictureInfo*>(data)) :
+             piece == SdPiece::Data ? s_sd_frame_sender.add(data, size) :
+                                      s_sd_frame_sender.end();
+#endif
+#ifdef PROFILE_CAMERA_DATA
+        s_profiler.set(PF_CAMERA_SD_FAST_BUF, s_sd_fast_buffer.size() / (SD_FAST_BUFFER_SIZE / 100) );
+#endif
+        xSemaphoreGive(s_sd_fast_buffer_mux);
+    }
+#ifndef WRITE_RAW_MJPEG_STREAM
+    else
     {
-        ok = s_sd_fast_buffer.writeBytes(0, MJPEG_PATTERN_SIZE);
+        //this piece is missing, so the picture is damaged
+        s_sd_frame_sender.abandon();
     }
 #endif
 
-#ifdef PROFILE_CAMERA_DATA
-    s_profiler.set(PF_CAMERA_SD_FAST_BUF, s_sd_fast_buffer.size() / (SD_FAST_BUFFER_SIZE / 100) );
-#endif
-
-    xSemaphoreGive(s_sd_fast_buffer_mux);
     if (ok)
     {
         if (s_sd_enqueue_task)
@@ -1473,10 +1408,89 @@ IRAM_ATTR static void add_to_sd_fast_buffer(const void* data, size_t size, bool 
     }
     else
     {
-        s_stats.sd_drops += size;
+        //the end of a picture has no bytes, but without it the picture is lost as well
+        s_stats.sd_drops += std::max<size_t>(size, 1);
 #ifdef PROFILE_CAMERA_DATA
         s_profiler.toggle(PF_CAMERA_SD_OVF);
 #endif
+    }
+}
+
+//=============================================================================================
+//=============================================================================================
+//Size and rate of the camera pictures with the settings now.
+static void set_sd_picture_format(SdPictureInfo& info)
+{
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    const TVMode* modeTable = getVModeTable(true);
+#else
+    const TVMode* modeTable = getVModeTable(false);
+#endif
+    const TVMode* v = &modeTable[clamp((int)s_ground2air_config_packet2.camera.resolution, 0, (int)(Resolution::COUNT)-1)];
+    uint8_t fps = s_ground2air_config_packet2.camera.ov2640HighFPS ? v->highFPS2640 : v->FPS2640;
+    if (camera_is_ov3660())
+    {
+#if defined(CONFIG_IDF_TARGET_ESP32)
+        // Classic ESP32 always uses the validated OV3660 frame rate.
+        fps = v->FPS3660;
+#else
+        fps = s_ground2air_config_packet2.camera.ov3660HighFPS ? v->highFPS3660 : v->FPS3660;
+#endif
+    }
+    else if (camera_is_ov5640())
+    {
+        fps = s_ground2air_config_packet2.camera.ov5640HighFPS ? v->highFPS5640 : v->FPS5640;
+    }
+    info.rate = fps;
+#if defined(BOARD_ESP32C5)
+    info.scale = SD_RECORD_FRAME_STEP;
+#endif
+    info.width = v->width;
+    info.height = v->height;
+}
+
+//=============================================================================================
+//=============================================================================================
+//Called by the camera task at the beginning of a picture: whether it is recorded.
+static bool begin_sd_picture()
+{
+    //Set before the look at the recording: when the write task sees a stop and no open picture, none comes any more.
+    s_sd_picture_open = true;
+    static SdPictureInfo s_info;
+    s_info.recording = s_air_recording;
+    bool record = ((s_info.recording & 1U) != 0) && s_sd_ready && (esp_timer_get_time() >= s_sd_record_from);
+#if defined(BOARD_ESP32C5)
+    if (record)
+    {
+        record = (s_sd_record_frame_selector++ % SD_RECORD_FRAME_STEP) == 0U;
+    }
+#endif
+    if (!record)
+    {
+        s_sd_picture_open = false;
+        return false;
+    }
+    if (s_info.format_id != s_sd_format_id)
+    {
+        s_info.format_id = s_sd_format_id;
+        set_sd_picture_format(s_info);
+    }
+    send_to_sd(SdPiece::Begin, &s_info, sizeof(s_info));
+    return true;
+}
+
+//=============================================================================================
+//=============================================================================================
+//The camera has given up the picture. What it sends next must not be appended to it in the file.
+static void abandon_sd_picture()
+{
+    if (s_sd_record_current_frame)
+    {
+#ifndef WRITE_RAW_MJPEG_STREAM
+        s_sd_frame_sender.abandon();
+#endif
+        s_sd_record_current_frame = false;
+        s_sd_picture_open = false;
     }
 }
 
@@ -1690,7 +1704,7 @@ static void handle_ground2air_config_packetEx1(Ground2Air_Config_Packet& src)
     {
         if ( dst.misc.air_record_btn != src.misc.air_record_btn )
         {
-            s_air_record = !s_air_record;
+            toggle_air_recording();
             //dst.misc.air_record_btn = src.misc.air_record_btn;
         }
 
@@ -1731,16 +1745,29 @@ static void handle_ground2air_config_packetEx1(Ground2Air_Config_Packet& src)
 #endif
     }
 
+    portENTER_CRITICAL(&s_config_mux);
     dst = src;
+    portEXIT_CRITICAL(&s_config_mux);
 }
 
 //=============================================================================================
 //=============================================================================================
 //process settings related to camera sensor setup
+//Works with a copy: a packet that comes while the sensor is set up must not count as applied, or the camera would keep the
+//old mode while its pictures are recorded and shown with the new one.
 void handle_ground2air_config_packetEx2(bool forceCameraSettings)
 {
-    Ground2Air_Config_Packet& src = s_ground2air_config_packet;
+    static Ground2Air_Config_Packet src;    //static: the stack of the camera task is small
     Ground2Air_Config_Packet& dst = s_ground2air_config_packet2;
+    // On OV5640-family sensors, AEC2 is a night mode that dynamically reduces frame rate.
+    const bool noNightMode = camera_uses_ov5640_mode_table();
+    portENTER_CRITICAL(&s_config_mux);
+    if (noNightMode)
+    {
+        s_ground2air_config_packet.camera.aec2 = false;
+    }
+    src = s_ground2air_config_packet;
+    portEXIT_CRITICAL(&s_config_mux);
 
 #ifdef USE_MOCK_CAMERA
     sensor_t* s = mock_camera_sensor_get();
@@ -1748,19 +1775,16 @@ void handle_ground2air_config_packetEx2(bool forceCameraSettings)
     sensor_t* s = esp_camera_sensor_get();
 #endif
 
-    if (camera_uses_ov5640_mode_table())
-    {
-        // On OV5640-family sensors, AEC2 is a night mode that dynamically reduces frame rate.
-        src.camera.aec2 = false;
-    }
-
     bool resolutionChanged = (dst.camera.resolution != src.camera.resolution);
     bool ov2640HighFPSChanged = (src.camera.ov2640HighFPS != dst.camera.ov2640HighFPS );
     bool ov3660HighFPSChanged = (src.camera.ov3660HighFPS != dst.camera.ov3660HighFPS );
     bool ov5640HighFPSChanged = (src.camera.ov5640HighFPS != dst.camera.ov5640HighFPS );
     if ( forceCameraSettings || resolutionChanged || ov2640HighFPSChanged || ov3660HighFPSChanged || ov5640HighFPSChanged )
     {
-        s_shouldRestartRecording =  esp_timer_get_time() + 1000000;
+#ifdef DVR_SUPPORT
+        s_sd_format_id++;
+        s_sd_record_from = esp_timer_get_time() + 1000000;
+#endif
         LOG("Camera resolution changed from %d to %d\n", (int)dst.camera.resolution, (int)src.camera.resolution);
 
         if (camera_uses_ov5640_mode_table())
@@ -2584,7 +2608,7 @@ IRAM_ATTR void send_air2ground_osd_packet()
 
     packet.stats.wifi_queue_min = s_min_wlan_outgoing_queue_usage_seen;
     packet.stats.wifi_queue_max = s_max_wlan_outgoing_queue_usage;
-    packet.stats.air_record_state = s_air_record ? 1 : 0;
+    packet.stats.air_record_state = is_air_recording() ? 1 : 0;
 
     packet.stats.wifi_ovf = 0;
     if ( s_wifi_ovf_time > 0 )
@@ -2803,7 +2827,7 @@ IRAM_ATTR void recalculateFrameSizeQualityK(int video_full_frame_size)
     //decrease available data rate using FEC codec parameters
     int FECbandwidth = rateBandwidth * s_ground2air_config_packet.dataChannel.fec_codec_k / s_ground2air_config_packet.dataChannel.fec_codec_n;
 
-    if ( s_air_record )
+    if ( is_air_recording() )
     {
 #if defined(BOARD_XIAOS3SENSE)
         if ( FECbandwidth > MAX_SD_WRITE_SPEED_ESP32S3 ) FECbandwidth = MAX_SD_WRITE_SPEED_ESP32S3;
@@ -3037,6 +3061,10 @@ IRAM_ATTR size_t camera_data_available(void * cam_obj,const uint8_t* data, size_
         cam_ovf_count++;
         s_stats.video_frames_expected++;
         applyAdaptiveQuality();
+#ifdef DVR_SUPPORT
+        //The driver has given up the picture without an end, so the next one is appended to it here. Not in the file.
+        abandon_sd_picture();
+#endif
     }
 
     if (data == nullptr) //start frame
@@ -3081,7 +3109,8 @@ IRAM_ATTR size_t camera_data_available(void * cam_obj,const uint8_t* data, size_
 
         if ( s_video_frame_started && (s_video_full_frame_size == 0) )
         {
-            if (src[0] != 0xff || src[stride] != 0xd8)
+            //the driver of the C5 sends the 0xff alone when the 0xd8, which it has seen, is in the next block
+            if (src[0] != 0xff || ((count > stride) && (src[stride] != 0xd8)))
             {
                 //broken frame data, no start marker
                 //we probably missed the start of the frame. Have to skip it.
@@ -3092,20 +3121,7 @@ IRAM_ATTR size_t camera_data_available(void * cam_obj,const uint8_t* data, size_
             else
             {
 #ifdef DVR_SUPPORT
-                if (s_air_record)
-                {
-#if defined(BOARD_ESP32C5)
-                    s_sd_record_current_frame = ((s_sd_record_frame_selector++ & 0x3U) == 0U);
-                    if (s_sd_record_current_frame)
-#endif
-                    add_to_sd_fast_buffer(clrSrc, 0, true);
-                }
-#if defined(BOARD_ESP32C5)
-                else
-                {
-                    s_sd_record_current_frame = false;
-                }
-#endif
+                s_sd_record_current_frame = begin_sd_picture();
 #endif
             }
         }
@@ -3282,7 +3298,7 @@ IRAM_ATTR size_t camera_data_available(void * cam_obj,const uint8_t* data, size_
                 //LOG("Add: %d %d %d %d\n", s_video_frame_index, s_video_part_index, count, s_video_frame_data_size);
 
 #ifdef DVR_SUPPORT
-                if (s_air_record)
+                if (s_sd_record_current_frame)
                 {
 #ifdef TEST_AVI_FRAMES
                     if ( s_video_full_frame_size == c )
@@ -3292,14 +3308,7 @@ IRAM_ATTR size_t camera_data_available(void * cam_obj,const uint8_t* data, size_
                         start_ptr[15] = s_framesCounter >> 8;
                     }
 #endif            
-#if defined(BOARD_ESP32C5)
-                    if (s_sd_record_current_frame)
-                    {
-                        add_to_sd_fast_buffer(start_ptr, c, false);
-                    }
-#else
-                    add_to_sd_fast_buffer(start_ptr, c, false);
-#endif
+                    send_to_sd(SdPiece::Data, start_ptr, c);
                 }
 #endif
             }  //while count>0
@@ -3313,6 +3322,16 @@ IRAM_ATTR size_t camera_data_available(void * cam_obj,const uint8_t* data, size_
             if ( s_video_frame_started )
             {
                 s_video_frame_started = false;
+
+#ifdef DVR_SUPPORT
+                //before the camera settings below may ask for a new file: this picture still belongs to the old one
+                if (s_sd_record_current_frame)
+                {
+                    send_to_sd(SdPiece::End, nullptr, 0);
+                    s_sd_record_current_frame = false;
+                    s_sd_picture_open = false;
+                }
+#endif
 
                 s_stats.video_frames++;
                 s_stats.video_frames_expected++;
@@ -3925,7 +3944,10 @@ extern "C" void app_main()
 
     readConfig();
 
-    s_air_record = s_ground2air_config_packet2.misc.autostartRecord != 0;
+    if (s_ground2air_config_packet2.misc.autostartRecord != 0)
+    {
+        toggle_air_recording();
+    }
 
     bool runFileServer = false;
 
@@ -3964,8 +3986,16 @@ extern "C" void app_main()
 
 #ifdef WRITE_RAW_MJPEG_STREAM 
 #else
-    prepAviBuffers();
+    if (!prepAviBuffers())
+    {
+        s_sd_buffers_ok = false;
+    }
 #endif    
+    if ((sd_write_block == nullptr) || (s_sd_fast_buffer.getBufferPtr() == nullptr))
+    {
+        LOG("SD buffers not allocated\n");
+        s_sd_buffers_ok = false;
+    }
 
     xSemaphoreGive(s_sd_fast_buffer_mux);
     xSemaphoreGive(s_sd_slow_buffer_mux);
@@ -4016,22 +4046,26 @@ extern "C" void app_main()
         //============================================================================
     }
 
-    s_shouldRestartRecording =  esp_timer_get_time() + 2000000;
     {
-        //task will open AVI/MJPEF file for writing immediatelly if s_air_record=true
         int core = tskNO_AFFINITY;
+        BaseType_t enq = xTaskCreatePinnedToCore(&sd_enqueue_proc, "SD Enq", 1536, nullptr, 2, &s_sd_enqueue_task, core);
+        if (enq != pdPASS)
+        {
+            LOG("Failed sd enqueue task: %d\n", enq);
+        }
+        //the task opens a file when the first picture of a recording comes
         BaseType_t res = xTaskCreatePinnedToCore(&sd_write_proc, "SD Write", 4096, nullptr, 1, &s_sd_write_task, core);
         if (res != pdPASS)
         {
             LOG("Failed sd write task: %d\n", res);
         }
-    }
-    {
-        int core = tskNO_AFFINITY;
-        BaseType_t res = xTaskCreatePinnedToCore(&sd_enqueue_proc, "SD Enq", 1536, nullptr, 2, &s_sd_enqueue_task, core);
-        if (res != pdPASS)
+        s_sd_ready = s_sd_initialized && s_sd_has_session && s_sd_buffers_ok && (enq == pdPASS) && (res == pdPASS);
+        s_sd_init_done = true;
+        const uint32_t recording = s_air_recording;
+        if (((recording & 1U) != 0) && !s_sd_ready)
         {
-            LOG("Failed sd enqueue task: %d\n", res);
+            LOG("Can not record: no sd card or no memory\n");
+            fail_sd_recording(recording);
         }
     }
 
@@ -4174,13 +4208,31 @@ extern "C" void app_main()
                 {
                     LOG("Camera stopped\n");
 #if !defined(USE_MOCK_CAMERA)
+                    //This deletes the camera task. With the lock it is not in the middle of a picture part, whose lock
+                    //nobody would give back.
+                    s_fec_encoder.lock();
                     esp_camera_deinit();
+                    if (s_video_frame_started)
+                    {
+                        //parts of the picture may be sent already
+                        s_video_frame_started = false;
+                        s_video_full_frame_size = 0;
+                        s_video_frame_index++;
+                    }
+#ifdef DVR_SUPPORT
+                    abandon_sd_picture();
+#endif
+                    s_fec_encoder.unlock();
 #endif                    
                 }
                 else
                 {
                     LOG("Camera started\n");
 #if !defined(USE_MOCK_CAMERA)
+#ifdef DVR_SUPPORT
+                    //No picture is recorded before the settings are applied, which sets the time anew.
+                    s_sd_record_from = INT64_MAX;
+#endif
                     init_camera();
                     // Reinitialization restores the driver's default SVGA mode. Apply every
                     // configured sensor setting at the next completed frame, where camera
@@ -4337,8 +4389,8 @@ digraph G {
 "camera_data_available" -> "s_fec_encoder"
 "s_fec_encoder" -> "FEC Encoder task"
 "FEC Encoder task" -> "Wifi TX task"
-"camera_data_available" -> "add_to_sd_fast_buffer"
-"add_to_sd_fast_buffer" -> "xTaskNotifyGive(s_sd_enqueue_task)"
+"camera_data_available" -> "send_to_sd"
+"send_to_sd" -> "xTaskNotifyGive(s_sd_enqueue_task)"
 "xTaskNotifyGive(s_sd_enqueue_task)" -> "ulTaskNotifyTake (SD Enqueue task)"
 "ulTaskNotifyTake (SD Enqueue task)" -> "SD Enqueue task"
 "SD Enqueue task" -> "xTaskNotifyGive(s_sd_write_task)"

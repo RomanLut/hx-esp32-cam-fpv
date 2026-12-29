@@ -365,14 +365,14 @@ void SettingsStorage::loadGroundStationConfig()
 
     gs::analog::selectChannel(std::max(gs::analog::channelIndex((*this)["gs"]["analog_channel"]), 0));
     gs::analog::setWidePicture((*this)["gs"]["analog_wide"] == "1");
-    gs::analog::setHighDetail((*this)["gs"]["analog_high_detail"] == "1");
     {
-        // An empty value was never saved: the default stays.
+        using gs::analog::Detail;
+        const std::string mode = (*this)["gs"]["analog_detail"];
+        const bool legacy_high = mode.empty() && (*this)["gs"]["analog_high_detail"] == "1";
+        gs::analog::setDetail(mode == "smooth" ? Detail::Smooth : mode == "high" || legacy_high ? Detail::High : Detail::Normal);
+    }
+    {
         gs::analog::PictureSettings picture;
-        const std::string& scaling = (*this)["gs"]["analog_sharp_scaling"];
-        const bool sharp_default = s_RuntimePlatformServices != nullptr ? s_RuntimePlatformServices->prefersSharpAnalogByDefault()
-                                                                        : picture.sharp_scaling;
-        picture.sharp_scaling = scaling.empty() ? sharp_default : scaling == "1";
         picture.sharpness = std::atoi((*this)["gs"]["analog_sharpness"].c_str());
         picture.brightness = std::atoi((*this)["gs"]["analog_brightness"].c_str());
         picture.contrast = std::atoi((*this)["gs"]["analog_contrast"].c_str());
@@ -598,10 +598,12 @@ void SettingsStorage::saveGroundStationConfig()
     (*this)["gs"]["transport_kind"] = std::to_string(gs::core::transportKindToInt(s_groundstation_config.transportKind));
     (*this)["gs"]["analog_channel"] = gs::analog::channels()[static_cast<size_t>(gs::analog::selectedChannel())].name;
     (*this)["gs"]["analog_wide"] = gs::analog::widePicture() ? "1" : "0";
-    (*this)["gs"]["analog_high_detail"] = gs::analog::highDetail() ? "1" : "0";
+    const auto detail = gs::analog::detail();
+    (*this)["gs"]["analog_detail"] = detail == gs::analog::Detail::Smooth ? "smooth" : detail == gs::analog::Detail::High ? "high" : "normal";
+    (*this)["gs"].remove("analog_high_detail");
     {
         const gs::analog::PictureSettings picture = gs::analog::pictureSettings();
-        (*this)["gs"]["analog_sharp_scaling"] = picture.sharp_scaling ? "1" : "0";
+        (*this)["gs"].remove("analog_sharp_scaling");
         (*this)["gs"]["analog_sharpness"] = std::to_string(picture.sharpness);
         (*this)["gs"]["analog_brightness"] = std::to_string(picture.brightness);
         (*this)["gs"]["analog_contrast"] = std::to_string(picture.contrast);

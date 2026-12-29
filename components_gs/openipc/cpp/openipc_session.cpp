@@ -3,7 +3,6 @@
 #include <algorithm>
 
 #include "Log.h"
-#include "openipc_mp4_recorder.h"
 #include "openipc_telemetry.h"
 #ifdef __ANDROID__
 #include "BufferedPacketQueue.h"
@@ -47,8 +46,7 @@ int64_t steadyMs()
 //===================================================================================
 // Creates an idle session.
 OpenIpcSession::OpenIpcSession()
-    : m_telemetry(std::make_unique<OpenIpcTelemetry>()),
-      m_recorder(std::make_unique<OpenIpcMp4Recorder>())
+    : m_telemetry(std::make_unique<OpenIpcTelemetry>())
 {
 }
 
@@ -187,7 +185,8 @@ void OpenIpcSession::stop()
     {
         return;
     }
-    m_recorder->stop();
+    m_recorder.stop();
+    m_recorder.wait();
     if (m_decoder)
     {
         m_decoder->detach();
@@ -392,53 +391,6 @@ void OpenIpcSession::setLiveVideoSuspended(bool suspended)
             m_decoder->attach();
         }
     }
-}
-
-//===================================================================================
-//===================================================================================
-// Starts recording into fd (MP4, from the next keyframe, which is requested from the
-// camera, through the adaptive link or the UDP source's request_keyframe, so the
-// recording does not wait for a whole GOP).
-bool OpenIpcSession::startRecording(int fd, const std::string& path)
-{
-    if (!m_recorder->start(fd, path))
-    {
-        return false;
-    }
-    m_keyframe_requested.store(true);
-    return true;
-}
-
-//===================================================================================
-//===================================================================================
-// Reports whether the recording waits for its next file.
-bool OpenIpcSession::recordingNeedsNextFile() const
-{
-    return m_recorder->needsNextFile();
-}
-
-//===================================================================================
-//===================================================================================
-// Goes on recording in a new file; owns fd from here on, also when it fails.
-bool OpenIpcSession::continueRecording(int fd, const std::string& path)
-{
-    return m_recorder->continueInto(fd, path);
-}
-
-//===================================================================================
-//===================================================================================
-// Finishes the recording.
-bool OpenIpcSession::stopRecording()
-{
-    return m_recorder->stop();
-}
-
-//===================================================================================
-//===================================================================================
-// Reports whether a recording is running.
-bool OpenIpcSession::isRecording() const
-{
-    return m_recorder->isRecording();
 }
 
 //===================================================================================
@@ -683,7 +635,7 @@ void OpenIpcSession::onAccessUnit(AccessUnit&& unit)
             m_decoder->submitAccessUnit(unit, m_assembler);
         }
     }
-    m_recorder->writeAccessUnit(unit, m_assembler, width, height);
+    m_recorder.add(std::move(unit), m_assembler, width, height);
 }
 
 //===================================================================================

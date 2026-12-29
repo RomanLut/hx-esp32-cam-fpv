@@ -69,6 +69,80 @@ TEST(OpenIpcPlaybackGate, KeepsTheTimeOfTheFileAtEverySpeed)
     CHECK_EQ(keys.frames, 9u);
 }
 
+//===================================================================================
+//===================================================================================
+// Pictures of a 60 fps file at 2x and 4x: only those are shown for which the display has the time.
+TEST(OpenIpcPlaybackGate, LeavesOutPicturesTheDisplayHasNoTimeFor)
+{
+    for (const int speed : {1, 2, 4})
+    {
+        FakeControl keys;
+        keys.speed = speed;
+        PlaybackGate gate(keys.control, 1000);
+        int shown = 0;
+        for (int n = 0; n < 33; n++)
+        {
+            const int64_t pts_us = n * 16667;
+            shown += !gate.drop(pts_us) && gate.wait(pts_us) ? 1 : 0;
+        }
+        CHECK_EQ(shown, 32 / speed + 1);
+        // The number of the picture in the file, not of the shown ones.
+        CHECK_EQ(keys.frames, 33u);
+        CHECK(!gate.keyframesOnly());
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// A decoder that finishes a picture every 20 ms is fast enough for 2x of a 25 fps file but not for 4x.
+TEST(OpenIpcPlaybackGate, NoticesADecoderThatIsTooSlowForTheSpeed)
+{
+    FakeControl keys;
+    PlaybackGate gate(keys.control, 10000);
+    int64_t pts_us = 0;
+    const auto play = [&](int speed)
+    {
+        keys.speed = speed;
+        for (int n = 0; n < 40 && !gate.keyframesOnly(); n++, pts_us += 40000)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(speed == 2 ? 10 : 20));
+            if (!gate.drop(pts_us))
+            {
+                gate.wait(pts_us);
+            }
+        }
+    };
+    play(2);
+    CHECK(!gate.keyframesOnly());
+    play(4);
+    CHECK(gate.keyframesOnly());
+    // Not at the speeds below, and not while paused.
+    keys.speed = 2;
+    CHECK(!gate.keyframesOnly());
+    keys.speed = 0;
+    CHECK(!gate.keyframesOnly());
+    keys.speed = 8;
+    CHECK(gate.keyframesOnly());
+}
+
+TEST(OpenIpcPlaybackGate, SeekingInterruptsPauseAndUpdatesThePosition)
+{
+    FakeControl keys;
+    std::atomic<int> seek = {-5000};
+    keys.control.seek_ms = &seek;
+    keys.speed = 0;
+    PlaybackGate gate(keys.control, 10000);
+    CHECK(!gate.wait(12000000));
+    seek = 0;
+    gate.jump(5000000, 7000000, 101);
+    CHECK_EQ(keys.shown_ms, 2000u);
+    CHECK_EQ(keys.frames, 101u);
+    keys.steps = 1;
+    REQUIRE(gate.wait(7020000));
+    CHECK_EQ(keys.frames, 102u);
+    CHECK_EQ(keys.shown_ms, 2020u);
+}
+
 TEST(OpenIpcPlaybackGate, PauseHoldsUntilAStepOrTheStop)
 {
     FakeControl keys;

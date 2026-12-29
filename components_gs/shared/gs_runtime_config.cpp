@@ -496,6 +496,13 @@ std::string adapterDisplayName(const std::string& interface)
 
 //===================================================================================
 //===================================================================================
+std::string adapterStatusLine(const std::string& display_name, bool transmits)
+{
+    return display_name + ": available" + (transmits ? " (TX)" : "");
+}
+
+//===================================================================================
+//===================================================================================
 // Applies the selected GS TX interface and the TX power to the active transport.
 void applySelectedTxInterfaceToTransport()
 {

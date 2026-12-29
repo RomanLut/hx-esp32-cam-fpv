@@ -8,6 +8,7 @@
 class AndroidRecordingsStorage final : public RecordingsStorage
 {
 public:
+    ~AndroidRecordingsStorage() override;
     std::string sampleRecordingDirectory() const override;
 
 protected:
@@ -17,8 +18,9 @@ protected:
     bool openRecordingFile(const std::string& path) override;
     bool writeRecordingData(const void* data, size_t size) override;
     bool seekRecordingFile(long offset, int origin) override;
-    bool flushRecordingFile() override;
-    bool closeRecordingFile() override;
+    bool truncateRecordingFile(uint64_t size) override;
+    bool flushRecordingFile(bool now) override;
+    bool closeRecordingFile(bool keep) override;
 
 private:
     // MediaStore-backed FDs run through Android's FUSE shim; stdio buffering hid

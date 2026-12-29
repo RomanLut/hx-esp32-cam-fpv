@@ -6,12 +6,14 @@
 #include <memory>
 #include <vector>
 
+#include "gs_frame_rate.h"
+
 namespace gs
 {
 
 //===================================================================================
 //===================================================================================
-// A hardware encoder that makes an H.264 stream of pictures, for recording. One thread uses it.
+// Hardware encoder for H.264 or H.265 recordings. One thread owns the stream.
 class IVideoEncoder
 {
 public:
@@ -20,7 +22,7 @@ public:
         // Even numbers.
         int width = 0;
         int height = 0;
-        int fps = 0;
+        FrameRate fps;
         // A picture of 4:3 pixels that is to be shown as 16:9. The encoder does not care, but it is another stream.
         bool squeezed = false;
 
@@ -33,6 +35,7 @@ public:
     using Output = std::function<void(const uint8_t* data, size_t size, uint32_t time_90k)>;
 
     virtual ~IVideoEncoder() = default;
+    virtual bool isH265() const { return false; }
 
     // Starts a stream, which begins with parameter sets and a keyframe. "output" is called in encode() and finish().
     virtual bool open(const Format& format, Output output) = 0;

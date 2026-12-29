@@ -12,11 +12,24 @@ void Mp4PlaybackManager::setMp4Backend(IMp4PlaybackBackend* backend)
 
 //===================================================================================
 //===================================================================================
+// Queue a jump on the playback thread, including while paused on the last frame.
+bool Mp4PlaybackManager::seekRelative(int milliseconds)
+{
+    if (m_mp4_playing.load() && (!m_mp4_backend || !m_mp4_backend->canSeek()))
+    {
+        return false;
+    }
+    return PlaybackManager::seekRelative(milliseconds);
+}
+
+//===================================================================================
+//===================================================================================
 // Sets the speed limits for the next file.
 void Mp4PlaybackManager::beginFile(bool mp4)
 {
     // Steps queued for an earlier file must not advance this one.
     m_step_frames.store(0);
+    m_seek_ms.store(0);
     m_mp4_playing.store(mp4);
     m_mp4_ended.store(false);
 }
@@ -45,6 +58,18 @@ void Mp4PlaybackManager::runMp4File(const std::string& path)
     }
     Mp4PlaybackControl control;
     control.stop = &m_stop_requested;
+    if (m_mp4_backend->canSeek())
+    {
+        control.seek_ms = &m_seek_ms;
+        control.at_end = [this](bool ended)
+        {
+            m_mp4_ended.store(ended);
+            if (ended)
+            {
+                holdLastPicture();
+            }
+        };
+    }
     control.speed = [this]()
     {
         // minSpeedIndex() keeps the selection at 0x or above while an MP4 plays.

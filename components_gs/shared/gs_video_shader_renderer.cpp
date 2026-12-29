@@ -36,6 +36,7 @@ enum ShaderFeature : uint8_t
     kShaderFeatureDeblocking = 1u << 2,
     kShaderFeatureDithering = 1u << 4,
     kShaderFeaturePicture = 1u << 5,
+    kShaderFeatureSharpness = 1u << 6,
 };
 
 constexpr uint8_t kArtifactShaderFeatureMasks[] = {
@@ -167,9 +168,7 @@ float pixelBrightness(GS_HP vec2 texel)
     return luma(texture2D(uTexture, texel / uFrameSize).rgb);
 }
 
-// Adds one of the twelve pixels around a place to three sums: "edges" with the weights of Snapdragon GSR,
-// and "even" with a round window that ends at 1.4 pixels, where no pixel enters or leaves with a jump.
-// The value is the difference to the mean.
+// Accumulate the edge interpolation and, only for nonzero sharpness, the local mean using the same samples.
 void addPixel(float value, vec2 distance, float inv_spread, inout vec2 edges, inout vec2 even)
 {
     float square = dot(distance, distance);
@@ -178,9 +177,11 @@ void addPixel(float value, vec2 distance, float inv_spread, inout vec2 edges, in
     float a = x - 4.0;
     float weight = (x - 1.0) * a * a * a;
     edges += vec2(weight, weight * value);
+#if GS_FEATURE_SHARPNESS
     float window = max(1.0 - 0.5 * square, 0.0);
     window *= window;
     even += vec2(window, window * value);
+#endif
 }
 
 // The picture at a place, enlarged along its edges, sharpened and with the wanted colours.
@@ -196,7 +197,9 @@ vec3 adjustedPicture(GS_HP vec2 uv)
     vec3 color = texture2D(uTexture, uv).rgb;
     float brightness = luma(color);
     float wanted = brightness;
-    if (uPictureDetail.x + abs(uPictureDetail.y) > 0.0)
+#if !GS_FEATURE_SHARPNESS
+    if (uPictureDetail.x > 0.0)
+#endif
     {
         GS_HP vec2 place = uv * uFrameSize - 0.5;
         GS_HP vec2 first = floor(place);
@@ -211,7 +214,9 @@ vec3 adjustedPicture(GS_HP vec2 uv)
         float highest = max(max(p00, p10), max(p01, p11));
         float limit = 0.03 + 2.0 * uPictureDetail.z;
         float edge = uPictureDetail.x * clamp((highest - lowest) / limit - 0.5, 0.0, 1.0);
-        if (edge + abs(uPictureDetail.y) > 0.0)
+#if !GS_FEATURE_SHARPNESS
+        if (edge > 0.0)
+#endif
         {
             float mean = 0.25 * (p00 + p10 + p01 + p11);
             p00 -= mean;
@@ -245,6 +250,7 @@ vec3 adjustedPicture(GS_HP vec2 uv)
             float sharp = clamp(mean + 2.0 * edges.y / edges.x, lowest, highest);
             wanted += edge * clamp(sharp - brightness, -0.09, 0.09);
 
+#if GS_FEATURE_SHARPNESS
             float detail = wanted - (mean + even.y / even.x);
             if (uPictureDetail.y > 0.0)
             {
@@ -253,6 +259,7 @@ vec3 adjustedPicture(GS_HP vec2 uv)
                 detail *= square / (square + noise * noise + 0.0001);
             }
             wanted += uPictureDetail.y * detail;
+#endif
         }
     }
     color = vec3(wanted) + (color - vec3(brightness)) * uPictureColour.x;
@@ -448,6 +455,8 @@ std::string buildFragmentShader(uint8_t features, bool has_standard_derivatives,
     source += (features & kShaderFeatureDithering) != 0 ? "1\n" : "0\n";
     source += "#define GS_FEATURE_PICTURE ";
     source += (features & kShaderFeaturePicture) != 0 ? "1\n" : "0\n";
+    source += "#define GS_FEATURE_SHARPNESS ";
+    source += (features & kShaderFeatureSharpness) != 0 ? "1\n" : "0\n";
     source += "#define GS_NEEDS_FRAME_SIZE ";
     source += needs_frame_size ? "1\n" : "0\n";
     source += kComposedFragmentShader;
@@ -586,7 +595,7 @@ float postprocessingLevelScale(uint8_t level)
 
 //===================================================================================
 //===================================================================================
-// Whether the pixels around a place are needed. Only the shader does that.
+// Whether the adjustment needs neighbouring pixels.
 bool PictureAdjustment::changesDetail() const
 {
     return follow_edges || sharpness != 0.0f;
@@ -607,8 +616,10 @@ PictureAdjustment buildAnalogPictureAdjustment()
 {
     const gs::analog::PictureSettings settings = gs::analog::pictureSettings();
     PictureAdjustment result;
-    result.follow_edges = settings.sharp_scaling;
-    result.sharpness = static_cast<float>(settings.sharpness) * (settings.sharpness > 0 ? 0.6f : 0.4f);
+    // When High cannot negotiate USB 3 the receiver delivers Normal frames.
+    result.follow_edges = gs::analog::detail() != gs::analog::Detail::Smooth &&
+                          gs::analog::highDetailState() != gs::analog::HighDetailState::On;
+    result.sharpness = settings.sharpnessGain();
     const gs::analog::PictureColours colours = gs::analog::pictureColours(settings);
     result.brightness = colours.brightness;
     result.contrast = colours.contrast;
@@ -683,12 +694,15 @@ void VideoShaderRenderer::release()
             program = 0;
         }
     }
-    for (unsigned int& program : m_picture_programs)
+    for (auto& variant : m_picture_programs)
     {
-        if (program != 0)
+        for (unsigned int& program : variant)
         {
-            glDeleteProgram(program);
-            program = 0;
+            if (program != 0)
+            {
+                glDeleteProgram(program);
+                program = 0;
+            }
         }
     }
     for (unsigned int& program : m_external_display_programs)
@@ -700,8 +714,11 @@ void VideoShaderRenderer::release()
         }
     }
     m_programs_ready = false;
-    m_picture_programs_checked = false;
-    m_picture_programs_ready = false;
+    for (int i = 0; i < 2; i++)
+    {
+        m_picture_programs_checked[i] = false;
+        m_picture_programs_ready[i] = false;
+    }
     m_external_programs_checked = false;
     m_external_programs_ready = false;
     releaseArtifactTarget();
@@ -875,18 +892,20 @@ bool VideoShaderRenderer::drawTexture(unsigned int texture,
     }
     const PictureAdjustment& picture = postprocessing_params.picture;
     const bool picture_wanted = !external_texture && picture.changesPicture();
-    if (picture_wanted && !m_picture_programs_checked)
+    const int variant = picture.sharpness != 0.0f ? 1 : 0;
+    if (picture_wanted && !m_picture_programs_checked[variant])
     {
-        m_picture_programs_checked = true;
-        m_picture_programs_ready = compileShaderPrograms(m_picture_programs,
-                                                         kPictureShaderFeatureMasks,
-                                                         kDisplayShaderProgramCount,
-                                                         "picture",
-                                                         false,
-                                                         false);
+        uint8_t masks[kDisplayShaderProgramCount];
+        for (unsigned int i = 0; i < kDisplayShaderProgramCount; i++)
+        {
+            masks[i] = kPictureShaderFeatureMasks[i] | (variant ? kShaderFeatureSharpness : 0);
+        }
+        m_picture_programs_checked[variant] = true;
+        m_picture_programs_ready[variant] = compileShaderPrograms(m_picture_programs[variant], masks,
+                                                                 kDisplayShaderProgramCount, "picture", false, false);
     }
     // The unchanged picture is better than none.
-    const bool picture_enabled = picture_wanted && m_picture_programs_ready;
+    const bool picture_enabled = picture_wanted && m_picture_programs_ready[variant];
     if (external_texture && !m_external_programs_checked)
     {
         // Compiled only when a platform draws decoder buffers, so drivers without
@@ -965,7 +984,7 @@ bool VideoShaderRenderer::drawTexture(unsigned int texture,
     const uint8_t display_program_index = (lens_enabled ? 1u : 0u) |
                                           (stabilization_enabled ? 2u : 0u);
     const GLuint artifact_program = m_artifact_programs[artifact_program_index];
-    const GLuint display_program = picture_enabled ? m_picture_programs[display_program_index]
+    const GLuint display_program = picture_enabled ? m_picture_programs[variant][display_program_index]
                                                     : external_texture ? m_external_display_programs[display_program_index]
                                                     : m_display_programs[display_program_index];
     const GLenum display_target = external_texture ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;

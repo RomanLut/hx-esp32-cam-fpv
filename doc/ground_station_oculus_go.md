@@ -117,7 +117,16 @@ The volume buttons on the headset also control the GS. They do not change the so
 | Volume + | Down | Opens the menu when it is closed, otherwise Right | Air unit recording on/off (R), in the [Walksnail Avatar](/doc/avatar.md#recording) mode in the VTX. Analog mode: test recording on/off |
 | Volume − | Up | Opens the menu when it is closed, otherwise Left | GS recording on/off (G) |
 
-During a playback or a lens calibration the 0.3–5 s hold stays Right / Left. In the [Spectrum](/doc/spectrum.md#keys) mode it is next / previous signal, a short Volume − opens the menu and a short Volume + shows the next band. In the [Analog](/doc/analog.md#keys) mode it is next / previous channel, and a short press opens the menu.
+During playback the volume buttons have their own functions:
+
+| Headset button | Short press (under 0.3 s) | Hold about 1 s |
+|---|---|---|
+| Volume + | 5 seconds forward | Faster. After a stop: continue |
+| Volume − | 5 seconds back | Stop. When already stopped: back to the file list |
+
+Holding Volume + for 5 seconds still opens the delete confirmation for the file.
+
+During lens calibration the 0.3–5 s hold stays Right / Left. In the [Spectrum](/doc/spectrum.md#keys) mode it is next / previous signal, a short Volume − opens the menu and a short Volume + shows the next band. In the [Analog](/doc/analog.md#keys) mode it is next / previous channel, and a short press opens the menu.
 
 Holding **Volume −** for 5 seconds in any app, including Oculus Home, opens the GS. This shortcut has to be switched on over adb, and again after every install or update of the GS, because an update switches it off:
 ```

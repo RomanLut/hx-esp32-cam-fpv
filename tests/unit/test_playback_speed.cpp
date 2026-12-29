@@ -134,6 +134,23 @@ private:
 
 }
 
+TEST(PlaybackProgress, UsesMp4TimeAndAviFrames)
+{
+    PlaybackStatus status;
+    status.current_frame = 15;
+    status.current_ms = 250;
+    CHECK_EQ(status.progress(), 0.0f);
+    status.total_ms = 1000;
+    CHECK_EQ(status.progress(), 0.25f);
+    status.speed_multiplier = 0;
+    status.current_ms = 750;
+    CHECK_EQ(status.progress(), 0.75f);
+    status.current_ms = 1100;
+    CHECK_EQ(status.progress(), 1.0f);
+    status.total_frames = 30;
+    CHECK_EQ(status.progress(), 0.5f);
+}
+
 TEST(Mp4Playback, NeverBackwardsAndStillAtTheEnd)
 {
     FakeMp4PlaybackManager playback;
@@ -154,6 +171,8 @@ TEST(Mp4Playback, NeverBackwardsAndStillAtTheEnd)
     CHECK(playback.status().active);
     CHECK(!playback.status().broken);
     CHECK_EQ(playback.status().current_frame, 3u);
+    CHECK(playback.status().at_end);
+    CHECK_EQ(playback.status().progress(), 1.0f);
     playback.increaseSpeed();
     CHECK_EQ(playback.speed(), 0);
 }

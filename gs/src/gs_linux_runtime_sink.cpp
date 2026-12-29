@@ -62,11 +62,14 @@ void handleLinuxVideoDispatch(const VideoDispatchDecision& video_decision)
 #if defined(GS_ENABLE_DCT_CALIBRATION)
     gs::ov2640::observeJpegDctTables(video_frame_data, completed_frame.size, s_curr_quality);
 #endif
-    if (s_recordingsStorage->isRecording())
+    // With its number, so that the frame cannot get into a recording that starts just now.
+    if (const uint32_t recording = s_recordingsStorage->runningRecording(); recording != 0)
     {
         s_recordingsStorage->writeVideoFrame(video_frame_data,
                                              video_frame->data.size(),
-                                             completed_frame.frame_index);
+                                             completed_frame.frame_index,
+                                             {},
+                                             recording);
     }
 
     if (g_gsUDPBroadcast && g_gsUDPBroadcast->isOpen())

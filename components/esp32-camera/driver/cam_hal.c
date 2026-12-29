@@ -44,7 +44,7 @@
 static const char *TAG = "cam_hal";
 static cam_obj_t *cam_obj = NULL;
 
-static bool s_ovf_flag = false;
+static volatile bool s_ovf_flag = false;
 
 //static const uint32_t JPEG_SOI_MARKER = 0xFFD8FF;  // written in little-endian for esp32
 //static const uint16_t JPEG_EOI_MARKER = 0xD9FF;  // written in little-endian for esp32
@@ -814,7 +814,10 @@ void cam_give(camera_fb_t *dma_buffer)
 
 bool getOVFFlagAndReset()
 {
-    bool res = s_ovf_flag;
+    // Cleared only when seen: the ISR can set it between a read and a write here, and it would be lost.
+    if (!s_ovf_flag) {
+        return false;
+    }
     s_ovf_flag = false;
-    return res;
+    return true;
 }

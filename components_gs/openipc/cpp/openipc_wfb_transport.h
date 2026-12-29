@@ -1,5 +1,7 @@
 #pragma once
 
+#include "openipc_wfb_key.h"
+
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -27,9 +29,12 @@ public:
     explicit OpenIpcWfbTransport(AndroidRawBroadcastTransport& raw);
     ~OpenIpcWfbTransport() override;
 
-    // Path of the wfb-ng ground key (gs.key) provisioned by the app.
-    static void setKeyPath(const std::string& path);
-    static std::string keyPath();
+    static void setKeyPaths(WfbKeyFiles paths);
+    void process() override;
+    bool usesCustomWfbKey() const override;
+    std::string wfbKeyMessage() const override;
+    void importWfbKey() override;
+    void restoreWfbKey() override;
 
     void activate() override;
     void deactivate() override;
@@ -91,6 +96,13 @@ protected:
     }
 
 private:
+    void startWfbSession();
+    void applyKeyChange(std::string error);
+    WfbKeyFiles m_keys;
+    std::future<WfbKeyInput> m_key_input;
+    std::string m_key_message;
+    bool m_custom_key = false;
+
     OpenIpcSession::Config sessionConfig() const;
     void tuneSearchChannel(Clock::time_point now);
 

@@ -26,8 +26,8 @@ constexpr auto kStatusPeriod = std::chrono::milliseconds(250);
 // video long before it reports a fault.
 constexpr int kAirTemperatureChipC = 85;
 constexpr int kAirOverheatC = 100;
-// No decoded picture for this long: show the "no video" banner.
-constexpr int64_t kNoVideoBannerMs = 1500;
+// Recent video is required for camera control and link quality.
+constexpr int64_t kVideoAgeLimitMs = 1500;
 
 //===================================================================================
 //===================================================================================
@@ -67,7 +67,6 @@ OpenIpcTransportBase::~OpenIpcTransportBase()
         // recording and drop the pointer to this transport (as deactivate() does).
         s_recordingsStorage->setExternalRecorder(nullptr);
     }
-    m_recording_files.stop();
     m_active = false;
     m_session.stop();
 }
@@ -144,11 +143,9 @@ void OpenIpcTransportBase::beginDeactivate()
     m_searching = false;
     if (s_recordingsStorage != nullptr)
     {
-        // Stops a running MP4 recording before the session goes away.
+        // Finishes a running MP4 recording before the session goes away.
         s_recordingsStorage->setExternalRecorder(nullptr);
     }
-    // Also an entry whose recorder already closed by itself.
-    m_recording_files.stop();
 }
 
 //===================================================================================
@@ -184,8 +181,6 @@ void OpenIpcTransportBase::process()
     {
         control->pollTemperature();
     }
-
-    m_recording_files.follow();
 
     // A playing recording owns the video surface; live video keeps being received and
     // recorded, and takes the surface back when the playback ends.
@@ -229,7 +224,7 @@ void OpenIpcTransportBase::process()
         m_last_video_packets = status.link.video_packets;
         m_last_video_lost = status.link.video_lost;
     }
-    if (status.last_video_ms == 0 || steadyNowMs() - status.last_video_ms > kNoVideoBannerMs)
+    if (status.last_video_ms == 0 || steadyNowMs() - status.last_video_ms > kVideoAgeLimitMs)
     {
         m_video_quality = 0.0f;
     }
@@ -321,10 +316,10 @@ std::vector<OpenIpcStatsGraph> OpenIpcTransportBase::openIpcStatsGraphs() const
 
 //===================================================================================
 //===================================================================================
-// True when no decoded picture arrived for a while (the "no video" banner).
+// True when no decoded picture arrived recently.
 bool OpenIpcTransportBase::videoMissing() const
 {
-    return m_status.last_video_ms == 0 || steadyNowMs() - m_status.last_video_ms > kNoVideoBannerMs;
+    return m_status.last_video_ms == 0 || steadyNowMs() - m_status.last_video_ms > kVideoAgeLimitMs;
 }
 
 //===================================================================================
@@ -368,18 +363,27 @@ void OpenIpcTransportBase::contributeGroundStats(GSStats& stats)
 
 //===================================================================================
 //===================================================================================
-// Creates the output file and starts recording the received stream into it.
+// Starts recording the received stream into the file.
 bool OpenIpcTransportBase::startExternalRecording(const std::string& path)
 {
-    return m_recording_files.start(path);
+    m_session.recorder().start(path);
+    return true;
 }
 
 //===================================================================================
 //===================================================================================
-// Finishes the MP4 and publishes it in MediaStore on Android.
+// The recorder's thread finishes the MP4 and publishes it in MediaStore on Android.
 void OpenIpcTransportBase::stopExternalRecording()
 {
-    m_recording_files.stop();
+    m_session.recorder().stop();
+}
+
+//===================================================================================
+//===================================================================================
+// Returns when it has done so.
+void OpenIpcTransportBase::waitForExternalRecording()
+{
+    m_session.recorder().wait();
 }
 
 //===================================================================================
@@ -387,7 +391,7 @@ void OpenIpcTransportBase::stopExternalRecording()
 // Reports whether an MP4 recording runs.
 bool OpenIpcTransportBase::isExternalRecording() const
 {
-    return m_session.isRecording();
+    return m_session.recorder().isRecording();
 }
 
 //===================================================================================

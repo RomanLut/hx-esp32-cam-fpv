@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "openipc_access_unit.h"
-#include "openipc_recording_files.h"
+#include "openipc_stream_recorder.h"
 #include "openipc_wfb_link.h"
 
 class BufferedPacketQueue;
@@ -25,7 +25,6 @@ namespace gs::openipc
 
 class OpenIpcVideoDecoder;
 class OpenIpcTelemetry;
-class OpenIpcMp4Recorder;
 
 //===================================================================================
 //===================================================================================
@@ -34,7 +33,7 @@ class OpenIpcMp4Recorder;
 // decoding, recording, telemetry parsing and the adaptive-link reports. The receiving
 // thread only copies frames (enqueueFrame) or datagrams (enqueueDatagram, UDP source) in;
 // nothing here runs on it.
-class OpenIpcSession final : public IRecordedStream
+class OpenIpcSession final
 {
 public:
     //===================================================================================
@@ -114,7 +113,7 @@ public:
     };
 
     OpenIpcSession();
-    ~OpenIpcSession() override;
+    ~OpenIpcSession();
 
     void start(const Config& config, InjectFrame inject);
     void stop();
@@ -163,11 +162,17 @@ public:
     void setLiveVideoSuspended(bool suspended);
 
     // Recording of the received stream (MP4, no re-encoding).
-    bool startRecording(int fd, const std::string& path) override;
-    bool recordingNeedsNextFile() const override;
-    bool continueRecording(int fd, const std::string& path) override;
-    bool stopRecording() override;
-    bool isRecording() const override;
+    // The recorder has a thread of its own for the files, see StreamRecorder. It begins with the next keyframe, which is
+    // requested from the camera (through the adaptive link or the UDP source's request_keyframe), so that the recording
+    // does not wait for a whole GOP.
+    StreamRecorder& recorder()
+    {
+        return m_recorder;
+    }
+    const StreamRecorder& recorder() const
+    {
+        return m_recorder;
+    }
 
     Status status() const;
     OpenIpcTelemetry& telemetry();
@@ -220,7 +225,6 @@ private:
     AccessUnitAssembler m_assembler;
     std::unique_ptr<OpenIpcVideoDecoder> m_decoder;
     std::unique_ptr<OpenIpcTelemetry> m_telemetry;
-    std::unique_ptr<OpenIpcMp4Recorder> m_recorder;
 
     mutable std::mutex m_queue_mutex;
     std::condition_variable m_queue_cv;
@@ -233,8 +237,9 @@ private:
     std::atomic<bool> m_fec_adaptation_dirty = {false};
     std::atomic<bool> m_live_video_suspended = {false};
     std::atomic<bool> m_tx_params_dirty = {false};
-    // Set by startRecording (UI thread); the worker passes it to the link.
+    // Set by the recorder (any thread); the worker passes it to the link.
     std::atomic<bool> m_keyframe_requested = {false};
+    StreamRecorder m_recorder{[this]() { m_keyframe_requested.store(true); }};
     OpenIpcWfbLink::TxParams m_pending_tx_params;
 
     mutable std::mutex m_status_mutex;

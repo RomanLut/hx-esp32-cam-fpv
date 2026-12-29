@@ -19,6 +19,7 @@ namespace gs::openipc
 class OpenIpcMp4Playback final : public IMp4PlaybackBackend
 {
 public:
+    bool canSeek() const override { return true; }
     std::string playMp4(const std::string& path, const Mp4PlaybackControl& control) override;
 };
 

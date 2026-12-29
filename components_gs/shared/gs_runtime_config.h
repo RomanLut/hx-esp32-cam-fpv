@@ -51,6 +51,8 @@ std::vector<std::string> copyCurrentTransportInterfaces();
 std::string adapterName(int number);
 int adapterNumber(const std::string& interface);
 std::string adapterDisplayName(const std::string& interface);
+// The line of a connected adapter below the Wi-Fi settings.
+std::string adapterStatusLine(const std::string& display_name, bool transmits);
 void applySelectedTxInterfaceToTransport();
 
 // Returns the list of UART identifiers currently visible to the platform.

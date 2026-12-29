@@ -51,6 +51,8 @@ public:
     // The camera keeps its rate exactly, as a Walksnail Avatar VTX does. The Android decoder spaces the pictures then,
     // here the display is kept in step with them.
     void setSpaced(bool spaced) { m_spaced = spaced; }
+    // Called on the submitting thread while decoding references before a seek target.
+    void setPreroll(bool preroll) { m_preroll = preroll; }
     void submitAccessUnit(const AccessUnit& unit, const AccessUnitAssembler& assembler);
 
 private:
@@ -74,6 +76,7 @@ private:
     std::atomic<bool> m_attached = {false};
     std::atomic<bool> m_squeezed = {false};
     std::atomic<bool> m_spaced = {false};
+    bool m_preroll = false;
     Stats m_stats;
     std::vector<uint8_t> m_parameters;
     bool m_mpp_unavailable = false;

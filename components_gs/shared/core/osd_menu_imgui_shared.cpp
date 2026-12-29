@@ -50,17 +50,12 @@ constexpr float kRobotoLineHeight = 2400.0f / 2048.0f;
 // Menu palette. The rows are translucent: the pilot still sees the video behind them.
 constexpr ImU32 kColorTitle = IM_COL32(0, 0, 0, 224);
 constexpr ImU32 kColorTitleText = IM_COL32(255, 200, 58, 255);
-constexpr ImU32 kColorRow = IM_COL32(16, 18, 20, 200);
-constexpr ImU32 kColorName = IM_COL32(255, 255, 255, 255);
 constexpr ImU32 kColorValue = IM_COL32(159, 220, 255, 255);
-constexpr ImU32 kColorSelected = IM_COL32(255, 200, 58, 255);
-constexpr ImU32 kColorSelectedText = IM_COL32(23, 18, 10, 255);
 constexpr ImU32 kColorField = IM_COL32(0, 0, 0, 255);
 constexpr ImU32 kColorArrow = IM_COL32(255, 200, 58, 255);
 constexpr ImU32 kColorInfo = kColorRow;
 constexpr ImU32 kColorInfoName = IM_COL32(185, 190, 198, 255);
 constexpr ImU32 kColorInfoText = IM_COL32(255, 255, 255, 255);
-constexpr ImU32 kColorError = IM_COL32(176, 44, 44, 255);
 
 //===================================================================================
 //===================================================================================
@@ -139,15 +134,6 @@ CaptionParts parseRowCaption(const char* caption)
     parts.adjustable = adjustable;
     parts.opens = opens;
     return parts;
-}
-
-//===================================================================================
-//===================================================================================
-// The menu font, the second one loaded by prepareFonts().
-ImFont* menuFont()
-{
-    const ImVector<ImFont*>& fonts = ImGui::GetIO().Fonts->Fonts;
-    return fonts.Size > 1 ? fonts[1] : ImGui::GetFont();
 }
 
 //===================================================================================
@@ -343,7 +329,47 @@ void drawPendingStatus(const MenuFrameLayout& layout)
     s_pending_status.clear();
 }
 
+//===================================================================================
+//===================================================================================
+// Roboto's small degree mark looks solid when the video overlay is scaled down.
+// Bake a hollow ring into the font and align it with the visible top of the digits.
+void buildAtlasWithDegreeSign(ImFontAtlas* atlas, ImFont* font, float scale)
+{
+    const int diameter = static_cast<int>(std::round(7.25f * scale));
+    // At 720p the first row of '5' is transparent, so the visible digit starts at y = 5.
+    const ImVec2 offset(std::round(scale), std::ceil(5.0f * scale));
+    const int index = atlas->AddCustomRectFontGlyph(font, 0x00B0, diameter, diameter, diameter + 2.0f * offset.x, offset);
+    atlas->Build();
+
+    const ImFontAtlasCustomRect* rect = atlas->GetCustomRectByIndex(index);
+    if (!rect->IsPacked())
+    {
+        return;
+    }
+    const float radius = diameter * 0.5f;
+    const float stroke = 1.5f * scale;
+    for (int y = 0; y < diameter; ++y)
+    {
+        unsigned char* row = atlas->TexPixelsAlpha8 + (rect->Y + y) * atlas->TexWidth + rect->X;
+        for (int x = 0; x < diameter; ++x)
+        {
+            const float distance = std::hypot(x + 0.5f - radius, y + 0.5f - radius);
+            const float edge = std::min(radius - distance, distance - (radius - stroke));
+            row[x] = static_cast<unsigned char>(255.0f * std::clamp(edge + 0.5f, 0.0f, 1.0f));
+        }
+    }
+}
+
 } // namespace
+
+//===================================================================================
+//===================================================================================
+// Returns the font baked for this surface by prepareFonts().
+ImFont* menuFont()
+{
+    const ImVector<ImFont*>& fonts = ImGui::GetIO().Fonts->Fonts;
+    return fonts.Size > 1 ? fonts[1] : ImGui::GetFont();
+}
 
 //===================================================================================
 //===================================================================================
@@ -354,7 +380,8 @@ void drawPendingStatus(const MenuFrameLayout& layout)
 void prepareFonts(float surface_height)
 {
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-    const float menu_size = kTextSize * kRobotoLineHeight * calcOsdScale(surface_height);
+    const float scale = calcOsdScale(surface_height);
+    const float menu_size = kTextSize * kRobotoLineHeight * scale;
     if (atlas->Fonts.Size > 1 && std::fabs(atlas->Fonts[1]->FontSize - menu_size) < 0.01f)
     {
         return;
@@ -363,8 +390,8 @@ void prepareFonts(float surface_height)
     const bool texture_exists = atlas->TexID != nullptr;
     atlas->Clear();
     atlas->AddFontDefault();
-    atlas->AddFontFromMemoryCompressedBase85TTF(RobotoMedium_compressed_data_base85, menu_size);
-    atlas->Build();
+    ImFont* font = atlas->AddFontFromMemoryCompressedBase85TTF(RobotoMedium_compressed_data_base85, menu_size);
+    buildAtlasWithDegreeSign(atlas, font, scale);
     // The first texture is created by ImGui_ImplOpenGL3_NewFrame().
     if (texture_exists)
     {

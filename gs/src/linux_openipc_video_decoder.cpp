@@ -475,6 +475,10 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
         return;
     }
     std::memcpy(packet->data, unit.data.data(), unit.data.size());
+    if (m_preroll)
+    {
+        packet->pts = 1;
+    }
     const uint32_t frame_id = ++m_units;
     markDecodeStart(frame_id);
     const int result = avcodec_send_packet(m_codec, packet);
@@ -486,6 +490,10 @@ void OpenIpcVideoDecoder::decodeFfmpeg(const AccessUnit& unit)
     }
     while (avcodec_receive_frame(m_codec, m_frame) == 0)
     {
+        if (m_frame->pts == 1)
+        {
+            continue;
+        }
         const bool hardware = gs::rpi::isHardwareFrame(m_frame);
         if (hardware != m_hardware_pictures)
         {
@@ -611,6 +619,10 @@ bool OpenIpcVideoDecoder::openVideoChip(const std::vector<uint8_t>& sps)
     const int held_back = stream.reordered.value_or(reordered ? 16 : 0);
     const auto publish = [this, color_space = colorSpace(stream), full_range = stream.full_range](const std::shared_ptr<LinuxDmabufFrame>& picture, uint32_t id)
     {
+        if (id == 0)
+        {
+            return;
+        }
         picture->color_space = color_space;
         picture->full_range = full_range;
         publishHardwarePicture(picture, id);
@@ -633,7 +645,8 @@ bool OpenIpcVideoDecoder::openVideoChip(const std::vector<uint8_t>& sps)
 // order until the next keyframe.
 bool OpenIpcVideoDecoder::decodeInVideoChip(const AccessUnit& unit, bool first)
 {
-    const uint32_t frame_id = ++m_units;
+    // The chip returns this identifier with each decoded reference picture.
+    const uint32_t frame_id = m_preroll ? 0 : ++m_units;
     markDecodeStart(frame_id);
     if (!m_reordering_known)
     {
@@ -820,6 +833,9 @@ void OpenIpcVideoDecoder::decodeMpp(const AccessUnit& unit, bool first)
     {
         return;
     }
+    // The output thread can be several frames behind. Tag the packet itself so
+    // pictures before the seek target never flash on screen as it catches up.
+    mpp_packet_set_pts(packet, m_preroll ? 1 : 0);
     const MPP_RET result = m_mpp->mpi->decode_put_packet(m_mpp->ctx, packet);
     mpp_packet_deinit(&packet);
     if (result != MPP_OK)
@@ -873,7 +889,8 @@ void OpenIpcVideoDecoder::runMppOutput(MppBackend& mpp)
         const int height = static_cast<int>(mpp_frame_get_height(frame));
         const MppFrameFormat format =
             static_cast<MppFrameFormat>(mpp_frame_get_fmt(frame) & MPP_FRAME_FMT_MASK);
-        if (!buffer || mpp_frame_get_discard(frame) || !m_attached.load() || width <= 0 || height <= 0)
+        if (!buffer || mpp_frame_get_discard(frame) || mpp_frame_get_pts(frame) == 1 ||
+            !m_attached.load() || width <= 0 || height <= 0)
         {
             mpp_frame_deinit(&frame);
             continue;

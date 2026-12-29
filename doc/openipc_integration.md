@@ -1,8 +1,12 @@
 # OpenIPC video
 
+<img src="images/openipc_camera.png" width="420" alt="FPV camera and transmitter with dual antennas beside the OpenIPC Community logo">
+
 Your ground station (GS) can receive and record OpenIPC video with a [supported USB Wi-Fi adapter](wifi_cards.md). Choose **OpenIPC WFB-ng** or **OpenIPC APFPV** to match your camera’s firmware.
 
 ## Connect your camera
+
+WFB-ng uses the built-in OpenIPC key by default. If your camera uses a custom key, [install the matching ground station key](#install-a-custom-wfb-ng-key) first.
 
 1. Plug the adapter into the ground station and power on the camera.
 2. Open **Search & Connect → Mode** and select **OpenIPC WFB-ng** or **OpenIPC APFPV**.
@@ -14,8 +18,21 @@ Your ground station (GS) can receive and record OpenIPC video with a [supported 
 
 **No video?** Open **Ground Station Settings → Link and Wifi Settings**.
 
-- **WFB-ng** — Match **GS Bandwidth** to the camera’s channel width (20 or 40 MHz). If you use a custom link ID or key, check that the ground station has the matching settings.
-- **APFPV** — Check **APFPV Adapter** and the network name. The default is `OpenIPC`. On Android, the app uses the USB adapter, so you can leave the phone’s Wi-Fi settings alone.
+- **WFB-ng** — Match **GS Bandwidth** to the camera’s channel width (20 or 40 MHz) and **Link ID** to the camera’s link ID.
+- **APFPV** — Check **TX Adapter** and the network name. The default is `OpenIPC`. On Android, the app uses the USB adapter, so you can leave the phone’s Wi-Fi settings alone.
+
+## Install a custom WFB-ng key
+
+Use the `gs.key` file generated alongside the camera’s `drone.key`. Leave `drone.key` on the camera.
+
+1. Select **Search & Connect → Mode → OpenIPC WFB-ng**.
+2. On **Raspberry Pi or Radxa**, copy `gs.key` to the top level of a FAT32 USB drive and plug it into the GS. On **Android or Quest**, save the file on the device.
+3. Open **Ground Station Settings → Link and Wifi Settings → WFB-ng Key → Import Key**. On Android, select `gs.key` when the file picker opens. On Linux, the GS finds it on the USB drive.
+4. Wait for **Custom key saved**. The GS reconnects on the current channel. If needed, run **Search** to find the camera. Live video confirms that the key matches.
+
+**No file picker on your headset?** On Oculus Go, put `gs.key` in **Downloads** and allow file access when prompted. On Quest without a picker, put it in `Android/data/com.esp32camfpv.questgs/files/` before choosing **Import Key**.
+
+To switch back, choose **WFB-ng Key → Restore Default Key** and confirm. This removes the saved custom key.
 
 ## Camera settings
 

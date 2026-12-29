@@ -2,4 +2,5 @@
 #include <stdint.h>
 #include <string.h>
 
-extern bool getJPEGDimensions(uint8_t* buffer, int& width, int& height, size_t maxSearchLength);
+//Reads no more than "size" bytes. False when the frame header is not among them.
+extern bool getJPEGDimensions(const uint8_t* buffer, int& width, int& height, size_t size);

@@ -6,7 +6,7 @@ Use your ground station’s USB Wi-Fi adapter to receive **5.8 GHz analog FPV vi
 
 ## Find your camera
 
-1. Plug in an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** adapter. USB 2 is enough. Turn on the camera and video transmitter.
+1. Plug in an **RTL8812BU**, **RTL8822BU** or **RTL8812EU** adapter. USB 2 is enough. Turn on the camera and video transmitter. With two adapters connected, choose the one to receive with in **Ground Station Settings → Wifi and UART Settings → TX Adapter**.
 2. Open **Search & Connect → Mode → Analog**.
 3. Choose **Channel** if you know the transmitter frequency. Otherwise, select **Search…** to scan all 48 channels in about two seconds.
 
@@ -24,24 +24,26 @@ Search stops at the first strong analog signal. Press **Enter twice** to find th
 
 Open **Picture…** from the Analog menu. You’ll see changes as you make them.
 
-| Open the picture controls | Adjust the image |
-| :---: | :---: |
-| ![Analog main menu with Picture highlighted](images/analog/main.png) | ![Picture menu with aspect, upscaling, detail, sharpness, brightness, contrast and saturation controls](images/analog/picture.png) |
+![Analog main menu with Picture highlighted](images/analog/main.png)
 
 ### Aspect
 
 Some cameras transmit video in **4:3** and others in **16:9**. Select the aspect ratio that matches your camera’s output. This setting also applies to recordings.
 
-For clearer text, try **Upscaling → Sharp**. If the picture stutters, choose **Smooth**. For a noisy picture, lower **Sharpness**.
+### Detail
 
-### High detail
+- **Smooth** uses bilinear upscaling without edge filtering.
+- **Normal** follows edges while upscaling to keep outlines and text clear.
+- **High** captures twice as many samples per line. It needs an RTL8812BU or RTL8822BU with a USB 3 port and cable and roughly doubles CPU use. If USB 3 is unavailable, the receiver uses Normal.
 
-Leave **Detail** on **Normal** unless you have an RTL8812BU or RTL8822BU with a USB 3 port and cable. **High** can reveal finer edges but roughly doubles CPU use. The RTL8812EU and Oculus Go support Normal only.
+### Sharpness
+
+On Radxa, all three modes adjust sharpness at **768 × 576 for PAL** or **640 × 480 for NTSC** before scaling to the screen. **0** leaves the chosen Detail mode unchanged. Use **+1** or **+2** for sharper edges, or **−1** or **−2** to soften a noisy picture.
 
 <details>
-<summary>Compare Normal and High resolutions</summary>
+<summary>Compare capture resolutions</summary>
 
-| Camera | Normal | High |
+| Camera | Smooth and Normal | High |
 | --- | --- | --- |
 | NTSC | 320 × 240 | 640 × 480 |
 | PAL | 384 × 288 | 768 × 576 |
@@ -66,7 +68,11 @@ With the menu closed, use the arrow keys, ground station buttons or Oculus Go to
 
 ## Recording
 
-**GS REC** means recording is active. The ground station saves AVI files, or H.264 MP4 files on a Raspberry Pi 4.
+**GS REC** means recording is active. With the DIY VRX 2 button layout, hold REC for at least one second and release to start or stop recording.
+
+Radxa ZERO 3 with Rockchip MPP records H.265 in fragmented MP4 with a keyframe every half second. Android, Meta Quest and Oculus Go use hardware H.265 in fragmented MP4 with a one-second keyframe interval when MediaCodec supports NV12 or I420 input. Raspberry Pi 4 uses H.264 MP4. Systems without a supported hardware encoder use MJPEG AVI.
+
+Open **Ground Station Settings → Playback** to play a recording. Press **Up** to jump forward five seconds or **Down** to jump back five seconds in AVI or MP4. You can also seek while paused or at the end of the recording. Press **Enter** to return to the file list.
 
 Watch clips under [Ground Station Settings → Playback](playback.md).
 

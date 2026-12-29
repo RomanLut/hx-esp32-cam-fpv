@@ -1055,6 +1055,8 @@ void OSDMenuController::drawCurrentMenu(Ground2Air_Config_Packet& config)
         case OSDMenuId::PlaybackDelete: this->drawPlaybackDeleteMenu(config); break;
         case OSDMenuId::OpenIpcChannel: this->drawOpenIpcChannelMenu(config); break;
         case OSDMenuId::OpenIpcLink: this->drawOpenIpcLinkMenu(config); break;
+        case OSDMenuId::OpenIpcKey: this->drawOpenIpcKeyMenu(false); break;
+        case OSDMenuId::OpenIpcRestoreKey: this->drawOpenIpcKeyMenu(true); break;
         case OSDMenuId::OpenIpcCameraSettings: this->drawOpenIpcCameraSettingsMenu(config); break;
         case OSDMenuId::OpenIpcOsd: this->drawOpenIpcOsdMenu(config); break;
         case OSDMenuId::OpenIpcOsdElements: this->drawOpenIpcOsdElementsMenu(config); break;
@@ -2192,39 +2194,56 @@ bool OSDMenuController::drawTxPowerItem(int item_index, int adapter)
 
 //===================================================================================
 //===================================================================================
-// Draws the menu that chooses the adapter to transmit with (esp32 RAW and Avatar Wifi settings and the
-// OpenIPC WFB-ng Link page). In the Avatar mode it receives as well.
+// Says that the mode ignores the chosen adapter: Analog and Walksnail Avatar work with some chips only.
+void OSDMenuController::drawTxAdapterNote()
+{
+    const std::string& chosen = s_groundstation_config.txInterface;
+    if (s_transport != nullptr && !s_transport->canUseInterface(chosen))
+    {
+        this->drawStatus((adapterDisplayName(chosen) + " cannot be used in this mode##tx_adapter_note").c_str());
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Draws the TX Adapter menu, the same in all modes: "auto", then each adapter with its model. Returns the chosen item, 0 =
+// auto, or -1 for none.
+int OSDMenuController::drawTxAdapterChoice(const std::vector<std::string>& names)
+{
+    this->drawMenuTitle("Menu -> TX Adapter");
+    const auto models = s_transport != nullptr ? s_transport->copyInterfaceModels() : std::vector<std::string>{};
+    int chosen = this->drawMenuItem("auto", 0) ? 0 : -1;
+    for (size_t i = 0; i < names.size(); i++)
+    {
+        if (this->drawMenuItem(adapterChoiceCaption(names[i], i, models).c_str(), static_cast<int>(i) + 1))
+        {
+            chosen = static_cast<int>(i) + 1;
+        }
+    }
+    return chosen;
+}
+
+//===================================================================================
+//===================================================================================
+// Chooses the adapter to transmit with (esp32 RAW, Avatar and Analog Wifi settings and the OpenIPC WFB-ng Link page). In
+// the Avatar mode it receives as well, in the Analog mode it only receives.
 void OSDMenuController::drawGSTxInterfaceMenu(Ground2Air_Config_Packet& config)
 {
     auto& gs_config = s_groundstation_config;
-    this->drawMenuTitle( gs::core::isOpenIpcTransportKind(currentTransportKind())
-                             ? "Link and Wifi Settings -> TX Adapter"
-                             : "GS Settings -> TX Adapter" );
-
-    bool saveAndExit = false;
-
     const auto interfaces = copyCurrentTransportInterfaces();
-    const auto models = s_transport != nullptr ? s_transport->copyInterfaceModels() : std::vector<std::string>{};
-
-    if ( this->drawMenuItem( "auto", 0) )
+    std::vector<std::string> names;
+    for (const std::string& interface : interfaces)
     {
-        gs_config.txInterface = "auto";
-        applySelectedTxInterfaceToTransport();
-        saveAndExit = true;
+        names.push_back(adapterDisplayName(interface));
     }
 
-    for ( unsigned int i = 0; i < interfaces.size(); i++ )
-    {
-        if ( this->drawMenuItem( adapterChoiceCaption(adapterDisplayName(interfaces[i]), i, models).c_str(), i+1) )
-        {
-            gs_config.txInterface = interfaces[i];
-            applySelectedTxInterfaceToTransport();
-            saveAndExit = true;
-        }
-    }
-
+    const int chosen = this->drawTxAdapterChoice(names);
+    this->drawTxAdapterNote();
+    const bool saveAndExit = chosen >= 0;
     if ( saveAndExit )
     {
+        gs_config.txInterface = chosen == 0 ? "auto" : interfaces[chosen - 1];
+        applySelectedTxInterfaceToTransport();
         s_settingsStorage.saveGroundStationConfig();
     }
 
@@ -3974,7 +3993,8 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
     }
 
     if (gs_config.transportKind == gs::core::TransportKind::RawBroadcast ||
-        gs_config.transportKind == gs::core::TransportKind::Avatar)
+        gs_config.transportKind == gs::core::TransportKind::Avatar ||
+        gs_config.transportKind == gs::core::TransportKind::Analog)
     {
         char buf[256];
         sprintf(buf, "TX Adapter: %s##1", adapterDisplayName(gs_config.txInterface).c_str());
@@ -4030,6 +4050,7 @@ void OSDMenuController::drawGSWifiSettingsMenu(Ground2Air_Config_Packet& config)
     item_index = this->drawTelemetryLinkItems(item_index);
 
     drawLargeGapIfTallScreen();
+    this->drawTxAdapterNote();
 
     const auto transport_status_lines = s_transport != nullptr
         ? s_transport->copyInterfaceStatusLines()
@@ -5040,25 +5061,20 @@ void OSDMenuController::drawAnalogPictureMenu()
         s_settingsStorage.saveGroundStationConfig();
     }
 
-    gs::analog::PictureSettings picture = gs::analog::pictureSettings();
-    snprintf(buf, sizeof(buf), "Upscaling: %s##analog_upscaling", picture.sharp_scaling ? "Sharp" : "Smooth");
+    using gs::analog::Detail;
+    const Detail detail = gs::analog::detail();
+    const bool no_usb3 = gs::analog::highDetailState() == gs::analog::HighDetailState::NoUsb3;
+    const char* label = detail == Detail::Smooth ? "Smooth" : detail == Detail::Normal ? "Normal" :
+                        no_usb3 ? "High (needs USB 3)" : "High (USB 3)";
+    snprintf(buf, sizeof(buf), "Detail: %s##analog_detail", label);
     if (this->drawMenuItem(buf, 1))
     {
-        picture.sharp_scaling = !picture.sharp_scaling;
-        gs::analog::setPictureSettings(picture);
+        gs::analog::setDetail(detail == Detail::Smooth ? Detail::Normal : detail == Detail::Normal ? Detail::High : Detail::Smooth);
         s_settingsStorage.saveGroundStationConfig();
     }
 
-    const bool high_detail = gs::analog::highDetail();
-    const bool no_usb3 = gs::analog::highDetailState() == gs::analog::HighDetailState::NoUsb3;
-    snprintf(buf, sizeof(buf), "Detail: %s##analog_detail", !high_detail ? "Normal" : no_usb3 ? "High (needs USB 3)" : "High");
-    if (this->drawMenuItem(buf, 2))
-    {
-        gs::analog::setHighDetail(!high_detail);
-        s_settingsStorage.saveGroundStationConfig();
-    }
-
-    int item = 3;
+    gs::analog::PictureSettings picture = gs::analog::pictureSettings();
+    int item = 2;
     // Left on a value lowers it and does not leave the page.
     bool adjusted = false;
     for (const auto& [name, value] : {std::pair{"Sharpness", &picture.sharpness},
@@ -5630,7 +5646,7 @@ void OSDMenuController::drawOpenIpcChannelMenu(Ground2Air_Config_Packet& /*confi
 
 //===================================================================================
 //===================================================================================
-// OpenIPC link settings: TX adapter, channel width, FEC adaptation, uplink radio parameters, the link id
+// OpenIPC link settings: TX adapter, channel width, FEC adaptation, uplink radio parameters, key, link id
 // and a short link status (the counters are on the Statistics overlay). APFPV has no
 // wfb-ng uplink: its adapter carries both TX and RX.
 void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/)
@@ -5646,7 +5662,7 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
     }
 
     // The adapter that transmits (uplink, adaptive link, telemetry); all adapters receive.
-    // The same GS setting as the TX Adapter of the esp32 RAW and Avatar modes.
+    // The same GS setting as the TX Adapter of the esp32 RAW, Avatar and Analog modes.
     {
         const std::string& tx_interface = s_groundstation_config.txInterface;
         snprintf(buf, sizeof(buf), "TX Adapter: %s##openipc_tx_interface", adapterDisplayName(tx_interface).c_str());
@@ -5706,6 +5722,15 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
         commitOpenIpcConfig();
     }
 
+    if (s_openipcControl != nullptr)
+    {
+        const char* key = s_openipcControl->usesCustomWfbKey() ? "Custom" : "Default";
+        snprintf(buf, sizeof(buf), "WFB-ng Key: %s##openipc_key", key);
+        if (this->drawMenuChoiceItem(buf, 8))
+        {
+            this->goForward(OSDMenuId::OpenIpcKey, 0);
+        }
+    }
     drawLargeGapIfTallScreen();
     snprintf(buf, sizeof(buf), "Link ID: %u##openipc_link_id", static_cast<unsigned>(oc.link_id));
     this->drawStatus(buf);
@@ -5726,27 +5751,71 @@ void OSDMenuController::drawOpenIpcLinkMenu(Ground2Air_Config_Packet& /*config*/
 
 //===================================================================================
 //===================================================================================
+// Import a WFB-ng ground key or confirm removal of the local override.
+void OSDMenuController::drawOpenIpcKeyMenu(bool confirm_restore)
+{
+    if (!s_openipcControl || currentTransportKind() != gs::core::TransportKind::OpenIpcWfb)
+    {
+        this->goBack();
+        return;
+    }
+    this->drawMenuTitle("WFB-ng Key");
+    if (confirm_restore)
+    {
+        this->drawStatus("Remove the saved key and use the default?");
+        if (this->drawMenuItem("Cancel", 0) || this->exitKeyPressed())
+        {
+            this->goBack();
+        }
+        else if (this->drawMenuItem("Restore Default Key", 1))
+        {
+            s_openipcControl->restoreWfbKey();
+            this->goBack();
+        }
+        return;
+    }
+    this->drawStatus(s_openipcControl->usesCustomWfbKey() ? "Current key: Custom" : "Current key: Default");
+#ifdef __ANDROID__
+    this->drawStatus("Choose the camera's matching gs.key");
+#else
+    this->drawStatus("Put gs.key at the root of a FAT32 USB drive");
+#endif
+    if (this->drawMenuItem("Import Key", 0))
+    {
+        s_openipcControl->importWfbKey();
+    }
+    if (this->drawMenuChoiceItem("Restore Default Key", 1))
+    {
+        this->goForward(OSDMenuId::OpenIpcRestoreKey, 0);
+    }
+    const auto message = s_openipcControl->wfbKeyMessage();
+    if (!message.empty())
+    {
+        this->drawStatus(message.c_str());
+    }
+    if (this->exitKeyPressed())
+    {
+        this->goBack();
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // APFPV uses one USB slot for both directions, independently of the RAW TX interface.
 void OSDMenuController::drawOpenIpcApfpvAdapterMenu()
 {
-    this->drawMenuTitle("Link and Wifi Settings -> APFPV Adapter");
-    const auto models = s_transport != nullptr ? s_transport->copyInterfaceModels() : std::vector<std::string>{};
-    for (int slot = 0; slot <= OpenIpcConfig::kApfpvAdapterCount; ++slot)
+    std::vector<std::string> names;
+    for (int slot = 1; slot <= OpenIpcConfig::kApfpvAdapterCount; ++slot)
     {
-        const std::string name = OpenIpcConfig::apfpvAdapterLabel(slot);
-        const std::string label = slot == 0 ? name : adapterChoiceCaption(name, slot - 1, models);
-        if (this->drawMenuItem(label.c_str(), slot))
-        {
-            if (s_openipcConfig.apfpv_adapter != slot)
-            {
-                s_openipcConfig.apfpv_adapter = slot;
-                commitOpenIpcConfig();
-            }
-            this->goBack();
-            return;
-        }
+        names.push_back(OpenIpcConfig::apfpvAdapterLabel(slot));
     }
-    if (this->exitKeyPressed())
+    const int chosen = this->drawTxAdapterChoice(names);
+    if (chosen >= 0 && s_openipcConfig.apfpv_adapter != chosen)
+    {
+        s_openipcConfig.apfpv_adapter = chosen;
+        commitOpenIpcConfig();
+    }
+    if (chosen >= 0 || this->exitKeyPressed())
     {
         this->goBack();
     }
@@ -5762,7 +5831,7 @@ void OSDMenuController::drawOpenIpcApfpvLinkRows()
     char buf[96];
 
     const std::string adapter = OpenIpcConfig::apfpvAdapterLabel(oc.apfpv_adapter);
-    snprintf(buf, sizeof(buf), "APFPV Adapter: %s##openipc_apfpv_adapter", adapter.c_str());
+    snprintf(buf, sizeof(buf), "TX Adapter: %s##openipc_apfpv_adapter", adapter.c_str());
     if (this->drawMenuChoiceItem(buf, 0))
     {
         this->goToChoices(OSDMenuId::OpenIpcApfpvAdapter, oc.apfpv_adapter);

@@ -239,7 +239,7 @@ std::vector<std::string> AndroidRawBroadcastTransport::copyInterfaceStatusLines(
 
         const std::string label = adapterDisplayName(rawUsbAdapterLabel(adapter->index));
         const bool is_selected_tx = adapter.get() == tx_adapter;
-        lines.push_back(label + ": available" + (is_selected_tx ? " (TX)" : ""));
+        lines.push_back(adapterStatusLine(label, is_selected_tx));
     }
 
     return lines;

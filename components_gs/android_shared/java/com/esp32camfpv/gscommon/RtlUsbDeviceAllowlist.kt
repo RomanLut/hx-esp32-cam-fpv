@@ -1,6 +1,7 @@
 package com.esp32camfpv.gscommon
 
 import android.hardware.usb.UsbDevice
+import java.util.Locale
 
 // USB Wi-Fi adapters the GS drives through the bundled devourer driver. The Jaguar1
 // VID/PID table is copied from svpcom/rtl8812au branch
@@ -214,6 +215,29 @@ object RtlUsbDeviceAllowlist {
         RTL8812A_DEVICE_IDS + RTL8811A_DEVICE_IDS + RTL8821A_DEVICE_IDS +
         RTL8822B_DEVICE_IDS + RTL8811C_DEVICE_IDS + RTL8812C_DEVICE_IDS + RTL8812E_DEVICE_IDS +
         RTL8733B_DEVICE_IDS + RTL8852B_DEVICE_IDS + RTL8852C_DEVICE_IDS + MT7612U_DEVICE_IDS
+
+    // The names of the chips in the menu, as Devourer gives them for an open adapter (AdapterCaps::marketing_names). The
+    // Linux ground station reads this list too, see gs/radio/CMakeLists.txt: one entry per line.
+    private val CHIP_NAMES: List<Pair<String, Set<Pair<Int, Int>>>> = listOf(
+        "RTL8812AU" to RTL8812A_DEVICE_IDS,
+        "RTL8811AU" to RTL8811A_DEVICE_IDS,
+        "RTL8821AU" to RTL8821A_DEVICE_IDS,
+        "RTL8822BU" to RTL8822B_DEVICE_IDS,
+        "RTL8811CU" to RTL8811C_DEVICE_IDS,
+        "RTL8812CU" to RTL8812C_DEVICE_IDS,
+        "RTL8812EU" to RTL8812E_DEVICE_IDS,
+        "RTL8731BU" to RTL8733B_DEVICE_IDS,
+        "RTL8852BU" to RTL8852B_DEVICE_IDS,
+        "RTL8852CU" to RTL8852C_DEVICE_IDS,
+        "MT7612U" to MT7612U_DEVICE_IDS
+    )
+
+    // "RTL8812AU 0bda:8812", also for an adapter that is not open: the menu lists those beside the open one.
+    fun modelOf(device: UsbDevice): String {
+        val id = device.vendorId to device.productId
+        val chip = CHIP_NAMES.firstOrNull { id in it.second }?.first ?: "unknown model"
+        return String.format(Locale.ROOT, "%s %04x:%04x", chip, device.vendorId, device.productId)
+    }
 
     fun isSupported(device: UsbDevice): Boolean =
         (device.vendorId to device.productId) in RTL_WIFI_DEVICE_IDS

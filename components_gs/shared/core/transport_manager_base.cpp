@@ -1,6 +1,7 @@
 #include "core/transport_manager_base.h"
 
 #include "gs_camera_rate.h"
+#include "gs_recordings_storage.h"
 #include "gs_runtime_config.h"
 #include "gs_runtime_core.h"
 #include "gs_runtime_state.h"
@@ -138,6 +139,11 @@ bool TransportManagerBase::switchTransport(TransportKind kind)
     {
         // The old mode has stopped and the new one has not started: neither can set it at the same time.
         gs::display::setCameraRate(0.0);
+        // A recording ends with its mode. The recorders of some modes have done that already.
+        if (s_recordingsStorage != nullptr)
+        {
+            s_recordingsStorage->stopRecording("mode_ends");
+        }
         if (!prepareTransportSwitch(m_active_kind, kind))
         {
             // A platform may defer destination initialization to a scheduled process

@@ -10,10 +10,25 @@ namespace gs::analog
 
 //===================================================================================
 //===================================================================================
-// Enlarges a picture to twice its width and height on the processor: along its edges, sharpened, or both.
+// The same luma adjustment for native High pixels and for the rows produced by the 2x scaler.
+class PictureSharpness
+{
+public:
+    void prepare(float gain, float noise, float contrast);
+
+    template <int Channels>
+    void apply(const uint8_t* above, const uint8_t* middle, const uint8_t* below, const uint8_t* row, uint8_t* out, int width) const;
+
+private:
+    std::array<uint8_t, 256> m_change = {};
+    bool m_soften = false;
+};
+
+//===================================================================================
+//===================================================================================
+// Enlarges a picture to twice its width and height, applying optional sharpness as each enlarged row is emitted.
 //
-// It computes what adjustedPicture() in gs_video_shader_renderer.cpp computes for such a size. The display
-// controller of the Radxa ZERO 3 enlarges the result to the size of the screen, which looks like the shader at
+// The display controller of the Radxa ZERO 3 enlarges the result to the size of the screen, which looks like the shader at
 // full size. The shader needs several refreshes for a picture there, and with it the GPU has to draw every one.
 //
 // The rows can come while the picture is still arriving. So there is almost nothing left to do when it is
@@ -30,8 +45,6 @@ public:
     {
         // Enlarge along the edges instead of evenly.
         bool follow_edges = false;
-        // How much of the fine detail is added, or taken away when negative.
-        float sharpness = 0.0f;
         // Noise of the brightness of a picture that goes from 0 to 1.
         float noise = 0.0f;
         // Contrast that the picture already got: its noise and its edges are larger by it.
@@ -46,7 +59,8 @@ public:
 #endif
 
     // Starts a picture. "out" is for 2 * width x 2 * height RGB pixels without gaps between the rows.
-    void begin(int width, int height, const Detail& detail, uint8_t* out);
+    // The optional filter must stay valid through the last add(). Null bypasses all output luma work.
+    void begin(int width, int height, const Detail& detail, uint8_t* out, const PictureSharpness* filter = nullptr);
     // Takes the next rows, RGB without gaps. Returns how many rows of "out" are finished: all after the
     // last one, before that the three source rows around each are needed.
     int add(const uint8_t* rgb, int rows);
@@ -54,7 +68,6 @@ public:
     // Numbers for the work on the pixels. Brightness is in 1/64 of a step of the picture here.
     struct Numbers
     {
-        bool sharpen = false;
         // Contrast between neighbours from half of which on they are an edge.
         float limit = 0.0f;
         bool follow_edges = false;
@@ -62,9 +75,6 @@ public:
         float most = 0.0f;
         // Least sum of the differences to the mean that counts.
         float least_spread = 0.0f;
-        float sharpness = 0.0f;
-        // Square of a detail that is half noise.
-        float doubtful = 0.0f;
     };
 
     // Four source rows for the pixels between the middle two, from one place before the first pixel on. They go
@@ -89,16 +99,6 @@ public:
         const float y = ((pixel & 2) != 0 ? 0.75f : 0.25f) - static_cast<float>(kPlaces[place][1]);
         return x * x + y * y;
     }
-    // Weight of a source pixel in the even mean around a new pixel, from the square of its distance.
-    static constexpr float evenShare(float squared_distance)
-    {
-        float sum = 0.0f;
-        for (size_t n = 0; n < kNear; n++)
-        {
-            sum += window(square(0, n));
-        }
-        return window(squared_distance) / sum;
-    }
     // The weights along an edge can be negative. In rare places all of them add up to almost nothing, and what is
     // divided by them would jump from white to black: so their sum counts as this at least. It is some 60 mostly.
     static constexpr float kLeastWeight = 4.0f;
@@ -108,14 +108,9 @@ private:
     static constexpr size_t kBefore = 2;
     static constexpr size_t kAfter = 18;
 
-    static constexpr float window(float squared_distance)
-    {
-        const float part = 1.0f - 0.5f * squared_distance;
-        return part > 0.0f ? part * part : 0.0f;
-    }
-
     void keepRow(const uint8_t* rgb);
     void drawBelow(int row);
+    void emitFiltered(int row);
 
     int m_width = 0;
     int m_height = 0;
@@ -125,8 +120,10 @@ private:
     // The last four source rows: brightness and colours.
     std::array<std::vector<int16_t>, 4> m_brightness;
     std::array<std::array<std::vector<uint8_t>, 3>, 4> m_colours;
-    // Two new rows, with a pixel too many at the start.
-    std::array<std::vector<uint8_t>, 2> m_new;
+    // Unfiltered output needs just one pair. Sharpness also keeps the previous pair for vertical neighbours.
+    const PictureSharpness* m_filter = nullptr;
+    std::array<std::vector<uint8_t>, 4> m_new;
+    std::array<std::vector<uint8_t>, 4> m_luma;
 };
 
 } // namespace gs::analog

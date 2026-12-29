@@ -223,19 +223,19 @@ bool LinuxH264Encoder::configure(const Format& format)
     }
     v4l2_streamparm rate = {};
     rate.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
-    rate.parm.output.timeperframe.numerator = 1;
-    rate.parm.output.timeperframe.denominator = static_cast<uint32_t>(format.fps);
+    rate.parm.output.timeperframe.numerator = format.fps.scale;
+    rate.parm.output.timeperframe.denominator = format.fps.rate;
     if (control(m_fd, VIDIOC_S_PARM, &rate) != 0)
     {
         LOGW("H.264 encoder: the frame rate is not set: {}", std::strerror(errno));
     }
-    const int32_t bits = static_cast<int32_t>(kBitsPerPixel * format.width * format.height * format.fps);
+    const int32_t bits = static_cast<int32_t>(kBitsPerPixel * format.width * format.height * format.fps.rounded());
     setControl(V4L2_CID_MPEG_VIDEO_BITRATE_MODE, V4L2_MPEG_VIDEO_BITRATE_MODE_VBR, "bit rate mode");
     setControl(V4L2_CID_MPEG_VIDEO_BITRATE, bits, "bit rate");
     setControl(V4L2_CID_MPEG_VIDEO_H264_PROFILE, V4L2_MPEG_VIDEO_H264_PROFILE_HIGH, "profile");
     setControl(V4L2_CID_MPEG_VIDEO_H264_LEVEL, V4L2_MPEG_VIDEO_H264_LEVEL_4_0, "level");
     // A keyframe every second: a player can start there.
-    setControl(V4L2_CID_MPEG_VIDEO_H264_I_PERIOD, format.fps, "keyframe distance");
+    setControl(V4L2_CID_MPEG_VIDEO_H264_I_PERIOD, format.fps.rounded(), "keyframe distance");
     setControl(V4L2_CID_MPEG_VIDEO_REPEAT_SEQ_HEADER, 1, "repeated headers");
     return true;
 }

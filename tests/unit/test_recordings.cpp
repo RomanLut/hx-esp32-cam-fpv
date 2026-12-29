@@ -19,8 +19,10 @@
 
 #include "avi.h"
 #include "avi_buffers.h"
+#include "gs_analog_recorder.h"
 #include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
+#include "jpeg_parser.h"
 #include "openipc_fmp4_reader.h"
 #include "openipc_picture_recorder.h"
 #include "openipc_sps.h"
@@ -55,12 +57,35 @@ class LimitedStorage final : public RecordingsStorage
 {
 public:
     explicit LimitedStorage(std::string directory) : m_directory(std::move(directory)) {}
+    ~LimitedStorage() override { stopRecording("test"); }
+
+    // The record key, and waits for the thread that writes.
+    void toggle()
+    {
+        toggleRecording(0, 0, "test");
+        if (isRecording())
+        {
+            waitUntilWritten();
+        }
+        else
+        {
+            stopRecording("test");
+        }
+    }
 
     uint64_t free_space = uint64_t{1} << 40;
     bool writes_fail = false;
+    // The next write takes a part of the data and fails.
+    bool next_write_fails = false;
+    std::atomic<bool> stuck = {false};
     bool flushes_fail = false;
+    bool next_flush_fails = false;
+    // The next write to the beginning of the file, of the header, fails.
+    bool header_fails = false;
+    bool space_known = true;
     bool closes_fail = false;
     std::string last_path;
+    std::string finished_path;
 
     // The file as a crash would leave it now.
     std::string cutOffCopy(const std::string& name)
@@ -76,7 +101,7 @@ protected:
     {
         status.free_space_bytes = free_space;
         status.total_space_bytes = uint64_t{1} << 40;
-        return true;
+        return space_known;
     }
     std::string recordingDirectory() const override { return m_directory; }
     bool openRecordingFile(const std::string& path) override
@@ -88,15 +113,33 @@ protected:
     }
     bool writeRecordingData(const void* data, size_t size) override
     {
+        while (stuck)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (std::exchange(next_write_fails, false))
+        {
+            std::fwrite(data, 1, size / 2, m_file);
+            return false;
+        }
         return !writes_fail && std::fwrite(data, 1, size, m_file) == size;
     }
-    bool seekRecordingFile(long offset, int origin) override { return std::fseek(m_file, offset, origin) == 0; }
-    bool flushRecordingFile() override { return std::fflush(m_file) == 0 && !flushes_fail; }
-    bool closeRecordingFile() override
+    bool seekRecordingFile(long offset, int origin) override
+    {
+        next_write_fails = next_write_fails || (header_fails && offset == 0 && origin == SEEK_SET);
+        return std::fseek(m_file, offset, origin) == 0;
+    }
+    bool flushRecordingFile(bool) override { return std::fflush(m_file) == 0 && !std::exchange(next_flush_fails, false) && !flushes_fail; }
+    bool truncateRecordingFile(uint64_t size) override
+    {
+        return std::fflush(m_file) == 0 && ftruncate(fileno(m_file), static_cast<off_t>(size)) == 0 && std::fseek(m_file, 0, SEEK_END) == 0;
+    }
+    bool closeRecordingFile(bool keep) override
     {
         const bool closed = std::fclose(m_file) == 0;
         m_file = nullptr;
-        return closed && !closes_fail;
+        finished_path = last_path;
+        return (keep || std::filesystem::remove(last_path)) && closed && !closes_fail;
     }
 
 private:
@@ -106,11 +149,12 @@ private:
 
 //===================================================================================
 //===================================================================================
-// Plays a file up to its last frame without decoding it, and keeps the frames.
+// Collect decoded frame inputs or drive a sequence of controls between AVI pictures.
 class FrameCollector final : public PlaybackManager
 {
 public:
     std::vector<std::vector<uint8_t>> frames;
+    std::function<void(uint32_t)> on_frame;
 
     bool startPlayback(const RecordingEntry& entry) override
     {
@@ -122,6 +166,11 @@ public:
 private:
     void submitPlaybackFrame(const std::vector<uint8_t>& jpeg_frame, uint32_t current_frame) override
     {
+        if (on_frame)
+        {
+            on_frame(current_frame);
+            return;
+        }
         // At its end the player stays paused at the last picture.
         if (current_frame < frames.size())
         {
@@ -155,6 +204,7 @@ void record(RecordingsStorage& storage, int width, int height, int first, int co
         const std::vector<uint8_t> frame = jpeg(width, height, static_cast<uint8_t>(i));
         storage.writeVideoFrame(frame.data(), frame.size(), static_cast<uint32_t>(i + 1), 60);
     }
+    storage.waitUntilWritten();
 }
 
 //===================================================================================
@@ -187,20 +237,72 @@ void checkFrames(const std::string& path, int width, int height, int count)
 
 }
 
+TEST(Recordings, PausedAviSeeksFromTheShownPictureAndKeepsAccurateTimeAt60Fps)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    storage.toggle();
+    record(storage, 640, 480, 0, 600);
+    storage.toggle();
+
+    RecordingEntry entry;
+    entry.path = storage.last_path;
+    FrameCollector player;
+    player.togglePaused();
+    std::vector<uint32_t> shown;
+    player.on_frame = [&](uint32_t frame)
+    {
+        shown.push_back(frame);
+        // The worker publishes the current status immediately after this callback.
+        const auto status = player.status();
+        switch (shown.size())
+        {
+        case 1:
+            break;
+        case 2:
+        case 3:
+            CHECK(player.seekRelative(5000));
+            break;
+        case 4:
+            CHECK_EQ(status.total_ms, 10000u);
+            CHECK_EQ(status.current_ms, 5016u);
+            CHECK_EQ(status.progress(), 301.0f / 600.0f);
+            break;
+        case 5:
+            CHECK(status.at_end);
+            CHECK_EQ(status.progress(), 1.0f);
+            CHECK(player.seekRelative(-5000));
+            break;
+        case 6:
+            CHECK(player.seekRelative(-5000));
+            break;
+        default:
+            CHECK(!status.at_end);
+            CHECK_EQ(status.current_ms, 5000u);
+            CHECK_EQ(status.speed_multiplier, 0);
+            player.stopPlayback();
+            break;
+        }
+    };
+    player.startPlayback(entry);
+    CHECK(shown == std::vector<uint32_t>({0, 0, 300, 599, 599, 299, 0}));
+}
+
 TEST(Recordings, AFileCutOffByACrashHasItsOwnHeaderAndPlaysToItsEnd)
 {
     prepareAviBuffersOnce();
     TempDirectory directory;
     LimitedStorage storage(directory.path.string());
     // An earlier recording, whose numbers must not show up in the next one.
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     record(storage, 640, 480, 0, 20);
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     checkFrames(storage.last_path, 640, 480, 20);
     CHECK_EQ(readAviLe32(headerOf(storage.last_path).data() + 0x30), 20u);
 
     // The crash comes in the middle of the 8th frame.
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     record(storage, 1280, 720, 0, 8);
     const std::string cut = storage.cutOffCopy("cut.avi");
     std::filesystem::resize_file(cut, std::filesystem::file_size(cut) - 100);
@@ -228,7 +330,7 @@ TEST(Recordings, AFileCutOffByACrashHasItsOwnHeaderAndPlaysToItsEnd)
 
     // The recording that goes on is complete: header, frames and index.
     record(storage, 1280, 720, 8, 4);
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     checkFrames(storage.last_path, 1280, 720, 12);
     CHECK_EQ(readAviLe32(headerOf(storage.last_path).data() + 0x30), 12u);
     std::ifstream file(storage.last_path, std::ios::binary);
@@ -244,18 +346,19 @@ TEST(Recordings, ANewFileAfterAResolutionChangeHasItsSizeFromTheStart)
     prepareAviBuffersOnce();
     TempDirectory directory;
     LimitedStorage storage(directory.path.string());
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     record(storage, 640, 480, 0, 5);
     const std::string first = storage.last_path;
     const std::vector<uint8_t> frame = jpeg(800, 456, 0);
     storage.writeVideoFrame(frame.data(), frame.size(), 6, 60);
+    storage.waitUntilWritten();
     CHECK(storage.last_path != first);
     const std::string cut = storage.cutOffCopy("cut.avi");
     CHECK_EQ(readAviLe32(headerOf(cut).data() + 0x40), 800u);
     CHECK_EQ(readAviLe32(headerOf(cut).data() + 0x44), 456u);
     checkFrames(cut, 800, 456, 1);
     checkFrames(first, 640, 480, 5);
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
 }
 
 TEST(Recordings, AFileWithoutAWholeFrameIsRefused)
@@ -263,14 +366,14 @@ TEST(Recordings, AFileWithoutAWholeFrameIsRefused)
     prepareAviBuffersOnce();
     TempDirectory directory;
     LimitedStorage storage(directory.path.string());
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     RecordingEntry entry;
     entry.path = storage.cutOffCopy("cut.avi");
     FrameCollector player;
     player.startPlayback(entry);
     CHECK(player.status().broken);
     CHECK(player.frames.empty());
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
 }
 
 TEST(Recordings, AFullStorageIsReported)
@@ -280,32 +383,36 @@ TEST(Recordings, AFullStorageIsReported)
     LimitedStorage storage(directory.path.string());
     // At the start.
     storage.free_space = 1024 * 1024;
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     CHECK(!storage.isRecording());
     CHECK_EQ(storage.recordingAlert(), std::string("GS STORAGE FULL, NOT RECORDING!"));
 
     // A recording that runs takes the report away.
     storage.free_space = uint64_t{1} << 40;
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     CHECK(storage.isRecording());
     CHECK(storage.recordingAlert().empty());
 
-    // At the file split: 50 MB in frames of 1 MB.
+    // While it runs, after some megabytes and not only at the next file.
     std::vector<uint8_t> large = jpeg(1280, 720, 1, 1000 * 1000);
     for (uint32_t i = 1; i <= 30; i++)
     {
         storage.writeVideoFrame(large.data(), large.size(), i, 60);
+        storage.waitUntilWritten();
     }
     CHECK(storage.isRecording());
     storage.free_space = 1024 * 1024;
     for (uint32_t i = 31; i <= 60 && storage.isRecording(); i++)
     {
         storage.writeVideoFrame(large.data(), large.size(), i, 60);
+        storage.waitUntilWritten();
     }
     CHECK(!storage.isRecording());
+    storage.stopRecording("test");
     CHECK_EQ(storage.recordingAlert(), std::string("GS STORAGE FULL, NOT RECORDING!"));
     // The full file is closed properly, and nothing starts again by itself.
-    CHECK(readAviLe32(headerOf(storage.last_path).data() + 0x30) > 50);
+    CHECK(readAviLe32(headerOf(storage.last_path).data() + 0x30) >= 30);
+    CHECK(readAviLe32(headerOf(storage.last_path).data() + 0x30) <= 39);
     storage.free_space = uint64_t{1} << 40;
     storage.writeVideoFrame(large.data(), large.size(), 100, 60);
     CHECK(!storage.isRecording());
@@ -316,19 +423,21 @@ TEST(Recordings, AFailedWriteIsReported)
     prepareAviBuffersOnce();
     TempDirectory directory;
     LimitedStorage storage(directory.path.string());
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     record(storage, 640, 480, 0, 5);
     CHECK(storage.recordingAlert().empty());
     storage.writes_fail = true;
     record(storage, 640, 480, 5, 1);
     CHECK(!storage.isRecording());
+    storage.stopRecording("test");
+    checkFrames(storage.last_path, 640, 480, 5);
     // Not a matter of space here.
     CHECK_EQ(storage.recordingAlert(), std::string("GS NOT RECORDING!"));
     // Stopping by hand is no failure.
     storage.writes_fail = false;
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     CHECK(storage.recordingAlert().empty());
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     CHECK(!storage.isRecording());
     CHECK(storage.recordingAlert().empty());
 }
@@ -338,17 +447,18 @@ TEST(Recordings, FilesOfTheSameSecondDoNotReplaceEachOther)
     prepareAviBuffersOnce();
     TempDirectory directory;
     LimitedStorage storage(directory.path.string());
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     // Six files at once, in at most two different seconds.
     std::vector<std::string> paths;
     for (int i = 0; i < 6; i++)
     {
         const std::vector<uint8_t> frame = jpeg(i % 2 == 0 ? 640 : 800, 480, 0);
         storage.writeVideoFrame(frame.data(), frame.size(), static_cast<uint32_t>(i + 1), 60);
+        storage.waitUntilWritten();
         REQUIRE(storage.isRecording());
         paths.push_back(storage.last_path);
     }
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     CHECK_EQ(storage.listRecordings().size(), size_t{6});
     for (int i = 0; i < 6; i++)
     {
@@ -361,7 +471,7 @@ TEST(Recordings, RepeatedFramesDoNotOverrunTheIndex)
     prepareAviBuffersOnce();
     TempDirectory directory;
     LimitedStorage storage(directory.path.string());
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     const std::string first = storage.last_path;
     const std::vector<uint8_t> frame = jpeg(640, 480, 0, 20);
     const uint32_t nearly_full = DVR_MAX_FRAMES - 3;
@@ -369,15 +479,19 @@ TEST(Recordings, RepeatedFramesDoNotOverrunTheIndex)
     {
         storage.writeVideoFrame(frame.data(), frame.size(), i, 60);
     }
+    storage.waitUntilWritten();
     CHECK(storage.last_path == first);
     // 30 frames are missing, and there is room for one of them and the new frame. The
     // address sanitizer watches the index.
     storage.writeVideoFrame(frame.data(), frame.size(), nearly_full + 31, 60);
+    storage.waitUntilWritten();
     CHECK(storage.isRecording());
-    CHECK(storage.last_path != first);
     CHECK_EQ(readAviLe32(headerOf(first).data() + 0x30), static_cast<uint32_t>(DVR_MAX_FRAMES - 1));
+    // The next file begins with its first frame.
+    CHECK(storage.last_path == first);
     storage.writeVideoFrame(frame.data(), frame.size(), nearly_full + 32, 60);
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
+    CHECK(storage.last_path != first);
     CHECK_EQ(readAviLe32(headerOf(storage.last_path).data() + 0x30), 1u);
 }
 
@@ -386,7 +500,7 @@ TEST(Recordings, AFailedFlushEndsTheRecording)
     prepareAviBuffersOnce();
     TempDirectory directory;
     LimitedStorage storage(directory.path.string());
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     storage.flushes_fail = true;
     // The writes themselves succeed; every 30th frame is flushed.
     record(storage, 640, 480, 0, 29);
@@ -394,6 +508,7 @@ TEST(Recordings, AFailedFlushEndsTheRecording)
     CHECK(storage.recordingAlert().empty());
     record(storage, 640, 480, 29, 1);
     CHECK(!storage.isRecording());
+    storage.stopRecording("test");
     CHECK_EQ(storage.recordingAlert(), std::string("GS NOT RECORDING!"));
     // The file keeps the header of an unfinished one, and its frames.
     CHECK_EQ(readAviLe32(headerOf(storage.last_path).data() + 0x30), 0u);
@@ -406,23 +521,263 @@ TEST(Recordings, AFileThatCannotBeFinishedIsReported)
     TempDirectory directory;
     LimitedStorage storage(directory.path.string());
     // When the user stops.
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     record(storage, 640, 480, 0, 3);
     storage.closes_fail = true;
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     CHECK(!storage.isRecording());
     CHECK_EQ(storage.recordingAlert(), std::string("GS NOT RECORDING!"));
 
     // When the resolution changes: the recording does not go on in another file.
     storage.closes_fail = false;
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     CHECK(storage.recordingAlert().empty());
     record(storage, 640, 480, 0, 3);
     storage.closes_fail = true;
     record(storage, 1280, 720, 3, 1);
     CHECK(!storage.isRecording());
+    storage.stopRecording("test");
     CHECK_EQ(storage.recordingAlert(), std::string("GS NOT RECORDING!"));
     CHECK_EQ(storage.listRecordings().size(), size_t{2});
+}
+
+// A part of a frame is cut off, and the file is complete up to there.
+TEST(Recordings, AFrameThatIsOnlyPartlyWrittenIsCutOff)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    storage.toggle();
+    record(storage, 640, 480, 0, 5);
+    storage.next_write_fails = true;
+    record(storage, 640, 480, 5, 1);
+    CHECK(!storage.isRecording());
+    storage.stopRecording("test");
+    CHECK_EQ(storage.recordingAlert(), std::string("GS NOT RECORDING!"));
+    CHECK_EQ(readAviLe32(headerOf(storage.last_path).data() + 0x30), 5u);
+    checkFrames(storage.last_path, 640, 480, 5);
+}
+
+// A flush that fails says that something is lost. Later ones that succeed do not change that.
+TEST(Recordings, ASingleFailedFlushLeavesAnUnfinishedFile)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    storage.toggle();
+    storage.next_flush_fails = true;
+    record(storage, 640, 480, 0, 30);
+    CHECK(!storage.isRecording());
+    storage.stopRecording("test");
+    CHECK_EQ(readAviLe32(headerOf(storage.last_path).data() + 0x30), 0u);
+    checkFrames(storage.last_path, 640, 480, 30);
+}
+
+// Only the header is missing: a part of the finished one may be there, so the index stays.
+TEST(Recordings, AFileWhoseHeaderFailsKeepsItsIndex)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    storage.toggle();
+    record(storage, 640, 480, 0, 5);
+    storage.header_fails = true;
+    storage.toggle();
+    CHECK_EQ(storage.recordingAlert(), std::string("GS NOT RECORDING!"));
+    std::ifstream file(storage.last_path, std::ios::binary);
+    const std::vector<char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    REQUIRE(data.size() > 5 * 16 + 8);
+    CHECK(std::memcmp(data.data() + data.size() - 5 * 16 - 8, "idx1", 4) == 0);
+}
+
+// A storage that does not tell its free space is not a full one.
+TEST(Recordings, UnknownFreeSpaceIsNoReason)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    storage.space_known = false;
+    storage.free_space = 0;
+    storage.toggle();
+    CHECK(storage.isRecording());
+    record(storage, 640, 480, 0, 3);
+    storage.toggle();
+    CHECK(storage.recordingAlert().empty());
+    checkFrames(storage.last_path, 640, 480, 3);
+}
+
+// One frame with many repeats before it can be more than what is left.
+TEST(Recordings, RepeatedFramesLookAtTheSpace)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    storage.toggle();
+    const std::vector<uint8_t> large = jpeg(1280, 720, 1, 1000 * 1000);
+    storage.writeVideoFrame(large.data(), large.size(), 1, 60);
+    storage.waitUntilWritten();
+    storage.free_space = 1024 * 1024;
+    storage.writeVideoFrame(large.data(), large.size(), 41, 60);
+    storage.waitUntilWritten();
+    CHECK(!storage.isRecording());
+    storage.stopRecording("test");
+    CHECK_EQ(storage.recordingAlert(), std::string("GS STORAGE FULL, NOT RECORDING!"));
+    CHECK(readAviLe32(headerOf(storage.last_path).data() + 0x30) <= 9);
+}
+
+// Pictures that end anywhere, or whose segments point anywhere.
+TEST(Recordings, TheSizeOfADamagedPicture)
+{
+    const std::vector<uint8_t> whole = jpeg(1280, 720, 1);
+    int width = 0;
+    int height = 0;
+    for (size_t size = 0; size <= 12; size++)
+    {
+        // Of its own, so that a read beyond it is found.
+        const std::vector<uint8_t> part(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(size));
+        CHECK_EQ(getJPEGDimensions(part.data(), width, height, part.size()), size >= 11);
+    }
+    CHECK_EQ(width, 1280);
+    CHECK_EQ(height, 720);
+    const std::vector<uint8_t> far = {0xFF, 0xD8, 0xFF, 0xDB, 0xFF, 0xFF, 0x00};
+    CHECK(!getJPEGDimensions(far.data(), width, height, far.size()));
+}
+
+// The compression of the analog pictures has a queue of its own. All that waits there at the stop belongs to the file, and
+// nothing of it to the next one.
+TEST(Recordings, AnalogPicturesStayInTheirRecording)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    s_recordingsStorage = &storage;
+    {
+        gs::analog::AnalogRecorder recorder;
+        recorder.start();
+        uint32_t number = 0;
+        const auto add = [&](int count)
+        {
+            const auto pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(4 * 768 * 576), uint8_t{0x80});
+            for (int i = 0; i < count; i++)
+            {
+                gs::IPictureRecorder::RecordedPicture picture;
+                picture.pixels = pixels;
+                picture.width = 768;
+                picture.height = 576;
+                recorder.add(picture, 50, ++number);
+            }
+        };
+        // Nothing records yet.
+        add(3);
+        storage.toggleRecording(0, 0, "test");
+        add(40);
+        storage.toggleRecording(0, 0, "test");
+        CHECK(!storage.isRecording());
+        add(3);
+        // Waits for the file before.
+        storage.toggleRecording(0, 0, "test");
+        const std::string first = storage.finished_path;
+        add(7);
+        // The mode ends.
+        recorder.stop();
+        CHECK(!storage.isRecording());
+        CHECK_EQ(readAviLe32(headerOf(first).data() + 0x30), 40u);
+        CHECK_EQ(readAviLe32(headerOf(storage.finished_path).data() + 0x30), 7u);
+        CHECK(first != storage.finished_path);
+    }
+    s_recordingsStorage = nullptr;
+}
+
+// A recording without video leaves nothing behind.
+TEST(Recordings, NoEmptyFiles)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    storage.toggle();
+    CHECK(std::filesystem::exists(storage.last_path));
+    storage.toggle();
+    CHECK(std::filesystem::is_empty(directory.path));
+    CHECK(storage.recordingAlert().empty());
+}
+
+// The threads with the video must go on while the storage does nothing for a long time, and the memory has a limit.
+TEST(Recordings, AStuckStorageHoldsNobody)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    storage.toggle();
+    storage.stuck = true;
+    const std::vector<uint8_t> large = jpeg(1280, 720, 1, 1000 * 1000);
+    const auto begin = std::chrono::steady_clock::now();
+    for (uint32_t i = 1; i <= 40; i++)
+    {
+        storage.writeVideoFrame(large.data(), large.size(), i, 60);
+        CHECK(storage.isRecording());
+    }
+    // The key.
+    storage.toggleRecording(0, 0, "test");
+    CHECK(!storage.isRecording());
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(2));
+    storage.stuck = false;
+    storage.stopRecording("test");
+    CHECK_EQ(storage.recordingAlert(), std::string("GS STORAGE TOO SLOW, PICTURES MISSING!"));
+    // 32 MB waited, and one frame was with the thread.
+    const uint32_t frames = readAviLe32(headerOf(storage.last_path).data() + 0x30);
+    CHECK(frames >= 32 && frames <= 34);
+}
+
+// What something else started ends with it, but not a recording that the user started meanwhile.
+TEST(Recordings, OnlyTheOwnRecordingIsStopped)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    const uint32_t own = storage.startIfIdle("samples");
+    CHECK(own != 0);
+    CHECK_EQ(storage.startIfIdle("samples"), 0u);
+    storage.stopIfOwned(own, "samples");
+    CHECK(!storage.isRecording());
+
+    const uint32_t second = storage.startIfIdle("samples");
+    storage.toggle();
+    storage.toggle();
+    CHECK(storage.isRecording());
+    storage.stopIfOwned(second, "samples");
+    storage.stopIfOwned(0, "samples");
+    CHECK(storage.isRecording());
+}
+
+// NTSC has 60000 / 1001 fields per second, and players and the GS read both numbers.
+TEST(Recordings, NtscKeepsItsTime)
+{
+    prepareAviBuffersOnce();
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    storage.toggle();
+    for (uint32_t i = 1; i <= 600; i++)
+    {
+        const std::vector<uint8_t> frame = jpeg(320, 240, 1);
+        storage.writeVideoFrame(frame.data(), frame.size(), i, gs::kNtscFields);
+    }
+    storage.toggle();
+    const std::vector<uint8_t> header = headerOf(storage.last_path);
+    CHECK_EQ(readAviLe32(header.data() + 0x80), 1001u);
+    CHECK_EQ(readAviLe32(header.data() + 0x84), 60000u);
+    RecordingEntry entry;
+    entry.path = storage.last_path;
+    FrameCollector player;
+    player.on_frame = [&](uint32_t frame)
+    {
+        if (frame == 1)
+        {
+            CHECK_EQ(player.status().total_ms, 10010u);
+            player.stopPlayback();
+        }
+    };
+    player.startPlayback(entry);
+    CHECK(!player.status().broken);
 }
 
 TEST(Recordings, ADamagedChunkSizeEndsTheFile)
@@ -430,10 +785,10 @@ TEST(Recordings, ADamagedChunkSizeEndsTheFile)
     prepareAviBuffersOnce();
     TempDirectory directory;
     LimitedStorage storage(directory.path.string());
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     record(storage, 640, 480, 0, 3);
     const std::string cut = storage.cutOffCopy("cut.avi");
-    storage.toggleRecording(0, 0, "test");
+    storage.toggle();
     std::ofstream(cut, std::ios::binary | std::ios::app).write("00dc\xff\xff\xff\x7f....", 12);
     checkFrames(cut, 640, 480, 3);
 }
@@ -452,6 +807,7 @@ struct EncoderControl
     int in_planes = 0;
     // The processor has no time for the encoder.
     std::atomic<bool> stuck = {false};
+    bool finish_fails = false;
     std::vector<gs::IVideoEncoder::Format> streams;
 };
 
@@ -510,7 +866,7 @@ public:
             giveOut(0);
         }
         m_output = nullptr;
-        return true;
+        return !m_control->finish_fails;
     }
 
 private:
@@ -532,7 +888,7 @@ private:
 //===================================================================================
 //===================================================================================
 // The pictures of an MP4 file: their first pixels and times in milliseconds. "sets" gets its parameter sets.
-std::vector<std::pair<int, int>> readPictures(const std::string& path, std::vector<uint8_t>* sets = nullptr)
+std::vector<std::pair<int, int>> readPictures(const std::string& path, std::vector<uint8_t>* sets = nullptr, size_t number_from_end = 1)
 {
     std::ifstream file(path, std::ios::binary);
     const std::vector<char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -555,7 +911,7 @@ std::vector<std::pair<int, int>> readPictures(const std::string& path, std::vect
     gs::openipc::FragmentedMp4Reader::Sample sample;
     while (reader.next(sample))
     {
-        pictures.push_back({sample.data.back(), static_cast<int>((sample.pts_us + 500) / 1000)});
+        pictures.push_back({sample.data[sample.data.size() - number_from_end], static_cast<int>((sample.pts_us + 500) / 1000)});
     }
     return pictures;
 }
@@ -585,7 +941,7 @@ struct PictureRecording
     }
 
     // Pictures with the values 1, 2, 3...
-    void add(int count, int width = 384, int height = 288, uint8_t fps = 50, bool squeezed = false, bool planes = false)
+    void add(int count, int width = 384, int height = 288, gs::FrameRate fps = 50, bool squeezed = false, bool planes = false)
     {
         for (int i = 0; i < count; i++)
         {
@@ -715,7 +1071,10 @@ TEST(Recordings, PicturesFromAnEncoderThatFails)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        return !recording.storage.isRecording();
+        const bool off = !recording.storage.isRecording();
+        // For the end of the file.
+        recording.storage.stopRecording("test");
+        return off;
     };
     recording.encoder->open_fails = true;
     recording.storage.toggleRecording(0, 0, "test");
@@ -746,6 +1105,38 @@ TEST(Recordings, PicturesFromAnEncoderThatFails)
     CHECK(!recording.storage.isRecording());
     recording.storage.stopRecording("test");
     CHECK(recording.storage.recordingAlert().empty());
+}
+
+// The last pictures are still in the encoder when the user stops.
+TEST(Recordings, AnEncoderThatLosesTheLastPictures)
+{
+    PictureRecording recording;
+    recording.storage.toggleRecording(0, 0, "test");
+    recording.add(5);
+    recording.encoder->finish_fails = true;
+    recording.storage.stopRecording("test");
+    CHECK_EQ(recording.storage.recordingAlert(), std::string("GS NOT RECORDING!"));
+    recording.encoder->finish_fails = false;
+}
+
+// An hour of NTSC is not 3.6 seconds shorter in the file. The steps of the clock do not add up to an error.
+TEST(Recordings, NtscFromAnEncoder)
+{
+    PictureRecording recording;
+    recording.storage.toggleRecording(0, 0, "test");
+    // Every 59th of five minutes, as only the time matters here.
+    for (int i = 0; i < 300; i++)
+    {
+        recording.add(1, 32, 16, gs::kNtscFields);
+        recording.number += 58;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    recording.recorder.stop();
+    REQUIRE(recording.files().size() == 1);
+    const std::vector<std::pair<int, int>> pictures = readPictures(recording.files()[0]);
+    REQUIRE(pictures.size() == 300);
+    // 299 * 59 fields of 1001 / 60000 s. At 60 fields/s it would be 294017.
+    CHECK_EQ(pictures.back().second, 294311);
 }
 
 // A processor that is too slow: every second picture for a while, still at the right times.
@@ -786,6 +1177,182 @@ TEST(Recordings, PicturesFromAnEncoderThatIsTooSlow)
     CHECK_EQ(single + twice, static_cast<int>(pictures.size()) - 1);
     CHECK(twice >= 249 && twice <= 251);
     CHECK_EQ(pictures.back().second, 660 * 20);
+}
+
+namespace
+{
+
+//===================================================================================
+//===================================================================================
+// A received stream for the stream recorder. Each picture has its number in its last byte but one. A stream does not end
+// with a zero, so the last byte is always the same.
+struct ReceivedStream
+{
+    gs::openipc::StreamRecorder& recorder;
+    gs::openipc::AccessUnitAssembler assembler;
+    uint32_t number = 0;
+    uint8_t stream = 1;
+    size_t extra_parameter_bytes = 0;
+
+    explicit ReceivedStream(gs::openipc::StreamRecorder& target) : recorder(target)
+    {
+        assembler.on_access_unit = [this](gs::openipc::AccessUnit&& unit) { recorder.add(std::move(unit), assembler, 1280, 720); };
+    }
+
+    void add(bool keyframe, size_t size = 100)
+    {
+        assembler.setRtpTimestamp(number * 1500);
+        std::vector<uint8_t> sps = {0, 0, 0, 1, 0x67, 0x64, 0x05, stream};
+        std::vector<uint8_t> pps = {0, 0, 0, 1, 0x68, 0xEE, 0x3C, 0x80};
+        sps.resize(sps.size() + extra_parameter_bytes, 0x55);
+        pps.resize(pps.size() + extra_parameter_bytes, 0x55);
+        if (keyframe)
+        {
+            assembler.pushNalu(sps.data(), sps.size(), false);
+            assembler.pushNalu(pps.data(), pps.size(), false);
+        }
+        std::vector<uint8_t> slice = {0, 0, 0, 1, static_cast<uint8_t>(keyframe ? 0x65 : 0x41), 0x88};
+        slice.resize(slice.size() + size, 0x55);
+        slice.push_back(static_cast<uint8_t>(++number));
+        slice.push_back(0x55);
+        assembler.pushNalu(slice.data(), slice.size(), false);
+        assembler.endAccessUnit();
+    }
+};
+
+}
+
+// The user stops just when the camera has changed the resolution: no picture is lost.
+TEST(Recordings, StreamStoppedDuringAChange)
+{
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    s_recordingsStorage = &storage;
+    int keyframes_wanted = 0;
+    {
+        gs::openipc::StreamRecorder recorder([&]() { keyframes_wanted++; });
+        ReceivedStream stream(recorder);
+        const std::string path = (directory.path / "a.mp4").string();
+        recorder.start(path);
+        CHECK_EQ(keyframes_wanted, 1);
+        CHECK(recorder.isRecording());
+        // Before the first keyframe nothing can be decoded.
+        stream.add(false);
+        for (int i = 0; i < 9; i++)
+        {
+            stream.add(i == 0);
+        }
+        stream.stream = 2;
+        for (int i = 0; i < 6; i++)
+        {
+            stream.add(i == 0);
+        }
+        recorder.stop();
+        CHECK(!recorder.isRecording());
+        recorder.wait();
+        CHECK_EQ(readPictures(path).size(), size_t{9});
+        const std::vector<std::pair<int, int>> second = readPictures((directory.path / "a_2.mp4").string(), nullptr, 2);
+        REQUIRE(second.size() == 6);
+        CHECK_EQ(second.front().first, 11);
+        CHECK_EQ(second.back().first, 16);
+
+        // Without a keyframe there is nothing to keep.
+        recorder.start((directory.path / "b.mp4").string());
+        stream.add(false);
+        recorder.stop();
+        recorder.wait();
+        CHECK(!std::filesystem::exists(directory.path / "b.mp4"));
+        CHECK(storage.recordingAlert().empty());
+
+        // The file exists already.
+        recorder.start(path);
+        recorder.wait();
+        CHECK(!recorder.isRecording());
+        CHECK_EQ(storage.recordingAlert(), std::string("GS NOT RECORDING!"));
+        CHECK_EQ(readPictures(path).size(), size_t{9});
+
+        // Only the second one exists, from a recording with the same time in its name: it stays, and another takes over.
+        std::filesystem::remove(path);
+        recorder.start(path);
+        stream.stream = 3;
+        stream.add(true);
+        stream.stream = 4;
+        stream.add(true);
+        stream.add(false);
+        recorder.stop();
+        recorder.wait();
+        CHECK_EQ(readPictures(path).size(), size_t{1});
+        CHECK_EQ(readPictures((directory.path / "a_2.mp4").string()).size(), size_t{6});
+        CHECK_EQ(readPictures((directory.path / "a_3.mp4").string()).size(), size_t{2});
+    }
+    s_recordingsStorage = nullptr;
+}
+
+// The parameter sets may be large; the header with the duration behind them is still found.
+TEST(Recordings, StreamWithLargeParameterSets)
+{
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    s_recordingsStorage = &storage;
+    {
+        gs::openipc::StreamRecorder recorder;
+        ReceivedStream stream(recorder);
+        stream.extra_parameter_bytes = 4000;
+        const std::string path = (directory.path / "a.mp4").string();
+        recorder.start(path);
+        for (int i = 0; i < 10; i++)
+        {
+            stream.add(i == 0);
+        }
+        recorder.stop();
+        recorder.wait();
+        CHECK(storage.recordingAlert().empty());
+        CHECK_EQ(readPictures(path).size(), size_t{10});
+        std::ifstream file(path, std::ios::binary);
+        const std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        CHECK(gs::openipc::OpenIpcMp4Recorder::headerDurationUs(data.data(), data.size()) > 0);
+    }
+    s_recordingsStorage = nullptr;
+}
+
+// More than the storage takes: the recording goes on with a keyframe, and the pictures in between are missing as a whole.
+TEST(Recordings, StreamThatIsTooFastForTheStorage)
+{
+    TempDirectory directory;
+    LimitedStorage storage(directory.path.string());
+    s_recordingsStorage = &storage;
+    {
+        gs::openipc::StreamRecorder recorder;
+        ReceivedStream stream(recorder);
+        const std::string path = (directory.path / "a.mp4").string();
+        recorder.start(path);
+        // The alert goes away by itself.
+        bool told = false;
+        // 400 MB as fast as this processor can copy them, a keyframe at every 8th picture.
+        for (int i = 0; i < 400; i++)
+        {
+            stream.add(i % 8 == 0, 1000 * 1000);
+            told = told || !storage.recordingAlert().empty();
+        }
+        recorder.stop();
+        recorder.wait();
+        const std::vector<std::pair<int, int>> pictures = readPictures(path, nullptr, 2);
+        REQUIRE(pictures.size() >= 20);
+        int gaps = 0;
+        for (size_t i = 1; i < pictures.size(); i++)
+        {
+            const int step = (pictures[i].first - pictures[i - 1].first + 256) % 256;
+            if (step != 1)
+            {
+                gaps++;
+                // It goes on with a keyframe.
+                CHECK_EQ(pictures[i].first % 8, 1);
+            }
+        }
+        std::printf("  %zu of 400 pictures, %d gaps\n", pictures.size(), gaps);
+        CHECK_EQ(pictures.size() < 400, told || !storage.recordingAlert().empty());
+    }
+    s_recordingsStorage = nullptr;
 }
 
 //===================================================================================

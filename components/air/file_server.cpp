@@ -478,6 +478,15 @@ static esp_err_t stream_get_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
 
+    // Offsets count from the 'movi' identifier, in files of older versions from the first frame behind it. That one is
+    // always the first frame of the index, so the distance to it is right for both.
+    avi_idx_entry_t first_entry;
+    if (fread(&first_entry, 1, sizeof(avi_idx_entry_t), fd) != sizeof(avi_idx_entry_t)) {
+        ESP_LOGE(TAG, "Failed to read the first index entry");
+        fclose(fd);
+        return ESP_FAIL;
+    }
+
     // Seek to the specific index entry within the idx1 chunk
     fseek(fd, avi_info.idx1_chunk_offset + (initial_frame_offset * IDX_ENTRY), SEEK_SET);
     
@@ -489,7 +498,7 @@ static esp_err_t stream_get_handler(httpd_req_t *req)
     }
 
     // Seek to the actual frame data relative to the start of the 'movi' list data
-    fseek(fd, avi_info.movi_list_offset + idx_entry.dwOffset, SEEK_SET);
+    fseek(fd, avi_info.movi_list_offset + idx_entry.dwOffset - first_entry.dwOffset, SEEK_SET);
 
     uint8_t header[8];
     uint32_t frame_size;
@@ -501,6 +510,9 @@ static esp_err_t stream_get_handler(httpd_req_t *req)
         if (fread(header, 1, 8, fd) != 8) {
             ESP_LOGI(TAG, "End of file or failed to read frame header");
             break; // End of file or read error
+        }
+        if (memcmp(header, "idx1", 4) == 0) {
+            break; // The index follows the last frame
         }
         if (memcmp(header, dcBuf, 4) != 0) {
             ESP_LOGE(TAG, "Invalid frame marker");

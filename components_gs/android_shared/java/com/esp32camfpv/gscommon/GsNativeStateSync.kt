@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 // Periodic Kotlin -> native state sync shared by every Android-family GS app.
 //
 // Pushes screen mode, VR mode, thermal status, battery level and the overlay build
-// info into the native handle and watches for the native "exit app" request. Native
+// info into the native handle and watches for file picker and exit requests. Native
 // calls run on Dispatchers.Default.
 //
 // The sync owns its coroutine (start / stopAndWait) because the native handle must not
@@ -93,6 +93,10 @@ class GsNativeStateSync(
         {
             val exitRequested = withContext(Dispatchers.Default) {
                 refreshNativeState()
+                if (NativeCore.consumeWfbKeyRequest())
+                {
+                    mainHandler.post { NativeCore.pickWfbKey() }
+                }
                 NativeCore.consumeExitRequested(nativeHandle)
             }
             if (exitRequested)

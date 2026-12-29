@@ -50,9 +50,10 @@ uint32_t minute(const StatisticsHistory& history, Function value)
 
 //===================================================================================
 //===================================================================================
+// Distinguish a detected carrier from decoded video on the statistics page.
 std::string describeLink(const StatisticsSecond& now)
 {
-    const char* state = now.receiving ? "video" : now.signal ? "no video" : "no VTX";
+    const char* state = now.receiving ? "video" : now.signal ? "signal only" : "no VTX";
     return print("%s, call %d", state, now.calls);
 }
 

@@ -1735,11 +1735,11 @@ void GsVideoRenderer::drawOverlayLocked()
                                                       ImGuiWindowFlags_NoNav |
                                                       ImGuiWindowFlags_NoFocusOnAppearing);
 
-    if (overlay_window_open)
+    // Headsets can present video directly, so include pictures from the external decoder.
+    const Clock::time_point now = Clock::now();
+    m_picture_age.update(m_uploaded_pictures + gs::mcp::externalVideoFramesShown(), now);
+    if (overlay_window_open && !drawPlaybackOverlay(overlay_width, static_cast<float>(m_surface_height)))
     {
-        // Pictures of the decoder do not come to this thread in the direct way, but they are counted there too.
-        const Clock::time_point now = Clock::now();
-        m_picture_age.update(m_uploaded_pictures + gs::mcp::externalVideoFramesShown(), now);
         if (have_video && gs::imgui::isPictureStalled(m_picture_age, now))
         {
             const float overlay_height = static_cast<float>(m_surface_height);
@@ -1748,11 +1748,7 @@ void GsVideoRenderer::drawOverlayLocked()
                                                                           m_direct_video ? direct_height : m_frame_height, m_screen_mode);
             gs::imgui::drawStalledPictureFrame(*ImGui::GetWindowDrawList(), {quad.x, quad.y, quad.width, quad.height}, m_zoom, overlay_width, overlay_height);
         }
-        // Its values are those of the last connection, not of the file.
-        if (s_playbackManager == nullptr || !s_playbackManager->status().active)
-        {
-            s_flightOSD.draw(static_cast<int>(overlay_width), m_surface_height, m_frame_width, m_frame_height, m_screen_mode);
-        }
+        s_flightOSD.draw(static_cast<int>(overlay_width), m_surface_height, m_frame_width, m_frame_height, m_screen_mode);
         // The Wi-Fi scan and spectrum modes have no link: the link status would be meaningless
         // and cover the graph, which shows the transport message itself. A hot GS is still told.
         const bool show_link_overlays = !gs::core::isMeasurementTransportKind(currentTransportKind());
@@ -1773,8 +1769,7 @@ void GsVideoRenderer::drawOverlayLocked()
                                              overlay_width,
                                              static_cast<float>(m_surface_height));
         }
-        if (!m_menu_visible && currentTransportKind() == gs::core::TransportKind::Analog &&
-            (s_playbackManager == nullptr || !s_playbackManager->status().active))
+        if (!m_menu_visible && currentTransportKind() == gs::core::TransportKind::Analog)
         {
             gs::imgui::drawAnalogSearch(*ImGui::GetWindowDrawList(), overlay_width, static_cast<float>(m_surface_height));
         }
@@ -1782,9 +1777,6 @@ void GsVideoRenderer::drawOverlayLocked()
         {
             gs::stats::drawFullscreenStatsPanel(m_overlay_stats_snapshot);
         }
-        drawPlaybackProgressOverlay(overlay_width, static_cast<float>(m_surface_height));
-        drawMenuLocked();
-        followPlaybackMenuLocked();
         gs::stabilization::drawStabilizationRoiOverlay(0.0f,
                                                        overlay_width,
                                                        overlay_width,
@@ -1794,6 +1786,12 @@ void GsVideoRenderer::drawOverlayLocked()
                                                        m_screen_mode,
                                                        m_zoom);
         gs::calibration::drawCalibrationOverlay(overlay_width, static_cast<float>(m_surface_height));
+    }
+    if (overlay_window_open)
+    {
+        // Playback still needs the navigation controls and menu transitions.
+        drawMenuLocked();
+        followPlaybackMenuLocked();
     }
 
     if (m_imgui_context != nullptr)

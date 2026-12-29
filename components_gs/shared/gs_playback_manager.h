@@ -17,6 +17,7 @@ struct PlaybackStatus
 {
     bool active = false;
     bool broken = false;
+    bool at_end = false;
     uint32_t current_frame = 0;
     uint32_t total_frames = 0;
     uint32_t current_ms = 0;
@@ -24,6 +25,8 @@ struct PlaybackStatus
     int speed_multiplier = 1;
     std::string message;
     std::string source_path;
+
+    float progress() const;
 };
 
 //===================================================================================
@@ -51,7 +54,10 @@ public:
     virtual void increaseSpeed();
     virtual void togglePaused();
     virtual void stepForward();
+    // Queue a jump relative to the displayed picture, including while paused.
+    virtual bool seekRelative(int milliseconds);
     virtual PlaybackStatus status() const;
+    static std::string formatPlaybackTime(uint32_t milliseconds);
 
 protected:
     static constexpr uint32_t kDefaultPlaybackFps = 30;
@@ -78,7 +84,7 @@ protected:
         uint32_t chunk_size = 0;
     };
 
-    bool readAviHeader(FILE* file, uint32_t& fps);
+    bool readAviHeader(FILE* file, gs::FrameRate& fps);
     bool buildAviFrameIndex(FILE* file, std::vector<AviFrameIndex>& frame_index);
     bool readAviFrameAt(FILE* file, const AviFrameIndex& frame_index, std::vector<uint8_t>& jpeg_frame);
     void runPlaybackFile(std::string path);
@@ -99,13 +105,13 @@ protected:
     void markBroken(const std::string& message);
     void holdLastPicture();
     void setProgressStatus(const PlaybackStatus& status);
-    std::string formatPlaybackTime(uint32_t milliseconds) const;
 
     mutable std::mutex m_mutex;
     PlaybackStatus m_status = {};
     std::atomic<bool> m_stop_requested = false;
     std::atomic<int> m_speed_index = kPlaybackNormalSpeedIndex;
     std::atomic<int> m_step_frames = 0;
+    std::atomic<int> m_seek_ms = 0;
     std::string m_source_path;
 
     virtual void onPlaybackFinished();

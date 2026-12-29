@@ -71,6 +71,8 @@
 #include "android_udp_broadcast.h"
 #include "mcp/gs_mcp_server.h"
 #if defined(GS_ENABLE_OPENIPC)
+#include "android_h265_encoder.h"
+#include "openipc_picture_recorder.h"
 #include "openipc_mp4_playback.h"
 #include "openipc_wfb_transport.h"
 #endif
@@ -91,7 +93,7 @@ void initRecordingJniRefs(JNIEnv* env)
     s_createRecordingFdMethod = env->GetStaticMethodID(
         s_nativeCoreClass, "createRecordingFd", "(Ljava/lang/String;)I");
     s_finalizeRecordingFdMethod = env->GetStaticMethodID(
-        s_nativeCoreClass, "finalizeRecordingFd", "()V");
+        s_nativeCoreClass, "finalizeRecordingFd", "(Z)Z");
 }
 
 //===================================================================================
@@ -145,12 +147,16 @@ int createRecordingFdFromNative(const std::string& path)
     return static_cast<int>(fd);
 }
 
-void finalizeRecordingFdFromNative()
+//===================================================================================
+//===================================================================================
+// Publishes or deletes the last recording (MediaStore) after its file was closed; false when that failed. A pending Java
+// exception is cleared as in createRecordingFdFromNative().
+bool finalizeRecordingFdFromNative(bool keep)
 {
     JavaVM* javaVm = androidGetJavaVm();
     if (javaVm == nullptr || s_nativeCoreClass == nullptr || s_finalizeRecordingFdMethod == nullptr)
     {
-        return;
+        return false;
     }
 
     JNIEnv* env = nullptr;
@@ -160,21 +166,29 @@ void finalizeRecordingFdFromNative()
     {
         if (javaVm->AttachCurrentThread(&env, nullptr) != JNI_OK)
         {
-            return;
+            return false;
         }
         didAttach = true;
     }
     else if (getEnvResult != JNI_OK || env == nullptr)
     {
-        return;
+        return false;
     }
 
-    env->CallStaticVoidMethod(s_nativeCoreClass, s_finalizeRecordingFdMethod);
+    bool finished = env->CallStaticBooleanMethod(s_nativeCoreClass, s_finalizeRecordingFdMethod, static_cast<jboolean>(keep)) == JNI_TRUE;
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        LOGW("finalizeRecordingFd threw");
+        finished = false;
+    }
 
     if (didAttach)
     {
         javaVm->DetachCurrentThread();
     }
+    return finished;
 }
 
 ISerialTelemetry* g_serialTelemetry = &g_androidSerialTelemetry;
@@ -207,15 +221,23 @@ struct QueuedRawTransportPacket
     Clock::time_point rx_tp{};
 };
 
+//===================================================================================
+//===================================================================================
+// Owns the Android ground station and connects platform codecs before transport startup.
 struct NativeHandle
 {
-    explicit NativeHandle(uint16_t gs_device_id_value)
+    NativeHandle(uint16_t gs_device_id_value, const std::string& encoder, bool planar)
         : renderer(),
           jpeg_decoder(renderer),
           playback_manager(jpeg_decoder)
     {
 #if defined(GS_ENABLE_OPENIPC)
         playback_manager.setMp4Backend(&mp4_playback);
+        if (!encoder.empty())
+        {
+            transport_manager.analogTransport().setRecorder(std::make_unique<gs::openipc::PictureMp4Recorder>(
+                gs::createAndroidH265Encoder(encoder, planar)));
+        }
 #endif
         s_RuntimePlatformServices = &getAndroidRuntimePlatformServices();
         bindAndroidRuntimeRenderer(&renderer);
@@ -231,7 +253,10 @@ struct NativeHandle
         s_postprocessingState.pipeline_mode = PostprocessingState::PipelineMode::RGB888;
         s_groundstation_config.vrMode = false;
 #endif
-        prepAviBuffers();
+        if (!prepAviBuffers())
+        {
+            LOGE("No memory for the index of recordings, ESP32 recording is off");
+        }
         s_recordingsStorage->refreshGroundStorageStatus();
         s_ground2air_config_packet = s_runtimeCore.session.copyConfigPacket();
         s_runtimeCore.gs_device_id = s_groundstation_config.deviceId;
@@ -286,6 +311,12 @@ struct NativeHandle
         if (background_runtime_thread && background_runtime_thread->joinable())
         {
             background_runtime_thread->join();
+        }
+        // No more frames come. The storage outlives this object, and nobody else would end an AVI recording. The MP4 ones
+        // end with their transport.
+        if (s_recordingsStorage != nullptr)
+        {
+            s_recordingsStorage->stopRecording("app closes");
         }
         playback_manager.stopPlayback();
         if (s_playbackManager == &playback_manager)
@@ -857,11 +888,14 @@ void processSessionPacketLocked(NativeHandle& handle,
                     {
                         gs::latency::markFrameComplete(completed_frame.frame_index, Clock::now());
                     }
-                    if (s_recordingsStorage != nullptr && s_recordingsStorage->isRecording())
+                    // With its number, so that the frame cannot get into a recording that starts just now.
+                    if (const uint32_t recording = s_recordingsStorage != nullptr ? s_recordingsStorage->runningRecording() : 0; recording != 0)
                     {
                         s_recordingsStorage->writeVideoFrame(completed_frame.data,
                                                              completed_frame.size,
-                                                             completed_frame.frame_index);
+                                                             completed_frame.frame_index,
+                                                             {},
+                                                             recording);
                     }
                     if (g_gsUDPBroadcast && g_gsUDPBroadcast->isOpen())
                     {
@@ -1302,6 +1336,8 @@ ImGuiKey androidKeyCodeToImGuiKey(int key_code)
     case AKEYCODE_DPAD_CENTER:
     case AKEYCODE_ENTER:
         return ImGuiKey_Enter;
+    case AKEYCODE_SPACE:
+        return ImGuiKey_Space;
     case AKEYCODE_MENU:
         return ImGuiKey_Menu;
     case AKEYCODE_G:
@@ -1355,12 +1391,17 @@ Java_com_esp32camfpv_gscommon_NativeCore_setRecordingsPath(JNIEnv* env,
     }
 }
 
+//===================================================================================
+//===================================================================================
+// Start GS with the hardware encoder selected from Android's MediaCodec list.
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_esp32camfpv_gscommon_NativeCore_createHandle(JNIEnv* /* env */,
-                                                       jobject /* thiz */,
-                                                       jint gsDeviceId)
+Java_com_esp32camfpv_gscommon_NativeCore_createNativeHandle(JNIEnv* env,
+                                                           jobject /* thiz */,
+                                                           jint gsDeviceId,
+                                                           jstring encoder,
+                                                           jboolean planar)
 {
-    auto* handle = new NativeHandle(static_cast<uint16_t>(gsDeviceId));
+    auto* handle = new NativeHandle(static_cast<uint16_t>(gsDeviceId), fromJString(env, encoder), planar == JNI_TRUE);
     handle->transport_manager.rawBroadcastTransport().setTransportPacketSink(
         [handle](const uint8_t* data, size_t size, int input_dbm, size_t interface_index)
         {
@@ -1497,6 +1538,31 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_esp32camfpv_gscommon_NativeCore_isReceptionPaused(JNIEnv* /* env */, jobject /* thiz */)
 {
     return isReceptionPaused() ? JNI_TRUE : JNI_FALSE;
+}
+
+//===================================================================================
+//===================================================================================
+// The volume buttons of the Oculus Go have their own functions while a recording plays.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_isPlaybackActive(JNIEnv* /* env */, jobject /* thiz */, jlong handle)
+{
+    NativeHandle* native_handle = fromJLong(handle);
+    return native_handle && native_handle->playback_manager.status().active ? JNI_TRUE : JNI_FALSE;
+}
+
+//===================================================================================
+//===================================================================================
+// Whether the picture stands still: paused, at the end of the file, or after an error.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_isPlaybackStopped(JNIEnv* /* env */, jobject /* thiz */, jlong handle)
+{
+    NativeHandle* native_handle = fromJLong(handle);
+    if (native_handle == nullptr)
+    {
+        return JNI_FALSE;
+    }
+    const PlaybackStatus status = native_handle->playback_manager.status();
+    return status.active && (status.broken || status.speed_multiplier == 0) ? JNI_TRUE : JNI_FALSE;
 }
 
 //===================================================================================
@@ -1940,17 +2006,43 @@ Java_com_esp32camfpv_gscommon_NativeCore_setMt7612uFirmwareDirectory(JNIEnv* env
 
 //===================================================================================
 //===================================================================================
-// Sets the OpenIPC wfb-ng ground key path (copied out of the APK assets by Kotlin).
+// Set the writable WFB key path and the separate default copied from APK assets.
 extern "C" JNIEXPORT void JNICALL
-Java_com_esp32camfpv_gscommon_NativeCore_setOpenIpcKeyPath(JNIEnv* env,
-                                                            jobject /* thiz */,
-                                                            jstring path)
+Java_com_esp32camfpv_gscommon_NativeCore_setOpenIpcKeyPaths(JNIEnv* env, jobject, jstring custom, jstring bundled)
 {
 #if defined(GS_ENABLE_OPENIPC)
-    gs::openipc::OpenIpcWfbTransport::setKeyPath(fromJString(env, path));
+    gs::openipc::OpenIpcWfbTransport::setKeyPaths({fromJString(env, custom), fromJString(env, bundled)});
+#endif
+}
+
+//===================================================================================
+//===================================================================================
+// Deliver a pending native import to Android's activity poll loop.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_consumeWfbKeyRequest(JNIEnv*, jobject)
+{
+#if defined(GS_ENABLE_OPENIPC)
+    return gs::openipc::consumeWfbKeyRequest();
 #else
-    (void)env;
-    (void)path;
+    return JNI_FALSE;
+#endif
+}
+
+//===================================================================================
+//===================================================================================
+// Copy the bounded binary selection before returning from the Android callback.
+extern "C" JNIEXPORT void JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_finishWfbKeyRequest(JNIEnv* env, jobject, jbyteArray bytes, jstring error)
+{
+#if defined(GS_ENABLE_OPENIPC)
+    gs::openipc::WfbKeyInput input;
+    input.error = fromJString(env, error);
+    if (bytes != nullptr && env->GetArrayLength(bytes) == 64)
+    {
+        input.bytes.resize(64);
+        env->GetByteArrayRegion(bytes, 0, 64, reinterpret_cast<jbyte*>(input.bytes.data()));
+    }
+    gs::openipc::finishWfbKeyRequest(std::move(input));
 #endif
 }
 
@@ -2011,6 +2103,29 @@ Java_com_esp32camfpv_gscommon_NativeCore_getChosenAdapter(JNIEnv* /* env */, job
     std::lock_guard<std::mutex> lock(native_handle->mutex);
     const AndroidWifiScanTransport* transport = native_handle->transport_manager.activeMeasurementTransport();
     return transport != nullptr ? transport->chosenAdapter() : 0;
+}
+
+//===================================================================================
+//===================================================================================
+// Models of the connected adapters for the menu of the active mode that opens only one, empty = not connected.
+extern "C" JNIEXPORT void JNICALL
+Java_com_esp32camfpv_gscommon_NativeCore_setConnectedAdapters(JNIEnv* env,
+                                                               jobject /* thiz */,
+                                                               jlong handle,
+                                                               jstring model1,
+                                                               jstring model2)
+{
+    NativeHandle* native_handle = fromJLong(handle);
+    if (native_handle == nullptr)
+    {
+        return;
+    }
+    std::vector<std::string> models = {fromJString(env, model1), fromJString(env, model2)};
+    std::lock_guard<std::mutex> lock(native_handle->mutex);
+    if (AndroidWifiScanTransport* transport = native_handle->transport_manager.activeMeasurementTransport())
+    {
+        transport->setConnectedAdapters(std::move(models));
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -2291,6 +2406,8 @@ Java_com_esp32camfpv_gscommon_NativeCore_syncRendererOverlay(JNIEnv* env,
     if (clear_playback_picture)
     {
         native_handle->renderer.invalidateDisplayedFrame();
+        // Without the last received picture its flight OSD goes too, until the camera sends a new one.
+        native_handle->renderer.clearFlightOsd();
     }
     overlay_input.gs_thermal_status = native_handle->gs_thermal_status;
     overlay_input.battery_percent = native_handle->gs_battery_percent;

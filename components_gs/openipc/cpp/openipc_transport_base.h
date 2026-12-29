@@ -14,7 +14,6 @@
 #include "gs_runtime_platform_services.h"
 #include "gs_recordings_storage.h"
 #include "gs_top_overlay_shared.h"
-#include "openipc_recording_files.h"
 #include "openipc_session.h"
 
 namespace gs::openipc
@@ -149,6 +148,7 @@ public:
     }
     bool startExternalRecording(const std::string& path) override;
     void stopExternalRecording() override;
+    void waitForExternalRecording() override;
     bool isExternalRecording() const override;
 
 protected:
@@ -159,7 +159,7 @@ protected:
     void beginDeactivate();
     // Stops the session after the adapters stopped feeding it.
     void endDeactivate();
-    // True when no decoded picture arrived for a while (the "no video" banner).
+    // True when no decoded picture arrived recently.
     bool videoMissing() const;
     // Rows of the Statistics overlay for the mode (link, adapters, counters); built from
     // the helpers below.
@@ -239,7 +239,6 @@ private:
     bool m_osd_visible = false;
     // Layout preview of the Mavlink Elements pages (set by the menu, read by process()).
     std::atomic<bool> m_osd_preview{false};
-    RecordingFiles m_recording_files{m_session};
     bool m_live_suspended_for_playback = false;
 };
 

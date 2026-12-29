@@ -6,6 +6,8 @@ import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.content.res.AssetManager
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -174,23 +176,63 @@ object NativeCore {
         return if (filename.endsWith(".mp4", ignoreCase = true)) "video/mp4" else "video/x-msvideo"
     }
 
+    //===================================================================================
+    //===================================================================================
+    // Called by the native recorder when it has closed the file: shows it to other apps, or with "publish" false (there is
+    // no picture in it) deletes it. False when that failed: other apps do not see the file then.
     @JvmStatic
-    fun finalizeRecordingFd() {
-        val uri = pendingRecordingUri ?: return
-        val resolver = pendingRecordingResolver ?: return
+    fun finalizeRecordingFd(publish: Boolean): Boolean
+    {
+        val uri = pendingRecordingUri ?: return false
+        val resolver = pendingRecordingResolver ?: return false
         pendingRecordingUri = null
         pendingRecordingResolver = null
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return
-        }
-        try {
+        try
+        {
+            if (!publish)
+            {
+                return resolver.delete(uri, null, null) > 0
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
+            {
+                enterLegacyRecordingSize(resolver, uri)
+                return true
+            }
             @Suppress("InlinedApi")
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
             }
-            resolver.update(uri, values, null, null)
-        } catch (t: Throwable) {
+            return resolver.update(uri, values, null, null) > 0
+        }
+        catch (t: Throwable)
+        {
             Log.w(LOG_TAG, "finalizeRecordingFd failed", t)
+            return false
+        }
+    }
+
+    //===================================================================================
+    //===================================================================================
+    // Enters the size of a closed recording into its MediaStore row. Before Android 10 the system does that only when it
+    // scans the storage, normally at the next start; until then the file has no size for other apps. A scan of this one
+    // file would run in the background and be lost when the app exits right after a recording. The file is visible without
+    // the size too, so a failure is only logged.
+    private fun enterLegacyRecordingSize(resolver: ContentResolver, uri: Uri)
+    {
+        try
+        {
+            val size = resolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.SIZE, size)
+            }
+            if (size < 0 || resolver.update(uri, values, null, null) <= 0)
+            {
+                Log.w(LOG_TAG, "finalizeRecordingFd: no size entered for $uri")
+            }
+        }
+        catch (t: Throwable)
+        {
+            Log.w(LOG_TAG, "finalizeRecordingFd: no size entered for $uri", t)
         }
     }
 
@@ -235,11 +277,43 @@ object NativeCore {
     external fun setAssetManager(assetManager: AssetManager)
     external fun setSettingsPath(path: String)
     external fun setRecordingsPath(path: String)
-    external fun createHandle(gsDeviceId: Int): Long
+    //===================================================================================
+    //===================================================================================
+    // Use a hardware encoder with a known byte-buffer layout. A software HEVC encoder
+    // would compete with analog reception on the headset. Keep the AVI recorder if absent.
+    fun createHandle(gsDeviceId: Int): Long
+    {
+        val mime = "video/hevc"
+        val nv12 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+        val i420 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+        val codecs = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos }.getOrNull()
+        for (codec in codecs.orEmpty())
+        {
+            if (!codec.isEncoder || mime !in codec.supportedTypes) continue
+            if (Build.VERSION.SDK_INT >= 29)
+            {
+                if (!codec.isHardwareAccelerated) continue
+            }
+            else if (codec.name.startsWith("OMX.google.") || codec.name.startsWith("c2.android."))
+            {
+                continue
+            }
+            val colors = runCatching { codec.getCapabilitiesForType(mime).colorFormats }.getOrNull() ?: continue
+            if (nv12 in colors || i420 in colors)
+            {
+                return createNativeHandle(gsDeviceId, codec.name, nv12 !in colors)
+            }
+        }
+        return createNativeHandle(gsDeviceId, "", false)
+    }
+
+    private external fun createNativeHandle(gsDeviceId: Int, encoder: String, planar: Boolean): Long
     external fun describeHandle(handle: Long): String
     external fun getActiveTransportKind(handle: Long): Int
     // True while the user looks at recordings: the USB controllers keep the adapters closed, so the processor is free.
     external fun isReceptionPaused(): Boolean
+    external fun isPlaybackActive(handle: Long): Boolean
+    external fun isPlaybackStopped(handle: Long): Boolean
     external fun onExternalVideoFrameAvailable(generation: Long)
     external fun getAirApfpvModeState(handle: Long): Int
     external fun getPreferredApfpvCameraId(handle: Long): Int
@@ -270,13 +344,32 @@ object NativeCore {
     external fun startRawBroadcastUsb(handle: Long, fd: Int, resetBeforeInit: Boolean, stationSlot: Int): Int
     external fun setUsbLockDirectory(path: String)
     external fun setMt7612uFirmwareDirectory(path: String)
-    // OpenIPC wfb-ng ground key path (no effect in builds without OpenIPC).
-    external fun setOpenIpcKeyPath(path: String)
+    // OpenIPC WFB-ng provisioning (no effect in builds without OpenIPC).
+    external fun setOpenIpcKeyPaths(custom: String, bundled: String)
+    external fun consumeWfbKeyRequest(): Boolean
+    external fun finishWfbKeyRequest(bytes: ByteArray?, error: String)
+
+    //===================================================================================
+    //===================================================================================
+    // Resolve the current activity on the main thread in case Android recreated it.
+    fun pickWfbKey()
+    {
+        val activity = activityRef?.get() as? GsActivityBase
+        if (activity == null || activity.isFinishing || activity.isDestroyed)
+        {
+            finishWfbKeyRequest(null, "Import cancelled")
+            return
+        }
+        activity.pickWfbKey()
+    }
+
     external fun stopRawBroadcastUsb(handle: Long)
     external fun isRawBroadcastUsbRunning(handle: Long): Boolean
     external fun getRawBroadcastUsbAdapterCount(handle: Long): Int
     // Number of the adapter chosen for the active mode that opens only one, 0 = the most suitable one.
     external fun getChosenAdapter(handle: Long): Int
+    // Models of adapter 1 and 2 for the menu of the modes that open only one, empty = not connected.
+    external fun setConnectedAdapters(handle: Long, model1: String, model2: String)
     // slot: number of the adapter in the menu, 0 for a third one.
     external fun startWifiScanUsb(handle: Long, fd: Int, slot: Int): Boolean
     external fun stopWifiScanUsb(handle: Long)

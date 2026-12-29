@@ -11,4 +11,8 @@ namespace gs
 // Nullptr on devices without one.
 std::unique_ptr<IVideoEncoder> createLinuxH264Encoder();
 
+#ifdef GS_HAVE_ROCKCHIP_ENCODER
+std::unique_ptr<IVideoEncoder> createRockchipH265Encoder();
+#endif
+
 }

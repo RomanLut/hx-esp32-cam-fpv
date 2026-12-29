@@ -17,6 +17,9 @@ struct Mp4PlaybackControl
     std::function<int()> speed;
     // Takes pending single-step requests (paused playback): returns how many frames.
     std::function<int()> take_steps;
+    // Only installed for backends that can jump to a keyframe and decode forward.
+    std::atomic<int>* seek_ms = nullptr;
+    std::function<void(bool)> at_end;
     // Progress after each shown frame; speed is the multiplier actually applied.
     std::function<void(uint32_t current_ms, uint32_t total_ms, uint32_t frame, int speed)> progress;
 };
@@ -28,6 +31,7 @@ class IMp4PlaybackBackend
 {
 public:
     virtual ~IMp4PlaybackBackend() = default;
+    virtual bool canSeek() const { return false; }
     // Runs on the playback thread until the file ended, failed or *control.stop is set.
     // Returns an error message, empty on success.
     virtual std::string playMp4(const std::string& path, const Mp4PlaybackControl& control) = 0;
@@ -36,12 +40,13 @@ public:
 //===================================================================================
 //===================================================================================
 // Playback manager that also plays MP4 files, when a backend for them is installed: connects the keys (speed, pause,
-// single steps) and the progress bar with it.
+// single steps and relative seeks) and the progress bar with it.
 class Mp4PlaybackManager : public PlaybackManager
 {
 public:
     // nullptr leaves MP4 files unplayable.
     void setMp4Backend(IMp4PlaybackBackend* backend);
+    bool seekRelative(int milliseconds) override;
 
 protected:
     // Before the playback thread starts, with whether the file is an MP4.
@@ -54,7 +59,7 @@ protected:
 private:
     // MP4 pictures depend on earlier ones: no reverse speeds while one plays.
     int minSpeedIndex() const override;
-    // The MP4 worker returns at the end of the file: no forward speeds after that.
+    // The last picture stays paused until the user seeks back or exits.
     int maxSpeedIndex() const override;
 
     // For the whole playback, including the paused last picture after the end.

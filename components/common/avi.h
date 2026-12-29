@@ -89,8 +89,8 @@ typedef struct {
 
 typedef struct { 
     uint32_t fcc;      // '00dc' or '01wb'
-    uint32_t dwFlags;  // 0
-    uint32_t dwOffset; // offset of the chunk from the start of 'movi' list
+    uint32_t dwFlags;  // 0x10: key frame (0 in files of older versions)
+    uint32_t dwOffset; // offset of the chunk from the 'movi' identifier: 4 for the first one (0 in files of older versions)
     uint32_t dwSize;   // size of the chunk
 } avi_idx_entry_t;
 
@@ -103,12 +103,13 @@ extern size_t moviSize;
 
 extern uint8_t aviHeader[AVI_HEADER_LEN];
 
-extern void prepAviBuffers();
+extern bool prepAviBuffers();
 extern void prepAviIndex();
 extern void finalizeAviIndex(uint16_t frameCnt);
 extern size_t writeAviIndex(uint8_t* clientBuf, size_t buffSize);
-extern void buildAviHdr(uint8_t FPS, int frameWidth, int frameHeight, uint16_t frameCnt);
-extern void buildUnfinishedAviHdr(uint8_t FPS, int frameWidth, int frameHeight);
+extern uint16_t fitAviFrames(uint16_t frameCnt, size_t fileSize, bool withIndex, size_t& fileEnd);
+extern void buildAviHdr(uint32_t rate, uint32_t scale, int frameWidth, int frameHeight, uint16_t frameCnt);
+extern void buildUnfinishedAviHdr(uint32_t rate, uint32_t scale, int frameWidth, int frameHeight);
 extern void buildAviIdx(size_t dataSize);
 uint16_t readAviLe16(const uint8_t* data);
 uint32_t readAviLe32(const uint8_t* data);

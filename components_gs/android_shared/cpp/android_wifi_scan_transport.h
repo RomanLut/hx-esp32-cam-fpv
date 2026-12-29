@@ -3,7 +3,9 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "gs_wifi_scan_transport.h"
 #include "devourer/src/IRadio.h"
@@ -46,8 +48,17 @@ public:
     bool isUsbAdapterRunning() const;
     // Number of the adapter that the user chose for the mode, 0 = the most suitable one. A chosen adapter that is missing or
     // cannot do it is replaced by the most suitable one too.
-    virtual int chosenAdapter() const { return 0; }
+    int chosenAdapter() const { return followsAdapterChoice() ? m_chosen_adapter.load() : 0; }
+    // The TX Adapter of the menu. It also receives.
+    void setTxInterface(const std::string& interface) override;
     int  activeUsbFd() const;
+    // Models of the adapters with a number, by it, empty = not connected. This transport opens only one of them, so whoever
+    // opens it tells about the others.
+    void setConnectedAdapters(std::vector<std::string> models);
+    std::vector<std::string> copyInterfaceModels() const override;
+    std::vector<std::string> copyInterfaceStatusLines() const override;
+    bool supportsNetworkInterfaceStatus() const override { return !followsAdapterChoice(); }
+    bool canUseInterface(const std::string& interface) const override;
 
 protected:
     void setMonitorChannel(int channel) override;
@@ -59,6 +70,8 @@ protected:
     // False: the driver does not bring the radio up and receives nothing by itself, controlLoop()
     // does all that with openRadio().
     virtual bool receivesPackets() const { return true; }
+    // Whether the mode has the TX Adapter menu. Such a mode needs the samples of the receiver.
+    virtual bool followsAdapterChoice() const { return false; }
     // Every received frame, on the driver's receive thread.
     virtual void onFrame(const Packet& packet);
     // Called on the thread that handles the USB events before it begins.
@@ -93,6 +106,7 @@ private:
     // mode switch on the render thread, which would free the USB context in the middle of it.
     std::mutex                  m_lifecycle_mutex;
     std::shared_ptr<IRadio> m_device;
+    std::vector<std::string>    m_adapter_models  = std::vector<std::string>(2);
     // IRadio has no should_stop getter (only StopRxLoop()), so this transport
     // tracks its own stop flag alongside calling StopRxLoop() on the device.
     std::atomic<bool>           m_device_should_stop = {false};
@@ -108,6 +122,7 @@ private:
     std::shared_ptr<devourer::UsbDeviceLock> m_usb_lock;
     int                         m_active_usb_fd   = -1;
     std::atomic<int>            m_adapter_slot    = {0};
+    std::atomic<int>            m_chosen_adapter  = {0};
     std::atomic<int>            m_nextChannel     = {0};
     // Counts the requests, so that asking for the same channel again is answered too.
     std::atomic<uint32_t>       m_channelRequest  = {0};

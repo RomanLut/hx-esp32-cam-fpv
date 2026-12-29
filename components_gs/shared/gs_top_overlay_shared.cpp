@@ -1,6 +1,8 @@
 #include "gs_top_overlay_shared.h"
 
 #include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -18,6 +20,8 @@ namespace gs::imgui
 {
 namespace
 {
+
+namespace ui = gs::menu::imgui;
 
 constexpr float kOverlayChipGap = 6.0f;
 constexpr float kOverlayBannerGap = 6.0f;
@@ -47,7 +51,7 @@ struct OverlayChipSpec
 
 //===================================================================================
 //===================================================================================
-// Draws inset top overlay chips, wrapping to the next row when the next chip would overflow.
+// Draws status chips with the menu font and wraps rows and long banners to the viewport.
 float drawOverlayChipStrip(const std::vector<OverlayChipSpec>& chips,
                            float start_y,
                            float overlay_width,
@@ -60,18 +64,28 @@ float drawOverlayChipStrip(const std::vector<OverlayChipSpec>& chips,
         return 0.0f;
     }
 
-    const float osd_scale = gs::menu::imgui::calcOsdScale(ImGui::GetIO().DisplaySize.y);
+    const float osd_scale = ui::calcOsdScale(ImGui::GetIO().DisplaySize.y);
     const float resolved_height = std::max(20.0f, ImGui::GetIO().DisplaySize.y * 0.04f);
+    // The menu font is already sized for the surface. The default ImGui font on
+    // Linux has a fixed global scale, so use explicit pixels for both layout and drawing.
+    ImFont* const font = ui::menuFont();
+    const float font_size = std::min(font->FontSize, resolved_height - 2.0f * osd_scale);
+    const float padding = 8.0f * osd_scale;
     const float row_gap = kOverlayChipGap * osd_scale;
     const ImVec2 window_pos = ImGui::GetWindowPos();
     // Content-region/window-size helpers are unreliable here because this fullscreen
     // overlay uses absolute drawing and can be replayed into VR eye viewports.
     const float left_x = std::max(0.0f, horizontal_margin);
     const float available_width = std::max(0.0f, overlay_width - (left_x * 2.0f));
+    const float text_width = available_width - 2.0f * padding;
+    if (text_width <= 0.0f)
+    {
+        return 0.0f;
+    }
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     float x = left_x;
     float y = start_y;
-    bool drew_chip = false;
+    float row_height = 0.0f;
 
     for (size_t i = 0; i < chips.size(); ++i)
     {
@@ -81,34 +95,39 @@ float drawOverlayChipStrip(const std::vector<OverlayChipSpec>& chips,
             continue;
         }
 
-        const ImVec2 text_size = ImGui::CalcTextSize(chip.text.c_str());
-        const float chip_width = chip.width > 0.0f ? chip.width * osd_scale : std::max(44.0f, 16.0f + text_size.x);
-        if (x > left_x && available_width > 0.0f && (x - left_x) + chip_width > available_width)
+        const char* text = chip.text.c_str();
+        ImVec2 text_size = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text);
+        const float wrap_width = text_size.x > text_width ? text_width : 0.0f;
+        if (wrap_width > 0.0f)
+        {
+            text_size = font->CalcTextSizeA(font_size, FLT_MAX, wrap_width, text);
+        }
+        const float min_width = (chip.width > 0.0f ? chip.width : 44.0f) * osd_scale;
+        const float chip_width = std::min(available_width, std::max(min_width, std::ceil(text_size.x + 2.0f * padding)));
+        const float chip_height = resolved_height + (text_size.y - font_size);
+        if (x > left_x && (x - left_x) + chip_width > available_width)
         {
             x = left_x;
-            y += resolved_height + row_gap;
+            y += row_height + row_gap;
+            row_height = 0.0f;
         }
-
-        const ImVec4 bg = chip.warning ? ImVec4(0.95f, 0.73f, 0.05f, 0.92f)
-                                      : chip.alert ? ImVec4(0.54f, 0.29f, 0.29f, 0.80f)
-                                                   : ImVec4(0.42f, 0.42f, 0.42f, 0.80f);
+        row_height = std::max(row_height, chip_height);
 
         // The fullscreen overlay window is shared with OSD/menu drawing, so draw
         // chips with absolute coordinates instead of relying on ImGui item cursor state.
         const ImVec2 chip_min(window_pos.x + x, window_pos.y + y);
-        const ImVec2 chip_max(chip_min.x + chip_width, chip_min.y + resolved_height);
-        const ImVec2 text_pos(chip_min.x + std::max(0.0f, (chip_width - text_size.x) * 0.5f),
-                              chip_min.y + std::max(0.0f, (resolved_height - text_size.y) * 0.5f));
-        draw_list->AddRectFilled(chip_min, chip_max, ImGui::ColorConvertFloat4ToU32(bg));
-        const ImU32 text_color = chip.warning ? IM_COL32(20, 20, 20, 255)
-                                              : ImGui::GetColorU32(ImGuiCol_Text);
-        draw_list->AddText(text_pos, text_color, chip.text.c_str());
+        const ImVec2 chip_max(chip_min.x + chip_width, chip_min.y + chip_height);
+        const ImVec2 text_pos(std::round(chip_min.x + (chip_width - text_size.x) * 0.5f),
+                              std::round(chip_min.y + (chip_height - text_size.y) * 0.5f));
+        const ImU32 bg = chip.warning ? ui::kColorSelected : chip.alert ? ui::kColorError : ui::kColorRow;
+        const ImU32 text_color = chip.warning ? ui::kColorSelectedText : ui::kColorName;
+        draw_list->AddRectFilled(chip_min, chip_max, bg);
+        draw_list->AddText(font, font_size, text_pos, text_color, text, nullptr, wrap_width);
 
         x += chip_width + row_gap;
-        drew_chip = true;
     }
 
-    return drew_chip ? (y - start_y) + resolved_height : 0.0f;
+    return (y - start_y) + row_height;
 }
 
 //===================================================================================

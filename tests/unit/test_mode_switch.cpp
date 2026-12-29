@@ -38,6 +38,7 @@
 #include "fake_usb_radio.h"
 #include "fec.h"
 #include "fec_block_decoder.h"
+#include "flight_osd.h"
 #include "gs_analog_radio.h"
 #include "gs_analog_sample_recorder.h"
 #include "gs_analog_search.h"
@@ -53,6 +54,7 @@
 #include "gs_spectrum_model.h"
 #include "gs_spectrum_sweep.h"
 #include "gs_wifi_scan_model.h"
+#include "openipc_wfb_key.h"
 #include "realtek_iq_stream.h"
 #include "settings_storage.h"
 
@@ -144,7 +146,7 @@ public:
         s_groundstation_config.transportKind = initial;
         s_openipcConfig = {};
         std::ofstream((m_directory / "gs.key").string()) << std::string(64, 'k');
-        gs::openipc::OpenIpcWfbTransport::setKeyPath((m_directory / "gs.key").string());
+        gs::openipc::OpenIpcWfbTransport::setKeyPaths({"gs.key", (m_directory / "gs.key").string()});
 
         s_runtimeCore.resetState(1);
         m_manager = std::make_unique<AndroidTransportManager>();
@@ -319,6 +321,7 @@ class FileRecordingsStorage final : public RecordingsStorage
 {
 public:
     explicit FileRecordingsStorage(std::string directory) : m_directory(std::move(directory)) {}
+    ~FileRecordingsStorage() override { stopRecording("test"); }
 
 protected:
     bool queryGroundStorageStatus(GroundStorageStatus& status) const override
@@ -331,21 +334,27 @@ protected:
     std::string sampleRecordingDirectory() const override { return m_directory; }
     bool openRecordingFile(const std::string& path) override
     {
+        m_path = path;
         m_file = std::fopen(path.c_str(), "wb");
         return m_file != nullptr;
     }
     bool writeRecordingData(const void* data, size_t size) override { return std::fwrite(data, 1, size, m_file) == size; }
     bool seekRecordingFile(long offset, int origin) override { return std::fseek(m_file, offset, origin) == 0; }
-    bool flushRecordingFile() override { return std::fflush(m_file) == 0; }
-    bool closeRecordingFile() override
+    bool flushRecordingFile(bool) override { return std::fflush(m_file) == 0; }
+    bool truncateRecordingFile(uint64_t size) override
+    {
+        return std::fflush(m_file) == 0 && ftruncate(fileno(m_file), static_cast<off_t>(size)) == 0 && std::fseek(m_file, 0, SEEK_END) == 0;
+    }
+    bool closeRecordingFile(bool keep) override
     {
         const bool closed = std::fclose(m_file) == 0;
         m_file = nullptr;
-        return closed;
+        return (keep || std::filesystem::remove(m_path)) && closed;
     }
 
 private:
     std::string m_directory;
+    std::string m_path;
     std::FILE* m_file = nullptr;
 };
 
@@ -673,6 +682,37 @@ TEST(ModeSwitch, EveryModeToEveryOtherWithoutAdapter)
     }
 }
 
+// The last picture goes at a mode change, and the flight OSD of its camera with it. Choosing the active mode again
+// changes nothing.
+TEST(ModeSwitch, TheFlightOsdGoesWithTheLastPicture)
+{
+    constexpr uint8_t kMark = 'Z';
+    const auto osdShown = []() { return s_flightOSD.copyBuffer().screenLow[3][5] == kMark; };
+    OSDBuffer osd = {};
+    osd.screenLow[3][5] = kMark;
+    for (TransportKind from : kModes)
+    {
+        for (TransportKind to : kModes)
+        {
+            RunningGs gs(from);
+            REQUIRE(gs.started());
+            if (from == TransportKind::RawBroadcast)
+            {
+                s_flightOSD.setBuffer(osd);
+                CHECK(gs.chooseMode(from));
+                CHECK(osdShown());
+            }
+            s_flightOSD.setBuffer(osd);
+            CHECK(gs.chooseMode(to));
+            if (from != to && osdShown())
+            {
+                test::reportFailure(__FILE__, __LINE__, modeName(from) + " -> " + modeName(to) + ": the old flight OSD stays");
+            }
+        }
+    }
+    s_flightOSD.clear();
+}
+
 // Leaving Wi-Fi scan mode froze the GS: the radio outlived its libusb context and its
 // power-down never returned. The switch itself, on the menu's thread, must end the radio.
 TEST(ModeSwitch, LeavingWifiScanEndsTheRadioBeforeItsUsbConnection)
@@ -829,9 +869,13 @@ public:
         Video,
     };
     std::atomic<Signal> signal{Signal::Video};
+    // The video goes on with new blocks. The first ones are repeated all the time, and only count once: checking the video of
+    // a binding takes them all, so without this there would be no picture after it. Needs prepareBinding().
+    std::atomic<bool> has_more_video{false};
 
     void prepareBinding(uint32_t receiver)
     {
+        makeVideo(kVideoBlocks, m_more_pieces);
         std::mt19937 random(17);
         avatar_test::Conditions conditions;
         conditions.answer = true;
@@ -865,26 +909,7 @@ public:
     explicit FakeAvatarReceiver(fakeusb::Chip chip)
         : m_one_antenna(chip == fakeusb::Chip::Rtl8822E)
     {
-        std::mt19937 random(31);
-        avatar_test::Conditions conditions;
-        conditions.level = 300.0f;
-        for (int n = 0; n < 8; n++)
-        {
-            avatar_test::Content content;
-            content.number = static_cast<uint8_t>(n);
-            content.video.assign(500, static_cast<uint8_t>(n + 1));
-            conditions.late_us = 6.5 + (n % 4 >= 2 ? 4 * gs::avatar::kSymbolUs : 0.0);
-            if (!m_one_antenna)
-            {
-                m_pieces[0].push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random));
-                continue;
-            }
-            for (size_t antenna = 0; antenna < 2; antenna++)
-            {
-                conditions.level = antenna == 0 ? 160.0f : 280.0f;
-                m_pieces[antenna].push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random, gs::avatar::PieceFormat::OneAntenna));
-            }
-        }
+        makeVideo(0, m_pieces);
     }
 
     int nextPacket(uint8_t* buffer)
@@ -919,9 +944,11 @@ public:
         if (m_packet == 0)
         {
             m_signal = m_sends_pieces ? signal.load() : Signal::Silent;
+            // From the first of them on, or the ones before would be missing.
+            m_sends_more = m_bank % kVideoBlocks == 0 ? has_more_video.load() : m_sends_more;
         }
         const auto& samples = m_signal == Signal::Silent ? s_silence :
-                              m_signal == Signal::Video ? m_pieces[m_antenna][m_bank % 8] :
+                              m_signal == Signal::Video ? (m_sends_more ? m_more_pieces : m_pieces)[m_antenna][m_bank % kVideoBlocks] :
                               m_replies[(m_signal == Signal::Discovery ? 0 : 4) + part];
         const auto* bank = reinterpret_cast<const uint8_t*>(samples.data());
         constexpr size_t kLarge = 16352;
@@ -972,11 +999,45 @@ public:
     }
 
 private:
+    static constexpr int kVideoBlocks = 8;
+    using Pieces = std::array<std::vector<std::vector<uint64_t>>, 2>;
+
+    // Blocks with pictures, numbered from `first` on.
+    void makeVideo(int first, Pieces& pieces) const
+    {
+        std::mt19937 random(31);
+        avatar_test::Conditions conditions;
+        conditions.level = 300.0f;
+        for (int n = 0; n < kVideoBlocks; n++)
+        {
+            avatar_test::Content content;
+            content.number = static_cast<uint8_t>(first + n);
+            // The gauge measures recent video, not beacon traffic. Give the fake decoder
+            // an Annex-B first slice and the Avatar suffix SEI that ends each picture.
+            content.video = {0, 0, 1, 0x02, 1, 0x80};
+            content.video.resize(494, static_cast<uint8_t>(n + 1));
+            content.video.insert(content.video.end(), {0, 0, 1, 0x50, 1, 0x80});
+            conditions.late_us = 6.5 + (n % 4 >= 2 ? 4 * gs::avatar::kSymbolUs : 0.0);
+            if (!m_one_antenna)
+            {
+                pieces[0].push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random));
+                continue;
+            }
+            for (size_t antenna = 0; antenna < 2; antenna++)
+            {
+                conditions.level = antenna == 0 ? 160.0f : 280.0f;
+                pieces[antenna].push_back(avatar_test::makePiece(content, n % 4, 4, conditions, random, gs::avatar::PieceFormat::OneAntenna));
+            }
+        }
+    }
+
     const bool m_one_antenna;
     Signal m_signal = Signal::Silent;
     std::vector<std::vector<uint64_t>> m_replies;
     // Of each antenna with the RTL8812EU. The first ones have both with the RTL8812BU.
-    std::array<std::vector<std::vector<uint64_t>>, 2> m_pieces;
+    Pieces m_pieces;
+    Pieces m_more_pieces;
+    bool m_sends_more = false;
     size_t m_antenna = 0;
     int m_starts = 0;
     bool m_sends_pieces = false;
@@ -1021,6 +1082,7 @@ TEST(ModeSwitch, AvatarDirectBinding)
     REQUIRE(waitUntil([]() { return gs::avatar::settings().isPaired(); }, std::chrono::seconds(15)));
     CHECK_EQ(gs::avatar::settings().goggles, id);
     CHECK_EQ(gs::avatar::settings().vtx, 0x19112233u);
+    receiver.has_more_video = true;
     CHECK(waitUntil([&]() { return avatar.videoQuality() > 0.5f; }, std::chrono::seconds(30)));
     // The VTX would leave during a pause.
     CHECK_EQ(fakeusb::programStarts(), starts);
@@ -1061,11 +1123,12 @@ static void checkAvatarReceivesAllBlocks(fakeusb::Chip chip)
         REQUIRE(fd >= 0);
         const AndroidAvatarTransport& avatar = gs.manager().avatarTransport();
         CHECK(waitUntil([&]() { return avatar.videoQuality() > 0.5f; }, std::chrono::seconds(60)));
-        // The strength of the signal is there as soon as there are pictures, right after the channel.
+        // The estimated SNR follows the channel. A missing picture has no extra warning chip.
         CHECK(waitUntil([&]()
                         {
                             const std::vector<gs::imgui::ExternalLinkChip> chips = avatar.overlayChips();
-                            return chips.back().text == "No video" || (chips.size() > 1 && chips[1].text.ends_with("dBm"));
+                            return chips.size() >= 2 && chips[1].text.starts_with("SNR: ") &&
+                                   (chips[1].text.ends_with(" dB") || (chips.size() == 2 && chips[1].text == "SNR: -"));
                         }));
         CHECK(waitUntil([]() { return fakeusb::counters().packets_sent > 200; }, std::chrono::seconds(20)));
         CHECK_EQ(fakeusb::programParameter(80), static_cast<uint32_t>(gs::avatar::piecePlan().first_beacon));
@@ -1290,7 +1353,8 @@ static void checkAnalogPicture(fakeusb::Chip chip)
         CHECK(waitUntil([]() { return fakeusb::programStarts() == 1; }));
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         CHECK_EQ(pictures.load(), 0);
-        CHECK(analog.overlayChips().back().text == "No video");
+        CHECK_EQ(analog.overlayChips().size(), 2u);
+        CHECK(analog.overlayChips().back().text.starts_with("SNR: "));
 
         gs::analog::selectChannel(gs::analog::channelIndex("A3"));
         CHECK(waitUntil([&]() { return pictures > 3; }));
@@ -1307,8 +1371,9 @@ static void checkAnalogPicture(fakeusb::Chip chip)
             const std::vector<gs::imgui::ExternalLinkChip> chips = analog.overlayChips();
             int received = 0;
             int shown = 0;
-            return chips.size() == 3 && !chips[1].alert && chips[2].alert && std::sscanf(chips[1].text.c_str(), "PAL %d FPS", &received) == 1 &&
-                   std::sscanf(chips[2].text.c_str(), "%d", &shown) == 1 && chips[2].text == std::to_string(shown) && shown > 0 && std::abs(2 * shown - received) <= 8;
+            return chips.size() == 4 && chips[1].text.ends_with(" dB") && !chips[2].alert && chips[3].alert &&
+                   std::sscanf(chips[2].text.c_str(), "PAL %d FPS", &received) == 1 &&
+                   std::sscanf(chips[3].text.c_str(), "%d", &shown) == 1 && chips[3].text == std::to_string(shown) && shown > 0 && std::abs(2 * shown - received) <= 8;
         };
         CHECK(waitUntil(numbers_are_right, std::chrono::seconds(4)));
         // The Statistics overlay follows once a second. Decoding and drawing have one or two threads.
@@ -1338,11 +1403,11 @@ static void checkAnalogPicture(fakeusb::Chip chip)
 
         // The last picture stays on another channel without a camera.
         gs::analog::selectChannel(gs::analog::channelIndex("A4"));
-        CHECK(waitUntil([&]() { return fakeusb::programStarts() == 3 && analog.overlayChips().back().text == "No video"; }));
+        CHECK(waitUntil([&]() { return fakeusb::programStarts() == 3 && analog.overlayChips().size() == 2; }));
         std::this_thread::sleep_for(std::chrono::milliseconds(700));
         CHECK(analog.isPictureShown());
         CHECK(std::abs(middle - 128) < 12);
-        CHECK(waitUntil([]() { return analogStatistics().at("Sync") == "no video"; }));
+        CHECK(waitUntil([]() { return analogStatistics().at("Sync") == "unlocked"; }));
         gs::analog::selectChannel(gs::analog::channelIndex("A3"));
         const int before = pictures;
         CHECK(waitUntil([&]() { return pictures > before; }));
@@ -1431,11 +1496,11 @@ TEST(ModeSwitch, AnalogKeepsTheLastGoodPicture)
             // The status line follows after half a second. A camera that was there for less than 0.2 s leaves no snow.
             // The camera of the test may need several times as long as a real one to compute its samples.
             constexpr std::chrono::seconds kLong(20);
-            REQUIRE(waitUntil([&]() { return pictures > before + 30 && analog.overlayChips().back().text != "No video"; }, kLong));
+            REQUIRE(waitUntil([&]() { return pictures > before + 30 && analog.overlayChips().size() == 4; }, kLong));
             CHECK(!gs::analog::pictureStalled());
             std::this_thread::sleep_for(std::chrono::milliseconds(3 * round));
             camera.setAntennas(gone, gone);
-            CHECK(waitUntil([&]() { return analog.overlayChips().back().text == "No video"; }));
+            CHECK(waitUntil([&]() { return analog.overlayChips().size() == 2; }));
             // Like an analog receiver it goes on with snow for three seconds, and then the good picture is back.
             CHECK(snow() > 0.2);
             CHECK(!gs::analog::pictureStalled());
@@ -1736,24 +1801,29 @@ TEST(ModeSwitch, OpenIpcRecordsIntoAReadableFile)
         REQUIRE(gs.chooseMode(TransportKind::OpenIpcWfb));
         storage.toggleRecording(0, 0, "test");
         CHECK(storage.isRecording());
-        int found = 0;
-        for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd"))
+        const auto descriptor = [&directory]()
         {
-            std::error_code error;
-            const std::filesystem::path target = std::filesystem::read_symlink(entry.path(), error);
-            if (!error && target.parent_path() == directory && target.extension() == ".mp4")
+            for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd"))
             {
-                found++;
-                CHECK_EQ(fcntl(std::stoi(entry.path().filename().string()), F_GETFL) & O_ACCMODE, O_RDWR);
+                std::error_code error;
+                const std::filesystem::path target = std::filesystem::read_symlink(entry.path(), error);
+                if (!error && target.parent_path() == directory && target.extension() == ".mp4")
+                {
+                    return std::stoi(entry.path().filename().string());
+                }
             }
-        }
-        CHECK_EQ(found, 1);
+            return -1;
+        };
+        // The thread of the recorder creates it.
+        REQUIRE(waitUntil([&]() { return descriptor() >= 0; }));
+        CHECK_EQ(fcntl(descriptor(), F_GETFL) & O_ACCMODE, O_RDWR);
         storage.toggleRecording(0, 0, "test");
         CHECK(!storage.isRecording());
         CHECK(storage.recordingAlert().empty());
     }
     s_recordingsStorage = nullptr;
-    CHECK_EQ(storage.listRecordings().size(), size_t{1});
+    // No video came, and an empty file is of no use.
+    CHECK_EQ(storage.listRecordings().size(), size_t{0});
     std::filesystem::remove_all(directory);
 }
 
@@ -2177,7 +2247,7 @@ TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)
         CHECK_EQ(fakeusb::analyzerRate(), 4);
         CHECK(gs::analog::highDetailState() == HighDetailState::Unknown);
 
-        gs::analog::setHighDetail(true);
+        gs::analog::setDetail(gs::analog::Detail::High);
         CHECK(waitUntil([&]() { return !analog.isUsbAdapterRunning(); }));
         CHECK_EQ(fakeusb::isUsb3(), usb3);
         CHECK(gs::analog::highDetailState() == HighDetailState::Unknown);
@@ -2216,7 +2286,7 @@ TEST(ModeSwitch, AnalogHighDetailNeedsUsb3)
             CHECK(waitForPictures(768));
             CHECK(gs::analog::sampleRecorder().isRecording());
         }
-        gs::analog::setHighDetail(false);
+        gs::analog::setDetail(gs::analog::Detail::Normal);
         CHECK(waitForPictures(384));
         CHECK(gs::analog::highDetailState() == HighDetailState::Unknown);
         CHECK_EQ(analog.getTransportMessage(), "");
@@ -2271,7 +2341,7 @@ TEST(ModeSwitch, AnalogWithoutHighDetailThatDoesNotWork)
         });
         fakeusb::setChip(fakeusb::Chip::Rtl8822B);
         fakeusb::setUsb3Port(true);
-        gs::analog::setHighDetail(true);
+        gs::analog::setDetail(gs::analog::Detail::High);
         REQUIRE(gs.chooseMode(TransportKind::Analog));
         REQUIRE(gs.openAdapter() >= 0);
         CHECK(waitUntil([&]() { return !analog.isUsbAdapterRunning(); }));
@@ -2292,7 +2362,7 @@ TEST(ModeSwitch, AnalogWithoutHighDetailThatDoesNotWork)
         gs::analog::selectChannel(gs::analog::channelIndex("A3"));
         CHECK(picturesCome());
         CHECK_EQ(analog.getTransportMessage(), hint);
-        gs::analog::setHighDetail(false);
+        gs::analog::setDetail(gs::analog::Detail::Normal);
         CHECK(waitUntil([&]() { return analog.getTransportMessage().empty(); }));
         CHECK(picturesCome());
         CHECK(gs.chooseMode(TransportKind::APFPV));
@@ -2308,13 +2378,12 @@ TEST(ModeSwitch, AnalogSettingsAreSaved)
     CHECK(!gs::analog::widePicture());
     CHECK(!gs::analog::highDetail());
     const gs::analog::PictureSettings defaults;
-    CHECK_EQ(gs::analog::pictureSettings().sharp_scaling, defaults.sharp_scaling);
     CHECK_EQ(gs::analog::pictureSettings().sharpness, 0);
     gs::analog::selectChannel(gs::analog::channelIndex("R7"));
     gs::analog::setWidePicture(true);
-    gs::analog::setHighDetail(true);
+    gs::analog::setDetail(gs::analog::Detail::High);
     gs::analog::PictureSettings picture;
-    picture.sharp_scaling = !defaults.sharp_scaling;
+    s_settingsStorage["gs"]["analog_sharp_scaling"] = "0";
     picture.sharpness = 2;
     picture.brightness = -1;
     picture.contrast = 1;
@@ -2324,21 +2393,33 @@ TEST(ModeSwitch, AnalogSettingsAreSaved)
     s_settingsStorage.saveGroundStationConfig();
     gs::analog::selectChannel(0);
     gs::analog::setWidePicture(false);
-    gs::analog::setHighDetail(false);
+    gs::analog::setDetail(gs::analog::Detail::Normal);
     gs::analog::setPictureSettings(defaults);
     s_settingsStorage.read();
     s_settingsStorage.loadGroundStationConfig();
     CHECK_EQ(gs::analog::selectedChannel(), gs::analog::channelIndex("R7"));
     CHECK(gs::analog::widePicture());
     CHECK(gs::analog::highDetail());
-    CHECK_EQ(gs::analog::pictureSettings().sharp_scaling, !defaults.sharp_scaling);
+    CHECK(!s_settingsStorage["gs"].has("analog_sharp_scaling"));
     CHECK_EQ(gs::analog::pictureSettings().sharpness, 2);
     CHECK_EQ(gs::analog::pictureSettings().brightness, -1);
     CHECK_EQ(gs::analog::pictureSettings().contrast, 1);
     CHECK_EQ(gs::analog::pictureSettings().saturation, -gs::analog::PictureSettings::kSteps);
+    CHECK(!s_settingsStorage["gs"].has("analog_high_detail"));
+    gs::analog::setDetail(gs::analog::Detail::Smooth);
+    s_settingsStorage.saveGroundStationConfig();
+    gs::analog::setDetail(gs::analog::Detail::Normal);
+    s_settingsStorage.read();
+    s_settingsStorage.loadGroundStationConfig();
+    CHECK(gs::analog::detail() == gs::analog::Detail::Smooth);
+    CHECK(!gs::analog::highDetail());
+    s_settingsStorage["gs"].remove("analog_detail");
+    s_settingsStorage["gs"]["analog_high_detail"] = "1";
+    s_settingsStorage.loadGroundStationConfig();
+    CHECK(gs::analog::highDetail());
     gs::analog::selectChannel(0);
     gs::analog::setWidePicture(false);
-    gs::analog::setHighDetail(false);
+    gs::analog::setDetail(gs::analog::Detail::Normal);
     gs::analog::setPictureSettings(defaults);
     s_settingsStorage.saveGroundStationConfig();
 }
@@ -2599,6 +2680,55 @@ TEST(FecBlockDecoder, DoesNotWaitForAnUnpluggedRadio)
     }
 }
 
+//===================================================================================
+//===================================================================================
+// Simulate the USB drive with a directory inside the running GS fixture.
+std::future<gs::openipc::WfbKeyInput> gs::openipc::pickWfbKey()
+{
+    return std::async(std::launch::async, readUsbKey, "usb");
+}
+
+TEST(ModeSwitch, OpenIpcWfbKeyChangesKeepTheAdapter)
+{
+    RunningGs gs(TransportKind::OpenIpcWfb);
+    REQUIRE(gs.openAdapter() >= 0);
+    std::filesystem::create_directory("usb");
+    const auto import = []()
+    {
+        {
+            std::lock_guard<std::mutex> lock(s_transport_mutex);
+            s_openipcControl->importWfbKey();
+        }
+        for (int i = 0; i < 200; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::lock_guard<std::mutex> lock(s_transport_mutex);
+            const auto result = s_openipcControl->wfbKeyMessage();
+            if (result != "Looking for gs.key...")
+            {
+                return result;
+            }
+        }
+        return std::string();
+    };
+    std::ofstream("usb/gs.key") << std::string(64, 'x');
+    CHECK_EQ(import(), "Custom key saved");
+    CHECK(std::filesystem::exists("gs.key"));
+    std::ofstream("usb/gs.key") << "invalid";
+    CHECK_EQ(import(), "Invalid or unreadable gs.key");
+    {
+        std::lock_guard<std::mutex> lock(s_transport_mutex);
+        CHECK(s_openipcControl->usesCustomWfbKey());
+        s_openipcControl->restoreWfbKey();
+        CHECK(!s_openipcControl->usesCustomWfbKey());
+        CHECK_EQ(s_openipcControl->wfbKeyMessage(), "Default key active");
+    }
+    CHECK(!std::filesystem::exists("gs.key"));
+    CHECK_EQ(fakeusb::liveRadios(), 1);
+    CHECK_EQ(fakeusb::counters().radios_created, 1);
+    checkNoViolations("WFB key change");
+}
+
 TEST(ModeSwitch, ChoosingTheActiveModeKeepsItsAdapter)
 {
     RunningGs gs(TransportKind::OpenIpcWfb);
@@ -2685,27 +2815,38 @@ TEST(ModeSwitch, AdapterOneTransmitsWhenItOpensLast)
 }
 
 // The menu offers two adapters, and whoever opens one asks for the choice.
-TEST(ModeSwitch, AvatarUsesTheChosenAdapter)
+TEST(ModeSwitch, AvatarAndAnalogUseTheChosenAdapter)
 {
-    RunningGs gs(TransportKind::WifiChannelScan);
-    const auto choice = [&gs]() { return gs.manager().activeMeasurementTransport()->chosenAdapter(); };
-    CHECK_EQ(choice(), 0);
-    s_groundstation_config.txInterface = "RTL USB Adapter 2";
-    REQUIRE(gs.chooseMode(TransportKind::Avatar));
-    CHECK_EQ(choice(), 2);
-    const std::vector<std::string> names = {"RTL USB Adapter 1", "RTL USB Adapter 2"};
-    CHECK(waitUntil([&names]() { return copyCurrentTransportInterfaces() == names; }));
-    for (const auto& [setting, number] : {std::pair{names[0], 1}, std::pair{names[1], 2}, std::pair{std::string("auto"), 0}})
+    for (TransportKind kind : {TransportKind::Avatar, TransportKind::Analog})
     {
-        s_groundstation_config.txInterface = setting;
-        applySelectedTxInterfaceToTransport();
-        CHECK_EQ(choice(), number);
+        RunningGs gs(TransportKind::WifiChannelScan);
+        const auto choice = [&gs]() { return gs.manager().activeMeasurementTransport()->chosenAdapter(); };
+        CHECK_EQ(choice(), 0);
+        s_groundstation_config.txInterface = "RTL USB Adapter 2";
+        REQUIRE(gs.chooseMode(kind));
+        CHECK_EQ(choice(), 2);
+        const std::vector<std::string> names = {"RTL USB Adapter 1", "RTL USB Adapter 2"};
+        CHECK(waitUntil([&names]() { return copyCurrentTransportInterfaces() == names; }));
+        for (const auto& [setting, number] : {std::pair{names[0], 1}, std::pair{names[1], 2}, std::pair{std::string("auto"), 0}})
+        {
+            s_groundstation_config.txInterface = setting;
+            applySelectedTxInterfaceToTransport();
+            CHECK_EQ(choice(), number);
+        }
+        // The menu shows both as in the ESP32 RAW mode, also the one that this mode does not open.
+        CHECK(s_transport->copyInterfaceModels() == (std::vector<std::string>{"", ""}));
+        CHECK(s_transport->copyInterfaceStatusLines().empty());
+        const std::vector<std::string> models = {"RTL8822BU 2357:0138", "RTL8812AU 0bda:8812"};
+        gs.manager().activeMeasurementTransport()->setConnectedAdapters(models);
+        CHECK(s_transport->copyInterfaceModels() == models);
+        CHECK(s_transport->canUseInterface("auto"));
+        CHECK(s_transport->canUseInterface(names[0]));
+        CHECK(!s_transport->canUseInterface(names[1]));
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        REQUIRE(gs.openAdapter() >= 0);
+        CHECK(s_transport->copyInterfaceStatusLines() ==
+              (std::vector<std::string>{"Wifi Adapter 1: available (TX)", "Wifi Adapter 2: available"}));
     }
-    fakeusb::setChip(fakeusb::Chip::Rtl8822B);
-    REQUIRE(gs.openAdapter() >= 0);
-    const std::vector<std::string> lines = s_transport->copyInterfaceStatusLines();
-    REQUIRE(lines.size() == 1);
-    CHECK(lines[0].rfind("Wifi Adapter 1: RTL8822B", 0) == 0);
     checkNoViolations("chosen adapter");
 }
 

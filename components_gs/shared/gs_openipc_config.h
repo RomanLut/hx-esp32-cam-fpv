@@ -72,7 +72,7 @@ struct OpenIpcConfig
     int apfpv_adapter = 0;
     static std::string apfpvAdapterLabel(int slot)
     {
-        return slot == 0 ? "Auto" : "Wifi Adapter " + std::to_string(slot);
+        return slot == 0 ? "auto" : "Wifi Adapter " + std::to_string(slot);
     }
     int apfpvStationSlot() const
     {
@@ -323,6 +323,21 @@ public:
     virtual std::string openIpcSearchProgress() const = 0;
     // Result of the last channel search, empty before one finished.
     virtual std::string openIpcSearchResult() const = 0;
+    // WFB-ng only. APFPV uses the camera's Wi-Fi network instead.
+    virtual bool usesCustomWfbKey() const
+    {
+        return false;
+    }
+    virtual std::string wfbKeyMessage() const
+    {
+        return {};
+    }
+    virtual void importWfbKey()
+    {
+    }
+    virtual void restoreWfbKey()
+    {
+    }
     // Short link status lines for the main menu and the Link page (key error, WFB-ng
     // adapter count, APFPV search progress); the counters are in openIpcStats().
     virtual std::vector<std::string> openIpcStatusLines() const = 0;

@@ -648,19 +648,19 @@ void gs_linux_video_decoder::publishAnalog(const std::shared_ptr<std::vector<uin
 
 //===================================================================================
 //===================================================================================
-// The settings of the Analog mode at the start of a picture. All of them are applied here, so that the KMS video layer
-// can show the picture. Processors that are too slow for sharp upscaling leave the whole work to the shader then.
+// ARM paints analog pictures for the KMS video layer. Other processors leave the adjustments to the shader.
 gs::analog::PicturePainter::Look gs_linux_video_decoder::Impl::AnalogTarget::look()
 {
     const gs::render::PictureAdjustment wanted = gs::render::buildAnalogPictureAdjustment();
     gs::analog::PicturePainter::Look look;
     m_left = wanted;
-    if (!wanted.changesDetail() || gs::analog::PictureEnlarger::kFast)
+    if (gs::analog::PictureEnlarger::kFast)
     {
         m_left = {};
         look.colours = {wanted.saturation, wanted.contrast, wanted.brightness};
-        look.enlarge = wanted.changesDetail();
-        look.detail = {wanted.follow_edges, wanted.sharpness, wanted.noise, wanted.contrast};
+        look.enlarge = true;
+        look.detail = {wanted.follow_edges, wanted.noise, wanted.contrast};
+        look.sharpness = wanted.sharpness;
     }
     return look;
 }

@@ -63,9 +63,6 @@ constexpr float kUsualLinesFall = 0.002f;
 constexpr auto kStatusPeriod = std::chrono::milliseconds(500);
 constexpr auto kLogPeriod = std::chrono::seconds(10);
 constexpr auto kStatisticsPeriod = std::chrono::seconds(1);
-// The numbers on the screen hold still while nothing changes. A display that shows as many pictures as the camera
-// sends has no refresh to spare: on a Raspberry Pi 4 each change of the OSD costs a picture of the camera.
-constexpr float kStrengthStep = 0.04f;               // of the full bar
 // The Cortex-A55 of the Radxa ZERO 3 needs 103 % of a core for a picture in colour with one thread. The
 // Oculus Go needs 69 %, and its other cores are busy. High detail takes as many threads as the decoder can use.
 #ifdef __ANDROID__
@@ -76,6 +73,14 @@ constexpr int kThreads = 2;
 // Real-time priorities on Linux, below that of the thread that sends the pictures to the display.
 constexpr int kEventPriority = 11;
 constexpr int kDecodePriority = 10;
+
+//===================================================================================
+//===================================================================================
+// The IQ receiver measures power relative to its noise floor, without an absolute dBm calibration.
+float levelDb(float power)
+{
+    return 10.0f * std::log10(std::max(power, 1.0f));
+}
 
 //===================================================================================
 //===================================================================================
@@ -305,6 +310,9 @@ void AndroidAnalogTransport::deactivate()
     AndroidWifiScanTransport::deactivate();
     gs::analog::sampleRecorder().leaveMode();
     m_recorder->stop();
+    // The thread that uses them has ended. The renderer keeps the last one.
+    m_picture.reset();
+    m_pictures.clear();
     setReception({});
     hidePicture();
 }
@@ -336,7 +344,7 @@ std::string AndroidAnalogTransport::getTransportMessage() const
 
 //===================================================================================
 //===================================================================================
-// Channel, what is received there, and how many of the pictures are shown. During a search, the channel it is at.
+// Channel, combined video SNR and frame rates. A search has no video sync to measure.
 std::vector<gs::imgui::ExternalLinkChip> AndroidAnalogTransport::overlayChips() const
 {
     const gs::analog::SearchView search = gs::analog::searchView();
@@ -344,6 +352,7 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAnalogTransport::overlayChips() 
     const gs::analog::Channel& channel = gs::analog::channels()[static_cast<size_t>(shown)];
     const Reception now = reception();
     std::vector<gs::imgui::ExternalLinkChip> chips = {{channel.name + " " + std::to_string(channel.mhz) + " MHz", false}};
+    chips.push_back({!search.running && now.snr_db ? "SNR: " + std::to_string(*now.snr_db) + " dB" : "SNR: -", false});
     if (search.running)
     {
         chips.push_back({"Searching", false});
@@ -353,20 +362,16 @@ std::vector<gs::imgui::ExternalLinkChip> AndroidAnalogTransport::overlayChips() 
         chips.push_back({std::string(now.pal ? "PAL " : "NTSC ") + std::to_string(std::lround(now.fields_per_second)) + " FPS", false});
         chips.push_back({std::to_string(std::lround(now.shown_per_second)), now.shown_low});
     }
-    else
-    {
-        chips.push_back({"No video", true});
-    }
     return chips;
 }
 
 //===================================================================================
 //===================================================================================
-// Strength of the signal, for the bar in the corner. It falls long before the picture gets worse, which
-// the share of good lines does not. The bar shows the square of its value.
+// The shared gauge squares its input. Keep the visible fill linear in the displayed SNR.
 float AndroidAnalogTransport::videoQuality() const
 {
-    return std::sqrt(reception().strength);
+    constexpr float kFullSnrDb = 40.0f;
+    return std::sqrt(std::clamp(reception().snr_db.value_or(0) / kFullSnrDb, 0.0f, 1.0f));
 }
 
 //===================================================================================
@@ -816,7 +821,7 @@ void AndroidAnalogTransport::addStatistics(SecondCounts& counts, const RealtekIq
         if (counts.power_banks[antenna] > 0)
         {
             const float power = counts.powers[antenna] / static_cast<float>(counts.power_banks[antenna]);
-            second.level_db[antenna] = 10.0f * std::log10(std::max(power, 1.0f));
+            second.level_db[antenna] = levelDb(power);
         }
         if (video)
         {
@@ -898,8 +903,6 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
     uint32_t log_fields = 0;
     uint32_t log_lost = 0;
     uint32_t log_repaired = 0;
-    std::array<float, 2> powers = {};
-    std::array<uint32_t, 2> power_banks = {};
     // Samples that were not decoded, during a playback.
     uint64_t left_out = 0;
     SecondCounts second;
@@ -935,8 +938,6 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             Reception result;
             result.video = fields_now != status_fields;
             result.pal = stats.pal;
-            const Reception before = reception();
-            const bool goes_on = result.video && before.video && before.pal == result.pal;
             result.fields_per_second = field_rate.update(fields_now - status_fields, seconds);
             result.shown_per_second = shown_rate.update(shown_now - status_shown, seconds);
             if (!result.video)
@@ -948,18 +949,16 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
                 result.shown_low = shown_alarm.update(result.shown_per_second, result.pal ? 50.0f : 60.0f, seconds);
                 log_lowest_shown = std::min(log_lowest_shown.value_or(result.shown_per_second), result.shown_per_second);
                 log_red_seconds += result.shown_low ? seconds : 0.0;
-                const auto mean = [&](size_t n) { return powers[n] / static_cast<float>(std::max(power_banks[n], 1u)); };
-                result.strength = gs::analog::signalStrength(std::max(mean(0), mean(1)));
-                if (goes_on && std::abs(result.strength - before.strength) < kStrengthStep)
+                // The decoder reports zero while sync is lost or held. Round once so small
+                // fluctuations don't redraw the gauge while the label stays unchanged.
+                if (stats.snr_db != 0.0f)
                 {
-                    result.strength = before.strength;
+                    result.snr_db = std::lround(stats.snr_db);
                 }
             }
             m_first_snr_db = result.video ? stats.antenna_snr_db[0] : 0.0f;
             setReception(result);
             gs::analog::setPictureNoise(stats.picture_noise);
-            powers = {};
-            power_banks = {};
             status_fields = fields_now;
             status_shown = shown_now;
             status_time = loop_time;
@@ -975,10 +974,9 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             const uint32_t shown_now = gs::latency::shownFrames();
             const AnalogDecoder::Stats stats = decoder.stats();
             const uint32_t lines = stats.lines - log_start.lines;
-            LOGI("Analog: {:.2f} fields/s, {:.2f} shown (lowest {:.0f}, red for {:.1f} s), {} of {} lines bad, {:.0f} dB ({:.0f}/{:.0f}), strength {:.0f}%, colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, {} samples replaced, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}, {}",
+            LOGI("Analog: {:.2f} fields/s, {:.2f} shown (lowest {:.0f}, red for {:.1f} s), {} of {} lines bad, SNR {:.0f} dB ({:.0f}/{:.0f}), colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, {} samples replaced, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}, {}",
                  (fields_now - log_fields) / seconds, (shown_now - log_shown) / seconds, log_lowest_shown.value_or(0.0f), log_red_seconds, lines - (stats.good_lines - log_start.good_lines), lines, stats.snr_db, stats.antenna_snr_db[0],
-                 stats.antenna_snr_db[1], 100 * reception().strength,
-                 100 * stats.colour, stats.burst_snr,
+                 stats.antenna_snr_db[1], 100 * stats.colour, stats.burst_snr,
                  stats.acquisitions - log_start.acquisitions, lost - log_lost, stream.repairedSamples() - log_repaired, longest_delay_ms, m_levels[0].load().level, m_levels[1].load().level, m_gain_index[0].load(),
                  m_gain_index[1].load(), m_both_antennas ? "both antennas" : "antenna A only");
             log_start = stats;
@@ -1037,8 +1035,6 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             const Level before = m_levels[n];
             m_levels[n] = Level{before.from == from ? before.level + (levels[n] - before.level) * 0.1f : levels[n], from};
             const float power = gs::analog::signalPower(m_gain_index[n], levels[n], m_noise_level);
-            powers[n] += power;
-            power_banks[n]++;
             second.powers[n] += power;
             second.power_banks[n]++;
         }
@@ -1075,16 +1071,27 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
 
 //===================================================================================
 //===================================================================================
-// Finds memory for the next picture. The renderer and the recorder keep some for a while, the others are used again.
+// Finds memory for the next picture. The renderer and the recorder keep some for a while, the others are used again. After
+// a recorder was busy, many are left over; they are freed one by one.
 void AndroidAnalogTransport::beginPicture(const AnalogDecoder::Field& field)
 {
+    constexpr int kMostUnused = 8;
     m_picture.reset();
-    for (const Pixels& picture : m_pictures)
+    int unused = 0;
+    for (size_t i = 0; i < m_pictures.size(); i++)
     {
-        if (picture.use_count() == 1)
+        if (m_pictures[i].use_count() != 1)
+        {
+            continue;
+        }
+        if (!m_picture)
         {
             std::atomic_thread_fence(std::memory_order_acquire);
-            m_picture = picture;
+            m_picture = m_pictures[i];
+        }
+        else if (++unused > kMostUnused)
+        {
+            m_pictures.erase(m_pictures.begin() + static_cast<std::ptrdiff_t>(i));
             break;
         }
     }
@@ -1171,8 +1178,8 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
     gs::latency::markReceived(number, received);
     (m_picture_planes ? m_plane_sinks.frame : m_frame_sink)(m_picture, m_picture_width, field.height, number);
 
-    const uint8_t fps = field.pal ? 50 : 60;
-    const long steps = m_last_field_time >= 0.0 ? std::lround((time - m_last_field_time) * fps) : 1;
+    const gs::FrameRate fps = field.pal ? gs::kPalFields : gs::kNtscFields;
+    const long steps = m_last_field_time >= 0.0 ? std::lround((time - m_last_field_time) * fps.perSecond()) : 1;
     m_recorded_number += static_cast<uint32_t>(std::max(steps, 1L));
     m_last_field_time = time;
     m_recorder->add({m_picture, m_picture_width, field.height, m_picture_squeezed, m_picture_planes}, fps, m_recorded_number);

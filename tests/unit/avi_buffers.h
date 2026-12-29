@@ -4,8 +4,7 @@
 
 //===================================================================================
 //===================================================================================
-// Allocates the AVI index buffer for the tests that record. Once per program, as the app
-// does: a second prepAviBuffers() would lose the first buffer.
+// Allocates the AVI index buffer for the tests that record.
 inline void prepareAviBuffersOnce()
 {
     static const bool prepared = []()

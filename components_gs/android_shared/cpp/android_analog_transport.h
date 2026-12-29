@@ -74,7 +74,7 @@ public:
     bool receive(void* data, size_t& size, bool& restored_by_fec) override;
     std::string getTransportMessage() const override;
 
-    // Status chips and the 0..1 signal strength gauge for the top overlay.
+    // Status chips and the combined SNR gauge for the overlay.
     std::vector<gs::imgui::ExternalLinkChip> overlayChips() const;
     float videoQuality() const;
     // Whether the last call of the frame sink had a picture.
@@ -88,12 +88,15 @@ protected:
 
     devourer::DeviceConfig deviceConfig() const override;
     bool receivesPackets() const override { return false; }
+    bool followsAdapterChoice() const override { return true; }
     void prepareEventThread() override;
     void afterEvents() override;
     void controlLoop() override;
 
 private:
-    // What the decoding thread found out in the last half second.
+    //===================================================================================
+    //===================================================================================
+    // What the decoding thread measured over the last half second.
     struct Reception
     {
         bool video = false;
@@ -104,9 +107,8 @@ private:
         float shown_per_second = 0.0f;
         // Fewer pictures shown than the camera sends, for a second or longer.
         bool shown_low = false;
-        // Strength of the signal at the better antenna, 0 to 1. Zero without a video, because a Wi-Fi
-        // network can be strong too.
-        float strength = 0.0f;
+        // Combined SNR measured in the video sync pulses, unavailable without sync.
+        std::optional<int> snr_db;
     };
 
     void search(IRadio& radio, RealtekIqChip chip, RealtekIqStream& stream);

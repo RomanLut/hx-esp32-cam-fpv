@@ -190,17 +190,11 @@ void SampleRecorder::run()
     // A new thread takes the priority of the one that starts it, here one that draws. The picture goes first.
     setpriority(PRIO_PROCESS, 0, 0);
     // A video that runs already goes on after the samples.
-    const bool with_video = !s_recordingsStorage->isRecording();
-    if (with_video)
-    {
-        s_recordingsStorage->toggleRecording(0, 0, "with_samples");
-    }
+    const uint32_t video = s_recordingsStorage->startIfIdle("with_samples");
     const std::string path = s_recordingsStorage->buildSamplePath("iq");
     setAlert(record(path));
-    if (with_video)
-    {
-        s_recordingsStorage->stopRecording("samples_end");
-    }
+    // Not one that the user started meanwhile.
+    s_recordingsStorage->stopIfOwned(video, "samples_end");
     m_state = State::Idle;
 }
 

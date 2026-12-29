@@ -135,6 +135,38 @@ const std::vector<uint8_t>& FragmentedMp4Reader::parameterSets() const
 
 //===================================================================================
 //===================================================================================
+// Recover the timeline from complete fragment entries when the recorder never patched
+// the header. Skip sample conversion and let the user interrupt a long scan.
+int64_t FragmentedMp4Reader::scanDurationUs(const std::atomic<bool>& stop) const
+{
+    FragmentedMp4Reader scan(m_read, m_file_size);
+    if (!scan.open() || !scan.isFragmented())
+    {
+        return 0;
+    }
+    uint64_t start = 0;
+    uint64_t end = 0;
+    while (!stop.load() && scan.loadNextFragment())
+    {
+        if (end == 0)
+        {
+            start = scan.m_decode_time;
+        }
+        for (const FragmentSample& entry : scan.m_samples)
+        {
+            if (!rangeFits(entry.offset, entry.size, m_file_size) || entry.size > kMaxSampleBytes)
+            {
+                return end > start ? static_cast<int64_t>((end - start) * 1000000 / scan.m_timescale) : 0;
+            }
+            scan.m_decode_time += entry.duration;
+            end = scan.m_decode_time;
+        }
+    }
+    return end > start ? static_cast<int64_t>((end - start) * 1000000 / scan.m_timescale) : 0;
+}
+
+//===================================================================================
+//===================================================================================
 // Returns the next video sample in Annex-B form.
 bool FragmentedMp4Reader::next(Sample& sample)
 {
@@ -166,7 +198,45 @@ bool FragmentedMp4Reader::next(Sample& sample)
     }
     sample.pts_us = static_cast<int64_t>(m_decode_time * 1000000 / m_timescale);
     sample.keyframe = entry.keyframe;
+    if (sample.pts_us > m_last_indexed_us)
+    {
+        if (sample.keyframe)
+        {
+            m_keyframes.push_back({sample.pts_us, m_moof, m_sample_index - 1, m_decode_time, m_frames});
+        }
+        m_last_indexed_us = sample.pts_us;
+    }
+    ++m_frames;
     m_decode_time += entry.duration;
+    return true;
+}
+
+//===================================================================================
+//===================================================================================
+// Extend the index only as far as the requested time. Previously visited regions need
+// one binary search and a single fragment read, regardless of the recording length.
+bool FragmentedMp4Reader::seek(int64_t& target_us)
+{
+    Sample skipped;
+    while (m_last_indexed_us < target_us && next(skipped))
+    {
+    }
+    if (m_keyframes.empty())
+    {
+        return false;
+    }
+    target_us = std::clamp(target_us, m_keyframes.front().pts_us, m_last_indexed_us);
+    const auto after = std::upper_bound(m_keyframes.begin(), m_keyframes.end(), target_us,
+                                        [](int64_t time, const Keyframe& key) { return time < key.pts_us; });
+    const Keyframe& key = *(after - 1);
+    m_next_box = key.moof;
+    if (!loadNextFragment() || key.index >= m_samples.size())
+    {
+        return false;
+    }
+    m_sample_index = key.index;
+    m_decode_time = key.decode_time;
+    m_frames = key.frame;
     return true;
 }
 
@@ -521,6 +591,7 @@ bool FragmentedMp4Reader::loadNextFragment()
         }
         if (!m_samples.empty())
         {
+            m_moof = box;
             return true;
         }
     }

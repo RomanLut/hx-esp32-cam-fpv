@@ -4,6 +4,8 @@
 #include <memory>
 #include <vector>
 
+#include "gs_frame_rate.h"
+
 namespace gs
 {
 
@@ -36,7 +38,7 @@ public:
     virtual void stop() = 0;
     // The next picture. fps is the rate of the camera, number counts with this rate: the picture before stays longer in
     // the file for missing numbers, so its time stays right.
-    virtual void add(const RecordedPicture& picture, uint8_t fps, uint32_t number) = 0;
+    virtual void add(const RecordedPicture& picture, FrameRate fps, uint32_t number) = 0;
 };
 
 }

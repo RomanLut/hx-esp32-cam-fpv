@@ -15,6 +15,7 @@
 
 #include "TxFrame.h"
 #include "openipc_wfb_frame.h"
+#include "openipc_wfb_key.h"
 #include "openipc_wfb_link.h"
 
 using namespace gs::openipc;
@@ -112,6 +113,38 @@ private:
     OpenIpcWfbLink& m_link;
 };
 
+}
+
+TEST(OpenIpcWfbLink, ImportsGroundKeyAndAuthenticatesCamera)
+{
+    CHECK(sodium_init() >= 0);
+    const KeyFiles keys;
+    const auto directory = std::filesystem::path(keys.ground()).parent_path();
+    const WfbKeyFiles files{keys.ground() + ".custom", keys.ground() + ".default"};
+    std::filesystem::copy_file(keys.camera(), files.bundled);
+    CHECK_EQ(files.activePath(), files.bundled);
+    CHECK(!files.usesCustomKey());
+    const auto input = readUsbKey(directory.string());
+    CHECK(input.error.empty());
+    CHECK(files.install(input.bytes).empty());
+    CHECK(files.usesCustomKey());
+    CHECK_EQ(files.activePath(), files.custom);
+    CHECK(!files.install(input.bytes.substr(1)).empty());
+    CHECK(!files.install(input.bytes + "x").empty());
+    CHECK(!files.install(std::string(64, '\0')).empty());
+
+    OpenIpcWfbLink link;
+    std::string error;
+    CHECK(link.init(files.activePath(), kDefaultLinkId, {}, error));
+    CameraVideo camera(link, 2, 3, keys.camera());
+    camera.sendSessionKey();
+    CHECK(files.restore().empty());
+    CHECK_EQ(files.activePath(), files.bundled);
+    CHECK(!std::filesystem::exists(files.custom));
+    CHECK(files.install(input.bytes).empty());
+    std::filesystem::remove(files.bundled);
+    CHECK(!files.restore().empty());
+    CHECK_EQ(files.activePath(), files.custom);
 }
 
 TEST(OpenIpcWfbLink, ReportsTheFecOfTheCamera)

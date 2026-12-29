@@ -25,9 +25,31 @@ namespace gs::openipc
 // A file describes one set of stream parameters, and with them one picture size: when
 // the camera changes them (a new resolution), the file is finished and the pictures from
 // the next keyframe on wait in memory until continueInto() brings the next file.
+// It does not lock the storage out of its callers: StreamRecorder calls it on a thread of its own.
 class OpenIpcMp4Recorder
 {
 public:
+    // The stream parameters a file is written with (NAL units with start codes).
+    struct ParameterSets
+    {
+        std::vector<uint8_t> vps;
+        std::vector<uint8_t> sps;
+        std::vector<uint8_t> pps;
+
+        static ParameterSets of(const AccessUnitAssembler& assembler)
+        {
+            return {assembler.vps(), assembler.sps(), assembler.pps()};
+        }
+        bool complete(bool h265) const
+        {
+            return !sps.empty() && !pps.empty() && (!h265 || !vps.empty());
+        }
+        bool operator==(const ParameterSets& other) const
+        {
+            return vps == other.vps && sps == other.sps && pps == other.pps;
+        }
+    };
+
     ~OpenIpcMp4Recorder();
 
     // Takes ownership of fd (closed by stop()).
@@ -46,7 +68,16 @@ public:
     // Takes ownership of fd, also when it returns false (no next file is needed).
     bool continueInto(int fd, const std::string& path);
 
-    void writeAccessUnit(const AccessUnit& unit, const AccessUnitAssembler& assembler, int width, int height);
+    // "arrival" is when the unit was received; it times streams without RTP timestamps.
+    void writeAccessUnit(const AccessUnit& unit,
+                         const ParameterSets& parameters,
+                         int width,
+                         int height,
+                         std::chrono::steady_clock::time_point arrival = std::chrono::steady_clock::now());
+    void writeAccessUnit(const AccessUnit& unit, const AccessUnitAssembler& assembler, int width, int height)
+    {
+        writeAccessUnit(unit, ParameterSets::of(assembler), width, height);
+    }
 
     // Converts an Annex-B access unit to MP4 sample data; drops parameter sets and AUDs.
     static std::vector<uint8_t> annexBToLengthPrefixed(const uint8_t* data, size_t size, bool h265);
@@ -61,29 +92,16 @@ public:
     static int64_t headerDurationUs(const uint8_t* header, size_t size);
 
 private:
-    // The stream parameters a file is written with (NAL units with start codes).
-    struct ParameterSets
-    {
-        std::vector<uint8_t> vps;
-        std::vector<uint8_t> sps;
-        std::vector<uint8_t> pps;
-
-        bool matches(const AccessUnitAssembler& assembler) const
-        {
-            return vps == assembler.vps() && sps == assembler.sps() && pps == assembler.pps();
-        }
-    };
-
-    static ParameterSets copyParameterSets(const AccessUnitAssembler& assembler);
     void armLocked(int fd, const std::string& path);
     void writeUnitLocked(const AccessUnit& unit, std::chrono::steady_clock::time_point arrival);
-    void holdUnitLocked(const AccessUnit& unit, const AccessUnitAssembler& assembler);
+    void holdUnitLocked(const AccessUnit& unit, const ParameterSets& parameters, std::chrono::steady_clock::time_point arrival);
     void loseHeldLocked(const char* reason);
     void dropHeldLocked();
     bool openMuxLocked(bool h265, int width, int height);
     bool writePendingLocked(uint32_t duration_90k);
     bool closeLocked();
-    void patchFileDurationLocked();
+    bool patchFileDurationLocked();
+    bool syncLocked();
 
     mutable std::mutex m_mutex;
     int m_fd = -1;
@@ -112,6 +130,8 @@ private:
     uint32_t m_pending_rtp_timestamp = 0;
     bool m_pending_has_rtp_timestamp = false;
     uint32_t m_last_duration = 90000 / 30;
+    // When the file was last brought to the storage.
+    std::chrono::steady_clock::time_point m_synced = {};
     uint64_t m_samples = 0;
     uint64_t m_duration_90k = 0;
 };

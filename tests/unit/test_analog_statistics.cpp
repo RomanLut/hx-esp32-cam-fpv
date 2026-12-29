@@ -175,7 +175,7 @@ TEST(AnalogStatistics, NoSignal)
     CHECK_EQ(value(stats, "Gain A/B"), std::string("66/66 of 66 dB"));
     CHECK_EQ(value(stats, "Level A/B"), std::string("0/0 dB"));
     CHECK_EQ(value(stats, "SNR A/B"), std::string("-/-, both - dB"));
-    CHECK_EQ(value(stats, "Sync"), std::string("no video"));
+    CHECK_EQ(value(stats, "Sync"), std::string("unlocked"));
     CHECK_EQ(value(stats, "Sync/burst MHz"), std::string("-"));
     CHECK_EQ(value(stats, "Color"), std::string("-"));
     CHECK_EQ(value(stats, "Pictures/s"), std::string("0, shown 0"));
