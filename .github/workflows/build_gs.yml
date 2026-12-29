@@ -29,15 +29,27 @@ jobs:
         with:
           submodules: true
 
+      - name: Get the wfb-ng sources
+        # OpenIPC support needs this one submodule of PixelPilot; all of them would bring an old devourer too.
+        run: git -C external/PixelPilot submodule update --init app/wfbngrtl8812/src/main/cpp/wfb-ng
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libsdl2-dev \
             cmake \
+            ninja-build \
             libpcap-dev \
             libgles2-mesa-dev \
-            libfreetype-dev
+            libfreetype-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libusb-1.0-0-dev \
+            libsodium-dev \
+            libavcodec-dev \
+            libavutil-dev \
+            libswscale-dev
 
       - name: Get version
         id: version

@@ -53,6 +53,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: true  # libjpeg-turbo sources (OpenCV/OpenCV/3rdparty) for the native GS library
+
+      - name: Get the wfb-ng sources
+        # OpenIPC support needs this one submodule of PixelPilot; all of them would bring an old devourer too.
+        run: git -C external/PixelPilot submodule update --init app/wfbngrtl8812/src/main/cpp/wfb-ng
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -100,6 +106,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: true  # libjpeg-turbo sources (OpenCV/OpenCV/3rdparty) for the native GS library
+
+      - name: Get the wfb-ng sources
+        # OpenIPC support needs this one submodule of PixelPilot; all of them would bring an old devourer too.
+        run: git -C external/PixelPilot submodule update --init app/wfbngrtl8812/src/main/cpp/wfb-ng
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -147,6 +159,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: true  # libjpeg-turbo sources (OpenCV/OpenCV/3rdparty) for the native GS library
+
+      - name: Get the wfb-ng sources
+        # OpenIPC support needs this one submodule of PixelPilot; all of them would bring an old devourer too.
+        run: git -C external/PixelPilot submodule update --init app/wfbngrtl8812/src/main/cpp/wfb-ng
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
