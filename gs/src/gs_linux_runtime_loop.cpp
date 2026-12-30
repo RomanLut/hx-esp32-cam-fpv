@@ -538,7 +538,7 @@ void signalHandler(int signal)
 //===================================================================================
 //===================================================================================
 // Serves a termination signal on the main thread: removes the pid file and exits
-// through exitApp(), which powers the radios down and restores the GPU clock lock.
+// through exitApp(), which powers the radios down and restores the clocks.
 void serveExitSignal()
 {
     if (s_exit_signal == 0)

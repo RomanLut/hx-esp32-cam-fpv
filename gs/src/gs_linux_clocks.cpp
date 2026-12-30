@@ -1,4 +1,4 @@
-#include "gs_linux_gpu_clock.h"
+#include "gs_linux_clocks.h"
 
 #include <algorithm>
 #include <dirent.h>
@@ -9,15 +9,22 @@
 
 #include "Log.h"
 
-namespace gs::linux_gpu_clock
+namespace gs::linux_clocks
 {
 namespace
 {
 
-std::string g_devfreq_dir;
-// Restored on exit: the lowest available frequency (the boot default), not the value read
-// at startup, which is already the locked one after a GS crash.
-std::string g_restore_min_freq;
+//===================================================================================
+//===================================================================================
+// A clock that was locked. Restored on exit is the lowest available frequency (the boot default), not the value read at
+// startup, which is already the locked one after a GS crash.
+struct LockedClock
+{
+    std::string directory;
+    std::string lowest;
+};
+
+std::vector<LockedClock> g_locked;
 
 //===================================================================================
 //===================================================================================
@@ -48,16 +55,17 @@ bool writeText(const std::string& path, const std::string& value)
 
 //===================================================================================
 //===================================================================================
-// Finds the GPU devfreq node: a Mali compatible string or "gpu" in the device name.
-std::string findGpuDevfreq()
+// Finds the devfreq nodes of the GPU (a Mali compatible string or "gpu" in the name) and of the memory controller, which is
+// called dmc on Rockchip boards.
+std::vector<std::string> findClocks()
 {
     const std::string base = "/sys/class/devfreq";
+    std::vector<std::string> found;
     DIR* dir = opendir(base.c_str());
     if (dir == nullptr)
     {
-        return {};
+        return found;
     }
-    std::string found;
     while (dirent* entry = readdir(dir))
     {
         const std::string name = entry->d_name;
@@ -67,30 +75,21 @@ std::string findGpuDevfreq()
         }
         const std::string path = base + "/" + name;
         const std::string compatible = readText(path + "/device/of_node/compatible");
-        if (compatible.find("mali") != std::string::npos || name.find("gpu") != std::string::npos)
+        if (name == "dmc" || compatible.find("mali") != std::string::npos || name.find("gpu") != std::string::npos)
         {
-            found = path;
-            break;
+            found.push_back(path);
         }
     }
     closedir(dir);
     return found;
 }
 
-}
-
 //===================================================================================
 //===================================================================================
-// Raises the GPU devfreq minimum to the highest available frequency.
-void lockToMaximum()
+// Raises the minimum of one clock to its highest available frequency.
+void lock(const std::string& directory)
 {
-    g_devfreq_dir = findGpuDevfreq();
-    if (g_devfreq_dir.empty())
-    {
-        LOGI("GPU clock lock: no GPU devfreq node, left as is");
-        return;
-    }
-    std::istringstream frequencies(readText(g_devfreq_dir + "/available_frequencies"));
+    std::istringstream frequencies(readText(directory + "/available_frequencies"));
     unsigned long long highest = 0;
     unsigned long long lowest = 0;
     unsigned long long value = 0;
@@ -101,36 +100,47 @@ void lockToMaximum()
     }
     if (highest == 0)
     {
-        LOGW("GPU clock lock: no available frequencies in {}", g_devfreq_dir);
-        g_devfreq_dir.clear();
+        LOGW("Clock lock: no available frequencies in {}", directory);
         return;
     }
-    const std::string previous_min_freq = readText(g_devfreq_dir + "/min_freq");
-    g_restore_min_freq = std::to_string(lowest);
-    if (!writeText(g_devfreq_dir + "/min_freq", std::to_string(highest)))
+    const std::string previous = readText(directory + "/min_freq");
+    if (!writeText(directory + "/min_freq", std::to_string(highest)))
     {
-        LOGW("GPU clock lock: cannot write {}/min_freq (not root?)", g_devfreq_dir);
-        g_devfreq_dir.clear();
+        LOGW("Clock lock: cannot write {}/min_freq (not root?)", directory);
         return;
     }
-    LOGI("GPU clock lock: {} min_freq {} -> {} (max_freq {})",
-         g_devfreq_dir,
-         previous_min_freq,
-         highest,
-         readText(g_devfreq_dir + "/max_freq"));
+    g_locked.push_back({directory, std::to_string(lowest)});
+    LOGI("Clock lock: {} min_freq {} -> {} (max_freq {})", directory, previous, highest, readText(directory + "/max_freq"));
+}
+
+} // namespace
+
+//===================================================================================
+//===================================================================================
+// Raises the minimum of the GPU and memory clocks to their highest available frequencies.
+void lockToMaximum()
+{
+    const std::vector<std::string> clocks = findClocks();
+    if (clocks.empty())
+    {
+        LOGI("Clock lock: no devfreq node of a GPU or memory, left as is");
+    }
+    for (const std::string& directory : clocks)
+    {
+        lock(directory);
+    }
 }
 
 //===================================================================================
 //===================================================================================
-// Returns the GPU devfreq minimum to the lowest available frequency.
+// Returns the minimum of the locked clocks to the lowest available frequency.
 void restore()
 {
-    if (g_devfreq_dir.empty() || g_restore_min_freq.empty())
+    for (const LockedClock& clock : g_locked)
     {
-        return;
+        writeText(clock.directory + "/min_freq", clock.lowest);
     }
-    writeText(g_devfreq_dir + "/min_freq", g_restore_min_freq);
-    g_devfreq_dir.clear();
+    g_locked.clear();
 }
 
-}
+} // namespace gs::linux_clocks

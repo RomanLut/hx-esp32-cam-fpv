@@ -1,6 +1,6 @@
 #include "gs_linux_runtime_platform_services.h"
 #include "linux_kms_video_layer.h"
-#include "gs_linux_gpu_clock.h"
+#include "gs_linux_clocks.h"
 
 #include <arpa/inet.h>
 #include <cstdio>
@@ -241,7 +241,7 @@ void LinuxRuntimePlatformServices::exitApp()
         s_playbackManager->stopPlayback();
     }
     getLinuxTransportManager().shutdown();
-    gs::linux_gpu_clock::restore();
+    gs::linux_clocks::restore();
     finishLinuxLog();
     std::_Exit(0);
 }

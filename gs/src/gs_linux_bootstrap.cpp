@@ -1,5 +1,5 @@
 #include "gs_linux_bootstrap.h"
-#include "gs_linux_gpu_clock.h"
+#include "gs_linux_clocks.h"
 #include "gs_linux_log_writer.h"
 
 #include <cstdlib>
@@ -276,8 +276,8 @@ int runLinuxBootstrap(int argc, const char* argv[])
 
     std::atexit(cleanupLinuxSingleInstancePidFile);
     startLinuxLogWriter();
-    // Only the owning instance changes the GPU clock; exitApp() restores it.
-    gs::linux_gpu_clock::lockToMaximum();
+    // Only the owning instance changes the clocks; exitApp() restores them.
+    gs::linux_clocks::lockToMaximum();
     gs::mcp::GsMcpServer::instance().start();
     struct GsMcpServerStopScope
     {

@@ -274,8 +274,8 @@ struct VideoLayer::Impl
     // later.
     // Radxa: the kernel's memory clock scaling (devfreq dmc) switches in the vblank and holds up
     // a commit meanwhile. At a light load (800x456 camera) it switches ~3 times a second and
-    // 2-7% of the flips land one refresh late ("missed" in the KMSLAYER log); with dmc/min_freq
-    // at 780 MHz, or at 1280x720 where the clock is steady, almost none do.
+    // 2-7% of the flips land one refresh late ("missed" in the KMSLAYER log). With a steady clock
+    // almost none do, so the GS locks it, see gs_linux_clocks.h.
     Clock::duration commit_lead = envMs("GS_KMS_LEAD_MS", 2.0);
     // The firmware display driver of the Raspberry Pi (vc4-fkms-v3d): a commit has only one plane, see PlaneTurns.
     bool one_plane_per_refresh = false;

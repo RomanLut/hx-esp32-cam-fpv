@@ -89,7 +89,7 @@ SRCS := src/main.cpp \
 	src/linux_dma_heap.cpp \
 	src/linux_h264_encoder.cpp \
 	src/linux_h264_decoder.cpp \
-	src/gs_linux_gpu_clock.cpp \
+	src/gs_linux_clocks.cpp \
 	../components_gs/shared/gs_latency_trace.cpp \
 	../components_gs/shared/gs_jpeg_stream_decoder.cpp \
 	../components_gs/shared/gs_jpeg_cpu_deblock.cpp \
