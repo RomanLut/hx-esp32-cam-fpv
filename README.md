@@ -390,13 +390,15 @@ Only adapters marked **Tested** were checked. Other models are listed because th
 
 # Other modes of operation
 
+[Analog video receiver](/doc/analog.md)
+
+[OpenIPC receiver](/doc/openipc_integration.md)
+
+[Walksnail Avatar receiver](/doc/avatar.md)
+
 [Wifi channels scanning](/doc/wifi_channels_scanning.md)
 
 [Spectrum](/doc/spectrum.md)
-
-[Walksnail Avatar](/doc/avatar.md): receive a Walksnail Avatar VTX, based on the work of the [AVATAR-OPENRF](https://github.com/Fire18Parrot/AVATAR-OPENRF) project
-
-[Analog video](/doc/analog.md)
 
 [Test mode](/doc/test_mode.md)
 
