@@ -17,8 +17,8 @@ namespace gs::analog
 //===================================================================================
 // Turns 5 MS/s samples that come in pairs into the phases that AnalogDecoder works with, and into momentary frequencies.
 //
-// An RTL8822B can record its converters in front of all filters, two samples of 8 bits for I and Q that lie 6.25 ns apart in
-// each word of 5 MS/s (source 11 of RealtekIqStream). The turn between the two is the momentary frequency, and it is known
+// An RTL8822B and an RTL8822E can record their converters in front of all filters, two samples for I and Q that lie 6.25 ns apart
+// in each word of 5 MS/s (source 11 of RealtekIqStream). The turn between the two is the momentary frequency, and it is known
 // modulo 160 MHz. The step to the next word is the mean frequency over 200 ns, but modulo 5 MHz. Both together show detail
 // above 2.5 MHz.
 //
@@ -29,6 +29,10 @@ namespace gs::analog
 // The converters come before the filters: a pair is that much earlier than a normal sample of the same moment, 3 samples for
 // antenna A and 2 1/8 for B. The phases are given out later by this. So the lines go on in their place when the adapter
 // changes between the two kinds of samples.
+//
+// An RTL8822E records one antenna at a time. Its words have antenna A in the place of B too. Here B becomes antenna A 175 ns
+// later in the signal, like the normal samples of this chip that are of antenna A only. Its filters delay less: a pair is 385 ns
+// earlier than a normal sample of antenna A, given out as 2 samples. The 15 ns between are a fifth of a pixel.
 class PairPhases
 {
 public:
@@ -72,6 +76,18 @@ public:
         return part(2) | part(3) << 12 | part(6) << 24 | part(7) << 36;
     }
 
+    // Whether they are of one antenna only, in both halves. With two antennas a few words may have that by chance.
+    static bool ofOneAntenna(const uint64_t* words, size_t count)
+    {
+        const size_t looked = std::min<size_t>(count, 64);
+        size_t same = 0;
+        for (size_t n = 0; n < looked; n++)
+        {
+            same += static_cast<uint32_t>(words[n]) == words[n] >> 32 ? 1 : 0;
+        }
+        return 2 * same > looked;
+    }
+
     // The next words do not follow the ones before.
     void restart() { m_known = false; }
 
@@ -89,6 +105,7 @@ private:
     static constexpr size_t kShared = 64;
 
     bool m_known = false;
+    bool m_one_antenna = false;
     // With the last kPast words of the time before in front: the phases in the middle of a pair, the turns within it, and the
     // strengths, of both antennas.
     struct Antenna
@@ -183,6 +200,10 @@ void PairPhases::take(const uint64_t* words, size_t count, const std::array<Bala
             buffer->resize(std::max(buffer->size(), count + kPast + 8));
         }
     }
+    const bool one_antenna = ofOneAntenna(words, count);
+    m_known = m_known && one_antenna == m_one_antenna;
+    m_one_antenna = one_antenna;
+    const size_t antennas = one_antenna ? 1 : 2;
     size_t first = 0;
 #if GS_ANALOG_NEON
     struct To
@@ -193,9 +214,16 @@ void PairPhases::take(const uint64_t* words, size_t count, const std::array<Bala
     };
     const auto to = [](Antenna& of) { return To{of.phase.data() + kPast, of.turn.data() + kPast, of.strength.data() + kPast}; };
     first = count & ~static_cast<size_t>(7);
-    neon::pairs(words, first, balance, static_cast<int16_t>(kMiddle), std::array<To, 2>{to(m_antennas[0]), to(m_antennas[1])});
+    if (one_antenna)
+    {
+        neon::onePairs(words, first, balance[0], static_cast<int16_t>(kMiddle), to(m_antennas[0]));
+    }
+    else
+    {
+        neon::pairs(words, first, balance, static_cast<int16_t>(kMiddle), std::array<To, 2>{to(m_antennas[0]), to(m_antennas[1])});
+    }
 #endif
-    for (size_t antenna = 0; antenna < 2; antenna++)
+    for (size_t antenna = 0; antenna < antennas; antenna++)
     {
         Antenna& of = m_antennas[antenna];
         const Balance& set = balance[antenna];
@@ -229,11 +257,23 @@ void PairPhases::take(const uint64_t* words, size_t count, const std::array<Bala
             }
         }
     }
-    const Antenna& a = m_antennas[0];
-    const Antenna& b = m_antennas[1];
-    std::memcpy(out.phase_a, a.phase.data(), count * sizeof(int16_t));
-    std::memcpy(out.strength_a, a.strength.data(), count * sizeof(int16_t));
-    std::memcpy(out.strength_b, b.strength.data(), count * sizeof(int16_t));
+    // The words that the first ones given out are from: with one antenna a word less before the present ones.
+    struct From
+    {
+        const int16_t* phase;
+        const int16_t* turn;
+        const int16_t* strength;
+    };
+    const auto from_of = [one_antenna](const Antenna& of)
+    {
+        const size_t later = one_antenna ? 1 : 0;
+        return From{of.phase.data() + later, of.turn.data() + later, of.strength.data() + later};
+    };
+    const From a = from_of(m_antennas[0]);
+    const From b = from_of(m_antennas[one_antenna ? 0 : 1]);
+    std::memcpy(out.phase_a, a.phase, count * sizeof(int16_t));
+    std::memcpy(out.strength_a, a.strength, count * sizeof(int16_t));
+    std::memcpy(out.strength_b, b.strength, count * sizeof(int16_t));
     for (size_t from = 0; from < count; from += kShared)
     {
         const size_t to = std::min(from + kShared, count);
@@ -253,7 +293,7 @@ void PairPhases::take(const uint64_t* words, size_t count, const std::array<Bala
         size_t done = from;
 #if GS_ANALOG_NEON
         done += (to - from) & ~static_cast<size_t>(7);
-        neon::mixPairs(a.turn.data() + from, b.turn.data() + from, b.phase.data() + from, static_cast<int16_t>(share), 4095, static_cast<int16_t>(kMiddle),
+        neon::mixPairs(a.turn + from, b.turn + from, b.phase + from, static_cast<int16_t>(share), 4095, static_cast<int16_t>(kMiddle),
                        out.frequency + from, out.phase_b + from, done - from);
 #endif
         for (size_t n = done; n < to; n++)
@@ -268,8 +308,9 @@ void PairPhases::take(const uint64_t* words, size_t count, const std::array<Bala
             out.phase_b[n] = static_cast<int16_t>(b.phase[n + 1] - 4 * (kMiddle + mean(n + 1)));
         }
     }
-    for (Antenna& of : m_antennas)
+    for (size_t antenna = 0; antenna < antennas; antenna++)
     {
+        Antenna& of = m_antennas[antenna];
         for (std::vector<int16_t>* buffer : {&of.phase, &of.turn, &of.strength})
         {
             std::memmove(buffer->data(), buffer->data() + count, kPast * sizeof(int16_t));

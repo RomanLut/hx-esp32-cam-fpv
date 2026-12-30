@@ -798,6 +798,11 @@ TEST(Analog, PairsDecodeAtEveryOffset)
         for (const double offset : {0.8, 2.1, 3.4, 4.6, 5.9})
         {
             AnalogSignal signal(pal, testPicture);
+            if (offset > 3.0)
+            {
+                // Those of an RTL8822E.
+                signal.setOneAntennaPairs();
+            }
             signal.setPairs();
             signal.setOffset(offset);
             Reception reception(AnalogDecoder::Rate::Paired);
@@ -885,9 +890,13 @@ TEST(Analog, PairsLeaveNoDotsOnStrongColours)
 // The adapter changes between normal samples and pairs at any sample: the lines go on in their place, and no picture is lost.
 TEST(Analog, PairsComeAndGo)
 {
-    for (const bool pal : {false, true})
+    for (const auto& [pal, one_antenna] : {std::pair{false, false}, {true, false}, {false, true}, {true, true}})
     {
         AnalogSignal signal(pal, testPicture);
+        if (one_antenna)
+        {
+            signal.setOneAntennaPairs();
+        }
         signal.setPairs(false);
         signal.setOffset(3.4);
         signal.setNoise(0.03f);
@@ -2816,6 +2825,13 @@ TEST(Analog, PairsAreForAStrongSignal)
         }
         return static_cast<float>(n) * kStep;
     };
+    // Pairs that are too weak from the start: their ratio has to settle first.
+    const auto fails = [&](float db)
+    {
+        stays(0.22f, true, db);
+        choice.update(kStep, true, db, true);
+        CHECK(!choice.update(kStep, true, db, true));
+    };
     stays(30.0f, false, 22.0f);
     stays(30.0f, false, 35.0f, false);
     CHECK(std::fabs(waits(26.0f) - 1.0f) < 0.1f);
@@ -2828,18 +2844,34 @@ TEST(Analog, PairsAreForAStrongSignal)
     CHECK(std::fabs(waits(26.0f) - 1.0f) < 0.1f);
     CHECK(!choice.update(kStep, false, 0.0f, true));
     CHECK(std::fabs(waits(26.0f) - 2.0f) < 0.1f);
-    CHECK(!choice.update(kStep, true, 10.0f, true));
+    fails(10.0f);
     CHECK(std::fabs(waits(26.0f) - 4.0f) < 0.1f);
     for (int n = 0; n < 5; n++)
     {
-        CHECK(!choice.update(kStep, true, 10.0f, true));
+        fails(10.0f);
         waits(26.0f);
     }
-    CHECK(!choice.update(kStep, true, 10.0f, true));
+    fails(10.0f);
     CHECK(std::fabs(waits(26.0f) - 30.0f) < 0.1f);
     stays(11.0f, true, 30.0f);
     CHECK(!choice.update(kStep, true, 10.0f, true));
     CHECK(std::fabs(waits(26.0f) - 1.0f) < 0.1f);
+
+    // The decoder still has the ratio of the pairs before the camera was gone for a moment: it does not end the new ones.
+    CHECK(!choice.update(kStep, false, 0.0f, true));
+    waits(35.0f);
+    stays(0.1f, true, 8.0f);
+    stays(1.0f, true, 34.0f);
+
+    // With other limits.
+    choice = gs::analog::PairsChoice({30.0f, 16.0f});
+    stays(30.0f, false, 29.0f);
+    CHECK(std::fabs(waits(31.0f) - 1.0f) < 0.1f);
+    stays(0.2f, true, 10.0f);
+    stays(1.0f, true, 17.0f);
+    CHECK(!choice.update(kStep, true, 15.0f, true));
+    CHECK(std::fabs(waits(31.0f) - 2.0f) < 0.1f);
+    CHECK(!choice.update(kStep, false, 0.0f, true));
 }
 
 //===================================================================================

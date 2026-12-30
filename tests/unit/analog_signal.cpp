@@ -149,7 +149,7 @@ uint64_t AnalogSignal::pair()
     std::normal_distribution<float> noise(0.0f, kPairAmplitude * 0.70710678f);
     const auto phase = [this](int steps)
     { return m_history[static_cast<size_t>((m_step - 1 + m_history.size() - static_cast<uint64_t>(steps)) % m_history.size())]; };
-    const int middle = m_filter_steps + kDelaySteps - kPairsEarlier;
+    const int middle = m_filter_steps + kDelaySteps - m_pairs_earlier;
     double turn = phase(middle - 1) - phase(middle + 1);
     turn = 0.5 * (turn - std::floor(turn + 0.5));
     uint64_t word = 0;
@@ -169,7 +169,7 @@ uint64_t AnalogSignal::pair()
             }
         }
     }
-    return word;
+    return m_one_antenna_pairs ? (word & 0xffffffff) | word << 32 : word;
 }
 
 //===================================================================================

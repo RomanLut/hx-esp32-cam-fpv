@@ -43,7 +43,7 @@ namespace gs::analog
 // work above, as they do without them. The steps over 100 ns tell on their own whether a frequency is 5 MHz higher than it
 // looks, and they show the brightness up to 5 MHz instead of 2.5: the picture has twice as many columns.
 //
-// Over USB 2 the RTL8822B can send pairs of its converters instead of the filtered samples, still 5 MS/s. gs_analog_pairs.h
+// Over USB 2 the adapters can send pairs of their converters instead of the filtered samples, still 5 MS/s. gs_analog_pairs.h
 // makes the phases of both kinds of samples of 10 MS/s out of them. They are noisier, so the adapter changes between the two
 // with the signal, at any sample; the lines that have none are drawn from the normal brightness.
 //

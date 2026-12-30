@@ -394,6 +394,15 @@ uint64_t rtl8822eSample(uint64_t a, uint64_t b)
 
 //===================================================================================
 //===================================================================================
+// The earlier sample is in the lower half, with 10 bits each for I and Q. Bit 61 is always set, and some between are anything.
+uint64_t rtl8822ePair(uint64_t pair)
+{
+    const auto part = [pair](int at) { return static_cast<uint64_t>(2 * static_cast<int8_t>(pair >> at)) & 0x3ff; };
+    return part(16) | part(24) << 10 | part(0) << 32 | part(8) << 42 | (pair & 0xf) << 52 | 1ull << 61;
+}
+
+//===================================================================================
+//===================================================================================
 // Puts a transmitter on the air.
 void setNoiseSource(int channel)
 {
@@ -857,6 +866,10 @@ static int accessRegister(libusb_device_handle* handle, uint8_t request_type, ui
     {
         s_analyzer_source = data[1] & 0xf;
         s_analyzer_rate = data[0] >> 5;
+    }
+    if (!read && length == 4 && value == 0x1ce4)
+    {
+        s_analyzer_source = data[0] & 0x3f;
     }
     if (s_chip == fakeusb::Chip::Rtl8822B && value == 0x00c4 && length == 4)
     {

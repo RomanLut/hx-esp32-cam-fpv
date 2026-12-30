@@ -38,25 +38,21 @@ Some cameras transmit video in **4:3** and others in **16:9**. Select the aspect
 
 ### Finer Details
 
-Shown for **Smooth** and **Normal**, **On** by default. It shows finer detail over USB 2 while the signal is strong, at the picture size of High. The receiver changes by itself: to finer detail above about 24 dB SNR, and back when the signal gets weak. It needs an RTL8812BU or RTL8822BU on a Linux ground station and up to twice the CPU time of the decoder. **Off** saves that time and makes recordings smaller.
+Over USB 2, a card cannot deliver samples fast enough for the full detail of an analog picture. The receiver uses several tricks to show a color picture over USB 2 anyway.
 
-### Sharpness
+**Finer Details** adds finer sampling while the signal is strong: it starts above about **24 dB** SNR and stops below about **18 dB**. With an **RTL8812EU** it starts above about **26 dB** and stops below about **15 dB**. The method works only with a strong signal and may add some noise to the picture. A transmitter on a neighboring channel can end it for a few seconds.
 
-On Radxa, all three modes adjust sharpness at **768 × 576 for PAL** or **640 × 480 for NTSC** before scaling to the screen. **0** leaves the chosen Detail mode unchanged. Use **+1** or **+2** for sharper edges, or **−1** or **−2** to soften a noisy picture.
+On a Linux ground station it works with an **RTL8812BU**, **RTL8822BU** or **RTL8812EU**, on Android and in a headset with an **RTL8812EU** only. It needs more CPU time: on an Oculus Go about 45 % more.
 
-<details>
-<summary>Compare capture resolutions</summary>
+### Resolution
 
-| Camera | Smooth and Normal | High |
-| --- | --- | --- |
-| NTSC | 320 × 240 | 640 × 480 |
-| PAL | 384 × 288 | 768 × 576 |
+| Camera | Smooth and Normal | Smooth and Normal with Finer Details, strong signal | High |
+| --- | --- | --- | --- |
+| NTSC | 320 × 240 | 640 × 480 | 640 × 480 |
+| PAL | 384 × 288 | 768 × 576 | 768 × 576 |
+| Connection | USB 2.0 | USB 2.0 | USB 3.0 |
 
 High captures twice as many samples per line.
-
-With Finer Details, Smooth and Normal have the picture size of High while the signal is strong. Recordings then have that size all the time.
-
-</details>
 
 ## Latency
 

@@ -90,7 +90,7 @@ It also takes the `.iq` files of the ground station's test recording and then pr
 
 ## Pairs of the converters over USB 2
 
-An RTL8822B can also record its converters in front of the filters (source 11): 5 MS/s, but with two samples of 8 bits 6.25 ns apart in each. `gs_analog_pairs.h` says how the decoder uses them. The Linux ground station changes to them by itself while the signal is strong (`PairsChoice`), Android stays with normal samples.
+An RTL8822B can also record its converters in front of the filters (source 11): 5 MS/s, but with two samples of 8 bits 6.25 ns apart in each. `gs_analog_pairs.h` says how the decoder uses them. The ground station changes to them by itself while the signal is strong (`PairsChoice`): on Linux with every adapter, on Android with the RTL8812EU only. What is different with that one is in its own section below.
 
 ```
 analog_stream record 164 0.6 pairs.bin 0x34 4 11
@@ -307,6 +307,38 @@ In the second of these recordings the black right edge of the picture was white 
 - With one antenna without any signal, a pure white stripe over the whole width gets lost: it is 5 MHz above black, so nothing tells it from black.
 - With both antennas, a dark picture that suddenly turns fully white has colored stripes for one or two fields, and a start in the middle of such a white picture shows black and white exchanged for about 8 fields. Recorded with an LED in front of the camera on the RTL8812EU. With antenna A twice neither was seen.
 - `decode.py` takes about 10 s for a picture.
+
+### Pairs of the RTL8812EU
+
+Analyzer input 16 (bits 0 to 5 of register 0x1ce4, 0 for normal samples) is the converters of antenna A, 17 those of antenna B, never both. All measured on the Oculus Go with a PAL camera on A3:
+
+- A word has two samples of 10 bits, 6.25 ns apart: bits 0 to 9 are I and 10 to 19 Q of the earlier one, bits 32 to 41 and 42 to 51 those of the later one. Bits 20 to 23 are always 0. `convertPairs8822e` halves them to the 8 bits of the RTL8822B and puts antenna A in the place of B too.
+- No wrong bits up to a level of 443 of 512, unlike the 10 MS/s of the Walksnail Avatar mode.
+- They stream at 5 MS/s over USB 2 without a gap, and the input can change at any word without a lost sample. Nothing in a word says which kind it is, so `pairStretch8822e` finds the place of the change in the block.
+- A pair is 385 ns earlier than a normal sample of antenna A. The decoder gives it out 2 samples later, 15 ns are left.
+- At the same gain a normal sample has 7.6 times the level of a pair in 8 bits.
+- Where the receiver's own noise is above the steps of the converter, a pair has the same noise as a normal sample, 0.4 dB less to 0.7 dB more. That noise is about 18 MHz wide: two samples of a pair are correlated by 0.98.
+- One antenna only, so its limits are others. With the noise of an empty channel added to recordings of a strong camera:
+
+| Noise added, below the carrier | Ratio of normal samples | Ratio of pairs |
+| --- | --- | --- |
+| 15 dB | 21.3 dB | 13.0 dB |
+| 18 dB | 24.2 dB | 15.5 dB |
+| 20 dB | 26.1 dB | 17.1 dB |
+| 24 dB | 29.7 dB | 22.1 dB |
+| 30 dB | 34.2 dB | 27.3 dB |
+
+Detail of the same still scene that two pictures in a row have in common, so without the noise: pairs show 7 dB more than normal samples at 2 to 2.5 MHz. Above 2.5 MHz normal samples show none, pairs do up to 4 MHz.
+
+Live on the Oculus Go, PAL in color, in the ground station, 34 to 35 dB: over 800 s 50.0 pictures per second received and 49.98 shown, 7 bad lines of 12.5 million, no lost block. In another run of 13 minutes, still with the limits for two antennas, something beside the channel ended the pairs three times, for 1 to 4 s.
+
+| | Normal samples | Pairs |
+| --- | --- | --- |
+| Whole GS, millions of cycles per second, with the kernel | 1560 | 2250 |
+| Percent of a core | 130 at 1.13 GHz | 137 at 1.59 GHz |
+| Decoder alone, one thread, percent of a core | 38 | 60 |
+
+By the formula of the headset the front panel stayed at 42.6 C after 18 minutes with pairs, on the table and not worn. 8 minutes after a change to normal samples it was at 38.8 C and still falling. It slows down at 48 C.
 
 ## Less processor time
 

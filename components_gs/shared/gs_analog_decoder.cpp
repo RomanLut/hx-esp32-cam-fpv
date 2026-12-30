@@ -916,7 +916,14 @@ void AnalogDecoder::appendPaired(const uint64_t* samples, size_t count)
                 m_some_pairs[n] = PairPhases::earlier(samples[from + n * kEvery]);
             }
             measureBalance(m_pair_balance[0], m_some_pairs.data(), m_some_pairs.size(), false, 1);
-            measureBalance(m_pair_balance[1], m_some_pairs.data(), m_some_pairs.size(), true, 1);
+            if (PairPhases::ofOneAntenna(samples + from, length))
+            {
+                m_pair_balance[1] = m_pair_balance[0];
+            }
+            else
+            {
+                measureBalance(m_pair_balance[1], m_some_pairs.data(), m_some_pairs.size(), true, 1);
+            }
             const size_t old = m_samples;
             m_samples += length;
             for (std::vector<int16_t>* buffer : {&m_phase_a, &m_phase_b, &m_strength_a, &m_strength_b, &m_between_a})

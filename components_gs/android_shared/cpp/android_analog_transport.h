@@ -128,6 +128,7 @@ private:
     bool wantsPairs() const;
     // Changes between normal samples and pairs of the converters when the signal says so.
     void followPairs(RealtekIqStream& stream, float seconds);
+    void changePairs(RealtekIqStream& stream, bool pairs);
     void setGain(RealtekIqStream& stream, size_t antenna, int index);
     void measureAgain(const RealtekIqStream& stream, size_t antenna);
     // Level of an antenna with its present settings, none before there is a measurement.

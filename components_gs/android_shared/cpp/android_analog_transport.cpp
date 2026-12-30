@@ -52,13 +52,11 @@ constexpr float kNoiseLevel8822e = 88.0f;
 constexpr auto kGainPeriod = std::chrono::milliseconds(100);
 // A weak signal makes dots with pairs of the converters, so it has to be noticed within a field.
 constexpr auto kPairsPeriod = std::chrono::milliseconds(20);
-// Pairs take the third thread of the decoder and nearly twice its work. On Android that is not measured yet, and an Oculus Go
-// has no room for it.
-#ifdef __ANDROID__
-constexpr bool kPairsWanted = false;
-#else
-constexpr bool kPairsWanted = true;
-#endif
+// With one antenna the pairs have a ratio 9 dB below that of the normal samples. Measured by adding the noise of an empty channel
+// to recordings of a strong camera: normal samples of 24.2 dB are pairs of 15.5 dB, 26.1 are 17.1 and 29.7 are 22.1. At 15 dB the
+// picture of the pairs still had hardly any dots and more detail than the other one. With the limits for two antennas a signal
+// between would change back and forth.
+constexpr gs::analog::PairsChoice::Limits kPairsOfOneAntenna = {26.0f, 15.0f};
 // Banks that may still be on their way when a setting is changed: one is being recorded, one sent, and the
 // USB thread may be a little late. With 10 MS/s that is twice as many.
 constexpr uint32_t kBanksUnderWay = 4;
@@ -83,6 +81,21 @@ constexpr int kThreads = 2;
 // Real-time priorities on Linux, below that of the thread that sends the pictures to the display.
 constexpr int kEventPriority = 11;
 constexpr int kDecodePriority = 10;
+
+//===================================================================================
+//===================================================================================
+// Whether the platform has the time for pairs of the converters of this chip. They take the third thread of the decoder and nearly
+// twice its work. Those of an RTL8822E are of one antenna and take less.
+//
+// On Android only that is measured, on an Oculus Go.
+bool canPair([[maybe_unused]] RealtekIqChip chip)
+{
+#ifdef __ANDROID__
+    return chip == RealtekIqChip::Rtl8822E;
+#else
+    return true;
+#endif
+}
 
 //===================================================================================
 //===================================================================================
@@ -528,7 +541,7 @@ void AndroidAnalogTransport::controlLoop()
                 tuned = channel;
             }
             m_fine = chooseRate(*chip);
-            m_can_pair = kPairsWanted && *chip == RealtekIqChip::Rtl8822B;
+            m_can_pair = canPair(*chip);
             gs::analog::setFinerDetailsPossible(m_can_pair);
             m_pairs_possible = wantsPairs();
             try
@@ -671,7 +684,7 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
             index = std::min(index + gs::analog::kPairsGain, gs::analog::kMaxGainIndex);
         }
     }
-    m_pairs_choice = {};
+    m_pairs_choice = gs::analog::PairsChoice(m_can_choose_antennas ? kPairsOfOneAntenna : gs::analog::PairsChoice::Limits{});
     m_both_antennas = !m_can_choose_antennas;
     if (m_can_choose_antennas)
     {
@@ -799,6 +812,11 @@ void AndroidAnalogTransport::followAntennaChoice(RealtekIqStream& stream, float 
     LOGI("Analog: {}, antenna A has level {:.0f} at gain {:#x} and {:.0f} dB", both ? "both antennas" : "antenna A only", level, m_gain_index[0].load(), snr_db);
     // The gain of antenna B stays until its own level is known, the one so far was of antenna A.
     m_measure_from[1] = kNoBank;
+    if (both && m_pairs)
+    {
+        // They would go on with antenna A only.
+        changePairs(stream, false);
+    }
     stream.useAntennaB(both);
     m_both_antennas = both;
     measureAgain(stream, 1);
@@ -809,16 +827,25 @@ void AndroidAnalogTransport::followAntennaChoice(RealtekIqStream& stream, float 
 // Pairs of the converters show finer detail, normal samples stand a weaker signal. The adapter changes from one sample to the next
 // and the decoder sees it by itself, so nothing has to stop for it.
 //
-// A recording of the raw samples has room for the 48 bits of normal ones only.
+// A recording of the raw samples has room for the 48 bits of normal ones only. The RTL8822E has pairs of antenna A only: none
+// while that is too weak and both are in use.
 void AndroidAnalogTransport::followPairs(RealtekIqStream& stream, float seconds)
 {
     const Lines lines = m_lines;
-    const bool pairs = m_pairs_choice.update(seconds, lines.video, lines.snr_db, lines.of_pairs) && !gs::analog::sampleRecorder().isRecording();
-    if (pairs == m_pairs)
+    const bool pairs = m_pairs_choice.update(seconds, lines.video, lines.snr_db, lines.of_pairs) && !gs::analog::sampleRecorder().isRecording() &&
+                       !(m_can_choose_antennas && m_both_antennas);
+    if (pairs != m_pairs)
     {
-        return;
+        changePairs(stream, pairs);
     }
-    LOGI("Analog: {}, {:.1f} dB, gain {:#x}/{:#x}", pairs ? "pairs of the converters" : "normal samples", lines.snr_db, m_gain_index[0].load(), m_gain_index[1].load());
+}
+
+//===================================================================================
+//===================================================================================
+// Changes the kind of the samples and the gain that suits it.
+void AndroidAnalogTransport::changePairs(RealtekIqStream& stream, bool pairs)
+{
+    LOGI("Analog: {}, {:.1f} dB, gain {:#x}/{:#x}", pairs ? "pairs of the converters" : "normal samples", m_lines.load().snr_db, m_gain_index[0].load(), m_gain_index[1].load());
     // A change of the gain takes 0.6 ms. The normal samples have room for that of the pairs, but pairs with that of the normal
     // samples would have few bits. So the higher gain comes first and goes last.
     if (!pairs)

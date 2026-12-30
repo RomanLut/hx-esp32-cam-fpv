@@ -388,19 +388,21 @@ bool AntennaChoice::update(float power, bool video, float snr_db)
 // Pairs make a better picture down to about 21 dB. At 34 dB both kinds of samples show the same ratio, but with a weak signal it
 // falls faster with pairs. So each kind has a limit of its own.
 //
-// Back at once, as a weak signal makes dots, but to the pairs only after a while. Where they do not last, for example because
+// Back as soon as the ratio is known, as a weak signal makes dots, but to the pairs only after a while. Where they do not last, for example because
 // of a transmitter beside the channel, which the filters keep away from normal samples only, that while becomes longer each time:
 // the picture must not change back and forth.
 bool PairsChoice::update(float seconds, bool video, float snr_db, bool of_pairs)
 {
-    constexpr float kStrong = 24.0f;
-    constexpr float kWeak = 18.0f;
     constexpr float kLasting = 10.0f;
     constexpr float kLongestWait = 30.0f;
+    // The decoder follows the ratio of the pairs over some 500 lines and keeps it while there are none. So right after a change it
+    // is that of the pairs before, or of very few lines. Seen with a camera that had been gone for a moment: the old 8 dB ended
+    // the pairs of a 35 dB signal within 20 ms, eight times in a row. A quarter of a second is 3900 lines.
+    constexpr float kSettling = 0.25f;
     if (!m_pairs)
     {
         // A ratio of pairs is from before the change.
-        m_time = video && !of_pairs && snr_db >= kStrong ? m_time + seconds : 0.0f;
+        m_time = video && !of_pairs && snr_db >= m_limits.strong ? m_time + seconds : 0.0f;
         if (m_time >= m_wait)
         {
             m_pairs = true;
@@ -413,7 +415,7 @@ bool PairsChoice::update(float seconds, bool video, float snr_db, bool of_pairs)
     {
         m_wait = kFirstWait;
     }
-    if (!video || (of_pairs && snr_db < kWeak))
+    if (!video || (of_pairs && m_time > kSettling && snr_db < m_limits.weak))
     {
         m_wait = m_time < kLasting ? std::min(2.0f * m_wait, kLongestWait) : kFirstWait;
         m_pairs = false;

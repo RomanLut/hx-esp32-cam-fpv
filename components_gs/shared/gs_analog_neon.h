@@ -159,6 +159,30 @@ void pairs(const uint64_t* words, size_t count, const std::array<Balance, 2>& ba
 
 //===================================================================================
 //===================================================================================
+// The same of antenna A only.
+template <typename Balance, typename Antenna>
+void onePairs(const uint64_t* words, size_t count, const Balance& balance, int16_t middle, const Antenna& out)
+{
+    const Factors set(balance);
+    const uint16x8_t top = vdupq_n_u16(0xff00);
+    for (size_t n = 0; n < count; n += 8)
+    {
+        __builtin_prefetch(words + n + 128);
+        const uint32x4x2_t low = vld2q_u32(reinterpret_cast<const uint32_t*>(words + n));
+        const uint32x4x2_t next = vld2q_u32(reinterpret_cast<const uint32_t*>(words + n + 4));
+        const uint16x8x2_t parts = vuzpq_u16(vreinterpretq_u16_u32(low.val[0]), vreinterpretq_u16_u32(next.val[0]));
+        int16x8_t length;
+        const int16x8_t after = balanced(vshlq_n_u16(parts.val[0], 8), vandq_u16(parts.val[0], top), set, length);
+        const int16x8_t before = balanced(vshlq_n_u16(parts.val[1], 8), vandq_u16(parts.val[1], top), set, length);
+        const int16x8_t turn = vsubq_s16(after, before);
+        vst1q_s16(out.phase + n, vsraq_n_s16(before, turn, 1));
+        vst1q_s16(out.turn + n, vsubq_s16(turn, vdupq_n_s16(middle)));
+        vst1q_s16(out.strength + n, length);
+    }
+}
+
+//===================================================================================
+//===================================================================================
 // The mean frequency of both antennas, and the phases of antenna B an eighth of a sample before its next ones, see PairPhases.
 // "count" is a multiple of eight.
 inline void mixPairs(const int16_t* turn_a, const int16_t* turn_b, const int16_t* phase_b, int16_t share, int16_t most, int16_t middle, int16_t* frequency,

@@ -164,9 +164,10 @@ public:
     // RTL8822E only, also while it streams: false gives antenna A in the place of B too, 175 ns later in the
     // signal like B, and with the gain of A.
     void useAntennaB(bool use);
-    // RTL8822B only, with source 4 and rate 4, also while it streams: pairs of the converters, as with source 11, or normal
-    // samples again. It changes from one sample to the next, and none is lost. What a pair shows is 513 to 520 ns later in the
-    // signal than a normal sample of antenna A.
+    // With source 4 and rate 4, also while it streams: pairs of the converters, as with source 11, or normal samples again. It
+    // changes from one sample to the next, and none is lost. What a pair shows is later in the signal than a normal sample,
+    // see gs_analog_pairs.h.
+    // The RTL8822E records antenna A only. Its pairs come in the format of the RTL8822B, with antenna A in the place of B too.
     void usePairs(bool use);
     // RTL8822E only, with source 11, also while it streams: the antenna (0 or 1) whose converters are recorded.
     void useConverter(int antenna);
@@ -250,6 +251,8 @@ private:
     static void onTransfer(libusb_transfer* transfer);
     void onPacket(const uint8_t* data, int size);
     void put(uint8_t* bank, uint32_t usb_offset, const uint8_t* bytes, uint32_t size);
+    void chooseWords();
+    bool convertBank(uint64_t* bank);
     void repairBank(uint32_t number);
 
     void read(uint16_t reg, void* data, int size);
@@ -313,6 +316,22 @@ private:
     Convert m_convert = Convert::No;
     uint64_t m_last_b = 0;
     uint64_t m_next_b = 0;
+    // What the bank being received has from an RTL8822E. After each change of the input the banks may have both kinds for a
+    // while: they are first put together in m_raw then.
+    enum class Words
+    {
+        Normal,
+        Pairs,
+        Any,
+    };
+    Words m_words = Words::Normal;
+    std::vector<uint64_t> m_raw;
+    // Banks since the last change with nothing but the kind that is wanted.
+    uint32_t m_settled = 0;
+    uint32_t m_seen_changes = 0;
+    // Counted before the input changes.
+    std::atomic<uint32_t> m_changes = {0};
+    std::atomic<bool> m_pairs_wanted = {false};
     bool m_repair = false;
     // The one that was started last.
     Program m_program = Program::Stream;

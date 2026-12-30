@@ -30,7 +30,13 @@ public:
     void setPairs(bool pairs = true)
     {
         m_pairs = pairs;
-        m_filter_steps = kPairsEarlier;
+        m_filter_steps = m_pairs_earlier;
+    }
+    // As from an RTL8822E: the pairs are of antenna A only and in the place of B too, and the filters delay less.
+    void setOneAntennaPairs()
+    {
+        m_one_antenna_pairs = true;
+        m_pairs_earlier = 2 * kSteps;
     }
 
     // Share of the noise in the signal of each antenna, as an amplitude.
@@ -78,7 +84,9 @@ private:
     static constexpr int kSteps = 16;
     int m_steps_per_sample = kSteps;
     // How much earlier a pair is than a normal sample of antenna A.
-    static constexpr int kPairsEarlier = 3 * kSteps;
+    static constexpr int kMostPairsEarlier = 3 * kSteps;
+    int m_pairs_earlier = kMostPairsEarlier;
+    bool m_one_antenna_pairs = false;
     bool m_pairs = false;
     int m_filter_steps = 0;
 
@@ -104,7 +112,7 @@ private:
     std::array<float, 3> m_error = {0.0f, 0.0f, 1.0f};
     uint64_t m_step = 0;
     double m_phase = 0.0;
-    std::vector<double> m_history = std::vector<double>(2 * kSteps + kPairsEarlier + 1, 0.0);
+    std::vector<double> m_history = std::vector<double>(2 * kSteps + kMostPairsEarlier + 1, 0.0);
     std::mt19937 m_random{1};
 };
 

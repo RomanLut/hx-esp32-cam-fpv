@@ -137,7 +137,7 @@ constexpr int kMaxGainIndex = 0x5e;
 // fits, for the time until the gain follows.
 constexpr float kNormalLevel = 170.0f;
 // Pairs of the converters have 8 bits only and no filter before them, which needs more gain. A pair of level 1 is received
-// where a normal sample has this one: measured at the same gain, 7.1 to 7.4.
+// where a normal sample has this one: measured at the same gain, 7.1 to 7.4 with an RTL8822B and 7.6 with an RTL8822E.
 constexpr float kPairLevel = 7.2f;
 // 70 of 127. In recordings with half of that the picture had more noise, and with 136 samples of antenna A were cut off.
 constexpr float kPairsLevel = 70.0f * kPairLevel;
@@ -179,6 +179,18 @@ private:
 class PairsChoice
 {
 public:
+    // Signal to noise ratios in dB.
+    struct Limits
+    {
+        // Normal samples of at least this ratio are changed to pairs.
+        float strong = 24.0f;
+        // Pairs of a lower ratio are given up.
+        float weak = 18.0f;
+    };
+
+    PairsChoice() = default;
+    explicit PairsChoice(const Limits& limits) : m_limits(limits) {}
+
     // To be called again and again with the time since the last call, whether the lines of a camera are received, their signal to
     // noise ratio and which samples that is of (AnalogDecoder::Stats). Returns whether to use pairs.
     bool update(float seconds, bool video, float snr_db, bool of_pairs);
@@ -187,6 +199,7 @@ public:
 private:
     static constexpr float kFirstWait = 1.0f;
 
+    Limits m_limits;
     bool m_pairs = false;
     // How long the signal has been strong, or how long the pairs have been in use.
     float m_time = 0;

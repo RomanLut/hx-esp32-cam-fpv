@@ -186,6 +186,83 @@ TEST(IqFormat, PartsOfABankInAnyOrder)
     }
 }
 
+// Pairs of the RTL8822E: 10 bits become 8, the later sample comes first, and antenna A is in the place of B too.
+TEST(IqFormat, PairsRtl8822eAsRtl8822b)
+{
+    std::mt19937_64 random(6);
+    std::vector<uint64_t> from(kCount);
+    for (uint64_t& word : from)
+    {
+        word = random();
+    }
+    std::vector<uint64_t> to(kCount);
+    for (const auto& [start, end] : {std::pair<size_t, size_t>{0, 3}, {3, 2047}, {2047, 2048}, {2048, kCount}})
+    {
+        gs::iq::convertPairs8822e(&from[start], &to[start], end - start);
+    }
+    for (uint32_t n = 0; n < kCount; n++)
+    {
+        uint64_t half = 0;
+        int byte = 0;
+        for (const int at : {32, 42, 0, 10})
+        {
+            int value = static_cast<int>(from[n] >> at & 0x3ff);
+            value = value > 511 ? value - 1024 : value;
+            const int less = std::clamp(static_cast<int>(std::floor(0.5 * value + 0.5)), -128, 127);
+            half |= static_cast<uint64_t>(static_cast<uint8_t>(less)) << (8 * byte++);
+        }
+        CHECK(to[n] == (half | half << 32));
+    }
+}
+
+// Where the input has changed. The frequency at which the phase stands still hides normal samples for a while.
+TEST(IqFormat, FindsPairsRtl8822e)
+{
+    std::mt19937 random(7);
+    std::normal_distribution<float> noise(0.0f, 6.0f);
+    const auto part = [&](double value, int bits) { return static_cast<uint64_t>(std::lround(value + noise(random))) & ((1u << bits) - 1); };
+    uint32_t wrong = 0;
+    for (int turn = 0; turn < 200; turn++)
+    {
+        const bool pairs_first = turn % 2 == 0;
+        const size_t change = turn < 4 ? (turn < 2 ? 0 : kCount) : random() % kCount;
+        std::vector<uint64_t> words(kCount);
+        double phase = random() % 1000 * 0.001;
+        for (size_t n = 0; n < kCount; n++)
+        {
+            // A line of 320 samples with a sync pulse, black, and a level that stands still.
+            const size_t place = n % 320;
+            const double step = place < 23 ? 0.33 : place < 60 ? -0.33 : 0.0;
+            phase += step;
+            const double a = 6.283185307 * phase;
+            if ((n < change) == pairs_first)
+            {
+                const double b = a + 0.2;
+                words[n] = part(200 * std::cos(a), 10) | part(200 * std::sin(a), 10) << 10 | part(200 * std::cos(b), 10) << 32 | part(200 * std::sin(b), 10) << 42 |
+                           static_cast<uint64_t>(random() & 0xf) << 52 | 1ull << 61;
+            }
+            else
+            {
+                const double b = a + 2 * 6.283185307 * step;
+                words[n] = part(200 * std::cos(a), 12) | part(200 * std::sin(a), 12) << 12 | part(200 * std::sin(b), 12) << 32 | part(200 * std::cos(b), 12) << 44 | 1ull << 61;
+            }
+        }
+        const gs::iq::PairStretch found = gs::iq::pairStretch8822e(words.data(), words.size());
+        const size_t from = pairs_first ? 0 : change;
+        const size_t to = pairs_first ? change : kCount;
+        if (from == to)
+        {
+            CHECK_EQ(found.from, found.to);
+            continue;
+        }
+        const size_t off = std::max(found.from, from) - std::min(found.from, from) + std::max(found.to, to) - std::min(found.to, to);
+        // Never more than the part of a line that may look like both.
+        CHECK(off <= 270);
+        wrong += off > 16 ? 1 : 0;
+    }
+    CHECK(wrong < 20);
+}
+
 // The Avatar decoder gets the same samples from both chips. Any count, as a packet can end anywhere.
 TEST(IqFormat, Rtl8822bAsRtl8822e)
 {

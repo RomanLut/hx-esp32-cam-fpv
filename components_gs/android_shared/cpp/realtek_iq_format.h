@@ -87,4 +87,137 @@ inline void convert8822e(const uint64_t* __restrict from, uint64_t* __restrict t
     to[count] = (to[count] & kAntennaA) | antennaB8822e(from[count - 1]);
 }
 
+// Bits that are always 0 in a pair of the converters of the RTL8822E. In its normal samples they are the upper ones of Q.
+constexpr uint64_t kNeverInPair8822e = 0xf00000;
+
+//===================================================================================
+//===================================================================================
+// Pairs of the converters of the RTL8822E in the format of those of the RTL8822B: two samples of one antenna, 6.25 ns apart. It
+// gives the earlier one in the lower half of a word and the later one in the upper half, each with I in 10 bits and Q in the next
+// 10. The other chip has 8 bits, the later sample first, and antenna B in the upper half. That gets antenna A once more here.
+//
+// The values are halved: the converters have a noise of 0.8, so little is lost, and the signal may be stronger.
+inline void convertPairs8822e(const uint64_t* __restrict from, uint64_t* __restrict to, size_t count)
+{
+    size_t n = 0;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    for (; n + 4 <= count; n += 4)
+    {
+        const int32x4_t in0 = vreinterpretq_s32_u64(vld1q_u64(from + n));
+        const int32x4_t in1 = vreinterpretq_s32_u64(vld1q_u64(from + n + 2));
+        // 64 times the values, then half of them. Both end at the limits of 8 bits.
+        const int8x8_t i = vqrshrn_n_s16(vcombine_s16(vshrn_n_s32(vshlq_n_s32(in0, 22), 16), vshrn_n_s32(vshlq_n_s32(in1, 22), 16)), 7);
+        const int8x8_t q = vqrshrn_n_s16(vcombine_s16(vshrn_n_s32(vshlq_n_s32(in0, 12), 16), vshrn_n_s32(vshlq_n_s32(in1, 12), 16)), 7);
+        const int8x8x2_t samples = vzip_s8(i, q);
+        const uint32x4_t words = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_s8(vcombine_s8(samples.val[0], samples.val[1]))));
+        const uint32x4x2_t twice = vzipq_u32(words, words);
+        vst1q_u64(to + n, vreinterpretq_u64_u32(twice.val[0]));
+        vst1q_u64(to + n + 2, vreinterpretq_u64_u32(twice.val[1]));
+    }
+#endif
+    for (; n < count; n++)
+    {
+        const auto part = [word = from[n]](int at)
+        {
+            const int32_t value = static_cast<int32_t>(static_cast<uint32_t>(word >> at) << 22) >> 22;
+            const int32_t half = (value + 1) >> 1;
+            return static_cast<uint64_t>(static_cast<uint8_t>(half > 127 ? 127 : half < -128 ? -128 : half));
+        };
+        const uint64_t half = part(32) | part(42) << 8 | part(0) << 16 | part(10) << 24;
+        to[n] = half | half << 32;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Whether a word of the RTL8822E may be a pair: both samples are nearly the same then. About every second normal sample has one of
+// the bits that a pair never has, and few of the others look like this.
+inline bool maybePair8822e(uint64_t word)
+{
+    if ((word & kNeverInPair8822e) != 0)
+    {
+        return false;
+    }
+    const auto part = [word](int at) { return static_cast<int32_t>(static_cast<uint32_t>(word >> at) << 22) >> 22; };
+    const int32_t i = part(32) - part(0);
+    const int32_t q = part(42) - part(10);
+    return 4 * (i * i + q * q) <= part(0) * part(0) + part(10) * part(10) + 1000;
+}
+
+//===================================================================================
+//===================================================================================
+// The words of a bank of the RTL8822E that are pairs. The input changes from one word to the next, and at most once in a bank.
+struct PairStretch
+{
+    size_t from;
+    size_t to;
+};
+
+//===================================================================================
+//===================================================================================
+// Finds them. For a few words beside the change, which may look like both kinds, it can be wrong.
+//
+// Only the bits that a pair never has are certain, and a normal sample may miss them for a whole line: a level of the picture at
+// a multiple of 5 MHz does not turn the phase. But not for a whole bank.
+inline PairStretch pairStretch8822e(const uint64_t* words, size_t count)
+{
+    constexpr size_t kBlock = 64;
+    const auto normal_in = [words, count](size_t from)
+    {
+        uint64_t bits = 0;
+        for (size_t n = from; n < from + kBlock && n < count; n++)
+        {
+            bits |= words[n];
+        }
+        return (bits & kNeverInPair8822e) != 0;
+    };
+    size_t first = 0;
+    while (first < count && !normal_in(first))
+    {
+        first += kBlock;
+    }
+    if (first >= count)
+    {
+        return {0, count};
+    }
+    size_t last = (count - 1) / kBlock * kBlock;
+    while (!normal_in(last))
+    {
+        last -= kBlock;
+    }
+    while ((words[first] & kNeverInPair8822e) == 0)
+    {
+        first++;
+    }
+    last = last + kBlock < count ? last + kBlock : count;
+    while ((words[last - 1] & kNeverInPair8822e) == 0)
+    {
+        last--;
+    }
+    // One word may look like a pair by chance, but not eight.
+    const auto pairs_in = [words](size_t from, size_t to)
+    {
+        while (from < to && maybePair8822e(words[from]))
+        {
+            from++;
+        }
+        return from == to;
+    };
+    constexpr size_t kSure = 8;
+    // The normal samples go from `first` to before `last` for sure. The longer rest beside them are the pairs.
+    if (first > count - last)
+    {
+        while (first > 0 && !pairs_in(first > kSure ? first - kSure : 0, first))
+        {
+            first--;
+        }
+        return {0, first};
+    }
+    while (last < count && !pairs_in(last, last + kSure < count ? last + kSure : count))
+    {
+        last++;
+    }
+    return {last, count};
+}
+
 }

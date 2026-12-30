@@ -49,6 +49,8 @@ void setChip(Chip chip);
 Chip chip();
 // A sample as the RTL8822E gives it, from antenna A of one and B of another in the format of the RTL8822B.
 uint64_t rtl8822eSample(uint64_t a, uint64_t b);
+// A pair of the converters as the RTL8822E gives it, from antenna A of one in the format of the RTL8822B.
+uint64_t rtl8822ePair(uint64_t pair);
 // Channel on which the captured samples are noise, 0 = none and after reset().
 void setNoiseSource(int channel);
 // Gives the samples of a recording made on a channel, in the format of the logic analyzer. Without a
@@ -102,7 +104,7 @@ void setUsb3Port(bool usb3, bool changed = false);
 bool isUsb3();
 // Rate of the logic analyzer of the RTL8822B: 80 MS/s are divided by its power of two.
 int analyzerRate();
-// What it records: 4 are normal samples of both antennas, 11 pairs of the converters.
+// What it records: 4 are normal samples of both antennas, 11 pairs of the converters. RTL8822E: 0 and 16.
 int analyzerSource();
 // The adapter behind fd disappears: its register I/O throws from now on, as Devourer's
 // does, and its RX loop ends with an exception.

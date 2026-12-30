@@ -97,6 +97,9 @@ constexpr RunBit kRun8822b = {0x0808, 1u << 29};
 // The one that lets the samples out. Unlike that of the RTL8822B it leaves the receiver alone.
 constexpr RunBit kRun8822e = {0x1cf4, 1u << 23};
 
+// Banks that the USB thread may be late, and more: 105 ms, while the transfers hold 80 ms.
+constexpr uint32_t kSettledBanks = 64;
+
 // Until when the thread that handled the last packet of a bank has nothing to do.
 thread_local std::chrono::steady_clock::time_point t_rest_until = {};
 // After the last packet of a piece. The next piece needs at least 1.64 ms for its way over USB 2, so its last packet is not
@@ -418,6 +421,7 @@ void RealtekIqStream::prepareRadio(int gain_index, int rate, int source)
     const bool is_8822e = m_chip == RealtekIqChip::Rtl8822E;
     // Until the next start nothing else sets the gain.
     m_program = Program::Stream;
+    m_pairs_wanted = is_8822e && source == 11;
     set<uint32_t>(0x07c0, 0);
     if (is_8822e)
     {
@@ -500,9 +504,20 @@ void RealtekIqStream::useAntennaB(bool use)
 //===================================================================================
 //===================================================================================
 // Only the input changes. The filters of both antennas stay as they are for the normal samples: the converters come before them.
+//
+// The words of an RTL8822E are all right at 5 MS/s and at levels up to 440 of 512. At 10 MS/s some were wrong, see useConverter()
+// in the Avatar mode.
 void RealtekIqStream::usePairs(bool use)
 {
-    if (m_chip == RealtekIqChip::Rtl8822B)
+    if (m_chip == RealtekIqChip::Rtl8822E)
+    {
+        // First, so that no bank with the new words is taken for one of the old kind.
+        m_pairs_wanted = use;
+        m_changes++;
+        m_source_register = (m_source_register & ~0x3fu) | (use ? 16u : 0u);
+        set<uint32_t>(kInputRegister8822e, m_source_register);
+    }
+    else
     {
         m_source_register = (m_source_register & ~0xf00u) | (use ? 11u : 4u) << 8;
         set<uint32_t>(kInputRegister8822b, m_source_register);
@@ -552,6 +567,9 @@ void RealtekIqStream::prepareStart()
     m_transfer_error = 0;
     m_convert = Convert::No;
     m_last_b = 0;
+    m_words = Words::Normal;
+    m_settled = 0;
+    m_seen_changes = m_changes;
     m_repair = false;
     m_repaired = 0;
     m_program = Program::Stream;
@@ -619,6 +637,7 @@ void RealtekIqStream::start(const Settings& settings)
     prepareStart();
     m_layout = &layoutOf(m_chip, m_program);
     m_convert = m_chip == RealtekIqChip::Rtl8822E && !settings.raw ? Convert::From8822E : Convert::No;
+    m_words = m_pairs_wanted ? Words::Pairs : Words::Normal;
     m_repair = m_chip == RealtekIqChip::Rtl8822B && !settings.raw;
     m_period_us = static_cast<int32_t>(settings.period_us);
     m_period = std::chrono::nanoseconds(settings.period_us * 1000 + settings.period_fifths * 200);
@@ -967,6 +986,13 @@ void RealtekIqStream::put(uint8_t* bank, uint32_t usb_offset, const uint8_t* byt
         std::memcpy(bank, bytes + until_end, size - until_end);
         return;
     }
+    if (m_convert == Convert::From8822E && m_words == Words::Any)
+    {
+        uint8_t* raw = reinterpret_cast<uint8_t*>(m_raw.data());
+        std::memcpy(raw + to, bytes, until_end);
+        std::memcpy(raw, bytes + until_end, size - until_end);
+        return;
+    }
     const uint64_t* in = reinterpret_cast<const uint64_t*>(bytes);
     uint64_t* out = reinterpret_cast<uint64_t*>(bank);
     const size_t first = until_end / sizeof(uint64_t);
@@ -974,6 +1000,12 @@ void RealtekIqStream::put(uint8_t* bank, uint32_t usb_offset, const uint8_t* byt
     {
         gs::iq::convert8822b(in, out + to / sizeof(uint64_t), first);
         gs::iq::convert8822b(in + first, out, (size - until_end) / sizeof(uint64_t));
+        return;
+    }
+    if (m_words == Words::Pairs)
+    {
+        gs::iq::convertPairs8822e(in, out + to / sizeof(uint64_t), first);
+        gs::iq::convertPairs8822e(in + first, out, (size - until_end) / sizeof(uint64_t));
         return;
     }
     if (to + until_end == kBankSize)
@@ -989,6 +1021,60 @@ void RealtekIqStream::put(uint8_t* bank, uint32_t usb_offset, const uint8_t* byt
         gs::iq::convert8822e(in, out + to / sizeof(uint64_t), first);
     }
     gs::iq::convert8822e(in + first, out, (size - until_end) / sizeof(uint64_t));
+}
+
+//===================================================================================
+//===================================================================================
+// Before the first packet of a bank of an RTL8822E: what it has. It was recorded before that, so a change of the input that is not
+// counted yet cannot be in it.
+void RealtekIqStream::chooseWords()
+{
+    if (const uint32_t changes = m_changes; changes != m_seen_changes)
+    {
+        m_seen_changes = changes;
+        m_settled = 0;
+        m_words = Words::Any;
+        m_raw.resize(kBankSamples);
+    }
+    else if (m_words == Words::Any && m_settled >= kSettledBanks)
+    {
+        m_words = m_pairs_wanted ? Words::Pairs : Words::Normal;
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Changes the format of a whole bank with words of any kind. Returns whether the first one is a normal sample.
+bool RealtekIqStream::convertBank(uint64_t* bank)
+{
+    const gs::iq::PairStretch pairs = gs::iq::pairStretch8822e(m_raw.data(), kBankSamples);
+    const bool only_pairs = pairs.to - pairs.from == kBankSamples;
+    const bool only_normal = pairs.to == pairs.from;
+    m_settled = (m_pairs_wanted ? only_pairs : only_normal) ? m_settled + 1 : 0;
+    m_next_b = 0;
+    const auto normal = [&](uint32_t from, uint32_t to)
+    {
+        if (from == to)
+        {
+            return;
+        }
+        // Antenna B of the last one belongs to the next sample, which may be in the next bank.
+        gs::iq::convert8822e(&m_raw[from], bank + from, to - from - 1);
+        bank[to - 1] = (from + 1 < to ? bank[to - 1] & ~gs::iq::kAntennaA : 0) | (m_raw[to - 1] & gs::iq::kAntennaA);
+        if (from > 0)
+        {
+            // The one before is a pair.
+            bank[from] = (bank[from] & gs::iq::kAntennaA) | gs::iq::antennaB8822e(m_raw[from]);
+        }
+        if (to == kBankSamples)
+        {
+            m_next_b = gs::iq::antennaB8822e(m_raw[to - 1]);
+        }
+    };
+    normal(0, static_cast<uint32_t>(pairs.from));
+    gs::iq::convertPairs8822e(&m_raw[pairs.from], bank + pairs.from, pairs.to - pairs.from);
+    normal(static_cast<uint32_t>(pairs.to), kBankSamples);
+    return pairs.from > 0 || pairs.to == 0;
 }
 
 //===================================================================================
@@ -1021,6 +1107,10 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
             m_stray_packets++;
             m_packet = 0;
         }
+        if (m_packet == 0 && m_convert == Convert::From8822E)
+        {
+            chooseWords();
+        }
         if (m_packet < kLargePackets)
         {
             put(bank, m_layout->usbOffset(m_packet) + m_layout->kept, data + m_layout->kept, kHeaderSize - m_layout->kept + length);
@@ -1052,8 +1142,16 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
     if (m_convert == Convert::From8822E)
     {
         uint64_t& first = *reinterpret_cast<uint64_t*>(bank);
-        first = (first & gs::iq::kAntennaA) | m_last_b;
-        m_last_b = m_next_b;
+        bool normal = m_words == Words::Normal;
+        if (m_words == Words::Any)
+        {
+            normal = convertBank(&first);
+        }
+        if (normal)
+        {
+            first = (first & gs::iq::kAntennaA) | m_last_b;
+        }
+        m_last_b = m_words == Words::Pairs ? 0 : m_next_b;
     }
     std::memcpy(&m_reports[number % m_slots], payload, sizeof(Report));
     if (m_repair)

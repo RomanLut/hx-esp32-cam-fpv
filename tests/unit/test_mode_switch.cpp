@@ -507,15 +507,16 @@ private:
         }
         // 10 MS/s only come through with USB 3.
         m_signal.setFine(fakeusb::isUsb3() && fakeusb::analyzerRate() == 3);
-        const bool pairs = !is_8822e && fakeusb::analyzerSource() == 11;
-        if (!is_8822e)
+        const bool pairs = fakeusb::analyzerSource() == (is_8822e ? 16 : 11);
+        if (is_8822e)
         {
-            m_signal.setPairs(pairs);
+            m_signal.setOneAntennaPairs();
         }
+        m_signal.setPairs(pairs);
         m_signal.read(samples, count);
         if (pairs)
         {
-            m_receiver_8822b.receivePairs(samples, count, antennas, gains);
+            (is_8822e ? m_receiver_8822e : m_receiver_8822b).receivePairs(samples, count, antennas, gains);
             return;
         }
         (is_8822e ? m_receiver_8822e : m_receiver_8822b).receive(samples, count, antennas, gains);
@@ -533,9 +534,10 @@ private:
         read[0] = m_last_sample;
         readReceiver(tuned, &read[1], count);
         m_last_sample = read[count];
+        const bool pairs = fakeusb::analyzerSource() == 16;
         for (size_t n = 0; n < count; n++)
         {
-            samples[n] = fakeusb::rtl8822eSample(read[n], read[n + 1]);
+            samples[n] = pairs ? fakeusb::rtl8822ePair(read[n + 1]) : fakeusb::rtl8822eSample(read[n], read[n + 1]);
         }
     }
 
@@ -1376,7 +1378,7 @@ static void checkAnalogPicture(fakeusb::Chip chip)
         gs::analog::selectChannel(gs::analog::channelIndex("A3"));
         CHECK(waitUntil([&]() { return pictures > 3; }));
         // A strong signal may already come as pairs of the converters.
-        CHECK(width == 384 || (chip == fakeusb::Chip::Rtl8822B && width == 768));
+        CHECK(width == 384 || width == 768);
         CHECK(std::abs(middle - 128) < 12);
         CHECK_EQ(fakeusb::programStarts(), 2);
         CHECK_EQ(fakeusb::programEnds(), 1);
@@ -1470,14 +1472,17 @@ TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannelRtl8812eu)
     checkAnalogPicture(fakeusb::Chip::Rtl8822E);
 }
 
+//===================================================================================
+//===================================================================================
 // A strong signal is received with pairs of the converters and shown larger, a weak one as before. The change takes no picture
 // away, and a recording of the raw samples gets normal ones.
-TEST(ModeSwitch, AnalogTakesPairsOfAStrongSignal)
+static void checkAnalogPairs(fakeusb::Chip chip)
 {
+    const bool is_8822e = chip == fakeusb::Chip::Rtl8822E;
     {
         constexpr std::chrono::seconds kLong(20);
-        const auto pairs = [] { return fakeusb::analyzerSource() == 11; };
-        const auto normal = [] { return fakeusb::analyzerSource() == 4; };
+        const auto pairs = [is_8822e] { return fakeusb::analyzerSource() == (is_8822e ? 16 : 11); };
+        const auto normal = [is_8822e] { return fakeusb::analyzerSource() == (is_8822e ? 0 : 4); };
         RunningGs gs(TransportKind::APFPV);
         gs::analog::selectChannel(gs::analog::channelIndex("A3"));
         std::atomic<int> pictures = {0};
@@ -1491,7 +1496,7 @@ TEST(ModeSwitch, AnalogTakesPairsOfAStrongSignal)
         });
         FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(true, [](float x, float) { return 0.2f + 0.6f * x; }));
         fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
-        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        fakeusb::setChip(chip);
         REQUIRE(gs.chooseMode(TransportKind::Analog));
         REQUIRE(gs.openAdapter() >= 0);
         // The camera of the test is slower than a real one, so that a second of its signal takes longer.
@@ -1502,7 +1507,7 @@ TEST(ModeSwitch, AnalogTakesPairsOfAStrongSignal)
         std::this_thread::sleep_for(std::chrono::seconds(1));
         CHECK(pairs());
         CHECK(std::abs(fakeusb::gainIndex(0) - 0x2f) <= 4);
-        CHECK(analogStatistics().at("Sync") == "100 %, 0 relocks");
+        CHECK(waitUntil([] { return analogStatistics().at("Sync") == "100 %, 0 relocks"; }, kLong));
 
         const AnalogReceiver::Antenna weak = {4.0f};
         camera.setAntennas(weak, weak);
@@ -1512,6 +1517,19 @@ TEST(ModeSwitch, AnalogTakesPairsOfAStrongSignal)
         CHECK(normal());
         camera.setAntennas({170.0f}, {170.0f});
         CHECK(waitUntil(pairs, kLong));
+        if (is_8822e)
+        {
+            // Its pairs are of antenna A only, and B is needed now.
+            CHECK(fakeusb::debugPort() != fakeusb::kPortAntennaB);
+            camera.setAntennas(weak, {170.0f});
+            CHECK(waitUntil([] { return fakeusb::debugPort() == fakeusb::kPortAntennaB; }, kLong));
+            std::this_thread::sleep_for(std::chrono::seconds(4));
+            CHECK(normal());
+            CHECK_EQ(width.load(), 384);
+            camera.setAntennas({170.0f}, {170.0f});
+            CHECK(waitUntil(pairs, kLong));
+            CHECK(fakeusb::debugPort() != fakeusb::kPortAntennaB);
+        }
 
         CHECK_EQ(clears.load(), 0);
         CHECK_EQ(fakeusb::programStarts(), 1);
@@ -1532,6 +1550,10 @@ TEST(ModeSwitch, AnalogTakesPairsOfAStrongSignal)
     }
     checkNoViolations("analog pairs");
 }
+
+TEST(ModeSwitch, AnalogTakesPairsOfAStrongSignal) { checkAnalogPairs(fakeusb::Chip::Rtl8822B); }
+
+TEST(ModeSwitch, AnalogTakesPairsOfAStrongSignalRtl8812eu) { checkAnalogPairs(fakeusb::Chip::Rtl8822E); }
 
 // A camera that goes away in the middle of a field: snow must not be what stays on the screen.
 TEST(ModeSwitch, AnalogKeepsTheLastGoodPicture)
