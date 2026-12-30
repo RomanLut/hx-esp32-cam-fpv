@@ -977,7 +977,7 @@ std::optional<int> VideoRate::add(const Totals& totals, float quality_db, int th
     }
     // Of three seconds, so that something else that needs the processor for a moment does not count. The slower modulations
     // differ too little from each other for that.
-    if (m_step == kMost && m_slots.size() >= static_cast<size_t>(kUsualWait) && load(m_slots.size(), threads) > kMostLoad)
+    if (m_step == kMost && m_slots.size() >= static_cast<size_t>(kUsualWait) && load(m_slots.size(), threads) > m_most_load)
     {
         learnLoad(threads);
         wentWrong();
@@ -1020,7 +1020,7 @@ void VideoRate::learnLoad(int threads)
         return;
     }
     // Threads that fall behind are too busy as well, even if there are only a few slots to see it by.
-    const double got = std::max(m_slots.empty() ? 0.0 : load(m_slots.size(), threads), kMostLoad);
+    const double got = std::max(m_slots.empty() ? 0.0 : load(m_slots.size(), threads), m_most_load);
     // More than that is not the step itself but something else, so a fast processor is not held back for long by it.
     constexpr double kMostTimes = 1.5;
     const double times = std::clamp(got / m_expected_load, 1.0, kMostTimes);

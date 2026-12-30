@@ -31,7 +31,7 @@ struct libusb_transfer;
 //
 // Both chips can also take recordings at set times, faster than USB could follow all the time, and send packets at
 // others in between: startSchedule(). And they can record four pieces in each frame of a radio link, more than
-// startSchedule() has time to send: startPieces().
+// startSchedule() has time to send: startPieces(). Each piece owns a separate buffer so a decoder can keep it.
 //
 // Use it on the thread that tunes the radio. Every method that talks to the chip throws
 // std::runtime_error when it does not answer. The samples arrive on whichever thread handles the
@@ -191,8 +191,14 @@ public:
     uint32_t banks() const { return m_banks; }
     // Waits until there are more banks than given, but not longer than 100 ms.
     void waitForMore(uint32_t banks);
-    // Valid for the banks not older than the number of slots.
-    const uint8_t* bank(uint32_t number) const { return &m_data[static_cast<size_t>(number % m_slots) * kBankSize]; }
+    // Valid until the slot is reused or takePiece() takes the samples. Non-piece banks are contiguous.
+    const uint8_t* bank(uint32_t number) const
+    {
+        return m_piece_banks.empty() ? &m_data[static_cast<size_t>(number % m_slots) * kBankSize]
+                                     : reinterpret_cast<const uint8_t*>(m_piece_banks[number % m_slots].data());
+    }
+    // After startPieces(), exchange a completed bank for a spare buffer once. False if USB has caught up.
+    bool takePiece(uint32_t number, std::vector<uint64_t>& spare);
     const Report& report(uint32_t number) const { return m_reports[number % m_slots]; }
     ScheduleReport scheduleReport(uint32_t number) const;
     // With pieces of an RTL8822E: some words of the antenna that is not recorded, from between the second piece and the third one,
@@ -265,6 +271,9 @@ private:
     const uint32_t m_slots;
 
     std::vector<uint8_t> m_data;
+    std::vector<std::vector<uint64_t>> m_piece_banks;
+    // The slot the consumer has just emptied, protected by m_mutex.
+    std::optional<uint32_t> m_spare_slot;
     std::vector<Report> m_reports;
     std::vector<std::optional<std::array<uint64_t, kProbeWords>>> m_probes;
     std::vector<std::chrono::steady_clock::time_point> m_arrivals;

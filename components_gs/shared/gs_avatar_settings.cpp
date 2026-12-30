@@ -50,6 +50,16 @@ std::vector<VtxSetting::Choice> names(const std::vector<std::string>& texts)
 
 //===================================================================================
 //===================================================================================
+// A frequency that is not in the list has no number.
+std::string channelName(int mhz)
+{
+    const std::string frequency = std::to_string(mhz) + " MHz";
+    const auto found = std::find(kChannelsMhz.begin(), kChannelsMhz.end(), mhz);
+    return found != kChannelsMhz.end() ? "CH" + std::to_string(found - kChannelsMhz.begin() + 1) + " " + frequency : frequency;
+}
+
+//===================================================================================
+//===================================================================================
 // The numbers, the values and what is usual were seen in what a VRX tells its VTX. It has them all in one message, whose
 // parts are otherwise the same.
 //

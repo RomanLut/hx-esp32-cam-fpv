@@ -251,14 +251,16 @@ private:
         int m_rest = 0;
     };
 
-    // Whether one antenna alone is enough for most pieces, and which one. That is the case with most signals, and it takes a
-    // third less time than both.
+    //===================================================================================
+    //===================================================================================
+    // Tracks whether one antenna is enough and which one needs less error correction.
     class OneAntennaWay
     {
     public:
         // Otherwise both are to be used.
         bool isNext();
         void tried(bool worked);
+        void prefer(size_t antenna) { m_antenna = antenna; }
         size_t antenna() const { return m_antenna; }
 
     private:
@@ -347,6 +349,8 @@ private:
     QuickWay m_plain_way;
     QuickWay m_plain_quick_way;
     OneAntennaWay m_one_antenna_way;
+    // Relative noise after equalization, accumulated only for dual-antenna 64-QAM pilot measurements.
+    std::array<float, 2> m_pilot_error = {};
     // One antenna after both together were not enough.
     QuickWay m_rescue_way;
 
@@ -388,7 +392,7 @@ private:
     // Of the last block that was read.
     Senders m_senders = Senders::Unknown;
 
-    // The received bits of a block, in the order of the air.
+    // Soft bits in reverse order of 16-carrier groups, with the original lane order inside each group.
     std::vector<int8_t> m_quantized;
     // Which of its symbols were received. The others have old values.
     std::array<bool, kBlockSymbols> m_has_row = {};

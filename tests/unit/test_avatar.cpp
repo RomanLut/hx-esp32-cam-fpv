@@ -1028,6 +1028,20 @@ TEST(Avatar, DecodesPieces)
             CHECK(reception.blocks.size() == 1 && reception.blocks[0].complete);
         }
     }
+    // Two symbols late, the eight received symbols cross both 64-QAM vector boundaries.
+    {
+        std::mt19937 shifted_random(126);
+        avatar_test::Conditions conditions;
+        conditions.noise_db = 25.0;
+        conditions.late_us = 6.5 + 2 * kSymbolUs;
+        const avatar_test::Content content = makeContent(110, 900, shifted_random);
+        const auto piece = avatar_test::makePiece(content, 1, 6, conditions, shifted_random);
+        RecordingDecoder decoder(10);
+        const Reception reception = decoder.decodePiece(piece.data(), {}, {});
+        REQUIRE(reception.blocks.size() == 1);
+        CHECK(reception.blocks[0].complete);
+        CHECK(reception.blocks[0].video == content.video);
+    }
     // An answer of the VTX is known as one, also with a weak signal, and there is no answer in video that cannot be read.
     for (const auto& [noise_db, second_antenna] : {std::pair(25.0, 0.0), std::pair(10.0, 0.0), std::pair(5.0, 0.0), std::pair(25.0, 1.0), std::pair(10.0, 0.7), std::pair(5.0, 0.7)})
     {
@@ -1252,6 +1266,7 @@ TEST(Avatar, CorrectsWords)
     // One word has a wrong bit, and of another one most bits are missing.
     constexpr size_t kWrong = 5;
     constexpr size_t kMissing = 40;
+    constexpr size_t kTurn = 96;
     FillingDecoder filling;
     // More than once, as nothing may be left of the words before.
     for (int time = 0; time < 2; time++)
@@ -1263,7 +1278,8 @@ TEST(Avatar, CorrectsWords)
             std::array<uint16_t, kWords / 16> ones = {};
             for (size_t w = 0; w < kWords; w++)
             {
-                const bool is_missing = random() % 100 < (w == kMissing ? 70 : w == kWrong ? 0 : w % 30);
+                // In word zero, force updates to the eight bits with a second copy across each column boundary.
+                const bool is_missing = random() % 100 < (w == kMissing ? 70 : w == kWrong ? 0 : w % 30) || (w == 0 && n % kTurn < 8);
                 const bool is_one = (words[w][n] != 0) != (w == kWrong && n == 1000);
                 missing[w / 16] = static_cast<uint16_t>(missing[w / 16] | (is_missing ? 1 : 0) << w % 16);
                 ones[w / 16] = static_cast<uint16_t>(ones[w / 16] | (!is_missing && is_one ? 1 : 0) << w % 16);
@@ -1280,7 +1296,36 @@ TEST(Avatar, CorrectsWords)
         }
     }
 
+    // A group with no erasures still has to check parity. A fully erased word must never pass,
+    // even if all the other words are complete on the first pass.
+    filling.begin(16);
+    for (size_t n = 0; n < kCodeBits; n++)
+    {
+        const uint16_t missing = 1u << 15;
+        uint16_t ones = 0;
+        for (size_t w = 0; w < 15; w++)
+        {
+            ones |= static_cast<uint16_t>(words[w][n] << w);
+        }
+        if (n == 0)
+        {
+            ones ^= 1u;
+        }
+        filling.set<1>(FillingDecoder::placeOf(n), &missing, &ones);
+    }
+    CHECK_EQ(filling.correct(), 0x7ffeu);
+
     LdpcDecoder decoder;
+    // Equal magnitudes exercise ties for the least reliable neighbour, including checks that wrap around.
+    for (size_t n = 0; n < kCodeBits; n++)
+    {
+        decoder.bits()[n] = n % kTurn < 8 ? 0 : (words[0][n] != 0 ? -63 : 63);
+    }
+    REQUIRE(decoder.correct(25));
+    std::array<uint8_t, kInfoBytes> tied_info;
+    decoder.information(tied_info.data());
+    CHECK(sameInfo(0, tied_info.data()));
+
     std::normal_distribution<float> normal;
     for (size_t w = 0; w < kWords; w++)
     {
@@ -2537,7 +2582,20 @@ void receivePieces(PieceFormat format)
     uint32_t start = 0xffff0000;
     for (int n = 0; n < 4 * kFrames; n++)
     {
-        receiver.addPiece({static_cast<uint32_t>(n), start, 1}, pieces[static_cast<size_t>(n)].data());
+        const Link::Recording recording = {static_cast<uint32_t>(n), start, 1};
+        auto& piece = pieces[static_cast<size_t>(n)];
+        if (n % 2 == 0)
+        {
+            receiver.addPiece(recording, piece.data());
+        }
+        else
+        {
+            const uint64_t* original = piece.data();
+            receiver.exchangePiece(recording, piece);
+            CHECK(piece.data() != original);
+        }
+        // The next USB transfer can immediately overwrite the spare buffer.
+        piece.assign(Unfolder::kWords, 0);
         start += piecePlan().intervals()[static_cast<size_t>(n % 4)];
         REQUIRE(waitFor([&] { return receiver.status().with_signal + 2 >= static_cast<uint64_t>(n); }));
     }
@@ -2729,6 +2787,47 @@ TEST(Avatar, ChoosesTheAntenna)
     run(40, {61.0f, 48.0f});
     CHECK_EQ(antenna, 0);
     CHECK_EQ(changes, 2);
+}
+
+//===================================================================================
+//===================================================================================
+// The ZERO 3 has more room at 24 Mbit/s, but still backs off on loss, queue growth or sustained overload.
+TEST(Avatar, RadxaVideoLoadLimit)
+{
+    const auto run = [](double limit, double piece_ms, size_t waiting, bool loss)
+    {
+        VideoRate rate(limit);
+        VideoRate::Totals totals;
+        const auto feed = [&](int pieces, double ms, bool good)
+        {
+            for (int n = 0; n < pieces; n++)
+            {
+                totals.pieces++;
+                totals.decoded++;
+                totals.complete += good ? 1 : 0;
+                totals.decoding_ms += ms;
+                rate.add(totals, 22.0f, 4);
+            }
+        };
+        feed(560, 2.5, true);
+        CHECK_EQ(rate.step(), VideoRate::kMost);
+        feed(35 * 560, piece_ms, true);
+        const int steady = rate.step();
+        if (waiting || loss)
+        {
+            CHECK_EQ(steady, VideoRate::kMost);
+            totals.waiting = waiting;
+            feed(200, piece_ms, !loss);
+            CHECK_EQ(rate.fellBehind(), !loss);
+        }
+        return rate.step();
+    };
+    // Four threads have 7.163 ms per piece. The limits are 5.014 and 6.232 ms respectively.
+    CHECK_EQ(run(VideoRate::kMostLoad, 5.9, 0, false), 2);
+    CHECK_EQ(run(VideoRate::kRadxaZero3Load, 6.22, 0, false), 3);
+    CHECK_EQ(run(VideoRate::kRadxaZero3Load, 6.24, 0, false), 2);
+    CHECK_EQ(run(VideoRate::kRadxaZero3Load, 5.9, VideoRate::kBacklog, false), 2);
+    CHECK(run(VideoRate::kRadxaZero3Load, 5.9, 0, true) < 3);
 }
 
 //===================================================================================

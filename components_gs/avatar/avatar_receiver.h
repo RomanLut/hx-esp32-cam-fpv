@@ -55,6 +55,8 @@ public:
     void add(const Link::Recording& recording, const uint64_t* first_half, const uint64_t* second_half, size_t half_size, size_t count);
     // The same with a piece of Unfolder::kWords words, for VideoMode::AllBlocks.
     void addPiece(const Link::Recording& recording, const uint64_t* words);
+    // Queue an owned piece without copying it. Returns a spare buffer in words, or leaves it on a drop.
+    void exchangePiece(const Link::Recording& recording, std::vector<uint64_t>& words);
 
     // See Link and GainControl. What they say changes with the recordings. There is no new gain with pieces, see PieceGain:
     // that cannot wait until they are decoded.

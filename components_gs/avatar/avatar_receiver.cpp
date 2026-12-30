@@ -3,7 +3,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <utility>
+
+#ifdef GS_HAVE_ROCKCHIP_MPP
+#include "utils/utils.h"
+#endif
 
 namespace gs::avatar
 {
@@ -37,17 +42,33 @@ constexpr bool isAction(uint8_t setting)
            setting == kFormatStorageSetting;
 }
 
+//===================================================================================
+//===================================================================================
+// Selects the sustained load limit once, before the decoder threads start.
+double videoLoadLimit()
+{
+#ifdef GS_HAVE_ROCKCHIP_MPP
+    if (isRadxaZero3())
+    {
+        return VideoRate::kRadxaZero3Load;
+    }
+#endif
+    return VideoRate::kMostLoad;
+}
+
 } // namespace
 
 //===================================================================================
 //===================================================================================
+// Configures the video rate and connects decoded pictures and messages to their consumers.
 Receiver::Receiver(const LinkSettings& settings, int threads, Output output)
     : m_video_offset_mhz(findChannel(settings.channel_mhz) != nullptr ? findChannel(settings.channel_mhz)->videoOffsetMhz() : 0),
       m_thread_count(threads),
       m_pieces(settings.video == VideoMode::AllBlocks),
       m_format(settings.pieces),
       m_output(std::move(output)),
-      m_link(settings)
+      m_link(settings),
+      m_rate(videoLoadLimit())
 {
     if (m_format == PieceFormat::OneAntenna)
     {
@@ -178,6 +199,24 @@ void Receiver::addPiece(const Link::Recording& recording, const uint64_t* words)
     {
         job->recording = recording;
         job->samples.assign(words, words + Unfolder::kWords);
+        queue(std::move(job));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Exchange a complete piece for the buffer of a free job. The USB ring must never reuse samples
+// while a decoder is reading them, even when a worker falls a full ring behind.
+void Receiver::exchangePiece(const Link::Recording& recording, std::vector<uint64_t>& words)
+{
+    if (words.size() != Unfolder::kWords)
+    {
+        throw std::invalid_argument("Avatar piece has the wrong number of samples");
+    }
+    if (JobPointer job = takeUnused(); job != nullptr)
+    {
+        job->recording = recording;
+        job->samples.swap(words);
         queue(std::move(job));
     }
 }

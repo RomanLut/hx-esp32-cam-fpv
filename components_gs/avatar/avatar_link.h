@@ -475,9 +475,8 @@ private:
 
 //===================================================================================
 //===================================================================================
-// Chooses one of kVideoSteps, the best picture that comes without holes. What the signal or the processor does not manage is
-// a hole, and less video looks better than that. So it goes down within a fifth of a second, and up again when the signal
-// was good enough for some seconds.
+// Chooses the highest video step the signal and processor can sustain. Loss and backlog
+// trigger quick reductions. At the top step we also check decoder load over three seconds.
 class VideoRate
 {
 public:
@@ -512,12 +511,19 @@ public:
     // decoder and the display do. A Raspberry Pi 4 left no piece out with 85 %, but showed only 49 to 56 of 60 pictures, and
     // all 60 with the next step. An Oculus Go shows all of them with 46 %, and showed as few as the other one above 70 %.
     static constexpr double kMostLoad = 0.7;
+    // At 24 Mbit/s the ZERO 3 with Rockchip MPP kept showing 59-60 FPS with three-second
+    // loads up to 85.6%. At 70% it stepped down even when the decoder queue was empty.
+    static constexpr double kRadxaZero3Load = 0.87;
     // What is expected before it is tried: the threads disturb each other, so it gets more than that.
     static constexpr double kMostExpectedLoad = 0.55;
     // The same when failed attempts have shown how much more it gets, so that is in the expected load already.
     static constexpr double kMostKnownLoad = 0.65;
     // The same for the others, which only have to keep up: a slower one saves little time.
     static constexpr double kMostExpectedOfOthers = 0.8;
+    explicit VideoRate(double most_load = kMostLoad) : m_most_load(most_load)
+    {
+    }
+
     // To be called for each piece while blocks arrive. Returns the new step when it should change.
     std::optional<int> add(const Totals& totals, float quality_db, int threads);
     // No blocks arrive. It begins with kFirst again then.
@@ -563,6 +569,7 @@ private:
     void wentWrong();
     std::optional<int> change(int step);
 
+    const double m_most_load;
     int m_step = kFirst;
     int m_most = kMost;
     // At the end of the last slot.

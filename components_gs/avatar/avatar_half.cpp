@@ -770,7 +770,7 @@ void Reader::addAxes(const Points& points, float* sums) const
 
 //===================================================================================
 //===================================================================================
-// See RecordingDecoder::forBits() for what each bit is.
+// See RecordingDecoder::forBits() for the bit values. Keep lanes in order for RecordingDecoder::placesOf().
 template <int kBits>
 void Reader::takeAll(const Points& points, float scale, int8_t* to, size_t distance)
 {
@@ -796,8 +796,7 @@ void Reader::takeAll(const Points& points, float scale, int8_t* to, size_t dista
             bytes = vmaxq_s8(vminq_s8(bytes, most), vnegq_s8(most));
             // A bit that was not received is 0, and only that. The mask of the comparison is -1.
             bytes = vsubq_s8(bytes, vreinterpretq_s8_u8(vceqzq_s8(bytes)));
-            bytes = vrev64q_s8(bytes);
-            vst1q_s8(to + bit * distance + kDataCarriers - 16 - d, vextq_s8(bytes, bytes, 8));
+            vst1q_s8(to + bit * distance + kDataCarriers - 16 - d, bytes);
         };
         for (size_t axis = 0; axis < 2; axis++)
         {

@@ -5413,7 +5413,7 @@ void OSDMenuController::drawAvatarConnectItems()
 {
     const gs::avatar::Settings settings = gs::avatar::settings();
     char buf[96];
-    snprintf(buf, sizeof(buf), "Channel: %d MHz##avatar_channel", settings.channel_mhz);
+    snprintf(buf, sizeof(buf), "Channel: %s##avatar_channel", gs::avatar::channelName(settings.channel_mhz).c_str());
     if (this->drawMenuChoiceItem(buf, 1))
     {
         const auto chosen = std::find(gs::avatar::kChannelsMhz.begin(), gs::avatar::kChannelsMhz.end(), settings.channel_mhz);
@@ -5523,7 +5523,7 @@ void OSDMenuController::drawAvatarFormatStorageMenu()
 
 //===================================================================================
 //===================================================================================
-// Selection of the channel, named by its frequency as in the goggles.
+// Selection of the channel, named by its number and frequency.
 void OSDMenuController::drawAvatarChannelMenu()
 {
     this->drawMenuTitle("Walksnail Avatar -> Channel");
@@ -5532,9 +5532,7 @@ void OSDMenuController::drawAvatarChannelMenu()
     for (int i = 0; i < static_cast<int>(gs::avatar::kChannelsMhz.size()); i++)
     {
         const int mhz = gs::avatar::kChannelsMhz[static_cast<size_t>(i)];
-        char buf[32];
-        snprintf(buf, sizeof(buf), "%d MHz", mhz);
-        if (this->drawMenuItem(buf, i, true))
+        if (this->drawMenuItem(gs::avatar::channelName(mhz).c_str(), i, true))
         {
             gs::avatar::Settings settings = gs::avatar::settings();
             settings.channel_mhz = mhz;

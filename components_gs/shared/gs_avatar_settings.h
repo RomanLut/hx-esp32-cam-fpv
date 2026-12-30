@@ -13,6 +13,8 @@ namespace gs::avatar
 
 // The channels of the goggles that the mode can receive, in the order of the menu.
 inline constexpr std::array<int, 4> kChannelsMhz = {5735, 5770, 5805, 5839};
+// "CH1 5735 MHz", for the menu and the status line. The number is the place in kChannelsMhz.
+std::string channelName(int mhz);
 
 //===================================================================================
 //===================================================================================

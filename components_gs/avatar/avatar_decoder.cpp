@@ -369,8 +369,10 @@ const std::vector<RecordingDecoder::LinePlace>& RecordingDecoder::placesOf(int b
         {
             const int place = placeOnAir(i, bits_per_carrier);
             const int carrier = place / bits_per_carrier % kDataCarriers;
-            // takeBits() has the carriers the other way round, as they are filled that way.
-            const int group = place / (kDataCarriers * bits_per_carrier) * kDataCarriers + kDataCarriers - 1 - carrier;
+            // Both demappers write groups of 16 carriers in reverse group order, keeping the lanes in
+            // their original order. Complement the low four index bits here once instead of shuffling every vector.
+            static_assert(kDataCarriers % 16 == 0 && kCodeBits / 2 % 16 == 0 && kCodeBits / 4 % 16 == 0 && kCodeBits / 6 % 16 == 0);
+            const int group = place / (kDataCarriers * bits_per_carrier) * kDataCarriers + ((kDataCarriers - 1 - carrier) ^ 15);
             const int line = place % bits_per_carrier * groups_of_word + group % groups_of_word;
             const auto bit = static_cast<size_t>(bitOfWord(i));
             places[static_cast<size_t>(line)] = {static_cast<uint16_t>(bit), static_cast<uint16_t>(FillingDecoder::placeOf(bit)), static_cast<uint16_t>(group / groups_of_word)};
@@ -1539,7 +1541,7 @@ bool RecordingDecoder::findSilentPilots(const Pilots& pilots, Layout layout)
 
 //===================================================================================
 //===================================================================================
-// Only what the pilots tell is worked out here, everything about the data is left to m_half.
+// Estimates the channel and the noise at the pilots. The data carriers are left to m_half.
 bool RecordingDecoder::equalizeHalf(const Pilots& pilots, const SymbolPlace& place, const Match& match, int burst_symbol, int bits_per_carrier, HalfReader::Points& points, float& error, float& shape, float& size)
 {
     if (!findSilentPilots(pilots, match.layout))
@@ -1604,6 +1606,20 @@ bool RecordingDecoder::equalizeHalf(const Pilots& pilots, const SymbolPlace& pla
         }
         std::array<std::array<float, kPilots>, 2> values;
         const float noise = smoothPilots(turned.re, count, values[0]) + smoothPilots(turned.im, count, values[1]);
+        if (m_antennas == 2 && bits_per_carrier == 6)
+        {
+            // A strong antenna can still have deep fades on some carriers. Sample the noise divided by
+            // channel power across the band. Limit the effect of any one null to ten times the pilot count.
+            const float floor = 1e-9f + noise * 0.1f / static_cast<float>(count);
+            float error_sum = 0.0f;
+            for (size_t k = 0; k < count; k += 4)
+            {
+                const float re = values[0][k];
+                const float im = values[1][k];
+                error_sum += noise / (floor + re * re + im * im);
+            }
+            m_pilot_error[antenna] += error_sum;
+        }
         for (size_t part = 0; part < 2; part++)
         {
             std::copy_n(values[part].begin(), count, smooth[antenna][part].begin());
@@ -2081,7 +2097,6 @@ void RecordingDecoder::takeBits(size_t symbols)
                 bytes = bytes < -kMost ? -kMost : bytes;
                 // The mask of the comparison is -1.
                 bytes -= reinterpret_cast<Bytes>(bytes == 0);
-                bytes = picked<15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0>(bytes, bytes);
                 stored(to + bit * kGroups + kDataCarriers - 16 - d, bytes);
             }
         }
@@ -2093,18 +2108,70 @@ namespace
 
 //===================================================================================
 //===================================================================================
-// 16 lines of m_quantized with all stretches side by side, for kVectors * 16 code words. Each word has a line in another
-// stretch, and to fetch the bits of the words one by one took several times as long: the Cortex-A55 waits for each number
-// that it needs as the address of the next one.
+// Turn 16 lines of m_quantized side by side for kVectors * 16 words, skipping whole missing vectors when possible.
+// On the Cortex-A55, fetching individual bits instead stalled on the address of each following load.
 template <size_t kVectors>
 class TurnedLines
 {
 public:
     static constexpr size_t kLines = 16;
 
+    explicit TurnedLines(const std::array<bool, kBlockSymbols>& has_row)
+    {
+        if constexpr (kVectors == 3)
+        {
+            // At 64-QAM four symbols occupy exactly 16 stretches. The adapter usually records either
+            // the first eight symbols or the last eight. Leave the absent vector zero in both copies for
+            // the whole block. Check every row first, since an offset capture can straddle these groups.
+            constexpr size_t kStretch = kCodeBits / 6;
+            static_assert(kDataCarriers == 4 * kStretch && kBlockSymbols == 12);
+            const size_t first = has_row[0] ? 0 : 4;
+            for (size_t row = 0; row < kBlockSymbols; row++)
+            {
+                if (has_row[row] != (row >= first && row < first + 8))
+                {
+                    return;
+                }
+            }
+            m_first = first / 4;
+            const size_t empty = m_first == 0 ? 32 : 0;
+            for (auto& line : m_lines)
+            {
+                stored(&line[empty], Bytes{});
+                stored(&line[empty + kWords], Bytes{});
+            }
+        }
+    }
+
     // `part` consists of stretches of `size` lines. `line` is a multiple of kLines and goes up from 0.
     void take(const int8_t* part, size_t size, size_t line, const std::array<bool, kBlockSymbols>& has_row)
     {
+        if constexpr (kVectors == 3)
+        {
+            if (m_first < 2)
+            {
+                constexpr size_t kStretch = kCodeBits / 6;
+                for (size_t v = m_first; v < m_first + 2; v++)
+                {
+                    std::array<Bytes, 16> rows;
+                    const int8_t* const base = part + v * 16 * kStretch + line;
+                    for (size_t n = 0; n < rows.size(); n++)
+                    {
+                        rows[n] = loaded<Bytes>(base + n * kStretch);
+                    }
+                    // Spread the 16 prefetches over the four visits to each cache line.
+                    if (line + kCacheLine < kStretch)
+                    {
+                        for (size_t n = line / kLines % (kCacheLine / kLines); n < rows.size(); n += kCacheLine / kLines)
+                        {
+                            __builtin_prefetch(base + n * kStretch + kCacheLine);
+                        }
+                    }
+                    put(v, rows);
+                }
+                return;
+            }
+        }
         // At the earliest after so many lines a stretch goes on in another symbol, with 4 bits per carrier.
         constexpr size_t kSymbolEnds = 192;
         static_assert(kDataCarriers % kSymbolEnds == 0 && kCodeBits / 2 % kSymbolEnds == 0 && kCodeBits / 4 % kSymbolEnds == 0 && kCodeBits / 6 % kSymbolEnds == 0);
@@ -2132,12 +2199,7 @@ public:
                 }
                 rows[n] = loaded<Bytes>(from);
             }
-            transpose(rows);
-            for (size_t n = 0; n < kLines; n++)
-            {
-                stored(&m_lines[n][v * 16], rows[n]);
-                stored(&m_lines[n][kWords + v * 16], rows[n]);
-            }
+            put(v, rows);
         }
     }
     // The bits of all words, one word after the other, when the first one has its bit in this stretch.
@@ -2146,6 +2208,18 @@ public:
 private:
     static constexpr size_t kWords = kVectors * 16;
 
+    void put(size_t v, std::array<Bytes, 16>& rows)
+    {
+        transpose(rows);
+        for (size_t n = 0; n < kLines; n++)
+        {
+            stored(&m_lines[n][v * 16], rows[n]);
+            stored(&m_lines[n][kWords + v * 16], rows[n]);
+        }
+    }
+
+    // The first of two full vectors, or 2 for the general layout.
+    size_t m_first = 2;
     // Twice, one behind the other, for the words that go round at the end.
     alignas(16) std::array<std::array<int8_t, 2 * kWords>, kLines> m_lines;
     // Of each stretch. Those of symbols that were not received read zeros, and always the same ones.
@@ -2168,7 +2242,7 @@ void RecordingDecoder::fillFilling(const std::vector<LinePlace>& places)
     const Bytes unsure = Bytes{} + int8_t{4};
     constexpr size_t kParts = 2 * kVectors;
     constexpr size_t kStretch = kCodeBits / kParts;
-    TurnedLines<kVectors> turned;
+    TurnedLines<kVectors> turned(m_has_row);
     const LinePlace* place = places.data();
     for (size_t part = 0; part < kParts; part++)
     {
@@ -2467,7 +2541,7 @@ void RecordingDecoder::collectWords(const std::vector<LinePlace>& places, uint64
     // 16 words side by side, then the next 16.
     const size_t groups = (count + kAtOnce - 1) / kAtOnce;
     m_left_by_bit.resize(groups * kCodeBits * kAtOnce);
-    TurnedLines<kVectors> turned;
+    TurnedLines<kVectors> turned(m_has_row);
     const LinePlace* place = places.data();
     for (size_t part = 0; part < kParts; part++)
     {
@@ -2609,14 +2683,36 @@ Reception RecordingDecoder::decodePiece(const uint64_t* words, std::optional<dou
         result.second_try = true;
     }
     m_unfolder->unfold(words, m_offset_mhz, {{{m_piece_re[0].data(), m_piece_im[0].data()}, {m_piece_re[1].data(), m_piece_im[1].data()}}}, m_piece_scales, result.levels);
+    m_pilot_error = {};
     result = decodeSamples(std::move(result), offset, start);
+    const size_t current = m_one_antenna_way.antenna();
+    const size_t other = 1 - current;
+    // Both antennas may decode every block while one needs many more soft LDPC rounds. Use the
+    // regular dual-antenna samples to choose between them, with a margin for measurement noise.
+    constexpr float kSwitchRatio = 1.08f;
+    if (is_known && !result.second_try && !result.answer && isRead(result) && m_last_bits == 6 &&
+        m_pilot_error[current] > kSwitchRatio * m_pilot_error[other])
+    {
+        m_one_antenna_way.prefer(other);
+    }
     // One that has nothing but noise can spoil what the other one receives. Nothing fits then, and the other one alone got
     // 13 of 20 such pieces through, but only 1 in 40 of the others.
     constexpr float kSpoiledDb = -6.0f;
     const bool spoiled = std::any_of(result.blocks.begin(), result.blocks.end(), [](const Block& block) { return block.error_db > kSpoiledDb; });
+    // A failed quick pass switches antennas but skips channel refinement. When just one word is
+    // missing, refining the original antenna can recover it even after the combined pass failed.
+    const bool last_word = result.second_try && m_pilot_error[other] < m_pilot_error[current] &&
+        std::any_of(result.blocks.begin(), result.blocks.end(), [](const Block& block)
+        {
+            return block.bits_per_carrier == 6 && block.words == 6 * kWordsPerBit - 1;
+        });
     if (is_known && result.synced && !isRead(result) && (spoiled || m_rescue_way.pays()))
     {
-        Reception quick = readWith(m_one_antenna_way.antenna());
+        Reception quick = readWith(current);
+        if (last_word && !isRead(quick))
+        {
+            quick = readWith(other);
+        }
         const bool worked = isRead(quick);
         m_rescue_way.tried(worked);
         if (worked)

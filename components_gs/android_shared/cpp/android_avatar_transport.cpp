@@ -531,7 +531,7 @@ bool AndroidAvatarTransport::hasRecentVideoLocked() const
 std::vector<gs::imgui::ExternalLinkChip> AndroidAvatarTransport::overlayChips() const
 {
     const std::lock_guard<std::mutex> lock(m_status_mutex);
-    std::vector<gs::imgui::ExternalLinkChip> chips = {{std::to_string(channelOf(gs::avatar::settings().channel_mhz).mhz) + " MHz", false}};
+    std::vector<gs::imgui::ExternalLinkChip> chips = {{gs::avatar::channelName(channelOf(gs::avatar::settings().channel_mhz).mhz), false}};
     if (m_state != State::Receiving)
     {
         return chips;
@@ -1072,6 +1072,7 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
     const gs::avatar::RecordingPlan& plan = pieces ? gs::avatar::piecePlan() : gs::avatar::roundPlan();
     Recordings recordings(stream, pieces);
     const bool one_antenna = pieceFormat() == gs::avatar::PieceFormat::OneAntenna;
+    std::vector<uint64_t> piece;
     std::array<gs::avatar::PieceGain, 2> piece_gains;
     // With an RTL8822E instead.
     gs::avatar::AntennaChoice antenna_choice;
@@ -1184,8 +1185,15 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
             }
             if (pieces)
             {
-                const uint64_t* words = recordings.bank(*recording, 0);
-                receiver.addPiece(recording->place, words);
+                static_assert(RealtekIqStream::kBankSamples == gs::avatar::Unfolder::kWords);
+                if (!stream.takePiece(recording->first_bank, piece))
+                {
+                    continue;
+                }
+                // Gain control needs the samples too. Read them before giving the buffer to the decoder.
+                const float level_a = one_antenna ? gs::avatar::Unfolder::levelOfOne(piece.data()) : gs::avatar::Unfolder::level(piece.data(), 0);
+                const float level_b = one_antenna ? 0.0f : gs::avatar::Unfolder::level(piece.data(), 1);
+                receiver.exchangePiece(recording->place, piece);
                 const int64_t delay = sending.now().value_or(recorded) - recorded;
                 longest_delay = std::max(longest_delay, delay);
                 second_delay = std::max(second_delay, delay);
@@ -1200,7 +1208,7 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
                     const auto& look = stream.probe(recording->first_bank);
                     const RealtekIqStream::ScheduleReport::Used used = report.used();
                     const gs::avatar::AntennaChoice::Change change =
-                        antenna_choice.add(recording->place.number, used.antenna, used.gains, gs::avatar::Unfolder::levelOfOne(words),
+                        antenna_choice.add(recording->place.number, used.antenna, used.gains, level_a,
                                            look ? std::optional(gs::avatar::Unfolder::levelOfFew(look->data(), look->size())) : std::nullopt);
                     for (int antenna = 0; antenna < 2; antenna++)
                     {
@@ -1218,7 +1226,7 @@ void AndroidAvatarTransport::collect(IRadio& radio, RealtekIqStream& stream, gs:
                 {
                     constexpr float kSmoothing = 0.02f;
                     strengths[antenna] += kSmoothing * (piece_gains[antenna].strength() - strengths[antenna]);
-                    if (const std::optional<int> gain = piece_gains[antenna].add(recording->place.number, recorded, gs::avatar::Unfolder::level(words, antenna)))
+                    if (const std::optional<int> gain = piece_gains[antenna].add(recording->place.number, recorded, antenna == 0 ? level_a : level_b))
                     {
                         const int64_t from = sending.now().value_or(recorded);
                         stream.setGain(static_cast<int>(antenna), *gain);

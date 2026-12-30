@@ -240,9 +240,9 @@ void RealtekIqStream::Layout::fillRequests(uint32_t (&requests)[2][kPackets]) co
 
 //===================================================================================
 //===================================================================================
-// Reserves the memory.
+// Reserve the USB buffers. The layout of the sample banks depends on the program selected at start.
 RealtekIqStream::RealtekIqStream(libusb_context* context, libusb_device_handle* handle, RealtekIqChip chip, uint32_t slots)
-    : m_context(context), m_handle(handle), m_chip(chip), m_layout(&layoutOf(chip, Program::Stream)), m_slots(slots), m_data(static_cast<size_t>(slots) * kBankSize), m_reports(slots), m_probes(slots), m_arrivals(slots),
+    : m_context(context), m_handle(handle), m_chip(chip), m_layout(&layoutOf(chip, Program::Stream)), m_slots(slots), m_reports(slots), m_probes(slots), m_arrivals(slots),
       m_buffers(static_cast<size_t>(kTransfers) * kTransferSize)
 {
 }
@@ -828,9 +828,25 @@ void RealtekIqStream::check() const
 
 //===================================================================================
 //===================================================================================
-// Hands all bulk transfers to libusb.
+// Prepare the sample banks and submit the USB transfers. Keep ordinary buffers here. Reading the
+// libusb DMA mappings on the Radxa ZERO 3 more than doubled CPU time in the USB event thread.
 void RealtekIqStream::submitTransfers()
 {
+    m_spare_slot.reset();
+    if (m_program == Program::Pieces)
+    {
+        std::vector<uint8_t>().swap(m_data);
+        m_piece_banks.resize(m_slots);
+        for (auto& piece : m_piece_banks)
+        {
+            piece.resize(kBankSamples);
+        }
+    }
+    else
+    {
+        m_piece_banks.clear();
+        m_data.resize(static_cast<size_t>(m_slots) * kBankSize);
+    }
 #if defined(_WIN32) && LIBUSB_API_VERSION >= 0x0100010B
     // Without this Windows leaves gaps between the transfers and 5 MS/s do not fit into USB 2.
     checkUsb(libusb_endpoint_set_raw_io(m_handle, kEndpoint, 1), 0, "raw transfer mode");
@@ -981,7 +997,8 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
     }
     const uint32_t number = m_banks;
     const uint8_t* payload = data + kHeaderSize;
-    uint8_t* bank = &m_data[static_cast<size_t>(number % m_slots) * kBankSize];
+    uint8_t* bank = m_program == Program::Pieces ? reinterpret_cast<uint8_t*>(m_piece_banks[number % m_slots].data())
+                                                 : &m_data[static_cast<size_t>(number % m_slots) * kBankSize];
     if (large)
     {
         if (m_packet == kLargePackets)
@@ -1044,9 +1061,34 @@ void RealtekIqStream::onPacket(const uint8_t* data, int size)
                                                 : std::chrono::steady_clock::time_point{};
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
+        // The next USB write will invalidate this slot anyway. Reuse the most recently returned
+        // buffer while it is still warm instead of cycling through the whole 8 MiB ring on the A55.
+        if (m_spare_slot)
+        {
+            m_piece_banks[(number + 1) % m_slots].swap(m_piece_banks[*m_spare_slot]);
+            m_spare_slot.reset();
+        }
         m_banks = number + 1;
     }
     m_more.notify_one();
+}
+
+//===================================================================================
+//===================================================================================
+// Only the current slot can be written outside m_mutex. Publishing m_banks under that lock also
+// prevents the writer from advancing into the slot being exchanged, even if the reader was preempted.
+bool RealtekIqStream::takePiece(uint32_t number, std::vector<uint64_t>& spare)
+{
+    spare.resize(kBankSamples);
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    const uint32_t age = m_banks - number;
+    if (age == 0 || age >= m_slots || m_piece_banks.empty())
+    {
+        return false;
+    }
+    spare.swap(m_piece_banks[number % m_slots]);
+    m_spare_slot = number % m_slots;
+    return true;
 }
 
 //===================================================================================

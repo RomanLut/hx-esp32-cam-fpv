@@ -1793,7 +1793,39 @@ VideoLayer::~VideoLayer() = default;
 
 //===================================================================================
 //===================================================================================
-// Lets SDL set the display mode, finds the planes and prepares the OSD render targets.
+// Preserves the input descriptor across SDL's first KMS commit, before any video buffers are created.
+static void swapFirstWindow(SDL_Window* window)
+{
+    // SDL 2.0.14 KMSDRM can close fd 0 as an uninitialized input fence on the first swap.
+    // If a DMA buffer gets that number, Rockchip MPP treats it as an absent buffer and the
+    // decoder writes to address zero (observed for the HEVC motion vectors in register 131).
+    const int flags = fcntl(STDIN_FILENO, F_GETFD);
+    const int saved = flags >= 0 ? fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3) : -1;
+    SDL_GL_SwapWindow(window);
+    if (fcntl(STDIN_FILENO, F_GETFD) < 0 && errno == EBADF)
+    {
+        // Allocate the lowest free number instead of overwriting a descriptor another thread
+        // may have opened. A service may also have started without standard input.
+        const int command = (flags & FD_CLOEXEC) ? F_DUPFD_CLOEXEC : F_DUPFD;
+        const int input = saved >= 0 ? fcntl(saved, command, STDIN_FILENO) : open("/dev/null", O_RDONLY);
+        if (input < 0)
+        {
+            LOGE("KMS could not reserve standard input after the first swap: {}", std::strerror(errno));
+        }
+        else if (input != STDIN_FILENO)
+        {
+            close(input);
+        }
+    }
+    if (saved >= 0)
+    {
+        close(saved);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Lets SDL set the display mode while preserving stdin, finds the planes and prepares the OSD render targets.
 bool VideoLayer::init(SDL_Window* window, int display_width, int display_height)
 {
     const char* driver = SDL_GetCurrentVideoDriver();
@@ -1809,7 +1841,7 @@ bool VideoLayer::init(SDL_Window* window, int display_width, int display_height)
     // from the CRTC, so the mode has to be set before it too.
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    SDL_GL_SwapWindow(window);
+    swapFirstWindow(window);
     if (!m_impl->openDisplay() || !m_impl->findPlanes() || !m_impl->initEgl() ||
         !m_impl->createOsdBuffers(m_impl->osd, display_width, display_height))
     {
