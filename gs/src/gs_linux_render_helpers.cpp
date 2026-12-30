@@ -8,6 +8,7 @@
 #include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
 #include "gs_runtime_input.h"
+#include "gs_linux_log_writer.h"
 #include "gs_linux_runtime.h"
 #include "gs_runtime_osd_font_storage.h"
 #include "gs_runtime_platform_services.h"
@@ -119,6 +120,7 @@ void processPendingRestart(char* argv[])
         if (Clock::now() - restart_tp >= std::chrono::milliseconds(100))
         {
             bRestart = false;
+            finishLinuxLog();
             execv(argv[0], argv);
         }
     }

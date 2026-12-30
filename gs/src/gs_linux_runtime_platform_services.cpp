@@ -15,6 +15,7 @@
 #include "gpio_buttons.h"
 #include "gs_playback_manager.h"
 #include "gs_recordings_storage.h"
+#include "gs_linux_log_writer.h"
 #include "gs_linux_runtime.h"
 #include "gs_runtime_config.h"
 #include "gs_runtime_state.h"
@@ -241,6 +242,7 @@ void LinuxRuntimePlatformServices::exitApp()
     }
     getLinuxTransportManager().shutdown();
     gs::linux_gpu_clock::restore();
+    finishLinuxLog();
     std::_Exit(0);
 }
 

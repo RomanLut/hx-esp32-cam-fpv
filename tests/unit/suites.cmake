@@ -88,6 +88,7 @@ target_sources(gs_unit_tests PRIVATE
     ${GS_SHARED}/core/menu_keyboard.cpp
     ${REPO_ROOT}/gs/src/gs_linux_radio_slots.cpp
     ${REPO_ROOT}/gs/src/gs_linux_log_limit.cpp
+    ${REPO_ROOT}/gs/src/gs_linux_log_writer.cpp
     ${GS_ROOT}/avatar/avatar_beacon.cpp
     ${GS_ROOT}/avatar/avatar_beacon_reader.cpp
     ${GS_ROOT}/avatar/avatar_decoder.cpp

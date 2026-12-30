@@ -62,6 +62,7 @@ SRCS := src/main.cpp \
 	src/linux_apfpv_transport.cpp \
 	src/gs_linux_startup.cpp \
 	src/gs_linux_log_limit.cpp \
+	src/gs_linux_log_writer.cpp \
 	src/gs_linux_runtime_sink.cpp \
 	src/gs_linux_udp_broadcast.cpp \
 	../components_gs/shared/gs_runtime_config.cpp \

@@ -19,7 +19,6 @@
 #include "gs_analog_statistics.h"
 #include "gs_avatar_settings.h"
 #include "gs_avatar_statistics.h"
-#include "gs_linux_log_limit.h"
 #include "gs_linux_transport_manager.h"
 #include "PI_HAL.h"
 #include "cpu_temp.h"
@@ -357,7 +356,6 @@ void comms_thread_proc()
                 {
                     getLinuxTransportManager().followRadios();
                     s_radios_paused = paused;
-                    limitLinuxLogSize();
                     last_radio_check_tp = Clock::now();
                 }
             }

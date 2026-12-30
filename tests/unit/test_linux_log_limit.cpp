@@ -2,14 +2,20 @@
 
 #include "test_framework.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 #include "gs_linux_log_limit.h"
+#include "gs_linux_log_writer.h"
 
 namespace
 {
@@ -128,4 +134,129 @@ TEST(LinuxLogLimit, LeavesAFileThatIsNotAppended)
     log.addLines(0, 200);
     CHECK(!shortenLogFile(log.fd, 1000));
     CHECK_EQ(log.text().size(), 2000u);
+}
+
+//===================================================================================
+//===================================================================================
+// All that comes out of a pipe until its other end is closed.
+static std::string readAll(int fd)
+{
+    std::string text;
+    char part[4096];
+    for (ssize_t n = 0; (n = read(fd, part, sizeof(part))) > 0;)
+    {
+        text.append(part, static_cast<size_t>(n));
+    }
+    return text;
+}
+
+//===================================================================================
+//===================================================================================
+// A file that takes nothing for a while, like the SD card under a recording: nobody who prints waits for it, and nothing is lost.
+TEST(LinuxLogWriter, NobodyWaitsForTheFile)
+{
+    int ends[2] = {};
+    REQUIRE(pipe(ends) == 0);
+    std::string expected;
+    std::chrono::steady_clock::duration longest = {};
+    {
+        LogWriter writer(ends[1], 0);
+        // More than the pipe holds, 64 KB.
+        for (int n = 0; n < 5000; n++)
+        {
+            char line[64];
+            const int size = std::snprintf(line, sizeof(line), "line %06d of a display that must not wait\n", n);
+            const auto before = std::chrono::steady_clock::now();
+            writer.add(line, static_cast<size_t>(size));
+            longest = std::max(longest, std::chrono::steady_clock::now() - before);
+            expected.append(line, static_cast<size_t>(size));
+        }
+        CHECK(longest < std::chrono::milliseconds(200));
+        std::string got;
+        std::thread reader([&] { got = readAll(ends[0]); });
+        writer.finish();
+        // After the end it goes out at once.
+        writer.add("last\n", 5);
+        close(ends[1]);
+        reader.join();
+        CHECK(got == expected + "last\n");
+    }
+    close(ends[0]);
+}
+
+//===================================================================================
+//===================================================================================
+// The memory has an end: the log says what is missing, and goes on after that.
+TEST(LinuxLogWriter, SaysWhatIsMissing)
+{
+    int ends[2] = {};
+    REQUIRE(pipe(ends) == 0);
+    std::string got;
+    {
+        LogWriter writer(ends[1], 0);
+        const std::string line = std::string(999, 'x') + "\n";
+        for (size_t n = 0; n < 4 * LogWriter::kMostWaiting / line.size(); n++)
+        {
+            writer.add(line.data(), line.size());
+        }
+        std::thread reader([&] { got = readAll(ends[0]); });
+        writer.finish();
+        close(ends[1]);
+        reader.join();
+    }
+    close(ends[0]);
+    // One part may already be on its way to the file while the memory fills up again.
+    CHECK(got.size() < 2 * LogWriter::kMostWaiting + 1000);
+    CHECK(got.find("bytes of this log are missing here") != std::string::npos);
+    CHECK_EQ(got.find("bytes of this log"), got.rfind("bytes of this log"));
+}
+
+//===================================================================================
+//===================================================================================
+// The writer keeps the file below the limit.
+TEST(LinuxLogWriter, ShortensTheFile)
+{
+    LogFile log(O_APPEND);
+    LogWriter writer(log.fd, 4000);
+    for (int n = 0; n < 1000; n++)
+    {
+        char line[16];
+        std::snprintf(line, sizeof(line), "%09d\n", n);
+        writer.add(line, 10);
+        if (n % 50 == 49)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+    writer.finish();
+    CHECK(log.text().size() <= 4000u);
+    CHECK_EQ(log.text().compare(0, 10, "000000000\n"), 0);
+    CHECK_EQ(log.text().compare(log.text().size() - 10, 10, "000000999\n"), 0);
+}
+
+//===================================================================================
+//===================================================================================
+// What printf() leaves in a process that ends with _Exit() is in the file. In a process of its own, as stdout stays changed.
+TEST(LinuxLogWriter, TakesStdoutUntilTheEnd)
+{
+    LogFile log(O_APPEND);
+    std::fflush(stdout);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        dup2(log.fd, STDOUT_FILENO);
+        startLinuxLogWriter();
+        std::printf("first\n");
+        // Programs that it starts write as before.
+        const int result = std::system("echo from a program");
+        std::printf("last without an end of line");
+        finishLinuxLog();
+        std::_Exit(result);
+    }
+    int status = -1;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    CHECK_EQ(status, 0);
+    CHECK(log.text().find("first\n") != std::string::npos);
+    CHECK(log.text().find("from a program\n") != std::string::npos);
+    CHECK(log.text().find("last without an end of line") != std::string::npos);
 }

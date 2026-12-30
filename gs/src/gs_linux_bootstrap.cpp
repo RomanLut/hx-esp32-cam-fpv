@@ -1,6 +1,6 @@
 #include "gs_linux_bootstrap.h"
 #include "gs_linux_gpu_clock.h"
-#include "gs_linux_log_limit.h"
+#include "gs_linux_log_writer.h"
 
 #include <cstdlib>
 #include <random>
@@ -275,8 +275,7 @@ int runLinuxBootstrap(int argc, const char* argv[])
     }
 
     std::atexit(cleanupLinuxSingleInstancePidFile);
-    // Here too: a GS that ends early is started again and again, with the same log.
-    limitLinuxLogSize();
+    startLinuxLogWriter();
     // Only the owning instance changes the GPU clock; exitApp() restores it.
     gs::linux_gpu_clock::lockToMaximum();
     gs::mcp::GsMcpServer::instance().start();

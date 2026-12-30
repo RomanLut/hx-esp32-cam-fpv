@@ -1,8 +1,6 @@
 #include "gs_linux_log_limit.h"
 
 #include <cerrno>
-#include <cstdio>
-#include <cstdlib>
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
@@ -45,6 +43,7 @@ bool readPart(int fd, off_t offset, size_t size, std::string& part)
 // The file is shortened in place, because the shell opened it for everything the GS and its
 // tools print. That works only with a descriptor in append mode (">>"): each writer then goes on
 // at the new end. With ">" the next line would land at the old position, behind a hole.
+// Only for the thread that writes the log (LogWriter): it may take long on an SD card.
 // A line that another process writes during these few milliseconds may be lost.
 bool shortenLogFile(int fd, size_t limit)
 {
@@ -96,28 +95,4 @@ bool shortenLogFile(int fd, size_t limit)
         done += static_cast<size_t>(n);
     }
     return true;
-}
-
-//===================================================================================
-//===================================================================================
-// boot_selection.sh sends the output to a file in /tmp, which is memory: 10 MB on the RubyFPV
-// image of the Raspberry Pi 4, full after about 1.5 hours. The script gives the limit in the
-// environment, so that a log which somebody writes on purpose stays complete.
-void limitLinuxLogSize()
-{
-    static const size_t limit = []() -> size_t
-    {
-        const char* const kilobytes = std::getenv("ESP32CAMFPV_LOG_LIMIT_KB");
-        return kilobytes != nullptr ? std::strtoul(kilobytes, nullptr, 10) * 1024 : 0;
-    }();
-    if (limit == 0)
-    {
-        return;
-    }
-    // LOGx prints with stdio: holding its lock keeps the lines of other threads out of the
-    // moment between reading the end and writing it back.
-    flockfile(stdout);
-    std::fflush(stdout);
-    shortenLogFile(STDOUT_FILENO, limit);
-    funlockfile(stdout);
 }
