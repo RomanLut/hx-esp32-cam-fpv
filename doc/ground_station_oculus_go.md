@@ -1,5 +1,7 @@
 # Oculus Go Ground Station
 
+<img src="images/oculus_go.png" width="420" alt="Oculus Go headset and controller">
+
 [Native VrApi Oculus Go GS application](https://romanlut.github.io/hx-esp32-cam-fpv/oculus-go.html) supports **RAW Broadcast mode** with a USB Wi-Fi adapter (tested: **RTL8812AU/RTL8821AU/RTL8822BU/RTL8812BU/RTL8812EU**; see [supported USB adapters](/README.md#supported-network-cards)), and **APFPV mode** using the built-in **Oculus Go** Wi-Fi.
 
 A used **Oculus Go** currently sells for about $30–40, and Meta has published official instructions for unlocking and rooting it. A cheap, self-contained headset with good lenses, a sharp 2560×1440 screen and full control over its software makes the Go ideal for building dedicated FPV goggles.

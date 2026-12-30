@@ -63,10 +63,6 @@ The ground station saves the video as an MP4 file without the on-screen display 
 
 With two USB adapters connected, choose which one communicates with your Avatar VTX under **Ground Station Settings → Wifi and UART Settings → TX Adapter**. Select a model or leave **auto** selected. 
 
-## Radxa ZERO 3
-
-The Radxa ZERO 3 runs at **16 Mbit/s** with any adapter. Its processor can’t keep up with 24 Mbit/s, so the ground station tells the VTX to use a lower bitrate.
-
 ## Statistics
 
 Open **Ground Station Settings → Debugging → Toggle Statistics**.
