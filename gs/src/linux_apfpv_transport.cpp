@@ -242,12 +242,15 @@ void setManagedMode(const std::vector<std::string>& interfaces)
 //===================================================================================
 //===================================================================================
 // Clears APFPV-managed IPv4 state from one interface before another transport reuses it.
+//
+// No login shell ("sh -l") for the commands here: that runs ~/.profile, which on the RubyFPV image starts a ground station. The
+// second one then ended this one in the middle of a search. ipTool() and iwTool() know the paths, so its PATH is not needed.
 void clearApfpvInterfaceAddressing(const std::string& interface)
 {
     const std::string quoted_interface = shellQuote(interface);
     const std::string quoted_ip_tool = shellQuote(ipTool());
     runShellCommand(
-        fmt::format("sh -lc \""
+        fmt::format("sh -c \""
                     "{0} route del 192.168.4.0/24 dev {1} >/dev/null 2>&1 || true; "
                     "{0} addr flush dev {1} scope global >/dev/null 2>&1 || true"
                     "\"",
@@ -330,7 +333,7 @@ bool attemptApfpvWifiConnect(const std::string& interface, const std::string& ss
     const std::string frequency_suffix = frequency_mhz > 0 ? fmt::format(" {}", frequency_mhz) : std::string();
 
     return runShellCommand(
-        fmt::format("timeout {5}s sh -lc \""
+        fmt::format("timeout {5}s sh -c \""
                     "{2} dev {0} disconnect >/dev/null 2>&1 || true; "
                     "{1} link set dev {0} down; "
                     "sleep 1; "
@@ -719,7 +722,7 @@ bool configureStaticApfpvAddress(const std::string& interface)
     LOGI("Linux APFPV assigning static local address {} on {}", local_ip_src, interface);
     return runShellCommand(
         fmt::format(
-            "sh -lc \""
+            "sh -c \""
             "{1} addr flush dev {0} && "
             "{1} addr add {2} dev {0} && "
             "{1} route replace 192.168.4.0/24 dev {0} src {3}"
@@ -1246,7 +1249,7 @@ std::vector<LinuxApfpvTransport::SearchCandidate> LinuxApfpvTransport::runSearch
     {
         std::string output;
         const std::string scan_command = fmt::format(
-            "sh -lc \"timeout {2}s {0} dev {1} scan ap-force\"",
+            "sh -c \"timeout {2}s {0} dev {1} scan ap-force\"",
             shellQuote(iwTool()),
             shellQuote(interface),
             kApfpvSearchScanTimeoutSeconds);
