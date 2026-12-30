@@ -25,6 +25,14 @@ public:
     // Gives 10 samples a microsecond instead of 5.
     void setFine(bool fine = true) { m_steps_per_sample = fine ? kSteps / 2 : kSteps; }
 
+    // Gives pairs of the converters from the next sample on, or no more, see gs_analog_pairs.h. The first call makes the normal
+    // samples come later, as the converters lie before the filters.
+    void setPairs(bool pairs = true)
+    {
+        m_pairs = pairs;
+        m_filter_steps = kPairsEarlier;
+    }
+
     // Share of the noise in the signal of each antenna, as an amplitude.
     void setNoise(float noise) { m_noise = {noise, noise}; }
     void setNoise(float noise_a, float noise_b) { m_noise = {noise_a, noise_b}; }
@@ -69,8 +77,13 @@ private:
     // Steps per sample of 200 ns in which the frequency is summed up.
     static constexpr int kSteps = 16;
     int m_steps_per_sample = kSteps;
+    // How much earlier a pair is than a normal sample of antenna A.
+    static constexpr int kPairsEarlier = 3 * kSteps;
+    bool m_pairs = false;
+    int m_filter_steps = 0;
 
     void step();
+    uint64_t pair();
 
     bool m_pal;
     Picture m_picture;
@@ -91,7 +104,7 @@ private:
     std::array<float, 3> m_error = {0.0f, 0.0f, 1.0f};
     uint64_t m_step = 0;
     double m_phase = 0.0;
-    std::vector<double> m_history = std::vector<double>(2 * kSteps + 1, 0.0);
+    std::vector<double> m_history = std::vector<double>(2 * kSteps + kPairsEarlier + 1, 0.0);
     std::mt19937 m_random{1};
 };
 
@@ -117,6 +130,8 @@ public:
     // Changes samples of an AnalogSignal. The gain is 1 dB less per step of the index. For antenna A twice give
     // it as both antennas.
     void receive(uint64_t* samples, size_t count, const std::array<Antenna, 2>& antennas, const std::array<int, 2>& gain_index);
+    // The same for pairs of the converters.
+    void receivePairs(uint64_t* samples, size_t count, const std::array<Antenna, 2>& antennas, const std::array<int, 2>& gain_index);
 
 private:
     float m_noise_level;

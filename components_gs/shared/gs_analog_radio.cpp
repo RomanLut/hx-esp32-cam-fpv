@@ -15,6 +15,8 @@ namespace
 std::atomic<int> s_selected_channel = {0};
 std::atomic<bool> s_wide_picture = {false};
 std::atomic<Detail> s_detail = {Detail::Normal};
+std::atomic<bool> s_finer_details = {true};
+std::atomic<bool> s_finer_details_possible = {true};
 std::atomic<HighDetailState> s_high_detail_state = {HighDetailState::Unknown};
 std::atomic<bool> s_picture_stalled = {false};
 std::atomic<float> s_picture_noise = {0.0f};
@@ -134,6 +136,38 @@ void setDetail(Detail value)
 bool highDetail()
 {
     return detail() == Detail::High;
+}
+
+//===================================================================================
+//===================================================================================
+// The setting of the menu, which does not count for High.
+bool finerDetails()
+{
+    return s_finer_details;
+}
+
+//===================================================================================
+//===================================================================================
+// The receiver starts the channel anew for it, as for High.
+void setFinerDetails(bool wanted)
+{
+    s_finer_details = wanted;
+}
+
+//===================================================================================
+//===================================================================================
+// What the receiver told last, for the menu.
+bool finerDetailsPossible()
+{
+    return s_finer_details_possible;
+}
+
+//===================================================================================
+//===================================================================================
+// Called by the receiver for each adapter.
+void setFinerDetailsPossible(bool possible)
+{
+    s_finer_details_possible = possible;
 }
 
 //===================================================================================
@@ -280,13 +314,11 @@ int tuneChannel(int mhz)
 
 //===================================================================================
 //===================================================================================
-// The samples reach from -2048 to 2047. At a level of 170 the picture was clean and a signal ten
-// times stronger still fits, for the time until the gain follows.
-int nextGainIndex(int index, float level)
+// The samples reach from -2048 to 2047.
+int nextGainIndex(int index, float level, float wanted)
 {
-    constexpr float kTarget = 170.0f;
     constexpr float kTolerated = 3.0f;
-    const float db = 20.0f * std::log10(std::max(level, 1.0f) / kTarget);
+    const float db = 20.0f * std::log10(std::max(level, 1.0f) / wanted);
     if (std::fabs(db) < kTolerated)
     {
         return index;
@@ -349,6 +381,45 @@ bool AntennaChoice::update(float power, bool video, float snr_db)
     m_both = m_good_updates < kGoodUpdates;
     m_updates_without_video = 0;
     return m_both;
+}
+
+//===================================================================================
+//===================================================================================
+// Pairs make a better picture down to about 21 dB. At 34 dB both kinds of samples show the same ratio, but with a weak signal it
+// falls faster with pairs. So each kind has a limit of its own.
+//
+// Back at once, as a weak signal makes dots, but to the pairs only after a while. Where they do not last, for example because
+// of a transmitter beside the channel, which the filters keep away from normal samples only, that while becomes longer each time:
+// the picture must not change back and forth.
+bool PairsChoice::update(float seconds, bool video, float snr_db, bool of_pairs)
+{
+    constexpr float kStrong = 24.0f;
+    constexpr float kWeak = 18.0f;
+    constexpr float kLasting = 10.0f;
+    constexpr float kLongestWait = 30.0f;
+    if (!m_pairs)
+    {
+        // A ratio of pairs is from before the change.
+        m_time = video && !of_pairs && snr_db >= kStrong ? m_time + seconds : 0.0f;
+        if (m_time >= m_wait)
+        {
+            m_pairs = true;
+            m_time = 0.0f;
+        }
+        return m_pairs;
+    }
+    m_time += seconds;
+    if (m_time >= kLasting)
+    {
+        m_wait = kFirstWait;
+    }
+    if (!video || (of_pairs && snr_db < kWeak))
+    {
+        m_wait = m_time < kLasting ? std::min(2.0f * m_wait, kLongestWait) : kFirstWait;
+        m_pairs = false;
+        m_time = 0.0f;
+    }
+    return m_pairs;
 }
 
 } // namespace gs::analog

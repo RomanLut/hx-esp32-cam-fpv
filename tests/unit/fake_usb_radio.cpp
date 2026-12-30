@@ -94,7 +94,7 @@ uint32_t s_pad_control = kFirstPadControl;
 std::vector<fakeusb::ReceiverState> s_receiver_states;
 std::atomic<bool> s_fail_gain_write = {false};
 std::atomic<bool> s_receive_loops_end = {false};
-int s_analyzer_source = 0;
+std::atomic<int> s_analyzer_source = {0};
 int s_program_starts = 0;
 int s_program_ends = 0;
 bool s_program_can_send = false;
@@ -597,6 +597,14 @@ bool isUsb3()
 int analyzerRate()
 {
     return s_analyzer_rate;
+}
+
+//===================================================================================
+//===================================================================================
+// The input set last.
+int analyzerSource()
+{
+    return s_analyzer_source;
 }
 
 //===================================================================================

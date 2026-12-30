@@ -88,6 +88,32 @@ It also takes the `.iq` files of the ground station's test recording and then pr
 - The real-time decoder takes the carrier out of the brightness again and averages the color with the neighbouring rows and, where nothing moves, over the fields. It computes the noise of the color from the noise of the antennas: with little noise the mean goes over about five fields, with much noise over about 33, and the color gets coarser. A single field whose burst is lost in the noise does not end the color: the mean of the fields before stays, and the color fades out only when the burst stays away. Color that is not stronger than the noise left in the mean is held back, so grey areas stay grey; where something moves the color is pale for a moment.
 - Antenna B has a constant offset, about 14 of 2048. On a signal of 120 to 170 it turns the phase by 5 to 7 degrees, more than the whole color carrier of a weak camera (3.5 degrees): evenly bright areas get colored rings. The decoder measures the offset and removes it, which also makes the black and white picture about 2 dB cleaner. It leaves out overloaded samples and never takes an offset as large as the signal: seen from outside the circle of the samples its middle looks right too, and the picture stayed away after an overload.
 
+## Pairs of the converters over USB 2
+
+An RTL8822B can also record its converters in front of the filters (source 11): 5 MS/s, but with two samples of 8 bits 6.25 ns apart in each. `gs_analog_pairs.h` says how the decoder uses them. The Linux ground station changes to them by itself while the signal is strong (`PairsChoice`), Android stays with normal samples.
+
+```
+analog_stream record 164 0.6 pairs.bin 0x34 4 11
+decoder_bench pairs.bin 1 field color 3 pairs
+```
+
+The decoder sees by itself which part of a recording has pairs. Each field has the size of what it was received with: 384x288 with normal samples, 768x576 with pairs.
+
+- The turn within a pair is the momentary frequency. It is noisy, but it shows detail above 2.5 MHz. The step to the next pair is the mean over 200 ns, known modulo 5 MHz.
+- The momentary frequencies are only evidence for that multiple of 5 MHz, and the whole line decides. When they decided alone, strong colors got white dots: the carrier swings the frequency by more than 2 MHz between two pairs.
+- Pairs come 513 to 520 ns earlier than normal samples of the same moment. The decoder gives them out later by that, so the adapter may change between the two at any sample. In 78 changes in recordings with a weak signal it never locked again.
+
+Good PAL camera, 34 dB, still scene, RTL8812BU: at 2.5 to 3 MHz the normal samples show about a quarter of the detail that pairs show, at 2 to 2.5 MHz 40 %. Root mean square error of the picture in steps of 255, against the mean of a recording with pairs, with noise added:
+
+| Signal | Normal | Pairs |
+| --- | --- | --- |
+| 26 dB | 7.9 | 4.8 |
+| 23 dB | 8.1 | 6.5 |
+| 20 dB | 8.4 | 9.0 |
+| 17 dB | 9.0 | 11.7 |
+
+`decoder_bench` on the Radxa ZERO 3 at 1.42 GHz, in color, three threads, in percent of one core: 105 with normal samples, 183 with pairs. About 35 of the difference is the larger picture.
+
 ## 10 MS/s over USB 3
 
 For *High detail* of the ground station the RTL8812BU sends every 8th sample instead of every 16th, 80 MB/s.

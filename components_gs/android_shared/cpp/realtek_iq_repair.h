@@ -8,22 +8,25 @@ namespace gs::iq
 
 //===================================================================================
 //===================================================================================
-// One antenna of a sample in the format of the RTL8822B.
+// One antenna of a sample in the format of the RTL8822B, I and Q with 12 bits each. With 8 bits it is one of the two samples
+// of an antenna in a pair of its converters.
 struct Iq
 {
     float i = 0.0f;
     float q = 0.0f;
 
-    static Iq of(uint64_t sample, int shift)
+    static Iq of(uint64_t sample, int shift, int width = 12)
     {
-        const auto part = [sample](int at) { return static_cast<float>(static_cast<int32_t>(static_cast<uint32_t>(sample >> at) << 20) >> 20); };
-        return {part(shift), part(shift + 12)};
+        const auto part = [sample, width](int at) { return static_cast<float>(static_cast<int32_t>(static_cast<uint32_t>(sample >> at) << (32 - width)) >> (32 - width)); };
+        return {part(shift), part(shift + width)};
     }
 
-    uint64_t bits(int shift) const
+    uint64_t bits(int shift, int width = 12) const
     {
-        const auto part = [](float value) { return static_cast<uint64_t>(std::lround(std::fmin(std::fmax(value, -2048.0f), 2047.0f))) & 0xfffu; };
-        return (part(i) | part(q) << 12) << shift;
+        const float most = static_cast<float>(1 << (width - 1));
+        const auto part = [most, width](float value)
+        { return static_cast<uint64_t>(std::lround(std::fmin(std::fmax(value, -most), most - 1.0f))) & ((1u << width) - 1); };
+        return (part(i) | part(q) << width) << shift;
     }
 
     float power() const { return i * i + q * q; }
@@ -59,7 +62,8 @@ inline Iq between(Iq earlier, Iq before, const Iq* after)
 // Replaces the samples that got lost because a bank was sent and filled at the same time, see realtek_stream.S.
 // They stand alone between good ones and are easy to tell: in the first `head` samples a lost one still has the
 // value of the round before (`older`, or nullptr), in the last `tail` samples it is a copy of the one before it.
-// Two good samples are never the same in all 48 bits, except by a rare chance that does no harm.
+// Two good samples are never the same in all 48 bits, except by a rare chance that does no harm. In pairs of the converters each
+// of the four is a signal of its own with this rate.
 // Returns how many there were.
 inline uint32_t repairSamples(uint64_t* samples, uint32_t count, const uint64_t* older, uint32_t head, uint32_t tail)
 {
@@ -67,10 +71,13 @@ inline uint32_t repairSamples(uint64_t* samples, uint32_t count, const uint64_t*
     const auto replace = [&](uint32_t n, bool after_is_good)
     {
         uint64_t sample = 0;
-        for (const int shift : {0, 24})
+        // The upper 16 bits of a normal sample are empty.
+        const bool pairs = (samples[n - 1] | samples[n - 2]) >> 48 != 0;
+        const int width = pairs ? 8 : 12;
+        for (int shift = 0; shift < (pairs ? 64 : 48); shift += 2 * width)
         {
-            const Iq after = after_is_good ? Iq::of(samples[n + 1], shift) : Iq{};
-            sample |= between(Iq::of(samples[n - 2], shift), Iq::of(samples[n - 1], shift), after_is_good ? &after : nullptr).bits(shift);
+            const Iq after = after_is_good ? Iq::of(samples[n + 1], shift, width) : Iq{};
+            sample |= between(Iq::of(samples[n - 2], shift, width), Iq::of(samples[n - 1], shift, width), after_is_good ? &after : nullptr).bits(shift, width);
         }
         samples[n] = sample;
         repaired++;

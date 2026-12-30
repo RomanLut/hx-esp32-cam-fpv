@@ -789,6 +789,218 @@ TEST(Analog, FineFollowsAFrequencyThatRunsAway)
     CHECK(pictureError(reception.fields.back()).first < 0.10f);
 }
 
+// Pairs of the converters show the frequency only up to a multiple of 160 MHz. With the tuning of the ground station black is
+// at about 3.4 MHz.
+TEST(Analog, PairsDecodeAtEveryOffset)
+{
+    for (const bool pal : {false, true})
+    {
+        for (const double offset : {0.8, 2.1, 3.4, 4.6, 5.9})
+        {
+            AnalogSignal signal(pal, testPicture);
+            signal.setPairs();
+            signal.setOffset(offset);
+            Reception reception(AnalogDecoder::Rate::Paired);
+            reception.receive(signal, 60);
+            CHECK_EQ(reception.decoder().stats().pal, pal);
+            CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+            REQUIRE(reception.fields.size() >= 2);
+            CHECK_EQ(reception.fields.back().width, pal ? 768 : 640);
+            CHECK(pictureError(reception.fields.back()).first < 0.08f);
+        }
+    }
+}
+
+// Each antenna alone is enough.
+TEST(Analog, PairsNeedOnlyOneAntenna)
+{
+    for (const int dead : {0, 1})
+    {
+        AnalogSignal signal(true, testPicture);
+        signal.setPairs();
+        signal.setOffset(3.4);
+        signal.setNoise(0.03f);
+        signal.setDead(dead);
+        Reception reception(AnalogDecoder::Rate::Paired);
+        reception.receive(signal, 92);
+        CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+        REQUIRE(reception.fields.size() >= 5);
+        CHECK(pictureError(reception.fields.back()).second < 0.04f);
+    }
+}
+
+// Stripes of 3 MHz, above what 5 MS/s can show otherwise.
+TEST(Analog, PairsShowWhatTheNormalRateCannot)
+{
+    std::array<float, 2> contrast = {};
+    for (const bool pairs : {false, true})
+    {
+        AnalogSignal signal(true, [](float, float) { return 0.5f; });
+        if (pairs)
+        {
+            signal.setPairs();
+        }
+        signal.setOffset(3.4);
+        signal.setNoise(0.02f);
+        signal.setColours([](float x, float)
+        {
+            const float level = 0.5f + 0.15f * std::sin(6.2831853f * 3.0f * 52.0f * x);
+            return std::array{level, level, level};
+        });
+        ColourReception reception(AnalogDecoder::Rate::Paired);
+        reception.receive(signal, 92);
+        CHECK(reception.coloured);
+        contrast[pairs ? 1 : 0] = reception.stripes(3.0f, 52.0f);
+    }
+    // 0.106 is all of it.
+    CHECK(contrast[0] < 0.4f * 0.106f);
+    CHECK(contrast[1] > 0.6f * 0.106f);
+}
+
+// A strong colour swings the frequency by more than 2 MHz between two samples. When the mean of the two momentary frequencies
+// beside a step chose its multiple of 5 MHz, there were white dots on blue and orange things.
+TEST(Analog, PairsLeaveNoDotsOnStrongColours)
+{
+    // Red and blue in turn. The colours of the bars swing just too little for the fault.
+    const auto strong = [](float x, float)
+    {
+        return static_cast<int>(x * 8.0f) % 2 == 0 ? std::array{0.95f, 0.1f, 0.1f} : std::array{0.1f, 0.15f, 0.95f};
+    };
+    for (const bool pal : {false, true})
+    {
+        AnalogSignal signal(pal, testPicture);
+        signal.setPairs();
+        signal.setOffset(3.4);
+        signal.setNoise(0.02f);
+        signal.setColours(strong);
+        ColourReception reception(AnalogDecoder::Rate::Paired);
+        reception.receive(signal, 184);
+        CHECK(reception.coloured);
+        CHECK(reception.worstError(strong) < 0.08f);
+        // 0.061 in NTSC and 0.022 in PAL. With the fault it was 0.45 in NTSC.
+        CHECK(reception.dots() < 0.08f);
+    }
+}
+
+// The adapter changes between normal samples and pairs at any sample: the lines go on in their place, and no picture is lost.
+TEST(Analog, PairsComeAndGo)
+{
+    for (const bool pal : {false, true})
+    {
+        AnalogSignal signal(pal, testPicture);
+        signal.setPairs(false);
+        signal.setOffset(3.4);
+        signal.setNoise(0.03f);
+        Reception reception(AnalogDecoder::Rate::Paired);
+        reception.receive(signal, 60);
+        const size_t before = reception.fields.size();
+        const uint64_t good = reception.decoder().stats().good_lines;
+        const uint64_t lines = reception.decoder().stats().lines;
+        bool pairs = false;
+        size_t count = 0;
+        for (const size_t length : {30011u, 9u, 65537u, 1u, 40000u, 317u, 8192u, 25u, 70001u, 100003u, 16u, 50000u, 80000u})
+        {
+            pairs = !pairs;
+            signal.setPairs(pairs);
+            const std::vector<uint64_t> samples = signal.read(length);
+            for (size_t from = 0; from < length; from += kBlock)
+            {
+                reception.decoder().push(&samples[from], std::min(kBlock, length - from));
+            }
+            count += length;
+        }
+        CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+        const uint64_t new_lines = reception.decoder().stats().lines - lines;
+        CHECK(reception.decoder().stats().good_lines - good + 2 >= new_lines);
+        CHECK(reception.fields.size() + 1 >= before + count / (pal ? 100000 : 83417));
+        for (size_t n = before; n < reception.fields.size(); n++)
+        {
+            CHECK(pictureError(reception.fields[n]).first < 0.10f);
+        }
+    }
+}
+
+// The camera goes away while its signal comes in pairs, and is searched in normal samples.
+TEST(Analog, CameraIsFoundAgainAfterPairs)
+{
+    AnalogSignal signal(true, testPicture);
+    signal.setPairs();
+    signal.setOffset(3.4);
+    Reception reception(AnalogDecoder::Rate::Paired);
+    reception.receive(signal, 60);
+    CHECK(reception.decoder().stats().locked);
+    signal.setPairs(false);
+    signal.setNoise(50.0f);
+    reception.receive(signal, 2400);
+    CHECK(!reception.decoder().stats().locked);
+    signal.setNoise(0.02f);
+    signal.setPairs();
+    reception.receive(signal, 92);
+    CHECK(reception.decoder().stats().locked);
+    CHECK_EQ(reception.fields.back().width, 768);
+    CHECK(pictureError(reception.fields.back()).first < 0.08f);
+}
+
+// A picture has the size of what it was received with, unless a recording needs one size.
+TEST(Analog, PairsMakeThePictureLarger)
+{
+    AnalogSignal signal(true, testPicture);
+    signal.setPairs(false);
+    signal.setOffset(3.4);
+    Reception reception(AnalogDecoder::Rate::Paired);
+    const auto sizes = [&](bool pairs, bool keep)
+    {
+        signal.setPairs(pairs);
+        reception.decoder().keepLarge(keep);
+        reception.receive(signal, 30);
+        const size_t before = reception.fields.size();
+        reception.receive(signal, 60);
+        REQUIRE(reception.fields.size() > before);
+        for (size_t n = before; n < reception.fields.size(); n++)
+        {
+            const bool large = pairs || keep;
+            CHECK_EQ(reception.fields[n].width, large ? 768 : 384);
+            CHECK(pictureError(reception.fields[n]).first < 0.08f);
+        }
+    };
+    sizes(false, false);
+    sizes(true, false);
+    sizes(false, false);
+    sizes(false, true);
+    sizes(true, true);
+    sizes(false, false);
+    CHECK_EQ(reception.decoder().stats().acquisitions, 1u);
+}
+
+// The first larger picture has a hole where the adapter lost samples: it shows the last smaller one there, not black.
+TEST(Analog, FirstLargePictureMayHaveAHole)
+{
+    AnalogSignal signal(true, [](float, float) { return 0.7f; });
+    signal.setPairs(false);
+    signal.setOffset(3.4);
+    Reception reception(AnalogDecoder::Rate::Paired);
+    reception.receive(signal, 60);
+    signal.setPairs();
+    const size_t before = reception.fields.size();
+    for (int n = 0; n < 400 && (reception.fields.size() == before || reception.fields.back().width != 768); n++)
+    {
+        // Four of the 13 blocks of a field are lost.
+        if (n % 13 < 4)
+        {
+            signal.skip(kBlock);
+            reception.decoder().skip(kBlock);
+            continue;
+        }
+        const std::vector<uint64_t> samples = signal.read(kBlock);
+        reception.decoder().push(samples.data(), samples.size());
+    }
+    REQUIRE(reception.fields.back().width == 768);
+    for (int row = 1; row < 48; row++)
+    {
+        CHECK(std::fabs(reception.fields.back().at(0.5f, static_cast<float>(row) / 48.0f) - 0.7f) < 0.08f);
+    }
+}
+
 TEST(Analog, WeakSignalKeepsItsPicture)
 {
     AnalogSignal signal(false, testPicture);
@@ -2555,6 +2767,79 @@ TEST(Analog, GainSettles)
             CHECK(at_the_end || (level() > 110.0f && level() < 250.0f));
         }
     }
+}
+
+// The same with pairs of the converters, and the change of the kind leaves the gain about right.
+TEST(Analog, GainSettlesWithPairs)
+{
+    for (const float strength : {20.0f, 170.0f, 1500.0f})
+    {
+        int index = 0x38;
+        const auto level = [&]() { return std::min(strength * std::pow(10.0f, static_cast<float>(0x38 - index) / 20.0f), 127.0f * gs::analog::kPairLevel); };
+        const auto settle = [&](float wanted)
+        {
+            int changes = 0;
+            for (int next = gs::analog::nextGainIndex(index, level(), wanted); next != index && changes < 20; next = gs::analog::nextGainIndex(index, level(), wanted))
+            {
+                index = next;
+                changes++;
+            }
+            return changes;
+        };
+        settle(gs::analog::kNormalLevel);
+        index -= gs::analog::kPairsGain;
+        CHECK(settle(gs::analog::kPairsLevel) <= 1);
+        // Neither few bits nor cut off.
+        CHECK(level() > 45.0f * gs::analog::kPairLevel && level() < 105.0f * gs::analog::kPairLevel);
+    }
+}
+
+// Pairs need a strong signal for a while and end at once with a weak one. Where they do not last they are tried less often.
+TEST(Analog, PairsAreForAStrongSignal)
+{
+    constexpr float kStep = 0.02f;
+    gs::analog::PairsChoice choice;
+    const auto stays = [&](float seconds, bool pairs, float db, bool video = true)
+    {
+        for (int n = 0; n < std::lround(seconds / kStep); n++)
+        {
+            CHECK_EQ(choice.update(kStep, video, db, pairs), pairs);
+        }
+    };
+    // Seconds until the pairs begin.
+    const auto waits = [&](float db)
+    {
+        int n = 1;
+        while (!choice.update(kStep, true, db, false) && n < 10000)
+        {
+            n++;
+        }
+        return static_cast<float>(n) * kStep;
+    };
+    stays(30.0f, false, 22.0f);
+    stays(30.0f, false, 35.0f, false);
+    CHECK(std::fabs(waits(26.0f) - 1.0f) < 0.1f);
+    // A ratio from before the change does not count.
+    CHECK(choice.update(kStep, true, 10.0f, false));
+    stays(30.0f, true, 20.0f);
+    CHECK(!choice.update(kStep, true, 17.0f, true));
+    // Nor does one of pairs after it.
+    CHECK(!choice.update(5.0f, true, 30.0f, true));
+    CHECK(std::fabs(waits(26.0f) - 1.0f) < 0.1f);
+    CHECK(!choice.update(kStep, false, 0.0f, true));
+    CHECK(std::fabs(waits(26.0f) - 2.0f) < 0.1f);
+    CHECK(!choice.update(kStep, true, 10.0f, true));
+    CHECK(std::fabs(waits(26.0f) - 4.0f) < 0.1f);
+    for (int n = 0; n < 5; n++)
+    {
+        CHECK(!choice.update(kStep, true, 10.0f, true));
+        waits(26.0f);
+    }
+    CHECK(!choice.update(kStep, true, 10.0f, true));
+    CHECK(std::fabs(waits(26.0f) - 30.0f) < 0.1f);
+    stays(11.0f, true, 30.0f);
+    CHECK(!choice.update(kStep, true, 10.0f, true));
+    CHECK(std::fabs(waits(26.0f) - 1.0f) < 0.1f);
 }
 
 //===================================================================================

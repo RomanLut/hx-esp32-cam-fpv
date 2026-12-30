@@ -90,6 +90,54 @@ TEST(IqRepair, LostSamplesComeBack)
     CHECK(samples == right);
 }
 
+// Pairs of the converters lose samples in the same way.
+TEST(IqRepair, LostPairsComeBack)
+{
+    const auto pairs = [](uint32_t seed)
+    {
+        std::vector<uint64_t> samples = fmSamples(seed);
+        for (uint64_t& sample : samples)
+        {
+            const gs::iq::Iq a = gs::iq::Iq::of(sample, 0);
+            const gs::iq::Iq b = gs::iq::Iq::of(sample, 24);
+            const auto smaller = [](gs::iq::Iq from, float by) { return gs::iq::Iq{by * from.i, by * from.q}; };
+            sample = smaller(a, 0.4f).bits(0, 8) | smaller(a, 0.38f).bits(16, 8) | smaller(b, 0.4f).bits(32, 8) | smaller(b, 0.38f).bits(48, 8);
+        }
+        return samples;
+    };
+    const std::vector<uint64_t> older = pairs(1);
+    const std::vector<uint64_t> right = pairs(2);
+    std::vector<uint64_t> samples = right;
+    std::vector<uint32_t> places;
+    for (uint32_t n = 3; n < 1300; n += 4)
+    {
+        samples[n] = older[n];
+        places.push_back(n);
+    }
+    for (uint32_t n = 6500; n < kCount; n += 6)
+    {
+        samples[n] = samples[n - 1];
+        places.push_back(n);
+    }
+    CHECK_EQ(gs::iq::repairSamples(samples.data(), kCount, older.data(), kCount / 2, kCount / 2), static_cast<uint32_t>(places.size()));
+    for (const int shift : {0, 16, 32, 48})
+    {
+        float sum = 0.0f;
+        for (const uint32_t n : places)
+        {
+            const gs::iq::Iq got = gs::iq::Iq::of(samples[n], shift, 8);
+            const gs::iq::Iq want = gs::iq::Iq::of(right[n], shift, 8);
+            sum += std::hypot(got.i - want.i, got.q - want.q) / std::sqrt(want.power());
+        }
+        CHECK(sum / static_cast<float>(places.size()) < 0.15f);
+    }
+    for (const uint32_t n : places)
+    {
+        samples[n] = right[n];
+    }
+    CHECK(samples == right);
+}
+
 TEST(IqRepair, GoodSamplesStay)
 {
     const std::vector<uint64_t> older = fmSamples(1);

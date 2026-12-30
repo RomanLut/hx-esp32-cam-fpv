@@ -507,7 +507,17 @@ private:
         }
         // 10 MS/s only come through with USB 3.
         m_signal.setFine(fakeusb::isUsb3() && fakeusb::analyzerRate() == 3);
+        const bool pairs = !is_8822e && fakeusb::analyzerSource() == 11;
+        if (!is_8822e)
+        {
+            m_signal.setPairs(pairs);
+        }
         m_signal.read(samples, count);
+        if (pairs)
+        {
+            m_receiver_8822b.receivePairs(samples, count, antennas, gains);
+            return;
+        }
         (is_8822e ? m_receiver_8822e : m_receiver_8822b).receive(samples, count, antennas, gains);
     }
 
@@ -1365,7 +1375,8 @@ static void checkAnalogPicture(fakeusb::Chip chip)
 
         gs::analog::selectChannel(gs::analog::channelIndex("A3"));
         CHECK(waitUntil([&]() { return pictures > 3; }));
-        CHECK_EQ(width.load(), 384);
+        // A strong signal may already come as pairs of the converters.
+        CHECK(width == 384 || (chip == fakeusb::Chip::Rtl8822B && width == 768));
         CHECK(std::abs(middle - 128) < 12);
         CHECK_EQ(fakeusb::programStarts(), 2);
         CHECK_EQ(fakeusb::programEnds(), 1);
@@ -1393,7 +1404,7 @@ static void checkAnalogPicture(fakeusb::Chip chip)
             int shown = 0;
             int load = 0;
             int delay = 0;
-            return std::sscanf(rows.at("Samples").c_str(), "%f of 5 MS/s", &samples) == 1 && samples > 1.0f && std::sscanf(rows.at("Sync").c_str(), "%d %%, 0 relocks", &lines) == 1 &&
+            return (std::sscanf(rows.at("Samples").c_str(), "%f of 5 MS/s", &samples) == 1 || std::sscanf(rows.at("Samples").c_str(), "%f/5 MS/s, pairs", &samples) == 1) && samples > 1.0f && std::sscanf(rows.at("Sync").c_str(), "%d %%, 0 relocks", &lines) == 1 &&
                    lines > 95 && std::sscanf(rows.at("Pictures/s").c_str(), "PAL %d, shown %d", &received, &shown) == 2 && std::abs(2 * shown - received) <= 8 &&
                    std::sscanf(rows.at("CPU load %").c_str(), "%d", &load) == 1 && load > 0 && std::sscanf(rows.at("Delay ms").c_str(), "%d, screen -", &delay) == 1 && delay < 500;
         }, std::chrono::seconds(6)));
@@ -1457,6 +1468,69 @@ TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannel)
 TEST(ModeSwitch, AnalogShowsThePictureOfTheChosenChannelRtl8812eu)
 {
     checkAnalogPicture(fakeusb::Chip::Rtl8822E);
+}
+
+// A strong signal is received with pairs of the converters and shown larger, a weak one as before. The change takes no picture
+// away, and a recording of the raw samples gets normal ones.
+TEST(ModeSwitch, AnalogTakesPairsOfAStrongSignal)
+{
+    {
+        constexpr std::chrono::seconds kLong(20);
+        const auto pairs = [] { return fakeusb::analyzerSource() == 11; };
+        const auto normal = [] { return fakeusb::analyzerSource() == 4; };
+        RunningGs gs(TransportKind::APFPV);
+        gs::analog::selectChannel(gs::analog::channelIndex("A3"));
+        std::atomic<int> pictures = {0};
+        std::atomic<int> width = {0};
+        std::atomic<int> clears = {0};
+        gs.manager().analogTransport().setFrameSink([&](const AndroidAnalogTransport::Pixels& pixels, int w, int, uint32_t)
+        {
+            width = w;
+            pictures += pixels ? 1 : 0;
+            clears += pixels ? 0 : 1;
+        });
+        FakeSampleStream camera(gs::analog::tuneChannel(5825), AnalogSignal(true, [](float x, float) { return 0.2f + 0.6f * x; }));
+        fakeusb::setBulkSource([&camera](int channel, uint8_t* buffer, int) { return camera.nextPacket(channel, buffer); });
+        fakeusb::setChip(fakeusb::Chip::Rtl8822B);
+        REQUIRE(gs.chooseMode(TransportKind::Analog));
+        REQUIRE(gs.openAdapter() >= 0);
+        // The camera of the test is slower than a real one, so that a second of its signal takes longer.
+        CHECK(waitUntil(pairs, kLong));
+        CHECK(waitUntil([&] { return width == 768; }, kLong));
+        CHECK(waitUntil([] { return analogStatistics().at("Samples").ends_with(", pairs"); }, kLong));
+        // The gain settles at about 9 dB more than for normal samples.
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        CHECK(pairs());
+        CHECK(std::abs(fakeusb::gainIndex(0) - 0x2f) <= 4);
+        CHECK(analogStatistics().at("Sync") == "100 %, 0 relocks");
+
+        const AnalogReceiver::Antenna weak = {4.0f};
+        camera.setAntennas(weak, weak);
+        CHECK(waitUntil(normal, kLong));
+        CHECK(waitUntil([&] { return width == 384; }, kLong));
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        CHECK(normal());
+        camera.setAntennas({170.0f}, {170.0f});
+        CHECK(waitUntil(pairs, kLong));
+
+        CHECK_EQ(clears.load(), 0);
+        CHECK_EQ(fakeusb::programStarts(), 1);
+
+        // Switched off in the menu: as before there were pairs.
+        CHECK(gs::analog::finerDetailsPossible());
+        gs::analog::setFinerDetails(false);
+        CHECK(waitUntil(normal, kLong));
+        CHECK(waitUntil([&] { return width == 384; }, kLong));
+        std::this_thread::sleep_for(std::chrono::seconds(4));
+        CHECK(normal());
+        CHECK_EQ(width.load(), 384);
+        CHECK_EQ(fakeusb::programStarts(), 2);
+        gs::analog::setFinerDetails(true);
+        CHECK(waitUntil(pairs, kLong));
+        CHECK(gs.chooseMode(TransportKind::WifiChannelScan));
+        fakeusb::setBulkSource(nullptr);
+    }
+    checkNoViolations("analog pairs");
 }
 
 // A camera that goes away in the middle of a field: snow must not be what stays on the screen.
@@ -2007,7 +2081,9 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
             REQUIRE(gs.chooseMode(TransportKind::Analog));
             REQUIRE(gs.openAdapter() >= 0);
             REQUIRE(waitForPictures(3));
-            CHECK_EQ(picture_width.load(), pal ? 384 : wide ? 426 : 320);
+            // Pairs of the converters may be there already.
+            const int narrow = pal ? 384 : wide ? 426 : 320;
+            CHECK(picture_width == narrow || picture_width == 2 * narrow);
             CHECK(storage.listRecordings().empty());
             storage.toggleRecording(0, 0, "test");
             CHECK(storage.isRecording());
@@ -2034,8 +2110,9 @@ TEST(ModeSwitch, AnalogIsRecordedAndPlayed)
         CHECK(played.count > 18);
         CHECK_EQ(static_cast<uint32_t>(played.count), played.status().total_frames);
         CHECK_EQ(played.status().total_ms / played.status().total_frames, pal ? 20u : 16u);
-        CHECK_EQ(played.width, wide ? (pal ? 512 : 426) : (pal ? 384 : 320));
-        CHECK_EQ(played.height, pal ? 288 : 240);
+        // One size from the first picture on, that of pairs of the converters.
+        CHECK_EQ(played.width, wide ? (pal ? 1024 : 852) : (pal ? 768 : 640));
+        CHECK_EQ(played.height, pal ? 576 : 480);
         CHECK(std::abs(played.left - 77) < 12);
         CHECK(std::abs(played.right - 179) < 12);
         // Blue on the left and orange on the right.
@@ -2384,11 +2461,13 @@ TEST(ModeSwitch, AnalogSettingsAreSaved)
     RunningGs gs(TransportKind::APFPV);
     CHECK(!gs::analog::widePicture());
     CHECK(!gs::analog::highDetail());
+    CHECK(gs::analog::finerDetails());
     const gs::analog::PictureSettings defaults;
     CHECK_EQ(gs::analog::pictureSettings().sharpness, 0);
     gs::analog::selectChannel(gs::analog::channelIndex("R7"));
     gs::analog::setWidePicture(true);
     gs::analog::setDetail(gs::analog::Detail::High);
+    gs::analog::setFinerDetails(false);
     gs::analog::PictureSettings picture;
     s_settingsStorage["gs"]["analog_sharp_scaling"] = "0";
     picture.sharpness = 2;
@@ -2401,12 +2480,14 @@ TEST(ModeSwitch, AnalogSettingsAreSaved)
     gs::analog::selectChannel(0);
     gs::analog::setWidePicture(false);
     gs::analog::setDetail(gs::analog::Detail::Normal);
+    gs::analog::setFinerDetails(true);
     gs::analog::setPictureSettings(defaults);
     s_settingsStorage.read();
     s_settingsStorage.loadGroundStationConfig();
     CHECK_EQ(gs::analog::selectedChannel(), gs::analog::channelIndex("R7"));
     CHECK(gs::analog::widePicture());
     CHECK(gs::analog::highDetail());
+    CHECK(!gs::analog::finerDetails());
     CHECK(!s_settingsStorage["gs"].has("analog_sharp_scaling"));
     CHECK_EQ(gs::analog::pictureSettings().sharpness, 2);
     CHECK_EQ(gs::analog::pictureSettings().brightness, -1);
@@ -2421,8 +2502,11 @@ TEST(ModeSwitch, AnalogSettingsAreSaved)
     CHECK(gs::analog::detail() == gs::analog::Detail::Smooth);
     CHECK(!gs::analog::highDetail());
     s_settingsStorage["gs"].remove("analog_detail");
+    // A file of an older version.
+    s_settingsStorage["gs"].remove("analog_finer_details");
     s_settingsStorage["gs"]["analog_high_detail"] = "1";
     s_settingsStorage.loadGroundStationConfig();
+    CHECK(gs::analog::finerDetails());
     CHECK(gs::analog::highDetail());
     gs::analog::selectChannel(0);
     gs::analog::setWidePicture(false);

@@ -25,6 +25,7 @@
 #include "gs_latency_trace.h"
 #include "gs_picture_rate.h"
 #include "gs_playback_manager.h"
+#include "gs_recordings_storage.h"
 #include "gs_spectrum_dsp.h"
 #include "realtek_iq_capture.h"
 #include "realtek_iq_stream.h"
@@ -49,6 +50,15 @@ constexpr int kFirstGainIndex = 0x38;
 constexpr float kNoiseLevel8822b = 48.0f;
 constexpr float kNoiseLevel8822e = 88.0f;
 constexpr auto kGainPeriod = std::chrono::milliseconds(100);
+// A weak signal makes dots with pairs of the converters, so it has to be noticed within a field.
+constexpr auto kPairsPeriod = std::chrono::milliseconds(20);
+// Pairs take the third thread of the decoder and nearly twice its work. On Android that is not measured yet, and an Oculus Go
+// has no room for it.
+#ifdef __ANDROID__
+constexpr bool kPairsWanted = false;
+#else
+constexpr bool kPairsWanted = true;
+#endif
 // Banks that may still be on their way when a setting is changed: one is being recorded, one sent, and the
 // USB thread may be a little late. With 10 MS/s that is twice as many.
 constexpr uint32_t kBanksUnderWay = 4;
@@ -121,12 +131,44 @@ void raiseThreadPriority([[maybe_unused]] int realtime)
 
 //===================================================================================
 //===================================================================================
-// Root mean square of the samples of both antennas, from every 128th.
+// Whether more than half of a bank are pairs of the converters.
+bool holdsPairs(const uint8_t* bank)
+{
+    constexpr uint32_t kStep = 128;
+    const uint64_t* samples = reinterpret_cast<const uint64_t*>(bank);
+    uint32_t pairs = 0;
+    for (uint32_t n = 0; n < RealtekIqStream::kBankSamples; n += kStep)
+    {
+        pairs += gs::analog::PairPhases::isPair(samples[n]) ? 1 : 0;
+    }
+    return pairs > RealtekIqStream::kBankSamples / kStep / 2;
+}
+
+//===================================================================================
+//===================================================================================
+// Root mean square of the samples of both antennas, from every 128th. Pairs of the converters give what normal samples would have
+// at this gain.
 std::array<float, 2> measureLevels(const uint8_t* bank)
 {
     constexpr uint32_t kStep = 128;
     const uint64_t* samples = reinterpret_cast<const uint64_t*>(bank);
     std::array<int64_t, 2> sums = {};
+    if (holdsPairs(bank))
+    {
+        for (uint32_t n = 0; n < RealtekIqStream::kBankSamples; n += kStep)
+        {
+            for (int antenna = 0; antenna < 2; antenna++)
+            {
+                const uint32_t word = static_cast<uint32_t>(samples[n] >> (32 * antenna));
+                const int32_t i = static_cast<int8_t>(word);
+                const int32_t q = static_cast<int8_t>(word >> 8);
+                sums[static_cast<size_t>(antenna)] += i * i + q * q;
+            }
+        }
+        const auto level = [](int64_t sum)
+        { return gs::analog::kPairLevel * std::sqrt(static_cast<float>(sum) / static_cast<float>(RealtekIqStream::kBankSamples / kStep)); };
+        return {level(sums[0]), level(sums[1])};
+    }
     for (uint32_t n = 0; n < RealtekIqStream::kBankSamples; n += kStep)
     {
         for (int antenna = 0; antenna < 2; antenna++)
@@ -486,6 +528,9 @@ void AndroidAnalogTransport::controlLoop()
                 tuned = channel;
             }
             m_fine = chooseRate(*chip);
+            m_can_pair = kPairsWanted && *chip == RealtekIqChip::Rtl8822B;
+            gs::analog::setFinerDetailsPossible(m_can_pair);
+            m_pairs_possible = wantsPairs();
             try
             {
                 receiveChannel(stream, channel);
@@ -566,6 +611,14 @@ bool AndroidAnalogTransport::chooseRate(RealtekIqChip chip)
 
 //===================================================================================
 //===================================================================================
+// Whether the setting, the adapter and the rate allow pairs of the converters.
+bool AndroidAnalogTransport::wantsPairs() const
+{
+    return m_can_pair && !m_fine && gs::analog::finerDetails();
+}
+
+//===================================================================================
+//===================================================================================
 // Looks for the next camera. The channel found is received after that like one the user has chosen.
 void AndroidAnalogTransport::search(IRadio& radio, RealtekIqChip chip, RealtekIqStream& stream)
 {
@@ -598,6 +651,7 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
         m_measure_from[n] = 0;
     }
     m_first_snr_db = 0.0f;
+    m_lines = Lines{};
     // They go on when only the detail has changed or the adapter was unplugged for a moment: that is what they are to show.
     if (channel != m_statistics_channel)
     {
@@ -607,9 +661,17 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
 
     const int rate = m_fine ? kFineRate : kNormalRate;
     // Its threads leave out the core of the interrupts.
-    m_decoder_fills_cores = m_fine && std::thread::hardware_concurrency() <= AnalogDecoder::kMostThreads + 1;
+    m_decoder_fills_cores = (m_fine || m_pairs_possible) && std::thread::hardware_concurrency() <= AnalogDecoder::kMostThreads + 1;
     stream.prepareRadio(kFirstGainIndex, rate);
     m_antenna_choice = {};
+    if (m_pairs.exchange(false))
+    {
+        for (std::atomic<int>& index : m_gain_index)
+        {
+            index = std::min(index + gs::analog::kPairsGain, gs::analog::kMaxGainIndex);
+        }
+    }
+    m_pairs_choice = {};
     m_both_antennas = !m_can_choose_antennas;
     if (m_can_choose_antennas)
     {
@@ -647,9 +709,11 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
                                                         decode(stream, channel, ended);
                                                     })};
         Clock::time_point next_gain = Clock::now() + kGainPeriod;
+        Clock::time_point last_pairs = Clock::now();
         uint32_t seen = 0;
         Clock::time_point seen_time = Clock::now();
-        while (!controlStopRequested() && !gs::analog::searchWanted() && gs::analog::selectedChannel() == channel && gs::analog::highDetail() == high_detail)
+        while (!controlStopRequested() && !gs::analog::searchWanted() && gs::analog::selectedChannel() == channel && gs::analog::highDetail() == high_detail &&
+               wantsPairs() == m_pairs_possible)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             stream.check();
@@ -667,6 +731,11 @@ void AndroidAnalogTransport::receiveChannel(RealtekIqStream& stream, int channel
             {
                 followLevels(stream);
                 next_gain = now + kGainPeriod;
+            }
+            if (m_pairs_possible && now - last_pairs >= kPairsPeriod)
+            {
+                followPairs(stream, std::chrono::duration<float>(now - last_pairs).count());
+                last_pairs = now;
             }
         }
     }
@@ -707,7 +776,7 @@ void AndroidAnalogTransport::followLevels(RealtekIqStream& stream)
         }
         else if (const std::optional<float> level = measuredLevel(antenna); level && *level > 0.0f)
         {
-            index = gs::analog::nextGainIndex(before, *level);
+            index = gs::analog::nextGainIndex(before, *level, m_pairs ? gs::analog::kPairsLevel : gs::analog::kNormalLevel);
         }
         if (index != before)
         {
@@ -733,6 +802,43 @@ void AndroidAnalogTransport::followAntennaChoice(RealtekIqStream& stream, float 
     stream.useAntennaB(both);
     m_both_antennas = both;
     measureAgain(stream, 1);
+}
+
+//===================================================================================
+//===================================================================================
+// Pairs of the converters show finer detail, normal samples stand a weaker signal. The adapter changes from one sample to the next
+// and the decoder sees it by itself, so nothing has to stop for it.
+//
+// A recording of the raw samples has room for the 48 bits of normal ones only.
+void AndroidAnalogTransport::followPairs(RealtekIqStream& stream, float seconds)
+{
+    const Lines lines = m_lines;
+    const bool pairs = m_pairs_choice.update(seconds, lines.video, lines.snr_db, lines.of_pairs) && !gs::analog::sampleRecorder().isRecording();
+    if (pairs == m_pairs)
+    {
+        return;
+    }
+    LOGI("Analog: {}, {:.1f} dB, gain {:#x}/{:#x}", pairs ? "pairs of the converters" : "normal samples", lines.snr_db, m_gain_index[0].load(), m_gain_index[1].load());
+    // A change of the gain takes 0.6 ms. The normal samples have room for that of the pairs, but pairs with that of the normal
+    // samples would have few bits. So the higher gain comes first and goes last.
+    if (!pairs)
+    {
+        stream.usePairs(false);
+    }
+    m_pairs = pairs;
+    for (size_t antenna = 0; antenna < m_gain_index.size(); antenna++)
+    {
+        const int change = pairs ? -gs::analog::kPairsGain : gs::analog::kPairsGain;
+        setGain(stream, antenna, std::clamp(m_gain_index[antenna] + change, gs::analog::kMinGainIndex, gs::analog::kMaxGainIndex));
+    }
+    if (pairs)
+    {
+        stream.usePairs(true);
+    }
+    for (size_t antenna = 0; antenna < m_gain_index.size(); antenna++)
+    {
+        measureAgain(stream, antenna);
+    }
 }
 
 //===================================================================================
@@ -828,6 +934,7 @@ void AndroidAnalogTransport::addStatistics(SecondCounts& counts, const RealtekIq
             second.antenna_snr_db[antenna] = stats.antenna_snr_db[antenna];
         }
     }
+    second.pairs = m_pairs;
     second.locked = stats.locked;
     second.snow = stats.snow;
     if (video)
@@ -880,8 +987,8 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
         snow = field.snow;
         last_field = Clock::now();
         showField(field, static_cast<double>(field.sample) / 5e6, arrivals[field.sample / bank_time % kBanks]);
-    }, m_fine ? AnalogDecoder::kMostThreads : kThreads, [this](const AnalogDecoder::Field& field, int from, int to) { showRows(field, from, to); },
-    m_fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
+    }, m_fine || m_pairs_possible ? AnalogDecoder::kMostThreads : kThreads, [this](const AnalogDecoder::Field& field, int from, int to) { showRows(field, from, to); },
+    m_fine ? AnalogDecoder::Rate::Fine : m_pairs_possible ? AnalogDecoder::Rate::Paired : AnalogDecoder::Rate::Normal);
     decoder.setColour(true);
     const std::vector<std::thread::native_handle_type> helpers = decoder.threads();
 
@@ -974,11 +1081,11 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             const uint32_t shown_now = gs::latency::shownFrames();
             const AnalogDecoder::Stats stats = decoder.stats();
             const uint32_t lines = stats.lines - log_start.lines;
-            LOGI("Analog: {:.2f} fields/s, {:.2f} shown (lowest {:.0f}, red for {:.1f} s), {} of {} lines bad, SNR {:.0f} dB ({:.0f}/{:.0f}), colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, {} samples replaced, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}, {}",
+            LOGI("Analog: {:.2f} fields/s, {:.2f} shown (lowest {:.0f}, red for {:.1f} s), {} of {} lines bad, SNR {:.0f} dB ({:.0f}/{:.0f}), colour {:.0f}% ({:.1f}), found {} times, {} blocks lost, {} samples replaced, delay up to {:.0f} ms, level {:.0f}/{:.0f}, gain {:#x}/{:#x}, {}{}",
                  (fields_now - log_fields) / seconds, (shown_now - log_shown) / seconds, log_lowest_shown.value_or(0.0f), log_red_seconds, lines - (stats.good_lines - log_start.good_lines), lines, stats.snr_db, stats.antenna_snr_db[0],
                  stats.antenna_snr_db[1], 100 * stats.colour, stats.burst_snr,
                  stats.acquisitions - log_start.acquisitions, lost - log_lost, stream.repairedSamples() - log_repaired, longest_delay_ms, m_levels[0].load().level, m_levels[1].load().level, m_gain_index[0].load(),
-                 m_gain_index[1].load(), m_both_antennas ? "both antennas" : "antenna A only");
+                 m_gain_index[1].load(), m_both_antennas ? "both antennas" : "antenna A only", m_pairs ? ", pairs" : "");
             log_start = stats;
             log_fields = fields_now;
             log_shown = shown_now;
@@ -1021,8 +1128,12 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
         expected_sequence = sequence + 1;
 
         const uint8_t* bank = stream.bank(next);
-        gs::analog::sampleRecorder().add({bank, stream.arrival(next), m_stream_run, sequence, gs::analog::channels()[static_cast<size_t>(channel)].mhz,
+        // The first blocks after its start may still be of pairs, which do not fit into it.
+        if (!m_pairs_possible || !holdsPairs(bank))
+        {
+            gs::analog::sampleRecorder().add({bank, stream.arrival(next), m_stream_run, sequence, gs::analog::channels()[static_cast<size_t>(channel)].mhz,
                                           {m_gain_index[0], m_gain_index[1]}, m_both_antennas, m_can_choose_antennas, m_fine ? 10000000u : 5000000u});
+        }
         const std::array<float, 2> levels = measureLevels(bank);
         for (size_t n = 0; n < levels.size(); n++)
         {
@@ -1050,7 +1161,14 @@ void AndroidAnalogTransport::decode(RealtekIqStream& stream, int channel, const 
             {
                 decoder.skip(std::exchange(left_out, 0));
             }
+            // The pictures of pairs are larger, and a recording needs one size.
+            decoder.keepLarge(s_recordingsStorage != nullptr && s_recordingsStorage->runningRecording() != 0);
             decoder.push(reinterpret_cast<const uint64_t*>(bank), RealtekIqStream::kBankSamples);
+        }
+        if (m_pairs_possible)
+        {
+            const AnalogDecoder::Stats stats = decoder.stats();
+            m_lines = Lines{stats.snr_db, !m_video_suspended && stats.locked && stats.snr_db != 0.0f, stats.pairs};
         }
         const Clock::time_point now = Clock::now();
         longest_delay_ms = std::max(longest_delay_ms, std::chrono::duration<double, std::milli>(now - stream.arrival(next)).count());
@@ -1182,6 +1300,11 @@ void AndroidAnalogTransport::showField(const AnalogDecoder::Field& field, double
     const long steps = m_last_field_time >= 0.0 ? std::lround((time - m_last_field_time) * fps.perSecond()) : 1;
     m_recorded_number += static_cast<uint32_t>(std::max(steps, 1L));
     m_last_field_time = time;
+    if (m_pairs_possible && !gs::analog::hasPlanes(field))
+    {
+        // From before the decoder has noticed that a recording runs.
+        return;
+    }
     m_recorder->add({m_picture, m_picture_width, field.height, m_picture_squeezed, m_picture_planes}, fps, m_recorded_number);
 }
 

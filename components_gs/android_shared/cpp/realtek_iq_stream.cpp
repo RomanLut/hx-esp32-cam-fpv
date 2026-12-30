@@ -81,6 +81,7 @@ constexpr uint16_t kWantedGainRegister = 0x01f8;
 constexpr uint16_t kWantedInputRegister = 0x01fc;
 constexpr uint16_t kGainRegister8822e = 0x1d70;
 constexpr uint16_t kInputRegister8822e = 0x1ce4;
+constexpr uint16_t kInputRegister8822b = 0x095c;
 // Holds packets back that are to be sent, while bit 4 is set.
 constexpr uint16_t kSendingRegister = 0x0522;
 constexpr uint8_t kSendingClosed = 0x10;
@@ -460,7 +461,8 @@ void RealtekIqStream::prepareRadio(int gain_index, int rate, int source)
     }
     update<uint32_t>(0x08f8, 0x03c00000, 0);
     update<uint32_t>(0x08b4, 0x80, 0x80);
-    update<uint32_t>(0x095c, 0x80000fff, static_cast<uint32_t>(source << 8 | rate << 5 | 3));
+    m_source_register = (get<uint32_t>(kInputRegister8822b) & ~0x80000fffu) | static_cast<uint32_t>(source << 8 | rate << 5 | 3);
+    set<uint32_t>(kInputRegister8822b, m_source_register);
     set<uint32_t>(0x08fc, 0x880);
     update<uint32_t>(0x198c, 7, 7);
     if (source == 4 && rate <= 2)
@@ -492,6 +494,18 @@ void RealtekIqStream::useAntennaB(bool use)
     if (m_chip == RealtekIqChip::Rtl8822E)
     {
         update<uint32_t>(0x1c3c, 0x000fff00, (use ? 0xa80u : 0x880u) << 8);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Only the input changes. The filters of both antennas stay as they are for the normal samples: the converters come before them.
+void RealtekIqStream::usePairs(bool use)
+{
+    if (m_chip == RealtekIqChip::Rtl8822B)
+    {
+        m_source_register = (m_source_register & ~0xf00u) | (use ? 11u : 4u) << 8;
+        set<uint32_t>(kInputRegister8822b, m_source_register);
     }
 }
 

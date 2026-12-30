@@ -102,6 +102,8 @@ void setUsb3Port(bool usb3, bool changed = false);
 bool isUsb3();
 // Rate of the logic analyzer of the RTL8822B: 80 MS/s are divided by its power of two.
 int analyzerRate();
+// What it records: 4 are normal samples of both antennas, 11 pairs of the converters.
+int analyzerSource();
 // The adapter behind fd disappears: its register I/O throws from now on, as Devourer's
 // does, and its RX loop ends with an exception.
 void unplug(int fd);

@@ -125,6 +125,9 @@ private:
     void addStatistics(SecondCounts& counts, const RealtekIqStream& stream, const gs::analog::AnalogDecoder& decoder, uint32_t fields, Clock::time_point now);
     void followLevels(RealtekIqStream& stream);
     void followAntennaChoice(RealtekIqStream& stream, float level);
+    bool wantsPairs() const;
+    // Changes between normal samples and pairs of the converters when the signal says so.
+    void followPairs(RealtekIqStream& stream, float seconds);
     void setGain(RealtekIqStream& stream, size_t antenna, int index);
     void measureAgain(const RealtekIqStream& stream, size_t antenna);
     // Level of an antenna with its present settings, none before there is a measurement.
@@ -216,6 +219,22 @@ private:
     std::array<std::atomic<int>, 2> m_gain_index = {};
     // Whether the samples come with 10 MS/s. Set by the control thread before the decoding one starts.
     bool m_fine = false;
+    // Whether the samples may also be pairs of the converters, see gs_analog_pairs.h: the adapter then changes between the two
+    // by itself. Set like m_fine.
+    bool m_pairs_possible = false;
+    // Whether the adapter and the platform can give them.
+    bool m_can_pair = false;
+    gs::analog::PairsChoice m_pairs_choice;
+    // Whether they are now.
+    std::atomic<bool> m_pairs = {false};
+    // How well the lines are received now. By the decoding thread, after each bank.
+    struct Lines
+    {
+        float snr_db = 0.0f;
+        bool video = false;
+        bool of_pairs = false;
+    };
+    std::atomic<Lines> m_lines = {Lines{}};
     // The receiver's own noise at the highest gain; depends on the chip.
     float m_noise_level = 1.0f;
     // The RTL8822E can deliver antenna A twice; the RTL8822B always gives both antennas.

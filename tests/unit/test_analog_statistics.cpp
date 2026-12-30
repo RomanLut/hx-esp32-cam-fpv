@@ -262,6 +262,15 @@ TEST(AnalogStatistics, LostBlocks)
     CHECK_EQ(value(stats, "Sync"), std::string("100 %, 0 relocks"));
 }
 
+TEST(AnalogStatistics, PairsAreNamed)
+{
+    StatisticsSecond second = goodSecond();
+    second.pairs = true;
+    const OpenIpcStats stats = describe(second, 3);
+    checkFits(stats);
+    CHECK_EQ(value(stats, "Samples"), std::string("5.00/5 MS/s, pairs"));
+}
+
 TEST(AnalogStatistics, UsbTooSlow)
 {
     StatisticsSecond second = goodSecond();

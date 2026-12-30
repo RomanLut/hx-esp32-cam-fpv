@@ -126,10 +126,50 @@ void AnalogSignal::read(uint64_t* samples, size_t count)
         {
             step();
         }
-        const std::complex<double> b = past(0, 0.0) + static_cast<double>(m_echo.strength) * past(m_echo.late, m_echo.turns);
-        samples[n] = bits(past(kDelaySteps, 0.0), {0.0f, 0.0f, 1.0f}, m_noise[0]) | bits(b, m_error, m_noise[1]) << 24;
+        if (m_pairs)
+        {
+            samples[n] = pair();
+            continue;
+        }
+        const int late = m_filter_steps;
+        const std::complex<double> b = past(late, 0.0) + static_cast<double>(m_echo.strength) * past(late + m_echo.late, m_echo.turns);
+        samples[n] = bits(past(late + kDelaySteps, 0.0), {0.0f, 0.0f, 1.0f}, m_noise[0]) | bits(b, m_error, m_noise[1]) << 24;
         samples[n] &= m_dead == 0 ? ~0xffffffull : m_dead == 1 ? 0xffffffull : ~0ull;
     }
+}
+
+// Level of the pairs before the receiver.
+constexpr float kPairAmplitude = 60.0f;
+
+//===================================================================================
+//===================================================================================
+// Two samples of 8 bits of each converter, 6.25 ns apart: half a step. Most of the noise is the same in both, as in recordings.
+uint64_t AnalogSignal::pair()
+{
+    std::normal_distribution<float> noise(0.0f, kPairAmplitude * 0.70710678f);
+    const auto phase = [this](int steps)
+    { return m_history[static_cast<size_t>((m_step - 1 + m_history.size() - static_cast<uint64_t>(steps)) % m_history.size())]; };
+    const int middle = m_filter_steps + kDelaySteps - kPairsEarlier;
+    double turn = phase(middle - 1) - phase(middle + 1);
+    turn = 0.5 * (turn - std::floor(turn + 0.5));
+    uint64_t word = 0;
+    for (int antenna = 0; antenna < 2; antenna++)
+    {
+        const float amount = m_noise[static_cast<size_t>(antenna)];
+        const std::array<float, 2> shared = {0.986f * amount * noise(m_random), 0.986f * amount * noise(m_random)};
+        for (int early = 0; early < 2; early++)
+        {
+            const std::complex<double> signal = std::polar(1.0, (phase(middle) + (early != 0 ? -0.25 : 0.25) * turn) * 6.283185307179586);
+            for (int part = 0; part < 2; part++)
+            {
+                const float value = kPairAmplitude * static_cast<float>(part == 0 ? signal.real() : signal.imag()) + shared[static_cast<size_t>(part)] +
+                                    0.166f * amount * noise(m_random);
+                const uint8_t byte = m_dead == antenna ? 0 : static_cast<uint8_t>(static_cast<int8_t>(std::lround(std::clamp(value, -127.0f, 127.0f))));
+                word |= static_cast<uint64_t>(byte) << (32 * antenna + 16 * early + 8 * part);
+            }
+        }
+    }
+    return word;
 }
 
 //===================================================================================
@@ -194,6 +234,41 @@ void AnalogReceiver::receive(uint64_t* samples, size_t count, const std::array<A
             const uint64_t i = part(samples[n] >> shift);
             const uint64_t q = part(samples[n] >> (shift + 12));
             samples[n] = (samples[n] & ~(0xffffffull << shift)) | (i | q << 12) << shift;
+        }
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Both samples of a pair have nearly the same noise. The values are 7.2 times smaller than those of normal samples, as measured.
+void AnalogReceiver::receivePairs(uint64_t* samples, size_t count, const std::array<Antenna, 2>& antennas, const std::array<int, 2>& gain_index)
+{
+    constexpr int kUsualGain = 0x38;
+    constexpr int kHighestGain = 0x1c;
+    constexpr float kSmaller = 7.2f;
+    const auto gain = [](int db) { return std::pow(10.0f, 0.05f * static_cast<float>(db)) / kSmaller; };
+    for (size_t antenna = 0; antenna < 2; antenna++)
+    {
+        const Antenna& received = antennas[antenna];
+        const float signal = received.dead ? 0.0f : received.camera * gain(kUsualGain - gain_index[antenna]) / kPairAmplitude;
+        const float other = received.other * gain(kUsualGain - gain_index[antenna]);
+        const float own = m_noise_level * gain(kHighestGain - gain_index[antenna]);
+        const float noise = received.dead ? 0.0f : std::sqrt(other * other + own * own);
+        size_t place = m_random() % m_noise.size();
+        for (size_t n = 0; n < count; n++)
+        {
+            for (int part = 0; part < 2; part++)
+            {
+                const float shared = m_noise[place] * noise;
+                place = (place + 1) % m_noise.size();
+                for (int early = 0; early < 2; early++)
+                {
+                    const int shift = static_cast<int>(32 * antenna) + 16 * early + 8 * part;
+                    const float value = static_cast<float>(static_cast<int8_t>(samples[n] >> shift)) * signal + shared;
+                    const uint8_t byte = static_cast<uint8_t>(static_cast<int8_t>(std::lrint(std::clamp(value, -127.0f, 127.0f))));
+                    samples[n] = (samples[n] & ~(0xffull << shift)) | static_cast<uint64_t>(byte) << shift;
+                }
+            }
         }
     }
 }

@@ -36,6 +36,10 @@ Some cameras transmit video in **4:3** and others in **16:9**. Select the aspect
 - **Normal** follows edges while upscaling to keep outlines and text clear.
 - **High** captures twice as many samples per line. It needs an RTL8812BU or RTL8822BU with a USB 3 port and cable and roughly doubles CPU use. If USB 3 is unavailable, the receiver uses Normal.
 
+### Finer Details
+
+Shown for **Smooth** and **Normal**, **On** by default. It shows finer detail over USB 2 while the signal is strong, at the picture size of High. The receiver changes by itself: to finer detail above about 24 dB SNR, and back when the signal gets weak. It needs an RTL8812BU or RTL8822BU on a Linux ground station and up to twice the CPU time of the decoder. **Off** saves that time and makes recordings smaller.
+
 ### Sharpness
 
 On Radxa, all three modes adjust sharpness at **768 × 576 for PAL** or **640 × 480 for NTSC** before scaling to the screen. **0** leaves the chosen Detail mode unchanged. Use **+1** or **+2** for sharper edges, or **−1** or **−2** to soften a noisy picture.
@@ -49,6 +53,8 @@ On Radxa, all three modes adjust sharpness at **768 × 576 for PAL** or **640 ×
 | PAL | 384 × 288 | 768 × 576 |
 
 High captures twice as many samples per line.
+
+With Finer Details, Smooth and Normal have the picture size of High while the signal is strong. Recordings then have that size all the time.
 
 </details>
 
@@ -80,7 +86,7 @@ Watch clips under [Ground Station Settings → Playback](playback.md).
 
 | Reading | How to interpret it |
 | --- | --- |
-| Samples | Expect 5 MS/s in Normal or 10 MS/s in High. A lower rate points to the USB connection. |
+| Samples | Expect 5 MS/s in Normal or 10 MS/s in High. A lower rate points to the USB connection. **pairs** means that a strong signal is received with finer detail. |
 | USB busy | Near 100% is common on USB 2. Above 100%, samples are lost. |
 | Lost blocks | USB counts blocks that never arrived. GS counts blocks the ground station couldn’t process. Both cover the last minute. |
 | Gain A/B | 66 dB suggests a very weak signal. At 0 dB the transmitter may be too close. |

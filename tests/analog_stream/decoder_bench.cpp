@@ -41,7 +41,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        printf("decoder_bench <recording> [rounds] [picture prefix or -] [color or -] [threads, 1 to 3] [10 for 10 MS/s, which a recording of the ground station says itself]\n");
+        printf("decoder_bench <recording> [rounds] [picture prefix or -] [color or -] [threads, 1 to 3] [10 for 10 MS/s, which a recording of the ground station says itself, or pairs]\n");
         return 2;
     }
     // Block by block, as a recording of the ground station has up to 3.6 GB.
@@ -56,6 +56,7 @@ int main(int argc, char** argv)
     const bool colour = argc > 4 && std::string(argv[4]) == "color";
     const int threads = argc > 5 ? atoi(argv[5]) : 1;
     const bool fine = (argc > 6 && atoi(argv[6]) == 10) || recording.samplesPerSecond() == 10000000;
+    const bool pairs = argc > 6 && std::string(argv[6]) == "pairs";
     constexpr size_t kBank = RecordingReader::kBlock;
     size_t blocks = 0;
     uint32_t lost = 0;
@@ -90,7 +91,9 @@ int main(int argc, char** argv)
                     out.write(reinterpret_cast<const char*>(&rgba[4 * n]), 3);
                 }
             }
-        }, threads, nullptr, fine ? AnalogDecoder::Rate::Fine : AnalogDecoder::Rate::Normal);
+        }, threads, nullptr, pairs  ? AnalogDecoder::Rate::Paired
+                              : fine ? AnalogDecoder::Rate::Fine
+                                     : AnalogDecoder::Rate::Normal);
         decoder.setColour(colour);
         recording.rewind();
         while (recording.next())

@@ -187,7 +187,7 @@ OpenIpcStats describeStatistics(const StatisticsHistory& history)
 
     OpenIpcStats stats;
     const auto row = [&](const char* name, const std::string& value) { stats.rows.push_back({name, now.measured ? value : "-"}); };
-    row("Samples", print("%.2f of %.0f MS/s", static_cast<double>(now.samples_received), static_cast<double>(now.samples_needed)));
+    row("Samples", print(now.pairs ? "%.2f/%.0f MS/s, pairs" : "%.2f of %.0f MS/s", static_cast<double>(now.samples_received), static_cast<double>(now.samples_needed)));
     row("USB busy", print("%.0f %%, max %.0f %%", static_cast<double>(100.0f * now.usb_busy), static_cast<double>(100.0f * now.usb_busy_longest)));
     // These are of the last minute: one is seldom seen in its own second.
     stats.rows.push_back({"Lost blocks", print("USB %u, GS %u", lost, skipped)});

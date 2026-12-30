@@ -369,6 +369,8 @@ void SettingsStorage::loadGroundStationConfig()
         using gs::analog::Detail;
         const std::string mode = (*this)["gs"]["analog_detail"];
         const bool legacy_high = mode.empty() && (*this)["gs"]["analog_high_detail"] == "1";
+        // On when nothing is stored.
+        gs::analog::setFinerDetails((*this)["gs"]["analog_finer_details"] != "0");
         gs::analog::setDetail(mode == "smooth" ? Detail::Smooth : mode == "high" || legacy_high ? Detail::High : Detail::Normal);
     }
     {
@@ -601,6 +603,7 @@ void SettingsStorage::saveGroundStationConfig()
     const auto detail = gs::analog::detail();
     (*this)["gs"]["analog_detail"] = detail == gs::analog::Detail::Smooth ? "smooth" : detail == gs::analog::Detail::High ? "high" : "normal";
     (*this)["gs"].remove("analog_high_detail");
+    (*this)["gs"]["analog_finer_details"] = gs::analog::finerDetails() ? "1" : "0";
     {
         const gs::analog::PictureSettings picture = gs::analog::pictureSettings();
         (*this)["gs"].remove("analog_sharp_scaling");

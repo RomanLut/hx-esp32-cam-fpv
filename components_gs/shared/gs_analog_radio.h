@@ -68,6 +68,14 @@ enum class HighDetailState
 HighDetailState highDetailState();
 void setHighDetailState(HighDetailState state);
 
+// Whether Smooth and Normal take pairs of the converters while the signal is strong, see gs_analog_pairs.h: finer detail over
+// USB 2 for more work of the processor. Set in the menu.
+bool finerDetails();
+void setFinerDetails(bool wanted);
+// Whether the adapter and the ground station can do that. True until an adapter says something else.
+bool finerDetailsPossible();
+void setFinerDetailsPossible(bool possible);
+
 // Whether the picture on the screen is an old one: the last good one stays there without a reception. Set by the receiver.
 bool pictureStalled();
 void setPictureStalled(bool stalled);
@@ -125,8 +133,18 @@ int tuneChannel(int mhz);
 // Highest gain and lowest gain the receiver is set to.
 constexpr int kMinGainIndex = 0x1c;
 constexpr int kMaxGainIndex = 0x5e;
+// Root mean square that the samples shall have. At a level of 170 the picture was clean and a signal ten times stronger still
+// fits, for the time until the gain follows.
+constexpr float kNormalLevel = 170.0f;
+// Pairs of the converters have 8 bits only and no filter before them, which needs more gain. A pair of level 1 is received
+// where a normal sample has this one: measured at the same gain, 7.1 to 7.4.
+constexpr float kPairLevel = 7.2f;
+// 70 of 127. In recordings with half of that the picture had more noise, and with 136 samples of antenna A were cut off.
+constexpr float kPairsLevel = 70.0f * kPairLevel;
+// What the gain index is lower by for pairs, in steps of 1 dB.
+constexpr int kPairsGain = 9;
 // Gain index for samples with this root mean square; 1 dB less gain per step.
-int nextGainIndex(int index, float level);
+int nextGainIndex(int index, float level, float wanted = kNormalLevel);
 
 // Power of the signal at the antenna, as a multiple of the receiver's own noise, for samples with this
 // root mean square at this gain. noise_level: see the definition.
@@ -152,6 +170,28 @@ private:
     bool m_both = false;
     int m_good_updates = 0;
     int m_updates_without_video = 0;
+};
+
+//===================================================================================
+//===================================================================================
+// Whether to receive pairs of the converters instead of normal samples: they show finer detail, but need a stronger signal.
+// See the definition of update().
+class PairsChoice
+{
+public:
+    // To be called again and again with the time since the last call, whether the lines of a camera are received, their signal to
+    // noise ratio and which samples that is of (AnalogDecoder::Stats). Returns whether to use pairs.
+    bool update(float seconds, bool video, float snr_db, bool of_pairs);
+    bool pairs() const { return m_pairs; }
+
+private:
+    static constexpr float kFirstWait = 1.0f;
+
+    bool m_pairs = false;
+    // How long the signal has been strong, or how long the pairs have been in use.
+    float m_time = 0;
+    // So long it has to be strong first.
+    float m_wait = kFirstWait;
 };
 
 } // namespace gs::analog

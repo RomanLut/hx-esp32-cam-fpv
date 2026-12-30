@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+#include "gs_analog_pairs.h"
+
 namespace gs::analog
 {
 
@@ -41,6 +43,10 @@ namespace gs::analog
 // work above, as they do without them. The steps over 100 ns tell on their own whether a frequency is 5 MHz higher than it
 // looks, and they show the brightness up to 5 MHz instead of 2.5: the picture has twice as many columns.
 //
+// Over USB 2 the RTL8822B can send pairs of its converters instead of the filtered samples, still 5 MS/s. gs_analog_pairs.h
+// makes the phases of both kinds of samples of 10 MS/s out of them. They are noisier, so the adapter changes between the two
+// with the signal, at any sample; the lines that have none are drawn from the normal brightness.
+//
 // When the signal gets lost, the lines go on for three seconds where the next ones of the camera are expected, as snow,
 // like in an analog receiver. Meanwhile the lines are searched for: a signal that comes back is in its place at once.
 class AnalogDecoder
@@ -49,11 +55,13 @@ public:
     // Size of a field with square pixels when each row counts twice: 320 x 240 or 384 x 288.
     static constexpr int kMaxWidth = 384;
     static constexpr int kMaxHeight = 288;
-    // The rate of the samples that it takes, in MS/s. The fine one makes pictures of 640 x 480 or 768 x 576.
+    // The samples that it takes: 5 or 10 MS/s, or 5 MS/s of which any part may be pairs. The fine one makes pictures of 640 x 480
+    // or 768 x 576, and so does the paired one of fields that begin with pairs. Its other pictures are those of the normal one.
     enum class Rate
     {
         Normal,
         Fine,
+        Paired,
     };
     // Parts of the colour carrier are given in this fraction of white.
     static constexpr int kColourUnit = 4096;
@@ -97,6 +105,8 @@ public:
         float snr_db = 0;
         // The same for each antenna alone. Low for an antenna that hears something else than the camera.
         std::array<float, 2> antenna_snr_db = {};
+        // They are of pairs. With a weak signal those have more noise than normal samples.
+        bool pairs = false;
         // What that noise is in the brightness, root mean square, as a share of white.
         float picture_noise = 0;
         float period_us = 0;
@@ -126,6 +136,10 @@ public:
     ~AnalogDecoder();
     AnalogDecoder(const AnalogDecoder&) = delete;
     AnalogDecoder& operator=(const AnalogDecoder&) = delete;
+
+    // With pairs in some fields only, all following ones get the large size too: a recording needs a constant one. On any
+    // thread.
+    void keepLarge(bool keep) { m_keep_large = keep; }
 
     // Takes samples as the adapter sends them: antenna A in bits 0-23, B in bits 24-47.
     void push(const uint64_t* samples, size_t count);
@@ -185,6 +199,8 @@ private:
         int row = -1;
         // Whether its sync pulse is where it belongs.
         bool good = false;
+        // Whether it has the fine steps: with the paired rate only a line of pairs.
+        bool has_fine = false;
     };
 
     // The lines that the search finds in some samples: how clearly, the start of one of them in the phase buffers, and
@@ -399,6 +415,9 @@ private:
         // The same with the fine rate, and the mean square of the noise in its finest detail.
         std::array<int16_t, kFineSamples> fine;
         float fine_noise = 0;
+        bool has_fine = false;
+        // The field is drawn at the fine size.
+        bool large = false;
         const Standard* standard = nullptr;
         int row = 0;
         bool good = false;
@@ -444,6 +463,7 @@ private:
     struct Finishing
     {
         const Standard* standard = nullptr;
+        bool large = false;
         int from = 0;
         int to = 0;
         bool second = false;
@@ -505,6 +525,8 @@ private:
         // Mean square of the noise in that, and in the finest detail of the line.
         float carrier_noise = 0;
         float fine_noise = 0;
+        // Made of the brightness of the normal rate, which has no finer detail.
+        bool plain = false;
         // As much of the carrier is taken out, and whether it can be compared with that of other lines.
         float share = 0;
         bool comparable = false;
@@ -525,10 +547,19 @@ private:
     void takePhases(const uint64_t* samples, size_t count, int16_t* out_a, int16_t* out_b, int16_t* strength_a, int16_t* strength_b) const;
     // Parts samples of 10 MS/s into those.
     void appendFine(const uint64_t* samples, size_t count);
+    void appendPaired(const uint64_t* samples, size_t count);
+    // Whether all samples of a line that starts there are pairs.
+    bool isPaired(int first) const;
+    // The same as trackFineBlack() and readFine() for pairs, and the fine steps of a decided line of them.
+    void trackPairs(int first, const Line& line);
+    void readPairs(int first, Line& line);
+    void finePairs(const Line& line, const std::array<int16_t, kLineSamples>& brightness, std::array<int16_t, kFineSamples>& fine);
+    // Goes on with the noise of the samples of a line.
+    void changeNoise(bool of_pairs);
     void drop(size_t count);
     void clearLines();
     void clearPicture();
-    static void measureBalance(Balance& balance, const uint64_t* samples, size_t count, bool antenna_b);
+    static void measureBalance(Balance& balance, const uint64_t* samples, size_t count, bool antenna_b, size_t step = 32);
     bool acquire();
     // Best place of the line syncs with the line period of a standard, in the kAcquireSamples samples from "from" on. For
     // a place where a line is expected, "near" gets the best one around it.
@@ -586,7 +617,8 @@ private:
     void finishRows(const Finishing& rows);
     // The shown picture of the field that the rows are of.
     Field shownField(const Finishing& rows) const;
-    void steadyPicture(const Standard& standard, bool second, int from, int to);
+    void enlargeLastField(const Standard& standard);
+    void steadyPicture(const Standard& standard, bool large, bool second, int from, int to);
     void finishColour(const Standard& standard, bool second, const ColourMean& mean, int from, int to);
 
     FieldCallback m_on_field;
@@ -601,10 +633,41 @@ private:
     // With the fine rate: the phases 100 ns after those, the samples of a push() parted, and a sample that still waits for the
     // one after it.
     const bool m_fine;
+    // Whether the samples are normal ones or pairs, in any order.
+    const bool m_paired;
     std::vector<int16_t> m_between_a;
     std::vector<int16_t> m_between_b;
     std::array<std::vector<uint64_t>, 2> m_parted;
     std::optional<uint64_t> m_waiting;
+    // The pairs: what makes the phases of them, their balance, every so many of them for that, and from which sample on since
+    // the start of the decoder they came or came no more. The noise belongs to a kind of samples too, so that of the other one is kept.
+    struct Kind
+    {
+        int64_t from;
+        bool pairs;
+    };
+    std::atomic<bool> m_keep_large = {false};
+    // Whether the field in work gets the fine size.
+    bool m_large_field = false;
+    PairPhases m_pairs;
+    PairPhases::Detail m_pair_detail;
+    // Of the momentary frequencies: how much higher they are on black than the steps say, which gives the multiple of 5 MHz,
+    // their mean square of the noise, and the lines that this was seen in.
+    float m_pair_black = 0;
+    float m_pair_noise = 0;
+    int m_pair_lines = 0;
+    std::array<Balance, 2> m_pair_balance;
+    std::vector<uint64_t> m_some_pairs;
+    std::vector<Kind> m_kinds;
+    struct Noise
+    {
+        std::array<float, 2> noise = {};
+        std::array<float, 2> antenna_noise = {};
+        std::array<int, 2> lines = {};
+        float step_noise = 0;
+    };
+    Noise m_other_noise;
+    bool m_noise_of_pairs = false;
     // Whether the next sample belongs to one that was lost.
     bool m_without_first = false;
     // Black level of the fine steps, 65536 for 10 MHz, how surely it is not 5 MHz off, from 1 to -1, and the lines that
@@ -689,6 +752,7 @@ private:
         float misfit = 0;
         BurstState burst_state;
         float usual_quality = 0;
+        bool noise_of_pairs = false;
     };
     // All that the lines need to go on without a signal: their clock, the levels, and the start of a field.
     struct Kept
@@ -763,6 +827,8 @@ private:
     // The field in work, the row after the last one drawn, the row up to which the shown picture was given to be finished, and
     // how many good lines the field has.
     int64_t m_drawn_field = -1;
+    // Whether m_fine_picture holds the last field.
+    bool m_drawn_large = false;
     int m_next_row = 0;
     int m_given_rows = 0;
     int m_good_rows = 0;
@@ -785,6 +851,8 @@ private:
     // The last first and the last second field as decoded, and the picture made of them.
     std::array<std::vector<uint8_t>, 2> m_fields;
     std::vector<uint8_t> m_shown;
+    // Which rows of these are drawn at the fine size.
+    std::array<std::array<bool, kMaxHeight>, 2> m_field_large = {};
     // Which rows of the last two fields are snow.
     std::array<std::array<bool, kMaxHeight>, 2> m_field_snow = {};
 

@@ -65,35 +65,49 @@ using namespace gs::neon32;
 
 //===================================================================================
 //===================================================================================
-// Phases and strengths of the samples of both antennas, the strengths in 1/8. "count" is a multiple of eight. The balance
-// has the members of AnalogDecoder::Balance: the samples come in 1/16, which fills 16 bits, and are halved with the offset
-// taken off, so that there is room for the gain. Otherwise strong samples end at the limit and turn to a wrong direction.
-// Without kStrengths the strengths are left out.
+// The balance of an antenna, with the members of AnalogDecoder::Balance, for samples in 1/16.
+struct Factors
+{
+    template <typename Balance>
+    explicit Factors(const Balance& balance)
+        : offset_i(vdupq_n_s16(whole(16.0f * balance.offset_i))), offset_q(vdupq_n_s16(whole(16.0f * balance.offset_q))),
+          more(whole(32768.0f * (balance.gain - 1.0f))), skew(whole(32768.0f * balance.skew))
+    {
+    }
+    static int16_t whole(float value) { return static_cast<int16_t>(value < 0.0f ? value - 0.5f : value + 0.5f); }
+
+    int16x8_t offset_i;
+    int16x8_t offset_q;
+    int16_t more;
+    int16_t skew;
+};
+
+//===================================================================================
+//===================================================================================
+// Phases of eight samples of an antenna, and their strengths in 1/8. The samples come in 1/16, which fills 16 bits, and are
+// halved with the offset taken off, so that there is room for the gain. Otherwise strong samples end at the limit and turn to a
+// wrong direction.
+[[gnu::always_inline]] inline int16x8_t balanced(uint16x8_t i_top, uint16x8_t q_top, const Factors& set, int16x8_t& length)
+{
+    const int16x8_t i = vhsubq_s16(vreinterpretq_s16_u16(i_top), set.offset_i);
+    const int16x8_t q = vhsubq_s16(vreinterpretq_s16_u16(q_top), set.offset_q);
+    const int16x8_t y = vaddq_s16(q, vaddq_s16(vqrdmulhq_n_s16(q, set.more), vqrdmulhq_n_s16(i, set.skew)));
+    return direction(i, y, length);
+}
+
+//===================================================================================
+//===================================================================================
+// Phases and strengths of the samples of both antennas. "count" is a multiple of eight. Without kStrengths the strengths are
+// left out.
 template <bool kStrengths, typename Balance>
 void phases(const uint64_t* samples, size_t count, const Balance& a, const Balance& b, int16_t* phase_a, int16_t* phase_b, int16_t* strength_a, int16_t* strength_b)
 {
-    struct Factors
-    {
-        int16x8_t offset_i;
-        int16x8_t offset_q;
-        int16_t more;
-        int16_t skew;
-    };
-    const auto factors = [](const Balance& balance)
-    {
-        const auto whole = [](float value) { return static_cast<int16_t>(value < 0.0f ? value - 0.5f : value + 0.5f); };
-        return Factors{vdupq_n_s16(whole(16.0f * balance.offset_i)), vdupq_n_s16(whole(16.0f * balance.offset_q)),
-                       whole(32768.0f * (balance.gain - 1.0f)), whole(32768.0f * balance.skew)};
-    };
-    const Factors of_a = factors(a);
-    const Factors of_b = factors(b);
+    const Factors of_a(a);
+    const Factors of_b(b);
     const auto antenna = [](uint16x8_t i_top, uint16x8_t q_top, const Factors& set, int16_t* phase, [[maybe_unused]] int16_t* strength)
     {
-        const int16x8_t i = vhsubq_s16(vreinterpretq_s16_u16(i_top), set.offset_i);
-        const int16x8_t q = vhsubq_s16(vreinterpretq_s16_u16(q_top), set.offset_q);
-        const int16x8_t y = vaddq_s16(q, vaddq_s16(vqrdmulhq_n_s16(q, set.more), vqrdmulhq_n_s16(i, set.skew)));
         int16x8_t length;
-        vst1q_s16(phase, direction(i, y, length));
+        vst1q_s16(phase, balanced(i_top, q_top, set, length));
         if constexpr (kStrengths)
         {
             vst1q_s16(strength, length);
@@ -111,6 +125,55 @@ void phases(const uint64_t* samples, size_t count, const Balance& a, const Balan
         const uint16x8_t b_q = vandq_u16(words.val[2], top);
         antenna(a_i, a_q, of_a, phase_a + n, kStrengths ? strength_a + n : nullptr);
         antenna(b_i, b_q, of_b, phase_b + n, kStrengths ? strength_b + n : nullptr);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The phases in the middle of pairs, the turns within them less "middle", and the strengths of both antennas, see PairPhases.
+// "count" is a multiple of eight. An Antenna has these three as pointers.
+template <typename Balance, typename Antenna>
+void pairs(const uint64_t* words, size_t count, const std::array<Balance, 2>& balance, int16_t middle, const std::array<Antenna, 2>& out)
+{
+    const Factors of_a(balance[0]);
+    const Factors of_b(balance[1]);
+    const auto antenna = [middle](uint16x8_t late, uint16x8_t early, const Factors& set, const Antenna& to, size_t n)
+    {
+        const uint16x8_t top = vdupq_n_u16(0xff00);
+        int16x8_t length;
+        const int16x8_t after = balanced(vshlq_n_u16(late, 8), vandq_u16(late, top), set, length);
+        const int16x8_t before = balanced(vshlq_n_u16(early, 8), vandq_u16(early, top), set, length);
+        const int16x8_t turn = vsubq_s16(after, before);
+        vst1q_s16(to.phase + n, vsraq_n_s16(before, turn, 1));
+        vst1q_s16(to.turn + n, vsubq_s16(turn, vdupq_n_s16(middle)));
+        vst1q_s16(to.strength + n, length);
+    };
+    for (size_t n = 0; n < count; n += 8)
+    {
+        __builtin_prefetch(words + n + 128);
+        const uint16x8x4_t parts = vld4q_u16(reinterpret_cast<const uint16_t*>(words + n));
+        antenna(parts.val[0], parts.val[1], of_a, out[0], n);
+        antenna(parts.val[2], parts.val[3], of_b, out[1], n);
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The mean frequency of both antennas, and the phases of antenna B an eighth of a sample before its next ones, see PairPhases.
+// "count" is a multiple of eight.
+inline void mixPairs(const int16_t* turn_a, const int16_t* turn_b, const int16_t* phase_b, int16_t share, int16_t most, int16_t middle, int16_t* frequency,
+                     int16_t* earlier_b, size_t count)
+{
+    const auto mean = [&](size_t at)
+    {
+        const int16x8_t a = vld1q_s16(turn_a + at);
+        const int16x8_t both = vqaddq_s16(a, vqdmulhq_n_s16(vqsubq_s16(vld1q_s16(turn_b + at), a), share));
+        return vmaxq_s16(vminq_s16(both, vdupq_n_s16(most)), vdupq_n_s16(static_cast<int16_t>(-most)));
+    };
+    for (size_t n = 0; n < count; n += 8)
+    {
+        vst1q_s16(frequency + n, vshlq_n_s16(mean(n), 3));
+        vst1q_s16(earlier_b + n, vsubq_s16(vld1q_s16(phase_b + n + 1), vshlq_n_s16(vaddq_s16(mean(n + 1), vdupq_n_s16(middle)), 2)));
     }
 }
 
@@ -577,6 +640,45 @@ inline void fineSteps(const FinePhases& phases, int16_t middle, int16_t share, i
         const auto weighed = [&](int16x8_t difference) { return vqdmulhq_n_s16(vminq_s16(vmaxq_s16(difference, zero), vdupq_n_s16(most)), sure); };
         vst1q_s16(evidence + n, vsubq_s16(largest, weighed(more)));
         vst1q_s16(lower + n, vsubq_s16(weighed(vqnegq_s16(more)), largest));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// The evidence of the momentary frequencies at both ends of each step, see AnalogDecoder::readPairs(). "count" is a multiple of
+// eight.
+inline void pairEvidence(const int16_t* frequency, int16_t level, int16_t most, int16_t sure, const int16_t* value, int16_t* evidence, int16_t* lower, int count)
+{
+    const int16x8_t zero = vdupq_n_s16(0);
+    const int16x8_t largest = vdupq_n_s16(static_cast<int16_t>(sure / 4));
+    for (int n = 0; n < count; n += 8)
+    {
+        const int16x8_t about = vhaddq_s16(vld1q_s16(frequency + n), vld1q_s16(frequency + n + 1));
+        const int16x8_t more = vqsubq_s16(vsubq_s16(about, vdupq_n_s16(level)), vld1q_s16(value + n));
+        const auto weighed = [&](int16x8_t difference) { return vqdmulhq_n_s16(vminq_s16(vmaxq_s16(difference, zero), vdupq_n_s16(most)), sure); };
+        vst1q_s16(evidence + n, vsubq_s16(largest, weighed(more)));
+        vst1q_s16(lower + n, vsubq_s16(weighed(vqnegq_s16(more)), largest));
+    }
+}
+
+//===================================================================================
+//===================================================================================
+// Parts steps into halves, see AnalogDecoder::finePairs(). "count" is a multiple of eight.
+inline void halves(const int16_t* frequency, const int16_t* steps, const std::array<int16_t, 3>& of_frequencies, const std::array<int16_t, 2>& of_steps, int16_t* out,
+                   int count)
+{
+    const auto across = [](const int16_t* after, const int16_t* before, int16_t weight)
+    { return vqrdmulhq_n_s16(vqsubq_s16(vld1q_s16(after), vld1q_s16(before)), weight); };
+    for (int n = 0; n < count; n += 8)
+    {
+        const int16_t* f = frequency + n;
+        const int16_t* s = steps + n;
+        int16x8_t detail = vqaddq_s16(across(f + 1, f, of_frequencies[0]), across(f + 2, f - 1, of_frequencies[1]));
+        detail = vqaddq_s16(detail, across(f + 3, f - 2, of_frequencies[2]));
+        detail = vqaddq_s16(detail, across(s + 1, s - 1, of_steps[0]));
+        detail = vqaddq_s16(detail, across(s + 2, s - 2, of_steps[1]));
+        const int16x8_t step = vld1q_s16(s);
+        vst2q_s16(out + 2 * n, (int16x8x2_t{{vqsubq_s16(step, detail), vqaddq_s16(step, detail)}}));
     }
 }
 

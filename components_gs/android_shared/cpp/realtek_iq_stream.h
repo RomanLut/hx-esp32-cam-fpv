@@ -164,6 +164,10 @@ public:
     // RTL8822E only, also while it streams: false gives antenna A in the place of B too, 175 ns later in the
     // signal like B, and with the gain of A.
     void useAntennaB(bool use);
+    // RTL8822B only, with source 4 and rate 4, also while it streams: pairs of the converters, as with source 11, or normal
+    // samples again. It changes from one sample to the next, and none is lost. What a pair shows is 513 to 520 ns later in the
+    // signal than a normal sample of antenna A.
+    void usePairs(bool use);
     // RTL8822E only, with source 11, also while it streams: the antenna (0 or 1) whose converters are recorded.
     void useConverter(int antenna);
 
@@ -287,7 +291,7 @@ private:
     std::mutex m_register_mutex;
     // What the registers with the gain hold, since prepareRadio(). The RTL8822E has one for both antennas.
     std::array<uint32_t, 2> m_gain_registers = {};
-    // RTL8822E: what the register with the input and the rate of the logic analyzer holds, since prepareRadio().
+    // What the register with the input and the rate of the logic analyzer holds, since prepareRadio().
     uint32_t m_source_register = 0;
     // First error of a transfer, 0 = none.
     std::atomic<int> m_transfer_error = {0};

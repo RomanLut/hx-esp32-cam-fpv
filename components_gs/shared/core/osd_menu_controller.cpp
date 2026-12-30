@@ -5089,8 +5089,21 @@ void OSDMenuController::drawAnalogPictureMenu()
         s_settingsStorage.saveGroundStationConfig();
     }
 
-    gs::analog::PictureSettings picture = gs::analog::pictureSettings();
     int item = 2;
+    // High has them over USB 3.
+    if (detail != Detail::High)
+    {
+        const char* state = !gs::analog::finerDetails() ? "Off" : gs::analog::finerDetailsPossible() ? "On" : "On (not with this adapter)";
+        snprintf(buf, sizeof(buf), "Finer Details: %s##analog_finer_details", state);
+        if (this->drawMenuItem(buf, item))
+        {
+            gs::analog::setFinerDetails(!gs::analog::finerDetails());
+            s_settingsStorage.saveGroundStationConfig();
+        }
+        item++;
+    }
+
+    gs::analog::PictureSettings picture = gs::analog::pictureSettings();
     // Left on a value lowers it and does not leave the page.
     bool adjusted = false;
     for (const auto& [name, value] : {std::pair{"Sharpness", &picture.sharpness},

@@ -29,6 +29,8 @@ struct StatisticsSecond
     // The adapter and the USB. Samples in MS/s of each antenna.
     float samples_received = 0;
     float samples_needed = 0;
+    // Pairs of the converters instead of normal samples.
+    bool pairs = false;
     // Time that the adapter needed to send a block of samples, as a share of the time it has: mean and longest. Beyond
     // 1 samples are lost.
     float usb_busy = 0;
