@@ -59,7 +59,6 @@ struct UsbRadio
 {
     std::string port;
     std::string path;
-    std::string netdev;
     unsigned address = 0;
     // RTL8822B or RTL8822E: the Spectrum, Analog and Walksnail Avatar modes can read the samples of its receiver.
     bool gives_samples = false;
@@ -91,7 +90,23 @@ std::vector<fs::path> usbInterfaces(const std::string& port)
 
 //===================================================================================
 //===================================================================================
-// Reads the current usbfs node and kernel netdev of a supported radio at a sysfs port.
+// The name of the kernel's network interface of the radio at a sysfs port, empty without one.
+std::string netdevAtPort(const std::string& port)
+{
+    std::error_code ec;
+    for (const auto& interface : usbInterfaces(port))
+    {
+        for (const auto& net : fs::directory_iterator(interface / "net", ec))
+        {
+            return net.path().filename();
+        }
+    }
+    return {};
+}
+
+//===================================================================================
+//===================================================================================
+// Tells the current usbfs node and the model of a supported radio at a sysfs port.
 std::optional<UsbRadio> radioAtPort(const std::string& port)
 {
     static constexpr uint32_t ids[] =
@@ -106,36 +121,20 @@ std::optional<UsbRadio> radioAtPort(const std::string& port)
     {
 #include "usb_chip_names.inc"
     };
-    const fs::path device = kUsbDevices / port;
-    unsigned vendor, product, bus, address;
-    if (!(std::ifstream(device / "idVendor") >> std::hex >> vendor) ||
-        !(std::ifstream(device / "idProduct") >> std::hex >> product) ||
-        std::find(std::begin(ids), std::end(ids), (vendor << 16) | product) == std::end(ids) ||
-        !(std::ifstream(device / "busnum") >> bus) || !(std::ifstream(device / "devnum") >> address))
+    static UsbDevices s_devices(kUsbDevices.string());
+    const auto device = s_devices.at(port);
+    const uint32_t id = device ? (device->vendor << 16) | device->product : 0;
+    if (!device || std::find(std::begin(ids), std::end(ids), id) == std::end(ids))
     {
         return std::nullopt;
     }
-    UsbRadio radio{port, fmt::format("/dev/bus/usb/{:03}/{:03}", bus, address), {}, address};
-    radio.gives_samples = std::find(std::begin(sampling_ids), std::end(sampling_ids), (vendor << 16) | product) !=
-                          std::end(sampling_ids);
+    UsbRadio radio{port, fmt::format("/dev/bus/usb/{:03}/{:03}", device->bus, device->address), device->address};
+    radio.gives_samples = std::find(std::begin(sampling_ids), std::end(sampling_ids), id) != std::end(sampling_ids);
     const auto chip = std::find_if(std::begin(chip_names), std::end(chip_names), [&](const auto& entry)
     {
-        return entry.first == ((vendor << 16) | product);
+        return entry.first == id;
     });
-    radio.model = fmt::format("{} {:04x}:{:04x}", chip != std::end(chip_names) ? chip->second : "unknown model", vendor, product);
-    std::error_code ec;
-    for (const auto& interface : usbInterfaces(port))
-    {
-        for (const auto& net : fs::directory_iterator(interface / "net", ec))
-        {
-            radio.netdev = net.path().filename();
-            break;
-        }
-        if (!radio.netdev.empty())
-        {
-            break;
-        }
-    }
+    radio.model = fmt::format("{} {:04x}:{:04x}", chip != std::end(chip_names) ? chip->second : "unknown model", device->vendor, device->product);
     return radio;
 }
 
@@ -466,7 +465,7 @@ std::string radioPort(const std::string& name, const std::vector<UsbRadio>& radi
 {
     for (const auto& radio : radios)
     {
-        if (name == radio.port || name == radio.path || (!radio.netdev.empty() && name == radio.netdev))
+        if (name == radio.port || name == radio.path || (!name.empty() && name == netdevAtPort(radio.port)))
         {
             return radio.port;
         }
@@ -921,7 +920,8 @@ void LinuxTransportManager::Impl::handOver(TransportKind kind,
         for (size_t i = 0; i < ports.size(); i++)
         {
             const auto radio = radioAtPort(ports[i]);
-            if (!radio || radio->netdev.empty())
+            const std::string netdev = radio ? netdevAtPort(ports[i]) : std::string{};
+            if (netdev.empty())
             {
                 LOGW("{} (USB port {}) has no network interface", slotLabel(i + 1), ports[i]);
                 if (radio)
@@ -930,11 +930,11 @@ void LinuxTransportManager::Impl::handOver(TransportKind kind,
                 }
                 continue;
             }
-            rx.interfaces.push_back(radio->netdev);
-            kernel_radios.push_back({{ports[i], radio->address}, radio->netdev});
+            rx.interfaces.push_back(netdev);
+            kernel_radios.push_back({{ports[i], radio->address}, netdev});
             if (tx_interface == slotLabel(i + 1))
             {
-                tx_netdev = radio->netdev;
+                tx_netdev = netdev;
             }
         }
         tx.interface = !tx_netdev.empty() ? tx_netdev : rx.interfaces.empty() ? std::string{} : rx.interfaces[0];
@@ -1298,7 +1298,7 @@ void LinuxTransportManager::followKernelRadios()
     const auto is_present = [](const Impl::KernelRadio& known)
     {
         const auto radio = radioAtPort(known.radio.port);
-        return radio && radio->address == known.radio.address && radio->netdev == known.netdev;
+        return radio && radio->address == known.radio.address && netdevAtPort(known.radio.port) == known.netdev;
     };
     const auto& known_radios = m_impl->kernel_radios;
     const std::string used = m_impl->apfpv.interfaceInUse();
@@ -1328,7 +1328,7 @@ void LinuxTransportManager::followKernelRadios()
         }
         const UsbRadioAddress address{port, radio->address};
         // A refused one had no network interface. It may have got it later.
-        changed |= m_impl->slots.isSettled(address) && (!m_impl->isRefused(address) || !radio->netdev.empty()) &&
+        changed |= m_impl->slots.isSettled(address) && (!m_impl->isRefused(address) || !netdevAtPort(port).empty()) &&
                    std::none_of(known_radios.begin(), known_radios.end(), [&address](const Impl::KernelRadio& known)
         {
             return known.radio == address;

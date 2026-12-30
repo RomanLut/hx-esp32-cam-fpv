@@ -1,7 +1,10 @@
 #include "gs_linux_radio_slots.h"
 
 #include <algorithm>
+#include <fstream>
 #include <utility>
+
+#include <sys/stat.h>
 
 namespace
 {
@@ -18,6 +21,44 @@ bool hasPort(const std::vector<UsbRadioAddress>& radios, const std::string& port
 }
 
 } // namespace
+
+//===================================================================================
+//===================================================================================
+// Reads the files of a device when it was not there before.
+std::optional<UsbDevices::Device> UsbDevices::at(const std::string& port)
+{
+    const std::string directory = m_root + "/" + port;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    struct stat now = {};
+    if (stat(directory.c_str(), &now) != 0)
+    {
+        m_known.erase(port);
+        return std::nullopt;
+    }
+    const auto known = m_known.find(port);
+    if (known != m_known.end() && known->second.directory == now.st_ino)
+    {
+        return known->second.device;
+    }
+    Device device;
+    if (!(std::ifstream(directory + "/idVendor") >> std::hex >> device.vendor) ||
+        !(std::ifstream(directory + "/idProduct") >> std::hex >> device.product) ||
+        !(std::ifstream(directory + "/busnum") >> device.bus) || !(std::ifstream(directory + "/devnum") >> device.address))
+    {
+        // The directory comes before its files, so the next time may find them.
+        m_known.erase(port);
+        return std::nullopt;
+    }
+    // Another device may have come while the files were read: then they are not kept.
+    struct stat after = {};
+    if (stat(directory.c_str(), &after) != 0 || after.st_ino != now.st_ino)
+    {
+        m_known.erase(port);
+        return std::nullopt;
+    }
+    m_known[port] = {now.st_ino, device};
+    return device;
+}
 
 //===================================================================================
 //===================================================================================

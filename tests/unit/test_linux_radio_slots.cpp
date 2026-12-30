@@ -4,9 +4,53 @@
 
 #include "gs_linux_radio_slots.h"
 
+#include <filesystem>
+#include <fstream>
+
+#include <unistd.h>
+
 namespace
 {
 using Ports = std::vector<std::string>;
+namespace fs = std::filesystem;
+
+//===================================================================================
+//===================================================================================
+// A folder with the files that the kernel has for USB devices.
+class UsbFolder
+{
+public:
+    UsbFolder() : m_path(fs::temp_directory_path() / ("gs_usb_devices_" + std::to_string(getpid())))
+    {
+        fs::remove_all(m_path);
+        fs::create_directories(m_path);
+    }
+
+    ~UsbFolder() { fs::remove_all(m_path); }
+
+    std::string path() const { return m_path.string(); }
+
+    void write(const std::string& port, const std::string& file, const std::string& text)
+    {
+        fs::create_directories(m_path / port);
+        std::ofstream(m_path / port / file) << text << "\n";
+    }
+
+    void plugIn(const std::string& port, const std::string& vendor, const std::string& product, int address)
+    {
+        write(port, "idVendor", vendor);
+        write(port, "idProduct", product);
+        write(port, "busnum", "7");
+        write(port, "devnum", std::to_string(address));
+    }
+
+    // The folder stays elsewhere, or a new one could get its number. The kernel does not give a number again for long.
+    void pullOut(const std::string& port) { fs::rename(m_path / port, m_path / ("gone" + std::to_string(m_gone++))); }
+
+private:
+    fs::path m_path;
+    int m_gone = 0;
+};
 }
 
 //===================================================================================
@@ -114,4 +158,62 @@ TEST(LinuxRadioSlots, LateCardGetsTheNumberOfItsPort)
     // From now on they keep them.
     slots.update({{"1-1.10", 5}});
     CHECK_EQ(slots.slotOf("1-1.10"), 2u);
+}
+
+//===================================================================================
+//===================================================================================
+// Another device in a port, or the same one enumerated again, is noticed without a look at the empty port in between.
+TEST(LinuxUsbDevices, TellsWhatIsInAPortNow)
+{
+    UsbFolder folder;
+    UsbDevices devices(folder.path());
+    CHECK(!devices.at("7-1.4"));
+    folder.plugIn("7-1.4", "2357", "0138", 7);
+    const auto first = devices.at("7-1.4");
+    CHECK(first.has_value());
+    CHECK_EQ(first->vendor, 0x2357u);
+    CHECK_EQ(first->product, 0x0138u);
+    CHECK_EQ(first->bus, 7u);
+    CHECK_EQ(first->address, 7u);
+
+    folder.pullOut("7-1.4");
+    folder.plugIn("7-1.4", "0bda", "a81a", 8);
+    const auto second = devices.at("7-1.4");
+    CHECK(second.has_value());
+    CHECK_EQ(second->vendor, 0x0bdau);
+    CHECK_EQ(second->product, 0xa81au);
+    CHECK_EQ(second->address, 8u);
+
+    folder.pullOut("7-1.4");
+    CHECK(!devices.at("7-1.4"));
+}
+
+//===================================================================================
+//===================================================================================
+// The files of a known device are not opened again: here they are changed, which the kernel never does.
+TEST(LinuxUsbDevices, ReadsADeviceOnce)
+{
+    UsbFolder folder;
+    UsbDevices devices(folder.path());
+    folder.plugIn("7-1.4", "2357", "0138", 7);
+    CHECK(devices.at("7-1.4").has_value());
+    folder.write("7-1.4", "devnum", "9");
+    const auto device = devices.at("7-1.4");
+    CHECK(device.has_value());
+    CHECK_EQ(device->address, 7u);
+}
+
+//===================================================================================
+//===================================================================================
+// The folder of a new device is there before its files.
+TEST(LinuxUsbDevices, WaitsForTheFiles)
+{
+    UsbFolder folder;
+    UsbDevices devices(folder.path());
+    folder.write("7-1.4", "idVendor", "2357");
+    CHECK(!devices.at("7-1.4"));
+    folder.plugIn("7-1.4", "2357", "0138", 7);
+    const auto device = devices.at("7-1.4");
+    CHECK(device.has_value());
+    CHECK_EQ(device->address, 7u);
 }
